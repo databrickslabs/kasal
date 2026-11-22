@@ -1781,8 +1781,8 @@ def build_config(
     # 17. parameter_defaults
     config["parameter_defaults"] = derive_parameter_defaults(admin_tables)
 
-    # 18. dim_alias_map
-    config["dim_alias_map"] = derive_dim_alias_map(relationships)
+    config["dim_alias_map"] = derive_dim_alias_map(relationships)  # 18.
+    config["model_tables"] = sorted(admin_tables)  # 18b: refuse foreign-table DAX
 
     # 19. period_dim_priority + 20. int_period_dims
     period_dims, int_dims = derive_period_dims(admin_tables)

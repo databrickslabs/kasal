@@ -67,6 +67,9 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         self._fact_join_map_cfg = cfg.get("fact_join_map", {})
         self._measure_resolutions: dict[str, dict] = cfg.get("measure_resolutions", {})
         self._dim_alias_map: dict[str, str] = cfg.get("dim_alias_map", {})
+        # Every table of the model: a DAX qualifier naming one of them that the
+        # view does not own is a foreign-table reference (see _is_foreign_table).
+        self._model_tables: frozenset[str] = frozenset(cfg.get("model_tables") or [])
         self._cwc_filter_column: str = cfg.get("cwc_filter_column", "")
         self._fact_joins: list[dict] = []
         self._source_col_map: dict[str, str] = {}
