@@ -411,25 +411,31 @@ def assemble_mapping(
     filters: FactFilters | None = None,
     relationships: object = None,
     joined: object = None,
+    pbi_fact: str | None = None,
 ) -> tuple[RawMap | None, str]:
     """One mapping for a deployed view, or ``(None, reason)``. ``joined`` is the pipeline
-    config's ``join_key_map`` (the columns of each joined table)."""
+    config's ``join_key_map`` (the columns of each joined table). ``pbi_fact`` is the Power BI
+    table the view's PBI side is bound to: a combined (two-fact) view is bound to one of its
+    facts, and its plain column aggregates are not compared (their column may be the other
+    fact's)."""
+    fact = pbi_fact or table_key
     try:
         spec = as_map(yaml.safe_load(yaml_text))
     except yaml.YAMLError:
         return None, "the YAML does not parse"
     measures = _measures(spec, resolved)
-    measures += _base_measures(
-        spec, table_key, {str(m["ucmv_measure"]) for m in measures}
-    )
+    if pbi_fact is None:
+        measures += _base_measures(
+            spec, table_key, {str(m["ucmv_measure"]) for m in measures}
+        )
     if not any(m.get("pbi_kind") != "unresolved" for m in measures):
         return (
             None,
             "no measure to compare (neither DAX-translated nor a plain column aggregate)",
         )
-    dims = _comparable(spec, table_key, _dimensions(spec, table_key, aliases), filters)
+    dims = _comparable(spec, fact, _dimensions(spec, fact, aliases), filters)
     period = _period(dims)
-    by_date = None if period else _date_period(table_key, dims, relationships)
+    by_date = None if period else _date_period(fact, dims, relationships)
     if by_date is not None:
         period = by_date.dimension
     if period is None:
@@ -440,7 +446,7 @@ def assemble_mapping(
     others = [d for d in dims if d[0] != period[0]]
     if not others:
         return None, "no second dimension to compare by"
-    default = _default_dimension(spec, table_key, others)
+    default = _default_dimension(spec, fact, others)
     time_dimension: dict[str, object] = {
         "grain": "month",
         "ucmv": {"mode": "column", "name": period[0]},
@@ -462,7 +468,7 @@ def assemble_mapping(
         time_dimension["pbi_table"] = by_date.pbi_table
     elif fact_key:
         time_dimension["pbi_column"] = fact_key
-    elif period[1] != table_key:
+    elif period[1] != fact:
         time_dimension["pbi_table"] = period[1]
     shifted = _time_shifted(spec, measures, resolved, filters, relationships, joined)
     if not any(m.get("pbi_kind") != "unresolved" for m in measures):
@@ -473,7 +479,7 @@ def assemble_mapping(
             "ucmv_table": view_fqn,
             "pbi_semantic_model_id": model.get("dataset_id"),
             "pbi_workspace_id": model.get("workspace_id"),
-            "pbi_fact_table": table_key,
+            "pbi_fact_table": fact,
             "default_dimension": default[0],
         },
         "time_dimension": time_dimension,
@@ -496,15 +502,18 @@ def assemble_mappings(
     model: Mapping[str, object],
     relationships: object = None,
     inactive_relationships: object = None,
+    pbi_fact_by_view: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, RawMap], dict[str, str]]:
     """Mappings for every view in ``view_fqns`` (``{table key: deployed view}``), and why the
     others have none. ``relationships`` is the model's relationship list (with ``is_active``);
     without it ``inactive_relationships`` (the generator's limitations) is the next best.
+    ``pbi_fact_by_view`` binds a combined view to the Power BI fact table it is compared on.
     """
     aliases = alias_tables(join_key_map)
     mappings: dict[str, RawMap] = {}
     gaps: dict[str, str] = {}
     for key, fqn in view_fqns.items():
+        pbi_fact = (pbi_fact_by_view or {}).get(key) or None
         mapping, reason = assemble_mapping(
             key,
             str(yaml_specs.get(key) or ""),
@@ -512,9 +521,10 @@ def assemble_mappings(
             fqn,
             aliases,
             model,
-            fact_filters(key, relationships, inactive_relationships),
+            fact_filters(pbi_fact or key, relationships, inactive_relationships),
             relationships,
             join_key_map,
+            pbi_fact=pbi_fact,
         )
         if mapping is None:
             gaps[key] = reason

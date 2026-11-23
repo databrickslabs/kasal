@@ -8,11 +8,25 @@ with every fact column the measures read exposed once. The measures are then
 translated on that source through the pipeline's own translator, and the view is
 a normal entry in the generator output (yaml, resolved measures, source-layer DDL).
 
+Which measures go on a pair's view:
+  * the measure and every measure it references (transitively) are the view's
+    members; a member that reads one fact and is referenced by a two-fact
+    measure is also on the view, so the translator resolves the reference;
+  * the members read, in total, exactly two facts, through TABLE-QUALIFIED
+    references (``FactA[x]``): a bare ``[Measure]`` is followed, not counted as a
+    column, and an unqualified or unknown column is never guessed;
+  * every column a member reads resolves on its fact's source view (checked against
+    the real columns when known, else the parsed ones); a dimension column, or a
+    column no fact view exposes, refuses the measure with the reason;
+  * no column is read from BOTH facts (a shared column that is not on the shared
+    grain would be summed over both arms), across the whole bucket.
+
 Why the union is exact for the measures it accepts:
   * It ADDS rows, it never joins, so no fact row is multiplied.
   * A fact column is populated only by the arm of its own fact; the other arm
-    carries ``NULL``. Every SQL aggregate ignores NULL (SUM, AVG, MIN, MAX,
-    COUNT(col), COUNT(DISTINCT col)), so over the union each aggregate of a
+    carries ``NULL`` (the NULL alignment is the discriminator: a measure can only
+    read its own fact's columns). Every SQL aggregate ignores NULL (SUM, AVG, MIN,
+    MAX, COUNT(col), COUNT(DISTINCT col)), so over the union each aggregate of a
     fact column equals the same aggregate over that fact alone. A ratio of such
     aggregates is then exact too.
   * Each arm reads the fact's SOURCE VIEW (read mode), so the Power Query filters
@@ -20,21 +34,22 @@ Why the union is exact for the measures it accepts:
 
 Measures are NOT accepted when the union would change their row or filter
 context: row counts (COUNTROWS, COUNT(*)), row iterators over a table (SUMX ...),
-filter context (CALCULATE, FILTER, ALL, time intelligence), related lookups, and
-measures that read dimension columns (their joins are not on the union).
+filter context (CALCULATE with filters, FILTER, ALL, time intelligence, selector
+logic such as SELECTEDVALUE / ISFILTERED), related lookups. A ``CALCULATE([m])``
+wrapper with no filter argument is the value of ``m`` and is accepted.
 
-Gates, all required:
+Gates, all required (in ``pipeline._plan_cross_table_specs``):
   * the reconciliation loop is active (PBI validates the numbers cell by cell);
-  * read mode is on (each fact's source view carries its filters/transforms);
-  * exactly two facts cover the measure's fact columns;
-  * the shared grain is non-empty and holds a period column and a second column,
-    so the view can be compared with Power BI (reconciliation/mapping_assembly);
-  * a column on both facts is a shared-grain column, never a measure column.
+  * ``cross_table_union_sources`` is on (default off);
+  * read mode is on (each fact's source view carries its filters/transforms).
+Shared grain, for a pair (A, B): the group-by columns both facts have, non-empty,
+holding a period column and at least one other column, so the view can be
+compared with Power BI (reconciliation/mapping_assembly). Conformed dimension
+joins are NOT carried: a member that reads a dimension column is refused.
 
-Documented assumption: wildcard tables (no parsed columns) are left out of the
-column index, as in the allocator's own decisions, but the allocator's global
-"no cross verdict while a wildcard table exists" guard is NOT applied here. The
-combined view is validated by reconciliation like every other view.
+Documented assumption: wildcard tables (no parsed columns) are not judged; a
+member reading one is refused. The combined view is validated by reconciliation
+like every other view.
 """
 
 from __future__ import annotations
@@ -48,14 +63,15 @@ from typing import TYPE_CHECKING
 from .data_classes import MetricViewSpec, TableInfo
 from .source_layer_binding import read_from_source_layer
 from .measure_allocator import (
+    _DIM,
+    _FACT,
+    _Owners,
     _norm,
-    allocate,
+    _real_or_parsed,
     build_fact_column_index,
     build_fact_grain_index,
-    build_known_columns,
-    build_measure_column_index,
-    candidate_fact_keys,
-    resolve_effective_columns,
+    extract_measure_refs,
+    extract_qualified_refs,
 )
 
 if TYPE_CHECKING:
@@ -77,6 +93,8 @@ _CONTEXT_FN = re.compile(
     r"|TOTALQTD|SELECTEDVALUE|ISFILTERED|HASONEVALUE|VALUES|CALENDAR)\s*\(",
     re.IGNORECASE,
 )
+# CALCULATE([m]) with no filter argument is the value of m: not a context change.
+_CALC_WRAPPER = re.compile(r"\bCALCULATE\s*\(\s*\[[^\[\]]+\]\s*\)", re.IGNORECASE)
 # Row iterators (SUMX, AVERAGEX, ...) and COUNT(*) iterate the union's rows.
 _ROW_ITERATOR = re.compile(
     r"\b(SUMX|AVERAGEX|COUNTX|MINX|MAXX|PRODUCTX|RANKX|GEOMEANX|COUNT\s*\(\s*\*)",
@@ -114,11 +132,12 @@ def union_sql(cs: CombinedSource, view_of: Callable[[str], str]) -> str:
 @dataclass
 class _Index:
     mquery: Mapping[str, TableInfo]
-    known_facts: dict[str, set[str]]  # facts whose columns are parsed
+    owners: _Owners  # table-qualifier -> fact / dimension / unknown
+    known_facts: dict[str, set[str]]  # true facts whose columns are known (normalized)
     grain: dict[str, list[str]]  # fact -> group-by names (original case)
-    known_cols: set[str]
-    cols_by_measure: dict[str, set[str]]
-    refs_by_measure: dict[str, set[str]]
+    entry_by_name: dict[
+        str, Mapping[str, object]
+    ]  # normalized measure name -> mapping entry
 
 
 @dataclass
@@ -126,8 +145,9 @@ class _Candidate:
     name: str
     entry: Mapping[str, object]
     pair: tuple[str, str]
-    owned: dict[str, list[str]]  # fact -> normalized measure columns it owns
+    owned: dict[str, list[str]]  # fact -> normalized columns the members read from it
     shared: list[str]  # shared grain, normalized, in the pair's first-fact order
+    members: list[Mapping[str, object]]  # the measure and every measure it references
 
 
 @dataclass
@@ -137,20 +157,88 @@ class _Bucket:
     candidates: list[_Candidate] = field(default_factory=list)
 
 
+def _entry_name(entry: Mapping[str, object]) -> str:
+    return str(entry.get("measure_name") or entry.get("original_name") or "")
+
+
+def _dax_of(entry: Mapping[str, object]) -> str:
+    return str(entry.get("dax_expression") or entry.get("expression") or "")
+
+
+def _strip_comments(dax: str) -> str:
+    """The DAX with its ``//`` and ``--`` line comments and ``/* */`` block comments removed.
+    Commented-out branches name columns and measures the measure does not read; a reference
+    scan must not count them. String literals are kept intact."""
+    out: list[str] = []
+    i, n = 0, len(dax)
+    while i < n:
+        ch = dax[i]
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if dax[j] == '"':
+                    if j + 1 < n and dax[j + 1] == '"':
+                        j += 2
+                        continue
+                    break
+                j += 1
+            out.append(dax[i : j + 1])
+            i = j + 1
+        elif dax.startswith("//", i) or dax.startswith("--", i):
+            end = dax.find("\n", i)
+            i = n if end < 0 else end
+        elif dax.startswith("/*", i):
+            end = dax.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _code_of(entry: Mapping[str, object]) -> str:
+    """The DAX a reference scan reads: the measure's code, without comments."""
+    return _strip_comments(_dax_of(entry))
+
+
 def _build_index(pipeline: MetricViewPipeline) -> _Index:
     mquery = pipeline.mquery_tables
-    mapping = pipeline.mapping
-    fact_keys = candidate_fact_keys(mquery, mapping)
     source_columns = pipeline.source_columns
-    full = build_fact_column_index(mquery, fact_keys, source_columns)
-    cols_by_measure, refs_by_measure = build_measure_column_index(mapping)
+    # Only real fact tables are union arms: an allocation target that is a dimension
+    # is never a fact (the allocator's candidate set includes such targets).
+    true_facts = {
+        k
+        for k, t in mquery.items()
+        if getattr(t, "is_fact", False) and getattr(t, "source_table", None)
+    }
+    known = {
+        k: v
+        for k, v in build_fact_column_index(mquery, true_facts, source_columns).items()
+        if v
+    }
+    owners = _Owners(
+        facts={_norm(k): k for k in known},
+        fact_tables=frozenset(_norm(k) for k in true_facts),
+        structured=frozenset(
+            _norm(k) for k, t in mquery.items() if _real_or_parsed(k, t, source_columns)
+        ),
+    )
+    entry_by_name: dict[str, Mapping[str, object]] = {}
+    for entry in pipeline.mapping:
+        for name in (
+            entry.get("measure_name"),
+            entry.get("original_name"),
+            entry.get("name"),
+        ):
+            if name:
+                entry_by_name.setdefault(_norm(str(name)), entry)
     return _Index(
         mquery=mquery,
-        known_facts={k: v for k, v in full.items() if v},
-        grain=build_fact_grain_index(mquery, fact_keys),
-        known_cols=build_known_columns(mquery, source_columns),
-        cols_by_measure=cols_by_measure,
-        refs_by_measure=refs_by_measure,
+        owners=owners,
+        known_facts=known,
+        grain=build_fact_grain_index(mquery, true_facts),
+        entry_by_name=entry_by_name,
     )
 
 
@@ -172,6 +260,7 @@ def _grain_is_comparable(shared: list[str]) -> bool:
 
 def _unsafe_reason(dax: str) -> str | None:
     """Why the union would change the measure's meaning, or None."""
+    dax = _CALC_WRAPPER.sub("[measure]", dax)
     fn = _CONTEXT_FN.search(dax)
     if fn:
         return (
@@ -188,67 +277,114 @@ def _unsafe_reason(dax: str) -> str | None:
     return None
 
 
+def _closure(index: _Index, top: Mapping[str, object]) -> tuple[list, list[str]]:
+    """The top measure and every measure it references, transitively; and the names the
+    model does not define (which refuse the top measure)."""
+    members: list[Mapping[str, object]] = [top]
+    missing: list[str] = []
+    seen = {_norm(_entry_name(top))}
+    queue = sorted(extract_measure_refs(_code_of(top)))
+    while queue:
+        ref = queue.pop(0)
+        if ref in seen:
+            continue
+        seen.add(ref)
+        entry = index.entry_by_name.get(ref)
+        if entry is None:
+            missing.append(ref)
+            continue
+        members.append(entry)
+        queue.extend(sorted(extract_measure_refs(_code_of(entry))))
+    return members, missing
+
+
+def _read_columns(
+    index: _Index, members: list[Mapping[str, object]]
+) -> tuple[dict[str, set[str]], list[str]]:
+    """Per fact, the normalized columns the members read through its qualifier, and the
+    reasons the members cannot be placed on a union (a dimension, an unknown table, a column
+    the fact's view does not have). The facts named are returned whatever the blockers.
+    """
+    read: dict[str, set[str]] = {}
+    blockers: list[str] = []
+    for member in members:
+        for table, col in sorted(extract_qualified_refs(_code_of(member))):
+            kind, key = index.owners.own(table)
+            if kind == _FACT and key is not None:
+                read.setdefault(key, set()).add(col)
+                if col not in index.known_facts[key]:
+                    blockers.append(
+                        f"{_entry_name(member)} reads {key}[{col}], which is not a column "
+                        f"of {key}'s source view"
+                    )
+            elif kind == _DIM:
+                blockers.append(
+                    f"{_entry_name(member)} reads dimension column {table}[{col}] — "
+                    "its join is not on the union"
+                )
+            else:
+                blockers.append(
+                    f"{_entry_name(member)} reads {table}[{col}], which no fact view "
+                    "or dimension table exposes"
+                )
+    return read, blockers
+
+
 def _judge(
     index: _Index, name: str, entry: Mapping[str, object]
 ) -> tuple[_Candidate | None, dict[str, object] | None]:
-    """A candidate for one cross-fact measure, or a deferral ``{facts, reason}``."""
-    dax = str(entry.get("dax_expression") or entry.get("expression") or "")
-    eff = resolve_effective_columns(dax, index.cols_by_measure, index.refs_by_measure)
-    if not eff:
+    """A candidate for one measure, or a deferral ``{facts, measures, reason}``; None when the
+    measure does not read two facts."""
+    members, missing = _closure(index, entry)
+    read, blockers = _read_columns(index, members)
+    facts = sorted(read)
+    if len(facts) < 2:
+        # Not a two-fact measure (whatever dimension or unknown names it also reads).
         return None, None
-    decision = allocate(eff, index.known_facts, index.grain, index.known_cols)
-    if decision.kind != "cross_fact":
-        return None, None
-    facts = list(decision.facts)
 
-    def defer(reason: str) -> tuple[None, dict[str, object]]:
-        return None, {"facts": facts, "measures": [name], "reason": reason}
+    def defer(reason: str, facts: list[str] | None = None):
+        return None, {"facts": facts or [], "measures": [name], "reason": reason}
 
-    if eff - index.known_cols:
-        return defer("references a column that no parsed table exposes")
-    dim_only = {c for c in eff if c in index.known_cols} - decision.fact_columns
-    if dim_only:
-        return defer("references dimension columns — their joins are not on the union")
-    fact_cols = decision.fact_columns
-    covers = []
-    for a in facts:
-        for b in facts:
-            if a < b and (index.known_facts[a] | index.known_facts[b]) >= fact_cols:
-                covers.append((a, b))
-    if not covers:
+    if len(facts) > 2:
         return defer(
-            f"columns span {len(facts)} facts — no two-fact cover (needs a 3+ fact union)"
+            f"columns span {len(facts)} facts — no two-fact cover (needs a 3+ fact union)",
+            facts,
         )
-    if len(covers) > 1:
+    if missing:
         return defer(
-            f"{len(covers)} two-fact covers fit the columns — which pair to union is ambiguous"
+            f"references measure(s) the model does not define: {sorted(missing)}", facts
         )
-    a, b = covers[0]
+    if blockers:
+        return defer(blockers[0], facts)
+    a, b = facts
     shared = _shared_grain(index, a, b)
     if not shared:
-        return defer("the two facts share no grain column")
+        return defer("the two facts share no grain column", facts)
     if not _grain_is_comparable(shared):
         return defer(
-            "shared grain has no period column and a second column — the view cannot be compared with Power BI"
+            "shared grain has no period column and a second column — the view cannot be "
+            "compared with Power BI",
+            facts,
         )
-    owned: dict[str, list[str]] = {a: [], b: []}
-    for col in sorted(fact_cols):
-        if col in shared:
-            continue
-        in_a = col in index.known_facts[a]
-        in_b = col in index.known_facts[b]
-        if in_a and in_b:
-            return defer(
-                "a measure column exists on both facts but is not a shared grain column"
-            )
-        if in_a:
-            owned[a].append(col)
-        elif in_b:
-            owned[b].append(col)
-    reason = _unsafe_reason(dax)
-    if reason:
-        return defer(reason)
-    return _Candidate(name, entry, (a, b), owned, shared), None
+    # A column that exists on both facts is a shared grain column or it is refused, even
+    # when only one fact's measure reads it (the rule the module documents).
+    both = sorted(
+        c
+        for c in (index.known_facts[a] & index.known_facts[b])
+        if c not in shared and (c in read.get(a, ()) or c in read.get(b, ()))
+    )
+    if both:
+        return defer(
+            f"column {both[0]} exists on both facts but is not a shared grain column",
+            facts,
+        )
+    for member in members:
+        why = _unsafe_reason(_code_of(member))
+        if why:
+            return defer(f"{_entry_name(member)} {why}", facts)
+    owned = {f: sorted(read[f] - set(shared)) for f in (a, b)}
+    cand = _Candidate(name, entry, (a, b), owned, shared, members)
+    return cand, None
 
 
 def _own_name(index: _Index, fact: str, col: str) -> str:
@@ -266,6 +402,35 @@ def _own_name(index: _Index, fact: str, col: str) -> str:
         if isinstance(calc, dict) and _norm(str(calc.get("name") or "")) == col:
             return str(calc["name"])
     return col
+
+
+def _drop_bucket_clashes(bucket: _Bucket, limitations: list[dict]) -> None:
+    """Across the bucket, a column read from BOTH facts (by different measures) would be one
+    output column populated by both arms. Every measure touching such a column is refused.
+    """
+    a, b = bucket.pair
+    read_a = {c for cand in bucket.candidates for c in cand.owned.get(a, [])}
+    read_b = {c for cand in bucket.candidates for c in cand.owned.get(b, [])}
+    clash = read_a & read_b
+    if not clash:
+        return
+    kept: list[_Candidate] = []
+    for cand in bucket.candidates:
+        touched = set(cand.owned.get(a, [])) | set(cand.owned.get(b, []))
+        if touched & clash:
+            limitations.append(
+                {
+                    "facts": [a, b],
+                    "measures": [cand.name],
+                    "reason": (
+                        f"column {sorted(touched & clash)[0]} is read from both facts by "
+                        "different measures — one output column cannot hold both"
+                    ),
+                }
+            )
+        else:
+            kept.append(cand)
+    bucket.candidates = kept
 
 
 def _combined_source(index: _Index, bucket: _Bucket) -> CombinedSource:
@@ -306,12 +471,11 @@ def _plan_bucket(
         is_fact=True,
         full_sql="",
     )
-    names = {_norm(c.name) for c in bucket.candidates}
-    dicts = [
-        e
-        for e in pipeline.mapping
-        if _norm(str(e.get("measure_name") or e.get("original_name") or "")) in names
-    ]
+    members: dict[int, Mapping[str, object]] = {}
+    for cand in bucket.candidates:
+        for member in cand.members:
+            members[id(member)] = member
+    dicts = list(members.values())
     spec = pipeline._process_table(combined_key, info, dicts)
     # The shared grain is the view's dimensions: a period and a second dimension, which
     # reconciliation (mapping_assembly) needs to compare the view with Power BI.
@@ -340,7 +504,7 @@ def _plan_bucket(
     )
     pipeline.combined_sources[combined_key] = cs
     logger.info(
-        "[CrossTable] combined source %s from %s (%d measure(s))",
+        "[CrossTable] combined source %s from %s (%d member measure(s))",
         combined_key,
         list(cs.facts),
         len(dicts),
@@ -365,7 +529,7 @@ def plan_cross_table_sources(
     buckets: dict[tuple[str, str], _Bucket] = {}
     limitations: list[dict[str, object]] = []
     for entry in pipeline.mapping:
-        name = str(entry.get("measure_name") or entry.get("original_name") or "")
+        name = _entry_name(entry)
         if not name:
             continue
         cand, deferral = _judge(index, name, entry)
@@ -380,6 +544,9 @@ def plan_cross_table_sources(
 
     new_specs: dict[str, MetricViewSpec] = {}
     for pair, bucket in buckets.items():
+        _drop_bucket_clashes(bucket, limitations)
+        if not bucket.candidates:
+            continue
         combined_key = COMBINED_PREFIX + "_".join(
             _norm(f).replace(".", "_") for f in pair
         )

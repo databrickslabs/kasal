@@ -454,7 +454,18 @@ def _assembled_mappings(
         inactive_relationships=as_map(generated.get("limitations")).get(
             "inactive_relationships"
         ),
+        pbi_fact_by_view=_combined_pbi_facts(generated),
     )
+
+
+def _combined_pbi_facts(generated: RawMap) -> dict[str, str]:
+    """Combined (two-fact) view -> the first of its facts, the Power BI table it is compared on."""
+    combined = as_map(as_map(generated.get("limitations")).get("combined_views"))
+    out: dict[str, str] = {}
+    for view, facts in combined.items():
+        if isinstance(facts, list) and facts:
+            out[str(view)] = str(facts[0])
+    return out
 
 
 def _healed(

@@ -635,6 +635,11 @@ class MetricViewPipeline:
                 _xspecs, _xlims = plan_cross_table_sources(self)
                 for _k, _spec in _xspecs.items():
                     self.all_specs[_k] = _spec
+                if self.combined_sources:
+                    # The reconciliation mapping binds each combined view to one of its facts.
+                    self._limitations["combined_views"] = {
+                        k: list(cs.facts) for k, cs in self.combined_sources.items()
+                    }
                 if _xlims:
                     self._limitations.setdefault("cross_table_deferred", []).extend(
                         _xlims
