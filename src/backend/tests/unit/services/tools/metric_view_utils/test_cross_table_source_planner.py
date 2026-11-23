@@ -181,7 +181,7 @@ def test_three_fact_measure_is_deferred_not_emitted():
     assert any("no two-fact cover" in r for r in reasons)
 
 
-def test_column_on_both_facts_outside_shared_grain_is_deferred():
+def test_column_on_both_facts_is_exposed_per_fact_under_its_own_name():
     facts = {
         "FactSales": _fact(
             "FactSales", "c.s.sales", ["CalMonth", "Region"], ["Sales", "Amount"]
@@ -200,6 +200,11 @@ def test_column_on_both_facts_outside_shared_grain_is_deferred():
     ]
     p = _pipeline(mapping, facts)
     p.run()
-    assert p.combined_sources == {}
-    reasons = [d["reason"] for d in p._limitations.get("cross_table_deferred", [])]
-    assert any("exists on both facts" in r for r in reasons)
+    # Amount exists on both facts: the arm that reads it exposes it under its own name, so
+    # the other arm never supplies the values; the measure reads the renamed column.
+    assert "combined_factsales_facttarget" in p.combined_sources
+    yaml_text = p.emit_all_yaml("cat", "sch")["combined_factsales_facttarget"]
+    assert "source.Amount__factsales" in yaml_text
+    ddl = p.source_layer_views["combined_factsales_facttarget"]["ddl"]
+    assert "Amount AS Amount__factsales" in ddl
+    assert "NULL AS Amount__factsales" in ddl
