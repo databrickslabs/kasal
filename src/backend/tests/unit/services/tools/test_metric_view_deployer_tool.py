@@ -332,8 +332,8 @@ class TestDeployment:
     def test_execute_sql_success_returns_deployed(self):
         """Mock _execute_sql_sync returns SUCCEEDED and _check_dangerous_sql passes → status deployed.
 
-        The flow now runs three statements: CREATE SCHEMA, the metric-view DDL,
-        then a DESCRIBE for the post-deploy schema guard rail (SAMPLE_YAML declares
+        The flow runs CREATE SCHEMA, a DESCRIBE of the live view (none yet), the
+        grants read, the metric-view DDL, then a DESCRIBE for the post-deploy schema guard rail (SAMPLE_YAML declares
         one dimension + one measure, so the DESCRIBE fires)."""
         tool = MetricViewDeployerTool()
         auth = self._make_auth_mock()
@@ -349,6 +349,7 @@ class TestDeployment:
                 "_execute_sql_sync",
                 side_effect=[
                     {"success": True, "state": "SUCCEEDED"},  # schema
+                    {"success": False, "error": "TABLE_OR_VIEW_NOT_FOUND"},  # live view
                     {"success": True, "state": "SUCCEEDED"},  # grants read (none)
                     {"success": True, "state": "SUCCEEDED"},  # DDL
                     _describe_result(  # DESCRIBE guard rail
@@ -380,6 +381,7 @@ class TestDeployment:
                 "_execute_sql_sync",
                 side_effect=[
                     {"success": True, "state": "SUCCEEDED"},  # schema creation succeeds
+                    {"success": False, "error": "TABLE_OR_VIEW_NOT_FOUND"},  # live view
                     {"success": True, "state": "SUCCEEDED"},  # grants read (none)
                     {
                         "success": False,
@@ -557,6 +559,7 @@ class TestPostDeployGuardRail:
                 "_execute_sql_sync",
                 side_effect=[
                     {"success": True, "state": "SUCCEEDED"},  # schema
+                    {"success": False, "error": "TABLE_OR_VIEW_NOT_FOUND"},  # live view
                     {"success": True, "state": "SUCCEEDED"},  # grants read (none)
                     {"success": True, "state": "SUCCEEDED"},  # DDL
                     describe_ret,  # DESCRIBE

@@ -8,7 +8,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .definition import item_names
+from .external_dimensions import NEEDS_DECISION, decisions_needed
 from .measure_check import check_view_measures, window_orders
+from .publish_handoff import handoff_section, is_on
 from .sql_helpers import SqlRunner
 
 
@@ -43,6 +45,7 @@ def check_one(
 _INSPECTION_STATUSES = (
     "verified",
     "differs",
+    "external_additive_change",
     "not_metric_view",
     "missing",
     "ok",
@@ -81,6 +84,31 @@ def deploy_summary(
         "deployed_incomplete": count("deployed_incomplete"),
         "deployed_grants_incomplete": count("deployed_grants_incomplete"),
         "skipped": count("skipped"),
+        NEEDS_DECISION: count(NEEDS_DECISION),
         "errors": count("error"),
         "dry_run": dry_run,
     }
+
+
+def deploy_output(
+    results: Mapping[str, Mapping[str, object]],
+    dry_run: bool,
+    yaml_specs: Mapping[str, object],
+    publish_handoff: object = None,
+) -> dict[str, object]:
+    """The deploy mode's result. ``decisions_needed`` is there only when a view waits
+    for a keep / overwrite decision, ``power_bi_publish_handoff`` only when the
+    setting is on and the run deployed for real."""
+    output: dict[str, object] = {
+        "deployment_results": results,
+        "summary": deploy_summary(results, dry_run),
+        # Pass yaml_specs through so downstream steps (Genie Config Generator)
+        # can pick them up via the 'yaml' key in flow injection
+        "yaml": yaml_specs,
+    }
+    waiting = decisions_needed(results)
+    if waiting:
+        output["decisions_needed"] = waiting
+    if is_on(publish_handoff) and not dry_run:
+        output["power_bi_publish_handoff"] = handoff_section(results, yaml_specs)
+    return output

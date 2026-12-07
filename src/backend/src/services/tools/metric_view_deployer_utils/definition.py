@@ -62,6 +62,17 @@ def deployed_spec(view_text: str) -> dict | None:
     return parse_yaml_spec(view_text[view_text.index(_BODY_START) :])
 
 
+def deployed_spec_from_describe(data: object) -> dict | None:
+    """Parsed live definition of a ``DESCRIBE ... AS JSON`` payload, or ``None``."""
+    text = view_text_from_describe(data)
+    return deployed_spec(text) if text is not None else None
+
+
+def only_deployed(kind: str, name: str) -> str:
+    """The difference reported for a measure / dimension the YAML does not have."""
+    return f"{kind} {name} (only deployed)"
+
+
 def _items(spec: Mapping[str, object], key: str) -> dict[str, Mapping[str, object]]:
     """``{name: item}`` for a list of named measures / dimensions."""
     raw = spec.get(key)
@@ -112,7 +123,7 @@ def definition_differences(
             if changed:
                 differences.append(f"{kind} {name} ({', '.join(changed)})")
         differences += [
-            f"{kind} {name} (only deployed)" for name in theirs if name not in ours
+            only_deployed(kind, name) for name in theirs if name not in ours
         ]
     differences += [
         field for field in _TOP_LEVEL_FIELDS if repo.get(field) != deployed.get(field)
@@ -134,8 +145,7 @@ def definition_report(
 
     ``verified`` is ``None`` when the live definition could not be read (the check did not
     run), otherwise ``True`` / ``False``."""
-    text = view_text_from_describe(describe_data)
-    deployed = deployed_spec(text) if text is not None else None
+    deployed = deployed_spec_from_describe(describe_data)
     if deployed is None:
         return {
             "verified": None,
@@ -157,7 +167,15 @@ def verify_view_definition(
 
     Status is ``verified``, ``differs``, ``not_metric_view`` or ``missing`` (DESCRIBE failed:
     the view does not exist or the principal cannot read it)."""
-    outcome = run_sql(f"DESCRIBE TABLE EXTENDED {view_fqn} AS JSON")
+    return verify_describe_outcome(
+        run_sql(f"DESCRIBE TABLE EXTENDED {view_fqn} AS JSON"), view_fqn, repo
+    )
+
+
+def verify_describe_outcome(
+    outcome: Mapping[str, object], view_fqn: str, repo: Mapping[str, object]
+) -> dict[str, object]:
+    """``verify_view_definition`` for a DESCRIBE that has already run."""
     if not outcome.get("success"):
         return {"status": "missing", "view_fqn": view_fqn}
     report = definition_report(repo, outcome.get("data"))

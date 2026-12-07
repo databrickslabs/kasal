@@ -13,7 +13,8 @@ Tool 86 generates the YAML and SQL. Tool 88 is the "last mile": it takes that ou
 - **Safe deployment:** A configured `dry_run: true` is a lock: the tool stays a dry run whatever the agent passes when it calls the tool
 - **Checks on a real deploy:** Scans each YAML for dangerous SQL patterns before executing, and after each deploy confirms that the view exposes its declared measures
 - **Incremental updates:** Handles `409 Conflict` (metric view already exists) with an update flow
-- **Per-view status:** Reports `validated` (dry run), `deployed`, `deployed_incomplete`, `deployed_grants_incomplete`, `skipped` or `error` per metric view
+- **Per-view status:** Reports `validated` (dry run), `deployed`, `deployed_incomplete`, `deployed_grants_incomplete`, `needs_decision`, `skipped` or `error` per metric view
+- **Dimensions added outside Kasal:** `verify` reports a deployed view that is the YAML plus added dimensions as `external_additive_change`, not as a difference, and a redeploy keeps those dimensions unless you say otherwise. See [Dimensions added outside Kasal](#dimensions-added-outside-kasal)
 
 ---
 
@@ -60,6 +61,8 @@ If dry_run=false:
 | `mode` | No | `deploy` | `verify`: compare each deployed definition with the YAML; `check`: run every measure once. Both read-only |
 | `group_by`, `timing`, `slow_threshold_s` | No | - | `check` only: group the test query, measure duration, flag slow measures |
 | `min_reconciled_pct` | No | - | Tool configuration only (not an argument an agent can pass). Deploy only the views that were compared with Power BI and reached this share of matching cells; the others are reported as skipped with the reason. Needs a verify-numbers output as input; without one every view is held back |
+| `external_dimensions` | No | `keep` | Tool configuration only. What a redeploy does with dimensions that only the deployed view has: `keep`, `overwrite` or `ask`. Any other value is an error and nothing runs |
+| `publish_handoff` | No | `false` | Tool configuration only. `true`: add the section `power_bi_publish_handoff` to the result of a real deploy. Guidance only, Kasal calls nothing |
 | `flag_unreconciled_measures` | No | `false` | Tool configuration only. Add a note to the comment of every measure that is below the review bar or was not compared, e.g. `[Not reconciled with Power BI: 66.7 % of cells match]` |
 
 ---
@@ -137,6 +140,76 @@ For live deployment (after customer approval):
 ```
 
 ---
+
+## Dimensions added outside Kasal
+
+A deployed metric view can gain dimensions that the YAML does not have, for example when another tool runs `ALTER VIEW` on it to expose a column that a measure reads. Nothing Kasal wrote has changed, so the deployer treats this case apart from a real difference.
+
+### What verify reports
+
+`mode: verify` compares the deployed definition with the YAML field by field, as before. The status of a view is `external_additive_change` when every difference is a dimension that only the deployed view has. That means all of the following hold:
+
+- No measure was added, changed or removed.
+- No dimension of the YAML was removed, renamed or changed in `expr`, `comment`, `display_name`, `format`, `synonyms` or `window`.
+- `source`, `joins` and `filter` are equal.
+
+The result carries the added names in `added_dimensions`, and the summary counts the view under `external_additive_change`. Any other difference stays `differs`, including an added dimension that comes with a changed measure and a dimension whose name differs only in case.
+
+The following example shows the result for one view:
+
+```json
+{
+  "status": "external_additive_change",
+  "view_fqn": "my_catalog.metrics.fact_sales",
+  "verified": false,
+  "difference_count": 1,
+  "differences": ["dimension customer_segment (only deployed)"],
+  "added_dimensions": ["customer_segment"]
+}
+```
+
+### What a redeploy does
+
+`CREATE OR REPLACE VIEW` replaces the whole definition, so it would delete every dimension the YAML does not name. Before the statement the deployer therefore reads the deployed definition and applies `external_dimensions` to the dimensions that only the deployed view has. The following table lists the three values:
+
+| Value | What happens | Status of the view |
+|-------|--------------|--------------------|
+| `keep` (default) | The dimensions are appended to the YAML that is deployed, as the deployed view defines them. Every other line of the YAML stays as it is | `deployed` |
+| `overwrite` | The YAML is deployed as it is. The result names the dimensions the redeploy removed | `deployed` |
+| `ask` | The view is left as it is. The result lists it under `decisions_needed` with the dimensions and the two choices | `needs_decision` |
+
+Each view with such dimensions carries an `external_dimensions` section in its result: `policy`, `dimensions`, `action` (`kept`, `overwritten` or `none`), `kept` and, where they apply, `collisions`.
+
+Rules that are easy to miss:
+
+- **The setting is configuration only.** An agent cannot pass it, so an agent cannot turn `ask` or `keep` into `overwrite`.
+- **A dry run reads nothing.** With `dry_run: true` no statement is sent, whatever `external_dimensions` says. The result of each view carries `"external_dimensions": {"policy": "<value>", "checked": false}`. Run `mode: verify` to see the added dimensions without deploying.
+- **The YAML wins a name.** A deployed-only dimension whose name the YAML already uses for another column when case is ignored (a dimension `Fiscal_Year` or a measure `fiscal_year` against a deployed `fiscal_year`) is not kept and is listed under `collisions`. A dimension the YAML now defines under exactly the same name is deployed as the YAML has it.
+- **`provenance` says how sure the deployer is.** The deployer keeps no record of what it deployed earlier. `external_additive_change` means the deployed view was this YAML plus the dimensions. `unproven` means the YAML also differs elsewhere, so a dimension may have been added outside Kasal or may come from an earlier YAML that this one dropped. Both are kept under `keep`.
+- **A kept dimension can make the statement fail**, for example when it reads a join the new YAML no longer has. The view then stays as it was, and the error names the kept dimensions. Set `overwrite` to deploy without them.
+- **The `yaml` key of the result stays Kasal's YAML.** The kept dimensions are in the deployed view, not in the YAML handed to the next step, so a later `verify` reports the view as `external_additive_change` again.
+
+### Use ask with an approval gate
+
+`ask` does not open a gate of its own. In a flow, put an approval gate on the connection after the deploy step: the run waits there, and the reviewer sees `decisions_needed` in the step's output. To answer, set `external_dimensions` to `keep` or `overwrite` in the tool's configuration and run the deploy again. To require a person's approval before the tool is called at all, set `requires_approval: true` on the tool in the teamspace's tool configuration.
+
+## Hand off to Power BI publishing
+
+Databricks can publish a metric view to Power BI as a semantic model (Beta at the time of writing). With `publish_handoff: true` a real deploy adds the section `power_bi_publish_handoff` to its result. The section lists the deployed views and tells the user what to do next.
+
+This step is guidance only. The public documentation of the feature, read on 2026-12-07, describes publishing from the workspace and through a Power BI task in a job. It names no REST API, CLI or SDK call for it, so Kasal calls nothing and publishes nothing.
+
+The section contains the following fields:
+
+| Field | Content |
+|-------|---------|
+| `ready` | Full names of the views with status `deployed` and at least one dimension |
+| `not_ready` | The other views with the reason: their status, or that the view has no dimension |
+| `shared_measure_names` | Measure names that more than one ready view has. Only present when there are any |
+| `next_step` | Where the publish feature is, in words: the preview a workspace admin turns on, then publishing from Databricks to the Power BI service with the metric view or its schema selected, or a Power BI task in a job |
+| `after_publishing` | That added dimensions show up as `external_additive_change` and survive a redeploy |
+
+The two checks (`no dimension`, shared measure names) are requirements the public documentation states and that can be read from the YAML alone. The product applies further rules when it publishes, for example it drops measures that read a column not declared as a dimension. A dry run has no handoff section.
 
 ## After deployment
 

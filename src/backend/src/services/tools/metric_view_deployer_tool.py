@@ -27,7 +27,13 @@ from src.services.tools.metric_view_deployer_utils.connection import (
 from src.services.tools.metric_view_deployer_utils.definition import (
     definition_report,
     parse_yaml_spec,
-    verify_view_definition,
+)
+from src.services.tools.metric_view_deployer_utils.external_dimensions import (
+    annotate,
+    dry_run_note,
+    prepare_redeploy,
+    resolve_policy,
+    verify_view,
 )
 from src.services.tools.metric_view_deployer_utils.grants import (
     DirectGrant,
@@ -37,7 +43,7 @@ from src.services.tools.metric_view_deployer_utils.grants import (
 )
 from src.services.tools.metric_view_deployer_utils.inspection import (
     check_one,
-    deploy_summary,
+    deploy_output,
     inspection_summary,
 )
 from src.services.tools.metric_view_deployer_utils.reconciliation_gate import gate
@@ -81,6 +87,7 @@ class _RunOptions:
     group_by: Optional[str]
     timing: bool
     slow_s: float
+    external_dimensions: str = "keep"
 
 
 @dataclass
@@ -149,6 +156,8 @@ class MetricViewDeployerTool(BaseTool):
             "slow_threshold_s",
             "min_reconciled_pct",
             "flag_unreconciled_measures",
+            "external_dimensions",
+            "publish_handoff",
         )
         # Always seed ucmv_output so flow_methods.py injection check fires
         default_config: dict = {"ucmv_output": None}
@@ -509,6 +518,7 @@ class MetricViewDeployerTool(BaseTool):
                 "view_name": view_fqn(cat, sch, view),
                 "yaml_lines": len(yaml_content.split("\n")),
                 "dry_run": True,
+                "external_dimensions": dry_run_note(opts.external_dimensions),
             }
         return results
 
@@ -554,9 +564,19 @@ class MetricViewDeployerTool(BaseTool):
             if not state.schema_ensured:
                 self._ensure_schema(runner, cat, sch)
                 state.schema_ensured = True
-            return self._execute_deploy(
+            # Dimensions only the deployed view has: kept, overwritten or asked about.
+            prepared = prepare_redeploy(
+                runner, view_name, yaml_content, opts.external_dimensions
+            )
+            if prepared.held is not None:
+                return prepared.held
+            if prepared.yaml != yaml_content:
+                yaml_content = prepared.yaml
+                ddl = self._yaml_to_ddl(yaml_content, view_name)
+            entry = self._execute_deploy(
                 runner, ddl, yaml_content, view_name, (cat, sch, view), opts
             )
+            return annotate(entry, prepared)
         except Exception as e:
             logger.warning("[MVDeployer] deploy failed: %s", e, exc_info=True)
             return {"status": "error", "message": str(e)}
@@ -674,7 +694,7 @@ class MetricViewDeployerTool(BaseTool):
                 continue
             try:
                 if mode == "verify":
-                    results[table_key] = verify_view_definition(runner, view_name, spec)
+                    results[table_key] = verify_view(runner, view_name, spec)
                 else:
                     results[table_key] = check_one(
                         runner, view_name, spec, opts.group_by, opts.timing, opts.slow_s
@@ -713,6 +733,12 @@ class MetricViewDeployerTool(BaseTool):
         # Either side asking for a dry run makes it one: a configured dry run
         # is a lock an agent's argument cannot open.
         dry_run = bool(kwargs.get("dry_run") or self._default_config.get("dry_run"))
+        # Configuration only: an agent cannot choose to overwrite added dimensions.
+        external_dimensions, policy_error = resolve_policy(
+            self._default_config.get("external_dimensions")
+        )
+        if policy_error:
+            return json.dumps({"error": policy_error})
         opts = _RunOptions(
             catalog=str(_get("catalog") or "main"),
             schema=str(_get("schema_name") or "default"),
@@ -722,6 +748,7 @@ class MetricViewDeployerTool(BaseTool):
             group_by=opt_str(_get("group_by")) or None,
             timing=bool(_get("timing")),
             slow_s=_seconds(_get("slow_threshold_s"), _DEFAULT_SLOW_S),
+            external_dimensions=external_dimensions,
         )
 
         # ── Parse yaml specs — manual upload wins over flow injection ────────
@@ -750,13 +777,7 @@ class MetricViewDeployerTool(BaseTool):
         else:
             results = self._deploy_views(wanted, opts)
         results.update(held)
+        handoff = self._default_config.get("publish_handoff")
         return json.dumps(
-            {
-                "deployment_results": results,
-                "summary": deploy_summary(results, dry_run),
-                # Pass yaml_specs through so downstream steps (Genie Config Generator)
-                # can pick them up via the 'yaml' key in flow injection
-                "yaml": yaml_specs,
-            },
-            indent=2,
+            deploy_output(results, dry_run, yaml_specs, handoff), indent=2
         )
