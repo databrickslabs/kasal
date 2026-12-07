@@ -12,7 +12,7 @@
         "crewName": "PBI Report References",
         "order": 1,
         "crewId": "pbi-report-references-crew",
-        "allTasks": [{"id": "task-pbi-report-references-001", "name": "Extract PBI Report References", "description": "Call the Power BI Report References tool (78) with pre-configured credentials and report/dataset ID. Returns visual containers per page with their measures and table references."}],
+        "allTasks": [{"id": "task-pbi-refs-001", "name": "Extract PBI Report References", "description": "Call the Power BI Report References tool (78) with pre-configured credentials and report/dataset ID. Returns visual containers per page with their measures and table references."}],
         "selectedTasks": []
       }
     },
@@ -25,7 +25,7 @@
         "crewName": "PBI Visual-UCMV Mapper",
         "order": 2,
         "crewId": "pbi-visual-ucmv-mapper-crew",
-        "allTasks": [{"id": "task-pbi-visual-ucmv-mapper-001", "name": "Map PBI Visuals to UCMVs", "description": "Call the PBI Visual-UCMV Mapper tool (94) with ZERO arguments. ucmv_output and report_references_json are auto-injected from flow. Configure catalog, schema_name, dashboard_title in tool config."}],
+        "allTasks": [{"id": "task-pbi-mapper-001", "name": "Map PBI Visuals to UCMV", "description": "Call the PBI Visual-UCMV Mapper tool (94) with ZERO arguments. ucmv_output and report_references_json are auto-injected from flow. Configure catalog, schema_name, dashboard_title in tool config."}],
         "selectedTasks": []
       }
     },
@@ -38,7 +38,7 @@
         "crewName": "Databricks Dashboard Creator",
         "order": 3,
         "crewId": "databricks-dashboard-creator-crew",
-        "allTasks": [{"id": "task-databricks-dashboard-creator-001", "name": "Create Databricks AI/BI Dashboard", "description": "Call the Databricks Dashboard Creator tool (95) with ZERO arguments. visual_mappings_json is auto-injected from flow. Configure warehouse_id, dashboard_title, parent_path in tool config."}],
+        "allTasks": [{"id": "task-dashboard-creator-001", "name": "Create Databricks Dashboard", "description": "Call the Databricks Dashboard Creator tool (95) with ZERO arguments. visual_mappings_json is auto-injected from flow. Configure warehouse_id, dashboard_title, parent_path in tool config."}],
         "selectedTasks": []
       }
     }
@@ -52,8 +52,8 @@
       "sourceHandle": "right",
       "targetHandle": "left",
       "data": {
-        "listenToTaskIds": ["task-pbi-report-references-001"],
-        "targetTaskIds": ["task-pbi-visual-ucmv-mapper-001"],
+        "listenToTaskIds": ["task-pbi-refs-001"],
+        "targetTaskIds": ["task-pbi-mapper-001"],
         "logicType": "NONE",
         "description": "Pass report references to mapper",
         "checkpoint": true,
@@ -76,8 +76,8 @@
       "sourceHandle": "right",
       "targetHandle": "left",
       "data": {
-        "listenToTaskIds": ["task-pbi-visual-ucmv-mapper-001"],
-        "targetTaskIds": ["task-databricks-dashboard-creator-001"],
+        "listenToTaskIds": ["task-pbi-mapper-001"],
+        "targetTaskIds": ["task-dashboard-creator-001"],
         "logicType": "NONE",
         "description": "Pass visual-to-UCMV mapping to dashboard creator",
         "checkpoint": true,
@@ -103,8 +103,8 @@
         "name": "PBI Visual-UCMV Mapper",
         "crewId": "pbi-visual-ucmv-mapper-crew",
         "crewName": "PBI Visual-UCMV Mapper",
-        "listenToTaskIds": ["task-pbi-report-references-001"],
-        "tasks": [{"id": "task-pbi-visual-ucmv-mapper-001", "name": "Map PBI Visuals to UCMVs"}],
+        "listenToTaskIds": ["task-pbi-refs-001"],
+        "tasks": [{"id": "task-pbi-mapper-001", "name": "Map PBI Visuals to UCMV"}],
         "state": {"stateType": "unstructured", "stateDefinition": "", "stateData": {}},
         "conditionType": "NONE"
       },
@@ -113,21 +113,21 @@
         "name": "Databricks Dashboard Creator",
         "crewId": "databricks-dashboard-creator-crew",
         "crewName": "Databricks Dashboard Creator",
-        "listenToTaskIds": ["task-pbi-visual-ucmv-mapper-001"],
-        "tasks": [{"id": "task-databricks-dashboard-creator-001", "name": "Create Databricks AI/BI Dashboard"}],
+        "listenToTaskIds": ["task-pbi-mapper-001"],
+        "tasks": [{"id": "task-dashboard-creator-001", "name": "Create Databricks Dashboard"}],
         "state": {"stateType": "unstructured", "stateDefinition": "", "stateData": {}},
         "conditionType": "NONE"
       }
     ],
     "actions": [
-      {"id": "action-mapper", "crewId": "pbi-visual-ucmv-mapper-crew", "taskId": "task-pbi-visual-ucmv-mapper-001", "taskName": "Map PBI Visuals to UCMVs"},
-      {"id": "action-dashboard", "crewId": "databricks-dashboard-creator-crew", "taskId": "task-databricks-dashboard-creator-001", "taskName": "Create Databricks AI/BI Dashboard"}
+      {"id": "action-mapper", "crewId": "pbi-visual-ucmv-mapper-crew", "taskId": "task-pbi-mapper-001", "taskName": "Map PBI Visuals to UCMV"},
+      {"id": "action-dashboard", "crewId": "databricks-dashboard-creator-crew", "taskId": "task-dashboard-creator-001", "taskName": "Create Databricks Dashboard"}
     ],
     "startingPoints": [
       {
         "crewId": "pbi-report-references-crew",
         "crewName": "PBI Report References",
-        "taskId": "task-pbi-report-references-001",
+        "taskId": "task-pbi-refs-001",
         "taskName": "Extract PBI Report References",
         "isStartPoint": true
       }

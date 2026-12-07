@@ -1,10 +1,10 @@
 {
   "id": "358669c8-73cc-4ba9-b451-f100afaca86f",
   "name": "UCMV + Validation Flow",
-  "crew_id": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+  "crew_id": "d294f4ef-8666-4f97-afbe-8b665f71b527",
   "nodes": [
     {
-      "id": "crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+      "id": "crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
       "type": "crewNode",
       "position": {
         "x": 540,
@@ -29,19 +29,19 @@
         ],
         "selectedTasks": [],
         "order": 3,
-        "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+        "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
         "flowConfig": {
           "id": "ec79c542-c8ff-43a6-a187-4c082647e98c",
-          "name": "TEST flow app",
+          "name": "UCMV + Validation Flow",
           "type": "default",
           "listeners": [
             {
-              "id": "listener-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+              "id": "listener-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
               "name": "UCMV Quality Validator",
-              "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
               "crewName": "UCMV Quality Validator",
               "listenToTaskIds": [
-                "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+                "9b19fcd7-1890-438c-be65-0989d08161ce"
               ],
               "listenToTaskNames": [],
               "tasks": [
@@ -63,17 +63,17 @@
               "conditionType": "NONE"
             },
             {
-              "id": "listener-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-              "name": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-              "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-              "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
+              "id": "listener-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+              "name": "UC Metric View Generator \u2014 JSON Mode",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator \u2014 JSON Mode",
               "listenToTaskIds": [
-                "986f4cec-bd03-466e-8003-b4d4fe3c911c"
+                "0da91c09-7a16-49c6-afbf-d4f901ea2be2"
               ],
               "listenToTaskNames": [],
               "tasks": [
                 {
-                  "id": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+                  "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
                   "name": "Generate UC Metric Views",
                   "description": "Generate UC Metric View YAML definitions and deploy SQL for all fact tables.\n\nYou have the following data available in execution inputs:\n- measures_json: DAX measures with table allocations (from Measure Conversion Pipeline)\n- mquery_json: MQuery table transpilations (from the Pipeline Config Generator)\n- relationships_json: PBI relationships for join detection (from the Pipeline Config Generator)\n- scan_data_json: PBI scan data for inline SQL enrichment\n- config_json: Customer-specific pipeline config (join maps, filter sets, SWITCH decompositions)\n\nCall the UC Metric View Generator tool with ALL of these inputs.\nSet catalog='main' and schema_name='test_schema'.\nSet unflatten_tables=true.\n\nReturn the full output including number of metric views generated and per-table statistics.",
                   "expected_output": "",
@@ -92,31 +92,31 @@
           ],
           "actions": [
             {
-              "id": "action-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028-ucmv-validator-task-001",
-              "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+              "id": "action-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028-ucmv-validator-task-001",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
               "crewName": "UCMV Quality Validator",
               "taskId": "ucmv-validator-task-001",
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
-              "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-              "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-              "taskId": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+              "id": "action-crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator \u2014 JSON Mode",
+              "taskId": "9b19fcd7-1890-438c-be65-0989d08161ce",
               "taskName": "Generate UC Metric Views"
             }
           ],
           "startingPoints": [
             {
-              "crewId": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+              "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
               "crewName": "UCMV \u2014 Generate Pipeline Config (API-Direct)",
-              "taskId": "986f4cec-bd03-466e-8003-b4d4fe3c911c",
+              "taskId": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
               "taskName": "Generate Pipeline Config from PBI APIs",
               "isStartPoint": true
             }
           ]
         },
-        "id": "crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8"
+        "id": "crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491"
       },
       "width": null,
       "height": null,
@@ -128,15 +128,15 @@
       "measured": null
     },
     {
-      "id": "crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
+      "id": "crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
       "type": "crewNode",
       "position": {
         "x": 320,
         "y": 150
       },
       "data": {
-        "label": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-        "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
+        "label": "UC Metric View Generator \u2014 JSON Mode",
+        "crewName": "UC Metric View Generator \u2014 JSON Mode",
         "type": null,
         "decorator": null,
         "listenTo": null,
@@ -146,26 +146,26 @@
         "listener": null,
         "allTasks": [
           {
-            "id": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+            "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
             "name": "Generate UC Metric Views",
             "description": "Generate UC Metric View YAML definitions and deploy SQL for all fact tables.\n\nYou have the following data available in execution inputs:\n- measures_json: DAX measures with table allocations (from Measure Conversion Pipeline)\n- mquery_json: MQuery table transpilations (from the Pipeline Config Generator)\n- relationships_json: PBI relationships for join detection (from the Pipeline Config Generator)\n- scan_data_json: PBI scan data for inline SQL enrichment\n- config_json: Customer-specific pipeline config (join maps, filter sets, SWITCH decompositions)\n\nCall the UC Metric View Generator tool with ALL of these inputs.\nSet catalog='main' and schema_name='test_schema'.\nSet unflatten_tables=true.\n\nReturn the full output including number of metric views generated and per-table statistics."
           }
         ],
         "selectedTasks": [],
         "order": 2,
-        "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
+        "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
         "flowConfig": {
           "id": "ec79c542-c8ff-43a6-a187-4c082647e98c",
-          "name": "TEST flow app",
+          "name": "UCMV + Validation Flow",
           "type": "default",
           "listeners": [
             {
-              "id": "listener-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+              "id": "listener-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
               "name": "UCMV Quality Validator",
-              "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
               "crewName": "UCMV Quality Validator",
               "listenToTaskIds": [
-                "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+                "9b19fcd7-1890-438c-be65-0989d08161ce"
               ],
               "listenToTaskNames": [],
               "tasks": [
@@ -187,17 +187,17 @@
               "conditionType": "NONE"
             },
             {
-              "id": "listener-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-              "name": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-              "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-              "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
+              "id": "listener-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+              "name": "UC Metric View Generator \u2014 JSON Mode",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator \u2014 JSON Mode",
               "listenToTaskIds": [
-                "986f4cec-bd03-466e-8003-b4d4fe3c911c"
+                "0da91c09-7a16-49c6-afbf-d4f901ea2be2"
               ],
               "listenToTaskNames": [],
               "tasks": [
                 {
-                  "id": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+                  "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
                   "name": "Generate UC Metric Views",
                   "description": "Generate UC Metric View YAML definitions and deploy SQL for all fact tables.\n\nYou have the following data available in execution inputs:\n- measures_json: DAX measures with table allocations (from Measure Conversion Pipeline)\n- mquery_json: MQuery table transpilations (from the Pipeline Config Generator)\n- relationships_json: PBI relationships for join detection (from the Pipeline Config Generator)\n- scan_data_json: PBI scan data for inline SQL enrichment\n- config_json: Customer-specific pipeline config (join maps, filter sets, SWITCH decompositions)\n\nCall the UC Metric View Generator tool with ALL of these inputs.\nSet catalog='main' and schema_name='test_schema'.\nSet unflatten_tables=true.\n\nReturn the full output including number of metric views generated and per-table statistics.",
                   "expected_output": "",
@@ -216,31 +216,31 @@
           ],
           "actions": [
             {
-              "id": "action-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028-ucmv-validator-task-001",
-              "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+              "id": "action-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028-ucmv-validator-task-001",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
               "crewName": "UCMV Quality Validator",
               "taskId": "ucmv-validator-task-001",
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
-              "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-              "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-              "taskId": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+              "id": "action-crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator \u2014 JSON Mode",
+              "taskId": "9b19fcd7-1890-438c-be65-0989d08161ce",
               "taskName": "Generate UC Metric Views"
             }
           ],
           "startingPoints": [
             {
-              "crewId": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+              "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
               "crewName": "UCMV \u2014 Generate Pipeline Config (API-Direct)",
-              "taskId": "986f4cec-bd03-466e-8003-b4d4fe3c911c",
+              "taskId": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
               "taskName": "Generate Pipeline Config from PBI APIs",
               "isStartPoint": true
             }
           ]
         },
-        "id": "crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0"
+        "id": "crew-3a7c247d-5412-4902-9453-c3fe6afa6823"
       },
       "width": null,
       "height": null,
@@ -252,7 +252,7 @@
       "measured": null
     },
     {
-      "id": "crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735",
+      "id": "crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735",
       "type": "crewNode",
       "position": {
         "x": 100,
@@ -270,26 +270,26 @@
         "listener": null,
         "allTasks": [
           {
-            "id": "986f4cec-bd03-466e-8003-b4d4fe3c911c",
+            "id": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
             "name": "Generate Pipeline Config from PBI APIs",
             "description": "Call the Pipeline Config Generator tool with NO arguments \u2014 credentials and PBI IDs are pre-configured in tool_configs. The tool calls 4 PBI APIs directly and returns a JSON with all 26 pipeline_config keys. Return the full output without modification."
           }
         ],
         "selectedTasks": [],
         "order": 1,
-        "crewId": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+        "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
         "flowConfig": {
           "id": "ec79c542-c8ff-43a6-a187-4c082647e98c",
-          "name": "TEST flow app",
+          "name": "UCMV + Validation Flow",
           "type": "default",
           "listeners": [
             {
-              "id": "listener-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+              "id": "listener-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
               "name": "UCMV Quality Validator",
-              "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
               "crewName": "UCMV Quality Validator",
               "listenToTaskIds": [
-                "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+                "9b19fcd7-1890-438c-be65-0989d08161ce"
               ],
               "listenToTaskNames": [],
               "tasks": [
@@ -311,17 +311,17 @@
               "conditionType": "NONE"
             },
             {
-              "id": "listener-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-              "name": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-              "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-              "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
+              "id": "listener-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+              "name": "UC Metric View Generator \u2014 JSON Mode",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator \u2014 JSON Mode",
               "listenToTaskIds": [
-                "986f4cec-bd03-466e-8003-b4d4fe3c911c"
+                "0da91c09-7a16-49c6-afbf-d4f901ea2be2"
               ],
               "listenToTaskNames": [],
               "tasks": [
                 {
-                  "id": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+                  "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
                   "name": "Generate UC Metric Views",
                   "description": "Generate UC Metric View YAML definitions and deploy SQL for all fact tables.\n\nYou have the following data available in execution inputs:\n- measures_json: DAX measures with table allocations (from Measure Conversion Pipeline)\n- mquery_json: MQuery table transpilations (from the Pipeline Config Generator)\n- relationships_json: PBI relationships for join detection (from the Pipeline Config Generator)\n- scan_data_json: PBI scan data for inline SQL enrichment\n- config_json: Customer-specific pipeline config (join maps, filter sets, SWITCH decompositions)\n\nCall the UC Metric View Generator tool with ALL of these inputs.\nSet catalog='main' and schema_name='test_schema'.\nSet unflatten_tables=true.\n\nReturn the full output including number of metric views generated and per-table statistics.",
                   "expected_output": "",
@@ -340,31 +340,31 @@
           ],
           "actions": [
             {
-              "id": "action-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028-ucmv-validator-task-001",
-              "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+              "id": "action-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028-ucmv-validator-task-001",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
               "crewName": "UCMV Quality Validator",
               "taskId": "ucmv-validator-task-001",
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
-              "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-              "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-              "taskId": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+              "id": "action-crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator \u2014 JSON Mode",
+              "taskId": "9b19fcd7-1890-438c-be65-0989d08161ce",
               "taskName": "Generate UC Metric Views"
             }
           ],
           "startingPoints": [
             {
-              "crewId": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+              "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
               "crewName": "UCMV \u2014 Generate Pipeline Config (API-Direct)",
-              "taskId": "986f4cec-bd03-466e-8003-b4d4fe3c911c",
+              "taskId": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
               "taskName": "Generate Pipeline Config from PBI APIs",
               "isStartPoint": true
             }
           ]
         },
-        "id": "crew-fc63b178-13ff-4350-9be4-1f8471c20b99"
+        "id": "crew-d294f4ef-8666-4f97-afbe-8b665f71b527"
       },
       "width": null,
       "height": null,
@@ -378,15 +378,15 @@
   ],
   "edges": [
     {
-      "source": "crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-      "target": "crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
-      "id": "crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+      "source": "crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+      "target": "crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
+      "id": "crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
       "type": "crewEdge",
       "sourceHandle": "right",
       "targetHandle": "left",
       "data": {
         "listenToTaskIds": [
-          "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+          "9b19fcd7-1890-438c-be65-0989d08161ce"
         ],
         "targetTaskIds": [
           "ucmv-validator-task-001"
@@ -413,18 +413,18 @@
       "className": null
     },
     {
-      "source": "crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735",
-      "target": "crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-      "id": "crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
+      "source": "crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735",
+      "target": "crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+      "id": "crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
       "type": "crewEdge",
       "sourceHandle": "right",
       "targetHandle": "left",
       "data": {
         "listenToTaskIds": [
-          "986f4cec-bd03-466e-8003-b4d4fe3c911c"
+          "0da91c09-7a16-49c6-afbf-d4f901ea2be2"
         ],
         "targetTaskIds": [
-          "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+          "9b19fcd7-1890-438c-be65-0989d08161ce"
         ],
         "logicType": "NONE",
         "description": "",
@@ -450,16 +450,16 @@
   ],
   "flow_config": {
     "id": "ec79c542-c8ff-43a6-a187-4c082647e98c",
-    "name": "TEST flow app",
+    "name": "UCMV + Validation Flow",
     "type": "default",
     "listeners": [
       {
-        "id": "listener-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+        "id": "listener-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
         "name": "UCMV Quality Validator",
-        "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+        "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
         "crewName": "UCMV Quality Validator",
         "listenToTaskIds": [
-          "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+          "9b19fcd7-1890-438c-be65-0989d08161ce"
         ],
         "listenToTaskNames": [],
         "tasks": [
@@ -481,17 +481,17 @@
         "conditionType": "NONE"
       },
       {
-        "id": "listener-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-        "name": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-        "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-        "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
+        "id": "listener-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+        "name": "UC Metric View Generator \u2014 JSON Mode",
+        "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+        "crewName": "UC Metric View Generator \u2014 JSON Mode",
         "listenToTaskIds": [
-          "986f4cec-bd03-466e-8003-b4d4fe3c911c"
+          "0da91c09-7a16-49c6-afbf-d4f901ea2be2"
         ],
         "listenToTaskNames": [],
         "tasks": [
           {
-            "id": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+            "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
             "name": "Generate UC Metric Views",
             "description": "Generate UC Metric View YAML definitions and deploy SQL for all fact tables.\n\nYou have the following data available in execution inputs:\n- measures_json: DAX measures with table allocations (from Measure Conversion Pipeline)\n- mquery_json: MQuery table transpilations (from the Pipeline Config Generator)\n- relationships_json: PBI relationships for join detection (from the Pipeline Config Generator)\n- scan_data_json: PBI scan data for inline SQL enrichment\n- config_json: Customer-specific pipeline config (join maps, filter sets, SWITCH decompositions)\n\nCall the UC Metric View Generator tool with ALL of these inputs.\nSet catalog='main' and schema_name='test_schema'.\nSet unflatten_tables=true.\n\nReturn the full output including number of metric views generated and per-table statistics.",
             "expected_output": "",
@@ -510,25 +510,25 @@
     ],
     "actions": [
       {
-        "id": "action-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028-ucmv-validator-task-001",
-        "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+        "id": "action-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028-ucmv-validator-task-001",
+        "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
         "crewName": "UCMV Quality Validator",
         "taskId": "ucmv-validator-task-001",
         "taskName": "Validate UC Metric Views"
       },
       {
-        "id": "action-crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
-        "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-        "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-        "taskId": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+        "id": "action-crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
+        "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+        "crewName": "UC Metric View Generator \u2014 JSON Mode",
+        "taskId": "9b19fcd7-1890-438c-be65-0989d08161ce",
         "taskName": "Generate UC Metric Views"
       }
     ],
     "startingPoints": [
       {
-        "crewId": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+        "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
         "crewName": "UCMV \u2014 Generate Pipeline Config (API-Direct)",
-        "taskId": "986f4cec-bd03-466e-8003-b4d4fe3c911c",
+        "taskId": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
         "taskName": "Generate Pipeline Config from PBI APIs",
         "isStartPoint": true
       }
@@ -538,16 +538,16 @@
   "updated_at": "2026-05-19T15:14:56.595913",
   "flowConfig": {
     "id": "ec79c542-c8ff-43a6-a187-4c082647e98c",
-    "name": "TEST flow app",
+    "name": "UCMV + Validation Flow",
     "type": "default",
     "listeners": [
       {
-        "id": "listener-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028",
+        "id": "listener-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028",
         "name": "UCMV Quality Validator",
-        "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+        "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
         "crewName": "UCMV Quality Validator",
         "listenToTaskIds": [
-          "90a62060-d230-4b9c-88b2-1661b8ecc73d"
+          "9b19fcd7-1890-438c-be65-0989d08161ce"
         ],
         "listenToTaskNames": [],
         "tasks": [
@@ -569,17 +569,17 @@
         "conditionType": "NONE"
       },
       {
-        "id": "listener-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845",
-        "name": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-        "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-        "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
+        "id": "listener-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845",
+        "name": "UC Metric View Generator \u2014 JSON Mode",
+        "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+        "crewName": "UC Metric View Generator \u2014 JSON Mode",
         "listenToTaskIds": [
-          "986f4cec-bd03-466e-8003-b4d4fe3c911c"
+          "0da91c09-7a16-49c6-afbf-d4f901ea2be2"
         ],
         "listenToTaskNames": [],
         "tasks": [
           {
-            "id": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+            "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
             "name": "Generate UC Metric Views",
             "description": "Generate UC Metric View YAML definitions and deploy SQL for all fact tables.\n\nYou have the following data available in execution inputs:\n- measures_json: DAX measures with table allocations (from Measure Conversion Pipeline)\n- mquery_json: MQuery table transpilations (from the Pipeline Config Generator)\n- relationships_json: PBI relationships for join detection (from the Pipeline Config Generator)\n- scan_data_json: PBI scan data for inline SQL enrichment\n- config_json: Customer-specific pipeline config (join maps, filter sets, SWITCH decompositions)\n\nCall the UC Metric View Generator tool with ALL of these inputs.\nSet catalog='main' and schema_name='test_schema'.\nSet unflatten_tables=true.\n\nReturn the full output including number of metric views generated and per-table statistics.",
             "expected_output": "",
@@ -598,25 +598,25 @@
     ],
     "actions": [
       {
-        "id": "action-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-crew-b6d1647a-e2ba-4474-a530-4cc88dd7eae8-1779203673028-ucmv-validator-task-001",
-        "crewId": "b6d1647a-e2ba-4474-a530-4cc88dd7eae8",
+        "id": "action-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-1779203673028-ucmv-validator-task-001",
+        "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
         "crewName": "UCMV Quality Validator",
         "taskId": "ucmv-validator-task-001",
         "taskName": "Validate UC Metric Views"
       },
       {
-        "id": "action-crew-fc63b178-13ff-4350-9be4-1f8471c20b99-1779203670735-crew-51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
-        "crewId": "51e85297-3eb8-4e8f-ba34-e3cd3f69f8e0",
-        "crewName": "UC Metric View Generator \u2014 JSON Mode (SC Reporting)",
-        "taskId": "90a62060-d230-4b9c-88b2-1661b8ecc73d",
+        "id": "action-crew-d294f4ef-8666-4f97-afbe-8b665f71b527-1779203670735-crew-3a7c247d-5412-4902-9453-c3fe6afa6823-1779203671845-90a62060-d230-4b9c-88b2-1661b8ecc73d",
+        "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+        "crewName": "UC Metric View Generator \u2014 JSON Mode",
+        "taskId": "9b19fcd7-1890-438c-be65-0989d08161ce",
         "taskName": "Generate UC Metric Views"
       }
     ],
     "startingPoints": [
       {
-        "crewId": "fc63b178-13ff-4350-9be4-1f8471c20b99",
+        "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
         "crewName": "UCMV \u2014 Generate Pipeline Config (API-Direct)",
-        "taskId": "986f4cec-bd03-466e-8003-b4d4fe3c911c",
+        "taskId": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
         "taskName": "Generate Pipeline Config from PBI APIs",
         "isStartPoint": true
       }
