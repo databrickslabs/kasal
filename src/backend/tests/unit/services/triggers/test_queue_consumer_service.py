@@ -105,29 +105,38 @@ class TestBuildConfig:
 
     @pytest.mark.asyncio
     async def test_crew_by_id_resolves_via_catalog(self, service):
+        saved = CrewConfig(
+            agents_yaml={"a": {"role": "R"}},
+            tasks_yaml={"t": {"description": "D"}},
+            inputs={"k": "v", "process": "sequential"},
+            execution_type="crew",
+            crew_id="crew-1",
+        )
         with patch(
-            "src.services.catalog.crew_config.build_crew_execution_config_by_id",
+            "src.services.catalog.crew_run_config.saved_crew_run_config",
             new_callable=AsyncMock,
-            return_value=({"a": {"role": "R"}}, {"t": {"description": "D"}}),
+            return_value=saved,
         ) as resolver:
             config, et = await service._build_config(
                 MagicMock(),
-                {"kind": "crew", "id": "crew-1"},
+                {"kind": "crew", "id": "crew-1", "harness": "crewai"},
                 {"inputs": {"k": "v"}},
                 _ctx(),
             )
-        resolver.assert_awaited_once()
+        # The event's inputs go to the projection, which refuses engine keys.
+        assert resolver.await_args.args[1:] == ("crew-1", _ctx(), {"k": "v"})
         assert et == "crew"
-        assert config.agents_yaml == {"a": {"role": "R"}}
-        assert config.crew_id == "crew-1"
-        assert config.inputs == {"k": "v"}
+        assert config is saved
+        assert config.harness == "crewai"
 
     @pytest.mark.asyncio
     async def test_crew_not_found_raises(self, service):
+        from src.services.catalog.crew_run_config import SavedCrewNotFound
+
         with patch(
-            "src.services.catalog.crew_config.build_crew_execution_config_by_id",
+            "src.services.catalog.crew_run_config.saved_crew_run_config",
             new_callable=AsyncMock,
-            return_value=None,
+            side_effect=SavedCrewNotFound("Crew not found"),
         ):
             with pytest.raises(ValueError, match="not found or unreadable"):
                 await service._build_config(

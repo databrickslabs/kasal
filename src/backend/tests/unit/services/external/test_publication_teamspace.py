@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.schemas.execution import CrewConfig
 from src.services.external.identity import (
     ExternalAuthError,
     ExternalCaller,
@@ -97,18 +98,18 @@ class TestStartRunUsesThePublicationsGroup:
         service.create_execution = AsyncMock(
             return_value={"execution_id": "run-1", "status": "pending"}
         )
-        crews = MagicMock()
-        crews.get_by_group = AsyncMock(
-            return_value=SimpleNamespace(reasoning_config=None)
+        saved = CrewConfig(
+            agents_yaml={"a": {"role": "r", "llm": "m"}},
+            tasks_yaml={"t": {"description": "d"}},
+            inputs={"process": "sequential"},
+            execution_type="crew",
         )
-        yaml = ({"a": {"role": "r", "llm": "m"}}, {"t": {"description": "d"}})
         with (
             _patch_from_email(),
-            patch("src.services.catalog.crews.CrewService", return_value=crews),
             patch(
-                "src.services.external.invocation._crew_to_yaml",
-                new=AsyncMock(return_value=yaml),
-            ),
+                "src.services.catalog.crew_run_config.saved_crew_run_config",
+                new=AsyncMock(return_value=saved),
+            ) as projection,
             patch(
                 "src.services.execution.service.ExecutionService", return_value=service
             ),
@@ -117,6 +118,8 @@ class TestStartRunUsesThePublicationsGroup:
         assert result.run_id == "run-1"
         context = service.create_execution.await_args.kwargs["group_context"]
         assert context.group_ids == [_PUB_GROUP]
+        # The crew is read in the publication's group too.
+        assert projection.await_args.args[2].group_ids == [_PUB_GROUP]
 
     @pytest.mark.asyncio
     async def test_flow_run_is_created_in_the_publication_group(self):

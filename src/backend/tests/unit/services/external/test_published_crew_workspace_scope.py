@@ -4,7 +4,8 @@ An external (MCP/A2A) start rebuilds the crew's agents_yaml/tasks_yaml from the
 ids the saved crew lists. A crew imported from another workspace still lists
 that workspace's ids, so the projection must read through the group-checked
 accessors with the caller's (publication's) context: rows of another workspace
-are left out, as deleted rows are, and their tool_configs never reach the run.
+read as deleted rows do, their tool_configs never reach a run, and a crew
+missing rows is refused rather than started without them.
 """
 
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from src.core.exceptions import BadRequestError
 from src.models.agent import Agent
 from src.models.task import Task
 from src.services.external.identity import ExternalCaller
@@ -66,12 +68,24 @@ async def session():
 
 
 @pytest.mark.asyncio
-async def test_an_imported_crews_foreign_rows_are_left_out(session):
+async def test_an_imported_crew_listing_foreign_rows_is_refused(session):
+    """Another workspace's rows read as gone, and a crew missing rows is not run.
+
+    It used to start with the rows it could read: a thinner crew than the
+    published one, reported as a successful start.
+    """
     crew = SimpleNamespace(
         id="00000000-0000-0000-0000-000000000001",
+        name="Imported",
         agent_ids=[A_AGENT, B_AGENT],
         task_ids=[A_TASK, B_TASK],
+        nodes=[],
+        edges=[],
+        process=None,
+        reasoning=False,
+        reasoning_llm=None,
         reasoning_config=None,
+        manager_llm=None,
     )
     crews = MagicMock()
     crews.get_by_group = AsyncMock(return_value=crew)
@@ -91,15 +105,19 @@ async def test_an_imported_crews_foreign_rows_are_left_out(session):
         group_id=A,
     )
     with (
-        patch("src.services.catalog.crews.CrewService", return_value=crews),
+        patch("src.services.catalog.crew_run_config.CrewService", return_value=crews),
         patch("src.services.execution.service.ExecutionService", return_value=service),
     ):
-        await start_run(caller, publication, session=session)
+        with pytest.raises(BadRequestError) as refused:
+            await start_run(caller, publication, session=session)
 
-    config = service.create_execution.await_args.kwargs["config"]
-    assert [a["role"] for a in config.agents_yaml.values()] == [f"{A} role"]
-    assert [t["id"] for t in config.tasks_yaml.values()] == [A_TASK]
-    assert f"{B}-key" not in str(config.agents_yaml) + str(config.tasks_yaml)
+    service.create_execution.assert_not_awaited()
+    # The foreign rows are named by id as gone; nothing of theirs is quoted.
+    assert f"agent {B_AGENT} no longer exists" in refused.value.detail
+    assert f"task {B_TASK} no longer exists" in refused.value.detail
+    assert (
+        f"{B} " not in refused.value.detail and f"{B}-key" not in refused.value.detail
+    )
 
 
 @pytest.mark.asyncio

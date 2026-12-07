@@ -255,6 +255,18 @@ way the run is followed with the endpoints below.
 **Status values:** `PENDING`, `PREPARING`, `RUNNING`, `COMPLETED`, `FAILED`,
 `CANCELLED`, `STOPPED`.
 
+**Who may start a run.** `POST /executions` is open to admins, editors and
+operators, for every `execution_type` (`agent`, a chat turn; `crew`; `flow`):
+running is what all three roles have. A caller whose role could not be resolved
+gets `403` and nothing is created. The other statuses of this route:
+
+| Status | When |
+| --- | --- |
+| `400`, `422` | A refusal written for the caller: `400` for a `flow_id` that is not a UUID or names no flow of the teamspace, and for a definition the service refuses; `422` for a body that does not validate. The `detail` says what to change |
+| `401` | The request carries no identity |
+| `403` | The caller has none of the three roles in the selected teamspace |
+| `500` | The run could not be created. `detail` is `Failed to create execution <execution_id>; see the server log.` The error's own text (a database or model-resolution error) is logged, not returned; quote the id to whoever operates the server |
+
 **List rows are summaries.** `GET /executions` returns each run without its
 `result` and `inputs`: ids, status, timestamps, run name, error, group,
 execution type, harness, flow and crew ids, the MLflow and checkpoint fields,
@@ -320,10 +332,23 @@ crew, and it is followed with `GET /executions/{execution_id}/status` like any
 other run. `kasal run` starts a crew with this route after importing its JSON
 file; see [run Kasal without the UI](./headless-runs.md).
 
-Admins, editors and operators may call it. The role is checked here although
-`POST /executions` does not check one: this run uses the credentials saved in
-the crew's tool settings, which an operator cannot read, while a caller of
-`POST /executions` sends the whole definition.
+Admins, editors and operators may call it, the same roles as
+`POST /executions`. The two differ in what the caller supplies: this run uses
+the credentials saved in the crew's tool settings, which an operator cannot
+read, while a caller of `POST /executions` sends the whole definition.
+
+A schedule of a saved crew, a trigger event with a `crew` target and a crew
+published over MCP or A2A build their run with the same projection
+(`services/catalog/crew_run_config.py`), so the crew runs with its saved
+settings and whole or not at all there too. What differs is how each answers a
+crew that cannot run and inputs that name one of the refused keys:
+
+| Started by | A crew that cannot run as saved | Refused keys in the inputs |
+| --- | --- | --- |
+| `POST /crews/{crew_id}/run` | `400` | `400` |
+| A schedule | The schedule is turned off and one `FAILED` run records the reason; switch it back on once the crew is fixed | Dropped. A schedule made from a canvas run stores that run's settings, and the saved crew's replace them |
+| A trigger event | The queue row is dead-lettered with the reason, without retries | The row is dead-lettered naming the keys |
+| MCP / A2A | `400` (a client error over MCP JSON-RPC); no run is created | The same `400` |
 
 | Status | When |
 | --- | --- |
