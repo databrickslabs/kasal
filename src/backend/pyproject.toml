@@ -204,6 +204,10 @@ extend-exclude = "src/services/export/templates/databricks_app/agent_server/(age
 [tool.isort]
 profile = "black"
 line_length = 88
+# The pip package (../../packaging/kasal) is linted from here and imported by
+# tests/unit/packaging. It is not under this directory, so isort cannot detect
+# it and would sort `kasal` among the third-party imports.
+known_first_party = ["kasal"]
 extend_skip_glob = [
     "*/export/templates/databricks_app/agent_server/agent.py",
     "*/export/templates/databricks_app/agent_server/llm_factory.py",
