@@ -11,6 +11,12 @@ the run did not report is ``null``), how long it took, and the error. The
 files are rewritten after each model, so a command that is interrupted leaves
 the rows of the models that finished, and ``--resume`` can pick up from them.
 
+**A refused run changes nothing, its row included.** A run with the status
+``REFUSED`` started nothing and left the model's folder as the last command
+wrote it, so the row the last summary has for that model is kept as it is. A
+command that is refused as a whole (no ``--replace``) therefore leaves the
+summary saying what it said, and ``--resume`` still finds what succeeded.
+
 **Resume.** A model's run is skipped when the summary of the last command
 says it succeeded and its ``result.json`` is still in its folder. Its row is
 carried over, marked ``resumed``. Nothing else of the old summary is used.
@@ -24,6 +30,7 @@ written: they are where a credential would be.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
@@ -32,6 +39,7 @@ from kasal.sdk.artifacts import OutputError, scrub, write_private_file
 from kasal.sdk.outcomes import (
     COMPLETED,
     METRIC_FIELDS,
+    REFUSED,
     RunMetrics,
     RunOutcome,
 )
@@ -78,6 +86,29 @@ def _number(value: Any, kind: type) -> Any:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return kind(value) if value >= 0 else None
+
+
+def _earlier_row(run: str, row: Mapping[str, Any]) -> RunOutcome:
+    """A row of an earlier summary as it stands, whatever its status."""
+    error = row.get("error")
+    return dataclasses.replace(
+        _carried(run, row),
+        status=str(row.get("status") or ""),
+        error=error if isinstance(error, str) else None,
+        resumed=row.get("resumed") is True,
+    )
+
+
+def _read_rows(path: Path) -> list[Mapping[str, Any]]:
+    """The rows of a summary file; none when it cannot be read as one."""
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = loaded.get("rows") if isinstance(loaded, dict) else None
+    return (
+        [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    )
 
 
 def _carried(run: str, row: Mapping[str, Any]) -> RunOutcome:
@@ -144,6 +175,9 @@ class Summary:
         self._output_dir = Path(output_dir)
         self._models = list(models)
         self._rows: dict[str, dict[str, RunOutcome]] = {run: {} for run in runs}
+        # What the last command's summary says per model, read once per run
+        # before this command writes its own (see ``_kept``).
+        self._earlier: dict[str, dict[str, RunOutcome]] = {}
         self._secrets = secrets
         self._lock = asyncio.Lock()
         self.problems: list[str] = []
@@ -230,11 +264,29 @@ class Summary:
                 if problem not in self.problems:
                     self.problems.append(problem)
 
+    def _remember_earlier(self, run: str) -> None:
+        """Read what the last command's summary says, before it is replaced."""
+        if run in self._earlier:
+            return
+        self._earlier[run] = {
+            str(row.get("model")): _earlier_row(run, row)
+            for row in _read_rows(self.folder(run) / SUMMARY_JSON)
+            if row.get("model") in self._models and row.get("status") != REFUSED
+        }
+
+    def _kept(self, run: str, outcome: RunOutcome) -> RunOutcome:
+        """The row to write for an outcome: its own, or, for a refused run,
+        the one the last summary has for that model (nothing was changed)."""
+        if outcome.status != REFUSED:
+            return outcome
+        return self._earlier.get(run, {}).get(outcome.model, outcome)
+
     def _ordered(self, run: str) -> list[RunOutcome]:
         rows = self._rows[run]
-        return [rows[model] for model in self._models if model in rows]
+        return [self._kept(run, rows[model]) for model in self._models if model in rows]
 
     def _write(self, run: str) -> None:
+        self._remember_earlier(run)
         rows = self._ordered(run)
         secrets = self._secrets()
         data = {

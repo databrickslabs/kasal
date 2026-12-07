@@ -45,7 +45,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from kasal.sdk.artifacts import (
     OutputError,
@@ -123,6 +123,8 @@ __all__ = [
 ]
 
 _POLL_SECONDS = 2.0
+# How a run is recorded that this command asked the server to stop.
+STOPPED = "STOPPED"
 
 Emit = Callable[[str], None]
 
@@ -149,6 +151,10 @@ class _Context:
     preparing: asyncio.Lock
     # The model this context runs for; empty for a plain run.
     model: str = ""
+    # Told about a run this command stopped waiting for (Ctrl-C, SIGTERM): its
+    # files of the last command are gone, so its row of the summary must not
+    # keep saying what they were.
+    interrupted: Callable[[RunOutcome], Awaitable[None]] | None = None
 
     @property
     def remote(self) -> bool:
@@ -295,6 +301,7 @@ async def _run_all(
     if spread.resume:
         for note in await asyncio.to_thread(summary.carry_over):
             emit(note)
+    context = dataclasses.replace(context, interrupted=summary.record)
     contexts = {model.name: context.for_model(model) for model in spread.models}
 
     async def one(model: ModelSpec | None, spec: RunSpec) -> RunOutcome:
@@ -575,7 +582,9 @@ async def _finish(
         if status != COMPLETED:
             error = str(record.get("error") or "the run did not complete")
     except asyncio.CancelledError:
-        await _stop_on_interrupt(context, spec, execution_id)
+        outcome = await _stop_on_interrupt(context, spec, execution_id)
+        if context.interrupted is not None:
+            await context.interrupted(outcome)
         raise
     except ApprovalRequired:
         # The run is left as it is: on a deployed server it can be approved there.
@@ -668,10 +677,20 @@ def _why_not_done(written: WrittenOutputs) -> str:
 
 async def _stop_on_interrupt(
     context: _Context, spec: RunSpec, execution_id: str
-) -> None:
-    """Ask the server to stop the run this command will no longer wait for."""
+) -> RunOutcome:
+    """Ask the server to stop the run this command will no longer wait for.
+
+    Returns how the run was left, for the summary of a model list: the files
+    the last command wrote for it were removed when it started.
+    """
     name = label(spec.name, context.model)
     context.emit(f"{name}: interrupted — asking Kasal to stop {execution_id}")
+
+    def left(status: str, error: str) -> RunOutcome:
+        return RunOutcome(
+            spec.name, execution_id, status, error, (), model=context.model
+        )
+
     try:
         answer = await context.client.stop(execution_id)
     except (KasalError, TransportError, OSError):
@@ -679,10 +698,19 @@ async def _stop_on_interrupt(
             f"{name}: the stop request did not get through; if the run is on "
             f"a server, stop {execution_id} there"
         )
-        return
+        return left(
+            ERROR,
+            "the command was interrupted and the stop request did not get "
+            "through — the run may still be running; no output was written",
+        )
     state = answer.get("status") if isinstance(answer, Mapping) else None
     context.emit(
         f"{name}: stop requested" + (f" (the run is {state})" if state else "")
+    )
+    return left(
+        STOPPED,
+        "the command was interrupted (Ctrl-C or SIGTERM) and the run was asked "
+        "to stop; no output was written",
     )
 
 

@@ -353,7 +353,11 @@ Add `--verbose` to see the full error and, for an in-process run, the app's own 
 
 ## Verification status
 
-As of 2026-12-07, these parts were verified against the real backend, in-process and without credentials:
+As of 2026-12-07, two things were run against the real backend: the app in-process without credentials, and a Kasal server on `localhost` with a Databricks sign-in for the model calls, driven by `kasal run` in remote mode (`server.url: http://127.0.0.1:<port>`).
+
+The workload on the server was the UC Metric View Generator in its JSON mode on the two benchmark models (`src/backend/tests/benchmark/models/`), with `use_llm_fallback: false`: a list of five models, four that succeed and one whose `measures.json` is not valid JSON. No Power BI was involved.
+
+Verified in-process, without credentials:
 
 | Part | Result |
 |---|---|
@@ -366,23 +370,46 @@ As of 2026-12-07, these parts were verified against the real backend, in-process
 | Starting a flow | The run starts |
 | A failing run | Ends as `FAILED` with the cause in `crew.log` or `flow.log` |
 | The wheel | Builds, installs into a clean environment, and `kasal init` and `kasal validate` run from it |
-| A model list of two models, one run each, run twice | Each model gets a crew of its own (`<crew name> [<model>]`) holding its own values; the second command updates the same two crews; each model has its folder and the summary has both rows. Both runs end as `FAILED`, because no model can be called without credentials |
+
+Verified against the server on `localhost`, with model calls:
+
+| Part | Result |
+|---|---|
+| The remote client path | Sign-in token sent per request, crews imported, runs started, waited for and read back over HTTP |
+| `--enable-tools` | Without it the first command is `REFUSED` for every model, names the tool and exits with 2; with it the tool is enabled once and the runs start |
+| A list of five models | 4 `COMPLETED` and 1 `FAILED` with the tool's reason in `summary.md` and `summary.json`; exit code 1; one folder per model; one crew per model on the server (`<crew name> [<model>]`), each holding its own values |
+| Tool-error detection on a real answer | The generator answered `{"error": "Invalid JSON input: …"}`, the run ended `COMPLETED` on the server and `FAILED` here |
+| The metric view files of a real result | `metric_views/*.yml`, `sql/*.sql`, `metric_views.json`, `mappings/` and `report.md` written from the generator's answer |
+| `result_as_answer: true` | The run's result is the tool's whole answer (on the generator crew) |
+| Without `--replace` | Every model `REFUSED`, exit code 2, the message names the flag; the crews on the server, the model folders and the summary files are unchanged |
+| With `--replace` | The same five crews, with the same crew, agent and task ids |
+| `--resume` | Runs only the failed model; once its file is fixed that model succeeds and the exit code is 0. After a refused command it still runs only the failed model |
+| `--parallel 2` and `--parallel 4` | All five models finish, the summary is complete, and each model's files are identical to those of the sequential run; no model's values are in another's crew or folder. Wall time for the list: 101 s sequential, 61 s with 2, 41 s with 4 |
+| `--parallel 9`, and `--parallel 2` in-process | Refused before anything starts, exit code 2 |
+| The same list in-process, with credentials | Runs one model after another: 4 `COMPLETED`, 1 `FAILED` |
+| `--fail-fast` on the list | Stops after the failed model; the models after it are listed as not run |
+| `kasal run a b` without a list | Stops at the first failure; the second run is `SKIPPED` |
+| SIGTERM and Ctrl-C during `--parallel` | Every run in flight is asked to stop and is `STOPPED` on the server; exit code 130; the summary lists those models as `STOPPED` |
+| A credential under `${secret:…}` | A value the tool does not echo is in no output file, no summary and no line the command prints. A value the tool does echo (used as the schema name) keeps the two SQL files from being written, is masked in `result.json` and `traces.jsonl`, and the run is `FAILED` |
+| The numbers of the summary | `measures_translated` and `measures_untranslated` are filled from the generator's `stats`. The other three are empty for a generate run: nothing was deployed or compared |
+
+Two findings from these runs that are not fixed:
+
+- **The translated count is not the number of measures in the views.** `stats.<table>.translated` counts measures before the generator drops those it will not write. For the `example_sales` model the summary says 10 translated and 1 untranslated, while the views hold 8 measures and the same answer lists 2 more as not written (`specs_summary`, `untranslatable_items`).
+- **A model's own input files have no reference.** `${file:…}` takes a fixed path, so a model list cannot read a different local file per model. The runs above read their inputs through `${output:config/…}`, from files placed in `<output_dir>/config/<model>/`, where a config run would have written them.
 
 These parts are covered by unit tests only and were not verified against real systems:
 
 | Part | Why it matters |
 |---|---|
-| Any run with real Power BI and Databricks credentials | No run has completed end to end |
-| The hand-off between the crews of a flow | It needs a completing run |
+| A server deployed as a Databricks App, behind the Apps proxy | The sign-in through the proxy, `--allow-host`, and the identity the proxy passes on are tested with fakes. The server above ran with `LOCAL_DEV_AUTH`, which accepts any request |
+| Any run with real Power BI credentials | No config run, deploy or reconciliation has completed with this command |
+| The hand-off between the crews of a flow | It needs a completing flow run |
 | Approval gates and `auto_approve` | They need a flow that reaches a gate |
-| Tool-error detection on real tool output | The shapes are taken from the tools' code, not from live answers |
-| The metric view files of a real result | Same |
-| Remote mode against a deployed Kasal | The sign-in with `--allow-host`, `--replace` and `--enable-tools` are tested with fakes |
-| The six hand-off files of the config run, and `generate` fed from them | Tested with an answer built from the tool's return shape. The effect on translation was measured once by hand on a real model (46 % without, 79 % with), not with this command |
-| `result_as_answer: true` on the scaffold's `config` run | The setting is read by the engine for every tool; that the run's result is then the tool's whole answer was not checked on a real run |
-| Model lists: a model that succeeds, `--resume`, the numbers of a successful row | Tested with a fake client and a fake server. On the real backend only failing runs were seen (see above), and no list has run against a deployed Kasal |
-| `--parallel` against a deployed Kasal | Tested with fakes only. How a real server and Power BI behave with eight runs at once was not measured |
-| The numbers of the summary | The field names are taken from the tools' code (`stats`, `summary.deployed`, `overall`), not from live answers |
+| The six hand-off files of the config run | Tested with an answer built from the tool's return shape. `generate` reading them was run for real, from files put in place by hand |
+| The summary numbers of a deploy and a reconciliation | The field names are taken from the tools' code (`summary.deployed`, `overall`), not from live answers |
+| `--parallel` with Power BI | How Power BI throttles eight runs at once was not measured; the runs above called no Power BI |
+| `use_llm_fallback: true` in a model list | Not run with this command |
 | Windows | Never run |
 
 ## Related

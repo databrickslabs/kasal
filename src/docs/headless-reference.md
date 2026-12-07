@@ -296,6 +296,8 @@ A row has `model`, `status`, `ok`, `execution_id`, `seconds`, `error`, `folder`,
 
 The command exits with code 0 only when every model has a successful outcome for every run named. A model the command never reached counts as failed.
 
+A run that is `REFUSED` keeps the row the last summary has for that model, so a refused command does not undo what the last one recorded. A model whose run was in flight when the command was interrupted is recorded as `STOPPED`, or as `ERROR` when the stop request did not get through.
+
 `--resume` reads `summary.json` of each run named. A model's run is skipped when its row says `ok` with the status `COMPLETED` and `<output_dir>/<run>/<model>/result.json` still exists; its row is carried over with `resumed: true`. Once one run of a model runs again, the runs after it run again too. Without a readable summary every model runs.
 
 The summary holds no credential: a row's error is scrubbed like every other message, and a model's variables are not written.
@@ -440,7 +442,7 @@ A run with a tool error or a held-back file is reported as `FAILED` and the comm
 |---|---|
 | `COMPLETED` | The run succeeded, by the rule above |
 | `FAILED` | The server reported a failure, a tool reported an error, or a file was held back |
-| `CANCELLED`, `STOPPED`, `REJECTED` | The server's final status for a run that was stopped or whose approval was refused |
+| `CANCELLED`, `STOPPED`, `REJECTED` | The server's final status for a run that was stopped or whose approval was refused. `STOPPED` is also written by this command for a run it asked to stop on Ctrl-C or SIGTERM |
 | `REFUSED` | The run needs `--trust`, `--replace` or `--enable-tools` and the flag was not given. Nothing was started and nothing was changed on the server; the command exits with code 2 |
 | `NOT_STARTED` | A reference could not be resolved, a file could not be used, or the server refused the import or the start |
 | `WAITING_FOR_APPROVAL` | A flow reached an approval gate and `auto_approve` is `false` |
