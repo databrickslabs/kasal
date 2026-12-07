@@ -383,6 +383,7 @@ builds the metric views from `measures_json` + `mquery_json` and your enrichment
 
 - [Power BI tools reference](./powerbi/README.md): the tools that extract and translate PBI metadata
 - [Example crews and flows](./examples/README.md): importable UCMV pipeline definitions
+- [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md): the same config as a file on disk (`out/config/pipeline_config.json`) that you edit between `kasal run config` and `kasal run generate`
 - [PBI → UCMV pipeline architecture](./powerbi/ucmv-pipeline-architecture.md): end-to-end walkthrough of the extraction → config → generation → deploy flow, with the code location of each stage
 
 Back to the [documentation hub](./README.md).

@@ -240,6 +240,8 @@ Never hardcode secrets in crew task descriptions. Use one of:
 2. **Dynamic mode**: Pass `{client_secret}` as a runtime placeholder; supply via execution inputs
 3. **Databricks Secrets**: Reference `{{secrets/scope/key}}` in task descriptions (Kasal resolves these at runtime)
 
+For runs without the UI, name the credentials in `kasal.yml` as `${secret:NAME}`; they are read from a Databricks secret scope when the run starts. For more information, see [store the Power BI credentials](./03-migration-without-the-ui.md#store-the-power-bi-credentials).
+
 ## Troubleshooting
 
 | Error | Cause | Fix |

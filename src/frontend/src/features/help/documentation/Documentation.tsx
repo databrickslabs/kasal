@@ -43,6 +43,8 @@ const docSections: DocSection[] = [
     label: 'Get started',
     items: [
       { label: 'Quick Start', file: 'QUICK_START' },
+      { label: 'Install with pip', file: 'PIP_PACKAGE' },
+      { label: 'Run Kasal without the UI', file: 'headless-runs' },
       { label: 'Why Kasal', file: 'WHY_KASAL' },
     ],
   },
@@ -62,6 +64,7 @@ const docSections: DocSection[] = [
     items: [
       { label: 'API Reference', file: 'api_endpoints' },
       { label: 'Configuration', file: 'CONFIGURATION' },
+      { label: 'Headless Reference (kasal.yml, commands)', file: 'headless-reference' },
       { label: 'Tools', file: 'TOOLS' },
       { label: 'MCP Servers', file: 'MCP' },
       { label: 'Models', file: 'MODELS' },
@@ -99,6 +102,7 @@ const docSections: DocSection[] = [
       { label: 'Overview and Navigation', file: 'powerbi/README' },
       { label: 'Authentication and SP Setup', file: 'powerbi/01-authentication-setup' },
       { label: 'Simple Migration Story', file: 'powerbi/02-simple-migration-story' },
+      { label: 'Migration without the UI', file: 'powerbi/03-migration-without-the-ui' },
       { label: 'End-to-End Migration Guide', file: 'powerbi/ucmv-migration-guide' },
       { label: 'Pipeline Config Reference', file: 'UCMV_PIPELINE_CONFIG_GUIDE' },
       { label: 'Tool 73: Measure Conversion', file: 'powerbi/tool-73-measure-conversion' },

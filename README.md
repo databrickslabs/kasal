@@ -45,6 +45,27 @@ cd src/frontend && npm ci && npm start   # UI on http://localhost:3000
 
 `run.sh` syncs dependencies with `uv`, binds to loopback, and enables a local development identity (`LOCAL_DEV_AUTH`). See the [Quick Start](src/docs/QUICK_START.md#run-locally) for details.
 
+### Install with pip
+One package for both ways of working — requires Python 3.11.
+
+```bash
+pip install kasal
+```
+
+| You want | Run | You get |
+|----------|-----|---------|
+| The visual designer on your machine | `LOCAL_DEV_AUTH=true kasal` | UI and API on `http://127.0.0.1:8000` |
+| Runs without the UI (terminal, scripts, CI) | `kasal init` → `kasal validate` → `kasal run <run>` | Output files in `out/<run>/`; exit code 0 only when every run succeeded |
+| The same against a deployed Kasal | `kasal run <run> --allow-host <host>` | The run in that server's history; nothing there is replaced without `--replace` |
+
+```text
+ kasal.yml + crews/*.json + flows/*.json ──▶ kasal run ──▶ out/<run>/result.json, metric_views/, sql/, …
+                 (no credentials inside)      │
+                 Databricks secret scope ─────┘   in-process (no port, no UI) or a deployed Kasal
+```
+
+See [Installing Kasal with pip](src/docs/PIP_PACKAGE.md), [Run Kasal without the UI](src/docs/headless-runs.md), and the [Power BI to metric views walkthrough](src/docs/powerbi/03-migration-without-the-ui.md).
+
 ## See It in Action
 
 ![Kasal UI Screenshot](./src/frontend/public/kasal-ui-screenshot.png)
@@ -69,6 +90,8 @@ Create your first agent workflow in under two minutes:
 | **[Developer Guide](src/docs/DEVELOPER_GUIDE.md)** | Local setup, config, and extension patterns |
 | **[API Reference](src/docs/api_endpoints.md)** | REST endpoints, payloads, and errors |
 | **[Configuration](src/docs/CONFIGURATION.md)** | Environment variables, defaults, and where they are read |
+| **[Pip Package](src/docs/PIP_PACKAGE.md)** | Install with pip, the `kasal` command, upgrades |
+| **[Run Without the UI](src/docs/headless-runs.md)** | Run exported crews and flows from a terminal or CI |
 
 ### More Documentation
 - **[Docs Hub](src/docs/README.md)** - Documentation index

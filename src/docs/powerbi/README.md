@@ -18,6 +18,7 @@ The tables below map common goals to the tools and guide that cover them.
 | Use case | Tools | Guide |
 |----------|-------|-------|
 | Migrate a PBI model to UC Metric Views | 86, 88, 90, 91 | [UCMV migration guide](./ucmv-migration-guide.md) |
+| Run that migration from a terminal or CI, without the UI | 86, 88, 90 | [Power BI to metric views without the UI](./03-migration-without-the-ui.md) |
 | Keep deployed metric views in sync with PBI | 98, 100 | [Production readiness](./ucmv-production-readiness.md#step-7-keep-it-in-sync-scheduled) |
 | Take generated metric views to production (scope, source layer, verify, reconcile, Genie as code) | 86, 88, 90, 98, 99, 100 | [From generated to production-ready](./ucmv-production-readiness.md) |
 | Convert KPI definitions (YAML to DAX / SQL / UC Metrics) | 73 | [Tool 73 - measure conversion](./tool-73-measure-conversion.md) |
@@ -32,6 +33,7 @@ The tables below map common goals to the tools and guide that cover them.
 
 - [Authentication and service principal setup](./01-authentication-setup.md) (start here)
 - [Simple migration story](./02-simple-migration-story.md)
+- [Power BI to metric views without the UI](./03-migration-without-the-ui.md): the migration from a terminal with `kasal run`
 - [PBI → UCMV pipeline architecture](./ucmv-pipeline-architecture.md): end-to-end walkthrough — extraction → config → M-query path → LLM-first DAX translation with skill files → deploy, with the code location of each stage
 
 ### Execution

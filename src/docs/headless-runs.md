@@ -1,0 +1,367 @@
+# Run Kasal without the UI
+
+How to run exported crews and flows from a terminal, a script or CI with the `kasal` pip package: no browser, no port. For engineers who keep their workflows in a repository and want repeatable runs.
+
+- [At a glance](#at-a-glance)
+- [Before you begin](#before-you-begin)
+- [Create a project](#create-a-project)
+- [Store the credentials](#store-the-credentials)
+- [Choose where Kasal runs](#choose-where-kasal-runs)
+- [Switches that exist only on the command line](#switches-that-exist-only-on-the-command-line)
+- [Sign in to Databricks](#sign-in-to-databricks)
+- [Validate and run](#validate-and-run)
+- [Read the output](#read-the-output)
+- [Run your own crew or flow](#run-your-own-crew-or-flow)
+- [Run in CI](#run-in-ci)
+- [Troubleshoot a run](#troubleshoot-a-run)
+- [Limits](#limits)
+- [Verification status](#verification-status)
+- [Related](#related)
+
+## At a glance
+
+A headless project is three things: the crew and flow JSON files exactly as the UI exports them, one settings file (`kasal.yml`), and the `kasal` command.
+
+```mermaid
+flowchart LR
+    subgraph P["Your project folder"]
+        Y["kasal.yml<br/>runs, variables,<br/>names of secrets"]
+        J["crews/*.json<br/>flows/*.json"]
+    end
+    S[("Databricks<br/>secret scope")]
+    R{{"kasal run &lt;run&gt;"}}
+    Y --> R
+    J --> R
+    S -->|"credentials, read at start"| R
+    R -->|"server.url empty"| L["Kasal in this process<br/>SQLite and logs in .kasal/"]
+    R -->|"server.url set"| D["Deployed Kasal<br/>Databricks App"]
+    L --> O["out/&lt;run&gt;/<br/>result.json, traces.jsonl,<br/>metric_views/, sql/, …"]
+    D --> O
+```
+
+Each `kasal run` does the same six things for every run you name:
+
+```mermaid
+flowchart LR
+    A["1 · Resolve<br/>the references"] --> R["2 · Refuse<br/>what was not asked for"]
+    R --> C["3 · Enable tools,<br/>import the crew or flow"]
+    C --> D["4 · Start"]
+    D --> Z["5 · Remove the last<br/>run's files, wait"]
+    Z --> E["6 · Write<br/>out/&lt;run&gt;/"]
+```
+
+The commands, in the order you use them:
+
+| Command | What it does | Needs credentials |
+|---|---|---|
+| `kasal init [DIR]` | Writes `kasal.yml`, example crews and flows, and the `.gitignore` entries | No |
+| `kasal validate` | Checks `kasal.yml` and the crew and flow files; starts nothing | No |
+| `kasal validate --check-secrets` | Also reads each referenced secret once | Yes |
+| `kasal run RUN...` | Runs the named runs in order; stops at the first that does not succeed | Yes |
+
+Use this table to decide where Kasal runs:
+
+| Situation | Mode | Set in `kasal.yml` |
+|---|---|---|
+| A laptop or a CI runner, nothing deployed | In-process | `server.url: ""` |
+| A Kasal is deployed and should keep the run history | Remote | `server.url: https://<your-app>.databricksapps.com`, and `--allow-host` on the command line |
+| A flow has approval gates a person should answer in the UI | Remote | `server.url`, and `auto_approve: false` |
+
+## Before you begin
+
+You need:
+
+- The `kasal` package on Python 3.11. For more information, see [installing Kasal with pip](./PIP_PACKAGE.md).
+- A way to sign in to Databricks: the [Databricks CLI](https://docs.databricks.com/dev-tools/cli/) with a profile (`databricks auth login --host https://<workspace-host> --profile <profile>`), or a service principal in `DATABRICKS_*` environment variables.
+- A crew or flow to run. The scaffold brings the Power BI to metric view examples; your own exports work the same way.
+- For a remote run: a deployed Kasal you can sign in to, and a role there that may create crews and run them.
+
+## Create a project
+
+Scaffold a project folder:
+
+```bash
+kasal init my-project
+cd my-project
+```
+
+`kasal init` writes these and refuses to overwrite existing files unless you pass `--force`:
+
+| Path | Content |
+|---|---|
+| `kasal.yml` | The settings file, with the example runs of the Power BI to metric view pipeline |
+| `crews/` | The example crew JSON files |
+| `flows/` | The example flow JSON files |
+| `.gitignore` | `.kasal/` and `out/`; added to an existing `.gitignore` when they are missing |
+
+Open `kasal.yml` and set the values under `variables` and the scope and key names under `secrets`. The file holds names, never credentials. For every key, see the [`kasal.yml` reference](./headless-reference.md#settings-file).
+
+## Store the credentials
+
+A value written `${secret:NAME}` in `kasal.yml` is read when a run starts. It is looked up in this order:
+
+1. The environment variable `KASAL_SECRET_<NAME>` (name upper-cased, any character that is not a letter or digit replaced by `_`), when it is set and not empty.
+2. The key `secrets.keys.<NAME>` of the Databricks secret scope `secrets.scope`.
+
+Create the scope and store each value from your own terminal, one command at a time:
+
+```bash
+databricks secrets create-scope powerbi --profile <profile>
+databricks secrets put-secret powerbi client-secret --profile <profile>   # prompts for the value
+databricks secrets put-secret powerbi tenant-id --string-value <tenant-id> --profile <profile>
+databricks secrets list-secrets powerbi --profile <profile>              # key names only
+```
+
+Then check that every referenced secret can be read:
+
+```bash
+kasal validate --check-secrets
+```
+
+`kasal validate` prints a warning when a setting whose name reads as a credential (`client_secret`, `password`, `token` and similar) holds a typed-in value instead of a reference.
+
+## Choose where Kasal runs
+
+`server.url` decides it.
+
+**In-process (`server.url` empty).** `kasal run` loads the backend into its own process. Nothing listens on a port and no UI is served. The database (SQLite) and the logs live in `server.data_dir`, `.kasal` next to `kasal.yml` by default.
+
+- One command at a time uses a data directory. The app's startup cancels every run its database lists as running, so a second `kasal run` on the same directory is refused with `another kasal run is using …`.
+- Requests run as the local development user (`dev@localhost`). That identity is confined to the in-process app and withdrawn when the run ends.
+- The data directory keeps the imported crews, the run history and the logs between runs. It holds the tool settings of the imported crews, credentials included, so it is readable by its owner only and `kasal init` keeps it out of git. Delete it to start fresh.
+- A crew or flow of the same name is always updated in place, and the tools a run needs are always enabled: the data is the project's own.
+- An in-process run ends with the command: a run that is still waiting when the command exits does not continue.
+
+**Remote (`server.url` set).** `kasal run` talks to a Kasal that is already running, for example a Databricks App.
+
+- The address must be `https`; plain `http` is accepted for `localhost` only.
+- You confirm the server's host on the command line with `--allow-host HOST`, for `kasal run` and for `kasal validate`. Only a server on this machine (`localhost`, `127.0.0.1`, `::1`) needs none. The reason: everything a run sends goes to that address, including the Databricks sign-in and, inside the crew, every credential of the run, and the address can come from a file or an environment variable you did not write.
+- Each request carries your Databricks sign-in token. Redirects are not followed. The client sends no identity headers of its own: the Apps proxy sets them.
+- The run executes as you, in your workspace on that server, and appears in its run history.
+- Nothing on the server is replaced unless you say so. When a crew or flow of the same name is already saved there, the run is refused, the message names it, and nothing is changed. Pass `--replace` to update it in place; agent and task rows keep their ids, so saved flows keep working.
+- Tools are not switched on unless you say so. When a tool the run needs is not enabled for your workspace, the run is refused and the message names the tools. Pass `--enable-tools` to switch them on for the whole workspace, which needs an admin, or enable them in the UI.
+
+Run against a deployed server like this:
+
+```bash
+kasal validate --allow-host kasal.example.com
+kasal run config --allow-host kasal.example.com --replace --enable-tools
+```
+
+## Switches that exist only on the command line
+
+Four switches cannot be set in `kasal.yml` or through the environment, because a settings file taken from someone else must not be able to switch them on for itself:
+
+| Switch | What it allows | Without it |
+|---|---|---|
+| `--allow-host HOST` | Sending the run and its credentials to that server | Every run is blocked |
+| `--replace` | Overwriting a crew or flow of the same name on a deployed server | The run is `REFUSED`; nothing is changed |
+| `--enable-tools` | Switching on the tools a run needs on a deployed server | The run is `REFUSED` and names the tools |
+| `--trust` | What only a file you wrote or reviewed should do: a crew that executes code it writes, an environment variable or local file put into `inputs`, a file read from outside the project, an address in a crew file on a tool that receives a credential | The run is blocked |
+
+In-process runs always replace and always enable tools, because the data directory is the project's own. `--trust` and the checks behind it apply in both modes. For the exact findings, see [what validate checks](./headless-reference.md#what-validate-checks).
+
+## Sign in to Databricks
+
+`databricks.auth` decides which Databricks credential is used, everywhere a run needs one:
+
+| `databricks.auth` | Secret scope | Remote server | In-process models and SQL | Use it for |
+|---|---|---|---|---|
+| `profile` (default) | Read with the CLI profile | The profile's token, asked for per request | `DATABRICKS_HOST` and the profile's token are set for the lifetime of the app | A person at a terminal |
+| `env` | Read with the credentials in the environment | The token of those credentials | Nothing is set; the app uses `DATABRICKS_HOST` with `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, or with `DATABRICKS_TOKEN` | CI, and runs longer than 45 minutes |
+
+With `profile`, an in-process run reads the token once, when the app starts. It lasts about an hour and is not renewed, so a run that calls a model after that fails on those calls. `kasal validate` reminds you when a run's `timeout_minutes` is above 45. For a long run, use `auth: env` with a service principal, or a remote server.
+
+The profile is `databricks.profile`, overridden by the `DATABRICKS_CONFIG_PROFILE` environment variable. With `auth: env` no profile is read at all.
+
+## Validate and run
+
+Check the project, then run one or more runs by name:
+
+```bash
+kasal validate                 # everything, offline
+kasal run config               # one run
+kasal run config generate      # two runs, in order
+kasal run config --var catalog=dev --out /tmp/try   # override a variable and the output folder
+kasal run config --json > result.json               # the result as JSON
+```
+
+`kasal run` validates first and starts nothing when a finding blocks. Runs execute in the order you name them and stop at the first that does not succeed; the remaining runs are reported as `SKIPPED`. A `--var` value of `true` or `false` becomes a boolean and a plain number (`12`, `-3`, `0.5`) a number; everything else stays text, including `00123`, `2024_01`, `on`, `null` and ids.
+
+Progress is printed to standard error one line at a time, and the result to standard output, so the result can be piped. The ids and counts in this example are illustrative:
+
+```text
+starting Kasal in-process (data in /path/to/my-project/.kasal)
+config: enabled tool(s) 90 for this workspace
+config: imported crew 'UCMV — Generate Pipeline Config (API-Direct)'
+config: started as 4f0c…
+config: RUNNING
+config: COMPLETED
+config: COMPLETED — 3 file(s) in /path/to/my-project/out/config
+
+config           COMPLETED              4f0c…
+Output: /path/to/my-project/out
+```
+
+The command ends with one of four exit codes:
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Every named run succeeded |
+| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED`, `TIMED_OUT` and similar) |
+| `2` | The configuration cannot be used, or a run was `REFUSED`; nothing was started or changed. With `--json`, standard output holds `{"error": …, "problems": […]}` |
+| `130` | You interrupted the command (Ctrl-C, or SIGTERM from a cancelled CI job). The server is asked to stop the run first |
+
+A run succeeds only when it completed, no tool reported an error, and every output file was written. The tools answer a failure as text and the run still ends `COMPLETED`; `kasal run` reads those answers, in the result and for a flow in the traces, and reports the run as `FAILED`. A deploy in which every view was skipped and a generate that produced no real view count as failures too. For the answers it recognises, see [when a run counts as successful](./headless-reference.md#when-a-run-counts-as-successful).
+
+A flow can stop at an approval gate. With `auto_approve: false` (the default) the run ends as `WAITING_FOR_APPROVAL`; on a remote server it keeps waiting there and you can approve it in the UI. With `auto_approve: true` each gate is approved as soon as it is reached.
+
+## Read the output
+
+Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files the last run of that name wrote are removed, so what is there is the result of this run. A run that could not start, for example because the sign-in failed, leaves the last result where it was. Only files this command writes are removed; anything else you put in the folder stays. Only the files a run produced exist:
+
+| File | Content |
+|---|---|
+| `result.json` | The run: id, status, error and result, plus the lists `tool_errors`, `skipped`, `unavailable` and `redactions` |
+| `traces.jsonl` | One trace event per line |
+| `pipeline_config.json` | The proposed pipeline configuration (a configuration run) |
+| `metric_views/<view>.yml` | One metric view definition per view |
+| `sql/<view>.sql` | The statement that deploys that view |
+| `metric_views.json` | The metric view definitions as one object, the form the deployer takes |
+
+For the complete list and the rules about credentials in output files, see [output files](./headless-reference.md#output-files).
+
+A later run reads a file an earlier run wrote with an `${output:RUN/FILE}` reference. This is how the scaffold links its runs: `generate` reads `${output:config/pipeline_config.json}`, and `deploy` reads `${output:generate/metric_views.json}`. The reference follows `--out`.
+
+A file a run writes is replaced by the next run of the same name: `out/config/pipeline_config.json` is written again by every `kasal run config`. To review and edit a result before the next step, copy it to a file of your own and read that with `${file:…}`. For a worked example, see [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md#review-the-pipeline-config).
+
+## Run your own crew or flow
+
+1. Export the crew or flow from the UI and put the JSON file in `crews/` or `flows/`. Within one crew, every agent and every task needs a name of its own. A file can be at most 5 MB.
+2. Add a run to `kasal.yml` that names the file under `definition`.
+3. Under `tool_configs`, give each tool its options, keyed by the tool's title or its id. The options are merged into every agent and task that lists the tool; options the file already has and you do not name are kept.
+4. For a flow, list the crew files it is built from under `crews`. A crew file is matched to a crew node of the flow by its id, or failing that by its name.
+5. Run `kasal validate`. For what it reports, see [what validate checks](./headless-reference.md#what-validate-checks). A crew that executes code, or a run that puts an environment variable or a local file into `inputs`, is refused until you pass `--trust`.
+
+This run definition starts a crew and fills one tool:
+
+```yaml
+runs:
+  report:
+    definition: crews/my_crew.json
+    inputs:
+      topic: sales            # fills {topic} in the agent and task text
+    tool_configs:
+      My Tool Title:
+        api_key: ${secret:my_api_key}
+        region: ${var:region}
+```
+
+Each agent runs on the model saved on it in the crew file (`llm`). The `model` key of `kasal.yml` does not change that: it sets the run-level model, which is recorded on the run and used as the manager model of a hierarchical crew that saved none. To change an agent's model, edit the crew file.
+
+## Run in CI
+
+Use a service principal: set `databricks.auth: env` in `kasal.yml` and supply its credentials as environment variables. With `auth: env` the secret scope is read with the same service principal, so the job needs no CLI profile. Alternatively, supply a secret directly as `KASAL_SECRET_<NAME>`.
+
+This GitHub Actions job runs one crew and keeps its output:
+
+```yaml
+jobs:
+  kasal-run:
+    runs-on: ubuntu-24.04
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install kasal==<version>
+      - run: kasal validate --check-secrets
+      - run: kasal run config --json > kasal-result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kasal-output
+          path: |
+            out/
+            kasal-result.json
+```
+
+The job fails when a run does not succeed, because `kasal run` then exits with code 1. A cancelled job sends SIGTERM, and `kasal run` asks the server to stop the run before it exits. `.kasal/` is created in the checkout and discarded with the runner, so every CI run starts from an empty database.
+
+## Troubleshoot a run
+
+Add `--verbose` to see the full error and, for an in-process run, the app's own log on the terminal. The log files under `<data_dir>/logs` are complete either way. Neither `--verbose` output nor the log files are masked: they can show credentials, so keep `--verbose` out of a shared CI log.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `FAILED — Failed to prepare crew for …` | The API error is generic; the reason is in the log | Read the file the message names: `<data_dir>/logs/crew.log` for a crew, `flow.log` for a flow. The usual reason is no Databricks credential |
+| `FAILED — the run completed but a tool reported an error: …` | A tool answered a failure as text | Read the message and `tool_errors` in `result.json` |
+| `FAILED — … file(s) were not written because they contain a credential` | A tool echoed a value it was given into a metric view | Do not use the remaining files as a complete result; find out why the tool wrote the value |
+| The log says a model was not found | A crew file of your own names a model that is not in this installation's model catalog | Set `llm` on the agent in the crew file to a model the catalog has |
+| `refused — … already saved on the server — nothing was changed` | A crew or flow of that name is already saved on the server | Pass `--replace`, or rename yours |
+| `refused — the run needs tool(s) that are not enabled on the server: …` | The tools are not enabled for your workspace there | Pass `--enable-tools` if you are an admin, or have them enabled in the UI |
+| `server.url sends this run, its credentials included, to <host>` | The host was not confirmed on the command line | If it is your Kasal, pass `--allow-host <host>` |
+| `… — pass --trust if you wrote or reviewed this file` | The file does something only a trusted file should | Read the finding; pass `--trust` only for a file you wrote or reviewed |
+| `another kasal run is using <dir>` | A second command on the same data directory | Wait for the first, or give this project another `server.data_dir` |
+| `<dir> is a symbolic link — output is only written into a real folder` | The run's output folder is a link | Remove the link or choose another `output_dir` |
+| `ERROR — … could not read back …` | The run completed and its record, stored results or traces could not be read | Check the connection and run again; do not use the output as complete |
+| A sign-in error naming the profile | The CLI profile has no valid login | `databricks auth login --profile <name>` |
+| `cannot read key '<key>' of secret scope '<scope>'` | The key or scope does not exist, or you may not read it | `databricks secrets list-secrets <scope>`; check `secrets.keys` |
+| `Kasal answered 401` (remote) | The token was not accepted | Sign in again; check that the credentials belong to the workspace that hosts the app |
+| `Kasal answered 403` (remote) | Your role on that server may not create or run crews | Ask for the editor or admin role in that workspace |
+| `WAITING_FOR_APPROVAL` | The flow reached an approval gate | Set `auto_approve: true` for the run, or approve it in the UI of the remote server |
+| `TIMED_OUT` | The run passed `timeout_minutes`; the message says whether the server stopped it | Raise `timeout_minutes` for the run |
+| Model calls fail about an hour into an in-process run | The profile's token expired; it is read once at start | Use `databricks.auth: env` with a service principal, or run on a remote server |
+
+## Limits
+
+- **One run per data directory at a time.** An in-process run holds its data directory exclusively.
+- **The profile token is not renewed in-process.** See [sign in to Databricks](#sign-in-to-databricks).
+- **Tool errors are found only in JSON answers.** A failure a tool reports is recognised when its answer reaches the run's result as JSON. An agent that rewrites the answer in its own words hides it, and the run then counts as successful.
+- **The run-level model does not replace an agent's model.** Edit `llm` in the crew file.
+- **Names must be unique within a crew.** Two agents or two tasks with the same name are refused, because the server keys a run by name.
+- **Size limits.** A crew or flow file and the content of a `${file:…}` or `${output:…}` can be at most 5 MB; `kasal.yml` at most 1 MB.
+- **Chat is not covered.** Headless runs start crews and flows; there is no command for a chat session.
+- **Windows and Databricks job or notebook compute are untested.** For more information, see [installing Kasal with pip](./PIP_PACKAGE.md#install-on-databricks-compute).
+
+## Verification status
+
+As of 2026-12-07, these parts were verified against the real backend, in-process and without credentials:
+
+| Part | Result |
+|---|---|
+| Start and shutdown on an empty data directory | Works |
+| Enabling tools on a fresh installation | Works |
+| Importing a crew, and importing it again in place | The crew and task ids stay the same, also with a renamed agent and with settings the file dropped |
+| Looking up existing crews and flows by name, and missing tools (`find_existing`, `missing_tools`) | Both answer correctly |
+| Starting a saved crew by id | The run starts and is recorded against the crew |
+| Importing a flow with four crews | Every crew and task id resolves to an imported row |
+| Starting a flow | The run starts |
+| A failing run | Ends as `FAILED` with the cause in `crew.log` or `flow.log` |
+| The wheel | Builds, installs into a clean environment, and `kasal init` and `kasal validate` run from it |
+
+These parts are covered by unit tests only and were not verified against real systems:
+
+| Part | Why it matters |
+|---|---|
+| Any run with real Power BI and Databricks credentials | No run has completed end to end |
+| The hand-off between the crews of a flow | It needs a completing run |
+| Approval gates and `auto_approve` | They need a flow that reaches a gate |
+| Tool-error detection on real tool output | The shapes are taken from the tools' code, not from live answers |
+| The metric view files of a real result | Same |
+| Remote mode against a deployed Kasal | The sign-in with `--allow-host`, `--replace` and `--enable-tools` are tested with fakes |
+| Windows | Never run |
+
+## Related
+
+- [Headless reference](./headless-reference.md): every command option, `kasal.yml` key, reference kind, output file and the Python API.
+- [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md): the scaffold's runs, step by step.
+- [Installing Kasal with pip](./PIP_PACKAGE.md): install, upgrade and what the wheel contains.
+- [Example crews and flows](./examples/README.md): the JSON files `kasal init` copies.
+- [API endpoints reference](./api_endpoints.md#run-a-saved-crew-by-id): the route a headless crew run starts with.
+
+Back to the [documentation hub](./README.md).

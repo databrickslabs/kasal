@@ -330,6 +330,8 @@ Ready-to-import crew definitions are in [`src/docs/examples/`](../examples/):
 | `crew_uc_metric_view_generator.json` | UC Metric View generation crew (Tool 86) |
 | `crew_ucmv_quality_validator.json` | Validation crew (Tool 91) |
 
+To run these crews without the UI, from a terminal or CI, see [Power BI to metric views without the UI](./03-migration-without-the-ui.md).
+
 ## Related
 
 - [From generated to production-ready metric views](./ucmv-production-readiness.md): the steps after this guide
