@@ -13,8 +13,9 @@ filter / decorative / unsupported / unmapped, with a note for every loss).
 
 With the report definition (``report_definition_json``, or fetched from Fabric when a Power
 BI identity, ``workspace_id`` and ``report_id`` are configured) the tool also rebuilds
-bookmarks as filtered page copies and gives drill-through pages a filter widget
-(``dashboard_creator_utils/features.py``), and, behind ``screenshot_comparison`` (off by
+bookmarks as pages (filter widgets pre-set to the bookmark's selection, or a filtered copy:
+``bookmark_mode``) and makes drill-through pages drill targets with a filter widget on the
+field (``dashboard_creator_utils/features.py``), and, behind ``screenshot_comparison`` (off by
 default), compares Power BI page images with supplied Lakeview page images
 (``dashboard_creator_utils/screenshots.py``). Both only add report entries; the comparison
 never changes the dashboard.
@@ -93,8 +94,14 @@ class DatabricksDashboardCreatorSchema(BaseModel):
     )
     bookmark_pages: Optional[bool] = Field(
         None,
-        description="Rebuild bookmarks with a filter state as filtered page copies "
+        description="Rebuild bookmarks with a filter state as pages "
         "(default: True; needs the report definition)",
+    )
+    bookmark_mode: Optional[str] = Field(
+        None,
+        description="static_copy (default: a bookmark becomes a filtered copy of its "
+        "page) | filter_defaults (the page gets filter widgets pre-set to the bookmark's "
+        "selection where a filter widget can hold it, else the static copy)",
     )
     drillthrough_pages: Optional[bool] = Field(
         None,
@@ -147,6 +154,7 @@ class DatabricksDashboardCreatorTool(BaseTool):
             "dataset_mode",
             "report_definition_json",
             "bookmark_pages",
+            "bookmark_mode",
             "drillthrough_pages",
             "screenshot_comparison",
             # Screenshot comparison and the report definition fetch: configuration
@@ -327,6 +335,28 @@ class DatabricksDashboardCreatorTool(BaseTool):
             body = {"raw": resp.text[:500]}
         return resp.status_code, body
 
+    def _existing_dashboard_id(
+        self, workspace_url: str, headers: dict, display_name: str, parent_path: str
+    ) -> Optional[str]:
+        """The id of the dashboard called ``display_name`` in ``parent_path``, if any.
+
+        A dashboard is the workspace file ``<parent_path>/<display_name>.lvdash.json``,
+        and its status carries the dashboard id. The dashboard list is not used: it is
+        paged, so a dashboard beyond its first page was not found and the create call
+        then failed with ``ALREADY_EXISTS``; and it holds every folder's dashboards, so
+        one of the same name elsewhere would have been overwritten.
+        """
+        path = f"{parent_path.rstrip('/')}/{display_name}.lvdash.json"
+        url = (
+            f"{workspace_url}/api/2.0/workspace/get-status"
+            f"?path={urllib.parse.quote(path, safe='/')}"
+        )
+        status_code, body = self._api_request("GET", url, headers)
+        if status_code != 200 or body.get("object_type") != "DASHBOARD":
+            return None
+        found = body.get("resource_id")
+        return str(found) if found else None
+
     def _create_or_update_dashboard(
         self,
         workspace_url: str,
@@ -336,20 +366,14 @@ class DatabricksDashboardCreatorTool(BaseTool):
         warehouse_id: str,
         parent_path: str,
     ) -> tuple[str, str, str]:
-        """Create or update the dashboard.
+        """Create the dashboard, or update the one of that name in ``parent_path``.
 
         Returns (dashboard_id, url, status).
         """
-        # List existing dashboards to check for same name
         list_url = f"{workspace_url}/api/2.0/lakeview/dashboards"
-        list_status, list_body = self._api_request("GET", list_url, headers)
-        existing_id: Optional[str] = None
-        if list_status == 200:
-            items = list_body.get("dashboards", list_body.get("results", []))
-            for item in items:
-                if item.get("display_name") == display_name:
-                    existing_id = item.get("dashboard_id") or item.get("id")
-                    break
+        existing_id = self._existing_dashboard_id(
+            workspace_url, headers, display_name, parent_path
+        )
 
         payload = {
             "display_name": display_name,
@@ -496,7 +520,7 @@ class DatabricksDashboardCreatorTool(BaseTool):
         # ── 4. Build Lakeview JSON ────────────────────────────────────────────
         dataset_mode = str(_get("dataset_mode") or "metric_view")
         powerbi_config = {key: self._default_config.get(key) for key in _POWERBI_KEYS}
-        extras = read_extras(_get, self._default_config, powerbi_config)
+        extras = read_extras(_get, self._default_config, powerbi_config, raw)
         lakeview_dict, outcomes, feature_outcomes = build_with_features(
             [m for m in visual_mappings if isinstance(m, dict)],
             self._parse_slicers(raw),

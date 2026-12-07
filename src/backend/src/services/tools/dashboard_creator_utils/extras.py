@@ -7,14 +7,21 @@ when it is on and assembles the coverage part of the tool output.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.services.powerbi.scope.parts import PartTree
 from src.services.tools.metric_view_utils.report_emitter import dashboard_coverage_lines
 
 from .build import Dashboard, Outcome, coverage
-from .features import Feature, Features, feature_coverage
+from .features import (
+    FILTER_DEFAULTS,
+    STATIC_COPY,
+    Feature,
+    Features,
+    feature_coverage,
+)
 from .page_compare import DEFAULT_VISION_MODEL, Comparison, decode_images
 from .page_coverage import page_coverage
 from .pbir_report import load_report, report_pages
@@ -44,22 +51,46 @@ class Extras:
     report: PartTree
     #: Where the report definition came from, or why there is none.
     report_source: dict[str, object]
+    #: ``filter_defaults`` or ``static_copy``: how a bookmark with a filter state is rebuilt.
+    bookmark_mode: str = STATIC_COPY
+    #: Every dimension of each mapped metric view, from the mapper output.
+    view_dimensions: Mapping[str, object] = field(default_factory=dict)
 
     @property
     def features(self) -> Features:
-        return Features(self.report, self.bookmarks, self.drillthrough)
+        return Features(
+            self.report,
+            self.bookmarks,
+            self.drillthrough,
+            self.bookmark_mode,
+            self.view_dimensions,
+        )
+
+
+def view_dimensions(raw: object) -> dict[str, object]:
+    """``view_dimensions`` of the mapper output (``{metric view: [dimension, ...]}``);
+    empty when the output has none (an older mapper, or a bare list of mappings)."""
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    found = data.get("view_dimensions") if isinstance(data, Mapping) else None
+    return dict(found) if isinstance(found, Mapping) else {}
 
 
 def read_extras(
     get: Callable[[str], object],
     config: Mapping[str, object],
     powerbi: dict[str, object],
+    mapper_output: object = None,
 ) -> Extras:
     """``get`` reads an option (argument, else configuration); ``config`` is the tool's
-    configuration, for the options that are never arguments."""
+    configuration, for the options that are never arguments; ``mapper_output`` is the
+    mapper's output, for the dimensions of the mapped metric views."""
     bookmarks = flag(get("bookmark_pages"), True)
     drillthrough = flag(get("drillthrough_pages"), True)
     screenshots = flag(get("screenshot_comparison"), False)
+    mode = str(get("bookmark_mode") or STATIC_COPY).strip().lower()
     workspace_id = str(config.get("workspace_id") or "")
     report_id = str(config.get("report_id") or "")
     wanted = bookmarks or drillthrough or screenshots
@@ -81,6 +112,8 @@ def read_extras(
         vision_model=str(config.get("vision_model") or DEFAULT_VISION_MODEL),
         report=report,
         report_source=source,
+        bookmark_mode=FILTER_DEFAULTS if mode == FILTER_DEFAULTS else STATIC_COPY,
+        view_dimensions=view_dimensions(mapper_output),
     )
 
 

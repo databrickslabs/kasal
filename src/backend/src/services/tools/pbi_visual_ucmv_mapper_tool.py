@@ -195,6 +195,27 @@ class PBIVisualUCMVMapperTool(BaseTool):
             )
         return summaries
 
+    def _view_dimensions(self, ucmv_data: dict, summaries: list) -> dict:
+        """Every dimension name of each deployed metric view, by view name.
+
+        The summaries for the prompt are cut to the first 20 dimensions; tool 95 needs
+        them all, to resolve a bookmark filter or a drill-through field on a column no
+        visual shows.
+        """
+        yaml_specs = ucmv_data.get("yaml", {})
+        found: dict = {}
+        for summary in summaries:
+            spec = self._parse_yaml_spec(yaml_specs.get(summary["key"]) or "")
+            dims = spec.get("dimensions") if isinstance(spec, dict) else None
+            names = [
+                str(d["name"])
+                for d in (dims if isinstance(dims, list) else [])
+                if isinstance(d, dict) and d.get("name")
+            ]
+            if names:
+                found[summary["view_name"]] = names
+        return found
+
     def _extract_visuals(self, report_data: dict) -> list:
         """Visuals to map from tool 78 output (flat or reports > pages format).
 
@@ -547,10 +568,12 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
             f"[PBIVisualMapper] Found {len(ucmv_summaries)} deployed metric views"
         )
         resolved_slicers = resolve_slicers(slicers, ucmv_summaries)
+        dims = self._view_dimensions(ucmv_data, ucmv_summaries)
+        extras = (resolved_slicers, skipped, dims)
 
         def finish(mappings: list) -> str:
             return self._build_output(
-                mappings, dashboard_title, catalog, schema, resolved_slicers, skipped
+                mappings, dashboard_title, catalog, schema, *extras
             )
 
         # ── 3. Parse optional measures_json ──────────────────────────────────
@@ -638,6 +661,7 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         schema: str,
         slicers: Optional[list] = None,
         skipped: Optional[list] = None,
+        view_dimensions: Optional[dict] = None,
     ) -> str:
         """Assemble the final output JSON."""
         mapped = sum(1 for m in visual_mappings if m.get("ucmv_view"))
@@ -655,6 +679,13 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
             # builds filter widgets from them) and visuals that were not mapped.
             "slicers": slicers or [],
             "skipped_visuals": skipped or [],
+            # Every dimension of each metric view a visual is mapped to: tool 95 resolves
+            # bookmark filters and drill-through fields on columns no visual shows.
+            "view_dimensions": {
+                view: dims
+                for view, dims in (view_dimensions or {}).items()
+                if any(m.get("ucmv_view") == view for m in visual_mappings)
+            },
             "summary": {
                 "total_visuals": len(visual_mappings),
                 "mapped": mapped,

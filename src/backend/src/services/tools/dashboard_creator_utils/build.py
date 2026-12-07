@@ -209,8 +209,10 @@ def _filters_for_page(
     mode: str,
     grid: _Grid,
     seen: set[str],
+    tag: str = "",
 ) -> tuple[list[dict[str, object]], list[Outcome]]:
-    """Filter widgets of ``page``; ``seen`` holds the dimensions that already have one."""
+    """Filter widgets of ``page``; ``seen`` holds the dimensions that already have one.
+    ``tag`` keeps the widget names of a copy of the page apart from the original's."""
     layout: list[dict[str, object]] = []
     outcomes: list[Outcome] = []
     for slicer in slicers:
@@ -255,7 +257,7 @@ def _filters_for_page(
                 )
             elif dim not in seen:
                 seen.add(dim)
-                name = safe_name(f"f_{page}_{dim}")
+                name = safe_name(f"f_{tag}{page}_{dim}")
                 widget = filter_widget(name, dim, datasets)
                 layout.append({"widget": widget, "position": grid.place(*_FILTER_SIZE)})
                 spec = widget["spec"]

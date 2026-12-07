@@ -1,12 +1,15 @@
 """Bookmarks and drill-through pages on the rebuilt dashboard, from a synthetic report."""
 
 import base64
+import copy
 import json
 
 from src.services.tools.dashboard_creator_utils.bookmarks import read_bookmarks
 from src.services.tools.dashboard_creator_utils.build import build_dashboard
 from src.services.tools.dashboard_creator_utils.features import (
+    FILTER_DEFAULTS,
     MAX_BOOKMARK_PAGES,
+    STATIC_COPY,
     Features,
     build_with_features,
     feature_coverage,
@@ -27,19 +30,34 @@ from .report_fixture import (
     mapper_output,
     report_definition,
     report_files,
+    slicer_state,
 )
 
 
 def _build(
-    report=None, *, bookmarks=True, drillthrough=True, mode="metric_view", output=None
+    report=None,
+    *,
+    bookmarks=True,
+    drillthrough=True,
+    mode="metric_view",
+    output=None,
+    bookmark_mode=STATIC_COPY,
 ):
+    """The build with the static bookmark copies unless ``bookmark_mode`` says otherwise
+    (the pre-set filter pages have their own tests below)."""
     output = output or mapper_output()
     tree = report_tree(report if report is not None else report_definition())
     return build_with_features(
         output["visual_mappings"],
         output["slicers"],
         dataset_mode=mode,
-        features=Features(tree, bookmarks, drillthrough),
+        features=Features(
+            tree,
+            bookmarks,
+            drillthrough,
+            bookmark_mode,
+            output.get("view_dimensions") or {},
+        ),
     )
 
 
@@ -329,20 +347,145 @@ def test_bookmarks_can_be_switched_off():
     assert [p["displayName"] for p in dashboard["pages"]] == ["Sales", "Product detail"]
 
 
+# ── bookmark -> page with pre-set filters ────────────────────────────────────
+
+
+def _one_bookmark(raw):
+    files = {
+        path: content
+        for path, content in report_files().items()
+        if "/bookmarks/" not in path
+    }
+    files[f"definition/bookmarks/{raw['name']}.bookmark.json"] = raw
+    return files
+
+
+def test_a_bookmark_of_value_selections_becomes_a_page_with_preset_filters():
+    raw = bookmark(
+        "bm_w",
+        "West bikes",
+        section=by_expr(in_filter("Product", "Category", "'Bikes'", "'E-Bikes'")),
+        visuals={"v_slicer": slicer_state(in_filter("Store", "Region", "'West'"))},
+    )
+    dashboard, _, features = _build(_one_bookmark(raw), bookmark_mode=FILTER_DEFAULTS)
+
+    [entry] = _by_name(features, "bookmark").values()
+    # the returns view has neither column, so its widget is left out of the copy
+    assert (
+        entry["status"] == "partial" and "interactive copy of 'Sales'" in entry["note"]
+    )
+    page = _page(dashboard, "West bikes")
+    category, region, *widgets = _widgets(page)
+    assert (
+        category["spec"]["widgetType"]
+        == region["spec"]["widgetType"]
+        == ("filter-multi-select")
+    )
+    assert category["spec"]["selection"] == {
+        "defaultSelection": {
+            "values": {
+                "dataType": "STRING",
+                "values": [{"value": "Bikes"}, {"value": "E-Bikes"}],
+            }
+        }
+    }
+    assert region["name"] == "f_bm1_Region"
+    assert region["spec"]["selection"]["defaultSelection"]["values"]["values"] == [
+        {"value": "West"}
+    ]
+    assert region["spec"]["encodings"]["fields"] == [
+        {
+            "fieldName": "region",
+            "displayName": "Region",
+            "queryName": "f_bm1_Region_ds_ucm_orders",
+        }
+    ]
+    # the slicer the bookmark sets is the pre-set filter: it is not there twice
+    assert [w["name"] for w in widgets] == [
+        "w_bm1_v_bar_bar",
+        "w_bm1_v_card_counter",
+        "w_bm1_v_table_table",
+    ]
+    # the widgets read the metric view itself, so the filters act on them
+    assert set(_queries(dashboard, page).values()) == {""}
+    assert not [d for d in dashboard["datasets"] if "query" in d]
+    names = [w["name"] for p in dashboard["pages"] for w in _widgets(p)]
+    assert len(set(names)) == len(names)
+
+
+def test_a_filter_a_widget_cannot_hold_falls_back_to_the_static_copy():
+    # 'West since 2024': a slicer selection and a comparison on the year
+    dashboard, _, features = _build(bookmark_mode=FILTER_DEFAULTS)
+    bookmarks = _by_name(features, "bookmark")
+    assert "fixed in its datasets" in bookmarks["West since 2024"]["note"]
+    page = _page(dashboard, "West since 2024")
+    assert all(" WHERE " in q for q in _queries(dashboard, page).values())
+    # a filter on one visual cannot be a page filter either
+    assert "fixed in its datasets" in bookmarks["Bars for North"]["note"]
+    # a selection of values alone is pre-set (one visual hidden, spotlight: partial)
+    assert "interactive copy" in bookmarks["Bikes focus"]["note"]
+
+
+def test_two_filters_on_one_column_and_the_sql_mode_keep_the_static_copy():
+    raw = bookmark(
+        "bm_two",
+        "Two regions",
+        report=by_expr(in_filter("Store", "Region", "'West'", "'East'")),
+        section=by_expr(in_filter("Store", "Region", "'West'")),
+    )
+    _, _, features = _build(_one_bookmark(raw), bookmark_mode=FILTER_DEFAULTS)
+    assert "fixed in its datasets" in features[-1]["note"]
+
+    raw = bookmark(
+        "bm_w", "West", section=by_expr(in_filter("Store", "Region", "'West'"))
+    )
+    _, _, features = _build(
+        _one_bookmark(raw), bookmark_mode=FILTER_DEFAULTS, mode="sql"
+    )
+    assert "fixed in its datasets" in features[-1]["note"]
+
+
+def test_a_filter_on_a_column_no_visual_shows_resolves_with_the_views_dimensions():
+    # Store[Manager] is on no visual: without the view's dimension list it is lost
+    _, _, features = _build()
+    assert _by_name(features, "bookmark")["One manager"]["status"] == "unmapped"
+
+    output = mapper_output()
+    output["view_dimensions"] = {ORDERS: ["region", "year", "category", "manager"]}
+    dashboard, _, features = _build(output=output)
+    manager = _by_name(features, "bookmark")["One manager"]
+    assert manager["status"] == "partial"  # the returns view has no manager
+    queries = _queries(dashboard, _page(dashboard, "One manager"))
+    assert len(queries) == 3 and all(
+        "WHERE `manager` IN ('Kim')" in q for q in queries.values()
+    )
+
+    dashboard, _, features = _build(output=output, bookmark_mode=FILTER_DEFAULTS)
+    preset = _widgets(_page(dashboard, "One manager"))[0]
+    assert preset["queries"][0]["query"]["fields"] == [
+        {"name": "manager", "expression": "`manager`"}
+    ]
+
+
 # ── drill-through -> detail page and filter ──────────────────────────────────
 
 
-def test_a_drillthrough_page_gets_a_filter_on_its_field_and_no_link():
+def test_a_drillthrough_page_is_a_drill_target_with_a_filter_on_its_field():
     dashboard, _, features = _build()
     drill = _by_name(features, "drillthrough")
 
     category = drill["Product[Category]"]
     assert (
-        category["status"] == "filter_widget" and category["target"] == "Product detail"
+        category["status"] == "drill_through" and category["target"] == "Product detail"
     )
     assert "filter on 'category' added" in category["note"]
-    assert "no link from the source visuals" in category["note"]
-    assert "source visuals using the field: 1 on 'Sales'" in category["note"]
+    # the table on 'Sales' reads the same metric view and shows the field
+    assert "readers drill from 1 on 'Sales'" in category["note"]
+    assert "'Drill to'" in category["note"]
+    # the filter's identifier in a published dashboard URL: <page name>~<widget name>
+    assert (
+        category["url_parameter"] == "f_page_Product_detail~f_Product_detail_category"
+    )
     detail = _page(dashboard, "Product detail")
     first = _widgets(detail)[0]
     assert (
@@ -351,10 +494,36 @@ def test_a_drillthrough_page_gets_a_filter_on_its_field_and_no_link():
     )
     assert [q["query"]["datasetName"] for q in first["queries"]] == ["ds_ucm_orders"]
     assert detail["layout"][0]["position"]["y"] == 0  # above the page's widgets
-    # nothing in the emitted JSON links a widget to a page
+    # drill-through needs no link object: nothing in the JSON links a widget to a page
     assert "link" not in json.dumps(
         dashboard
     ).lower() and "parameters" not in json.dumps(dashboard)
+
+
+def test_a_drill_field_no_other_page_can_pass_is_a_filter_only():
+    # a counter does not drill, and a chart on another metric view does not fill the filter
+    output = mapper_output()
+    for m in output["visual_mappings"]:
+        if m["visual_id"] == "v_table":
+            m["visual_type"] = "card"
+    _, _, features = _build(output=output, bookmarks=False)
+    category = _by_name(features, "drillthrough")["Product[Category]"]
+    assert category["status"] == "filter_widget"
+    assert "no visual on another page can drill to it" in category["note"]
+
+
+def test_a_drill_through_on_a_date_field_says_what_the_source_chart_lacks():
+    files = copy.deepcopy(report_files())
+    binding = files["definition/pages/p_detail/page.json"]["pageBinding"]
+    binding["parameters"][0]["fieldExpr"]["Column"]["Property"] = "Order Date"
+    output = mapper_output()
+    for m in output["visual_mappings"]:
+        if m["visual_id"] in ("v_table", "v_detail"):
+            m["dimensions"] = ["order_date"]
+    _, _, features = _build(files, output=output, bookmarks=False)
+    drill = _by_name(features, "drillthrough")["Product[Order Date]"]
+    assert drill["status"] == "drill_through"
+    assert "date transformation" in drill["note"]
 
 
 def test_a_measure_drillthrough_field_is_unsupported():
@@ -488,7 +657,7 @@ def test_end_to_end_dashboard_from_a_report_with_a_bookmark_and_a_drillthrough_p
         "total": 11,
         "by_feature": {
             "bookmark": {"page_copy": 2, "partial": 2, "unmapped": 2, "unsupported": 3},
-            "drillthrough": {"filter_widget": 1, "unsupported": 1},
+            "drillthrough": {"drill_through": 1, "unsupported": 1},
         },
     }
     rows = {row["page"]: row for row in page_coverage(outcomes, features)}

@@ -4,23 +4,31 @@
 It returns the dashboard, the per-visual outcomes and one *feature outcome* per bookmark and
 per drill-through field: ``feature``, ``name``, ``page``, ``status``, ``target``, ``note``.
 
-**Bookmarks.** The dashboard JSON this tool emits has pages, datasets and widgets; it has
-no saved-view object. A bookmark with a filter state therefore becomes a copy of its page,
-named after the bookmark, whose widgets read SQL datasets with the bookmark's filters in
-the ``WHERE`` clause (the same grouped ``MEASURE()`` datasets as ``dataset_mode: sql``, so
-measures are still evaluated by the metric view under the filter). Statuses:
+**Bookmarks.** A dashboard has no saved-view object, so a bookmark with a filter state
+becomes a page named after the bookmark (``bookmark_pages``):
 
-* ``page_copy``: every filter applied to every widget of the page.
-* ``partial``: the copy exists, but a filter, a widget or a display feature was lost.
+* ``filter_page``: an interactive copy of its page; the bookmark's selections are the
+  default values of filter widgets on it. Built when every filter is a choice of text
+  values of one column (and ``bookmark_mode`` is not ``static_copy``).
+* ``page_copy``: a static copy; every filter is fixed in the widgets' dataset queries.
+* ``partial``: the copy (of either kind) exists, but a filter, a widget or a display
+  feature was lost.
 * ``unsupported``: nothing a dashboard can hold (visibility toggle, display-only bookmark,
   bookmark on selected visuals, a state equal to the page).
 * ``unmapped``: a filter state that could not be rebuilt (the reason says why).
 * ``skipped``: over the cap on bookmark pages.
 
-**Drill-through.** The emitted JSON has no link from a widget to another page and no way
-to pass a value, so no link is built. The detail page is a normal page; it gets a filter
-widget on the drill-through field. Statuses: ``filter_widget``, ``unsupported`` (a measure
-field), ``unmapped``.
+**Drill-through.** AI/BI dashboards drill through without a link object: a reader
+right-clicks a data point, picks "Drill to" and a page, and that page's visuals and
+filters on the same dataset take the selection ("Use drill-through to filter data" in
+"Use dashboard filters"). The detail page is therefore a normal page with a filter widget
+on the drill-through field, reading the metric view the source visuals read. Statuses:
+
+* ``drill_through``: the detail page has the filter, and visuals on other pages can drill
+  to it (they read the same metric view, show the field, and are of a kind that drills).
+* ``filter_widget``: the detail page has the filter, but no visual can drill to it with
+  the field; the reader opens the page and picks the value.
+* ``unsupported`` (a measure field), ``unmapped``.
 """
 
 from __future__ import annotations
@@ -31,20 +39,24 @@ from dataclasses import dataclass, field
 from src.services.powerbi.scope.parts import PartTree
 from src.services.powerbi.scope.report_reachability import Page, load_pages
 
+from .bookmark_pages import filter_page, selections, static_page
 from .bookmarks import Bookmark, read_bookmarks
-from .build import Built, Dashboard, Outcome, _Grid, _widget_for, build_pages, safe_name
+from .build import Built, Dashboard, Outcome, build_pages, safe_name
+from .dimensions import Dimensions
+from .filters import is_date_field
 from .pbi_filters import Column
-from .report_items import norm
-from .visual_types import rule_for
 from .widgets import METRIC_VIEW, SQL
 
 #: Bookmark pages built per dashboard; further bookmarks are reported as ``skipped``.
 MAX_BOOKMARK_PAGES = 20
 _NOTE_ITEMS = 4
-_NO_LINK = (
-    "no link from the source visuals: the dashboard JSON this tool emits has no widget-to-"
-    "page link and no value passing, so the reader opens the page and picks the value"
-)
+#: ``bookmark_mode``: pre-set filter widgets where the bookmark allows it, or always the
+#: static copy.
+FILTER_DEFAULTS = "filter_defaults"
+STATIC_COPY = "static_copy"
+#: Widgets a reader can drill through from ("Use drill-through to filter data" lists the
+#: visualizations; these are the ones of them this tool builds).
+DRILL_SOURCES = frozenset({"area", "bar", "line", "pie", "scatter", "table"})
 
 Feature = dict[str, str]
 
@@ -56,53 +68,9 @@ class Features:
     report: PartTree
     bookmarks: bool = True
     drillthrough: bool = True
-
-
-@dataclass
-class _Dimensions:
-    """The metric view dimensions known from the mapper output, per view."""
-
-    by_view: dict[str, dict[str, str]] = field(default_factory=dict)
-
-    @classmethod
-    def of(
-        cls, mappings: list[Mapping[str, object]], slicers: list[Mapping[str, object]]
-    ) -> _Dimensions:
-        index = cls()
-        for m in mappings:
-            dims = m.get("dimensions")
-            for dim in dims if isinstance(dims, list) else []:
-                index._add(str(m.get("ucmv_view") or ""), str(dim), str(dim))
-        for slicer in slicers:
-            entries = slicer.get("fields")
-            for entry in entries if isinstance(entries, list) else []:
-                if not isinstance(entry, Mapping) or not entry.get("dimension"):
-                    continue
-                dim, column = str(entry["dimension"]), str(entry.get("column") or "")
-                views = entry.get("views")
-                for view in views if isinstance(views, list) else []:
-                    index._add(str(view), dim, dim)
-                    index._add(str(view), column.split(".")[-1], dim)
-        return index
-
-    def _add(self, view: str, name: str, dimension: str) -> None:
-        if view and name:
-            self.by_view.setdefault(view, {}).setdefault(norm(name), dimension)
-
-    def resolve(self, view: str, column: Column) -> str | None:
-        known = self.by_view.get(view, {})
-        keys = (norm(column.name), norm(f"{column.table}_{column.name}"))
-        return next((known[k] for k in keys if k in known), None)
-
-    def views_by_dimension(
-        self, column: Column, views: list[str]
-    ) -> dict[str, list[str]]:
-        found: dict[str, list[str]] = {}
-        for view in views:
-            dim = self.resolve(view, column)
-            if dim:
-                found.setdefault(dim, []).append(view)
-        return found
+    bookmark_mode: str = STATIC_COPY
+    #: Every dimension of each mapped metric view (``view_dimensions`` of the mapper).
+    view_dimensions: Mapping[str, object] = field(default_factory=dict)
 
 
 def _feature(
@@ -149,7 +117,7 @@ class _DrillField:
 def _drill_fields(
     pages: Mapping[str, Page],
     visuals: Mapping[str, list[Mapping[str, object]]],
-    dimensions: _Dimensions,
+    dimensions: Dimensions,
     mode: str,
 ) -> tuple[list[_DrillField], list[Mapping[str, object]]]:
     """Each drill-through field, settled or with the filter request that settles it."""
@@ -203,10 +171,70 @@ def _drill_fields(
     return fields, requests
 
 
+def _drill_sources(
+    drill: _DrillField, built: Built, dimensions: Dimensions
+) -> dict[str, int]:
+    """Per page, the visuals a reader can drill from with the field: built as a widget
+    that drills, on a metric view the detail page reads, showing the field."""
+    widgets = {o["visual_id"]: o["widget"] for o in built.outcomes}
+    column = _column(drill.field)
+    targets = set(_views(built.visuals.get(drill.page.name, [])))
+    sources: dict[str, int] = {}
+    for page, visuals in built.visuals.items():
+        if page == drill.page.name:
+            continue
+        for m in visuals:
+            view = str(m.get("ucmv_view") or "")
+            dims = m.get("dimensions")
+            used = dimensions.resolve(view, column)
+            if (
+                view in targets
+                and used
+                and isinstance(dims, list)
+                and used in dims
+                and widgets.get(str(m.get("visual_id") or "")) in DRILL_SOURCES
+            ):
+                sources[page] = sources.get(page, 0) + 1
+    return sources
+
+
+def _drill_feature(
+    drill: _DrillField, added: bool, built: Built, dimensions: Dimensions
+) -> Feature:
+    page, dimension = drill.page.name, drill.dimension
+    sources = _drill_sources(drill, built, dimensions)
+    how = "added" if added else "already on the page (from a slicer)"
+    note = f"detail page built; filter on {dimension!r} {how}"
+    if sources:
+        used_by = ", ".join(f"{n} on '{p}'" for p, n in sorted(sources.items()))
+        status = "drill_through"
+        note += (
+            f"; readers drill from {used_by}: right-click a data point, 'Drill to', "
+            "this page; the selection fills the filter"
+        )
+        if is_date_field(dimension):
+            note += (
+                "; a date field needs a date transformation on the source chart to "
+                "drill reliably, and the charts here show the plain field"
+            )
+    else:
+        status = "filter_widget"
+        note += (
+            "; no visual on another page can drill to it with this field (none reads "
+            "the same metric view and shows the field in a chart or table), so the "
+            "reader opens the page and picks the value"
+        )
+    feature = _feature("drillthrough", drill.field, page, status, page, note)
+    # A published dashboard keeps filter values in its URL as f_<page>~<widget>=<value>.
+    widget = safe_name(f"f_{page}_{dimension}")
+    feature["url_parameter"] = f"f_{safe_name(f'page_{page}')}~{widget}"
+    return feature
+
+
 def _drill_features(
     fields: list[_DrillField],
     built: Built,
-    dimensions: _Dimensions,
+    dimensions: Dimensions,
 ) -> list[Feature]:
     by_request = {o["visual_id"]: o for o in built.extra_outcomes}
     features: list[Feature] = []
@@ -223,24 +251,7 @@ def _drill_features(
                 )
             )
             continue
-        sources: dict[str, int] = {}
-        column = _column(name)
-        for source_page, visuals in built.visuals.items():
-            if source_page == page.name:
-                continue
-            for m in visuals:
-                view = str(m.get("ucmv_view") or "")
-                dims = m.get("dimensions")
-                used = dimensions.resolve(view, column)
-                if used and isinstance(dims, list) and used in dims:
-                    sources[source_page] = sources.get(source_page, 0) + 1
-        used_by = ", ".join(f"{n} on '{p}'" for p, n in sorted(sources.items()))
-        how = "added" if outcome is not None else "already on the page (from a slicer)"
-        note = f"detail page built; filter on {drill.dimension!r} {how}; {_NO_LINK}"
-        note += f"; source visuals using the field: {used_by}" if used_by else ""
-        features.append(
-            _feature("drillthrough", name, page.name, "filter_widget", page.name, note)
-        )
+        features.append(_drill_feature(drill, outcome is not None, built, dimensions))
     return features
 
 
@@ -285,60 +296,13 @@ def _unbuildable(
     return "unsupported", "same filter state as its page: nothing to keep"
 
 
-def _bookmark_page(
-    bookmark: Bookmark,
-    index: int,
-    visuals: list[Mapping[str, object]],
-    built: Built,
-    dimensions: _Dimensions,
-) -> tuple[list[dict[str, object]], list[str]]:
-    """The layout of the bookmark's page copy and what was lost building it."""
-    grid = _Grid()
-    layout: list[dict[str, object]] = []
-    lost: list[str] = []
-    hidden = 0
-    for m in visuals:
-        visual_id, view = str(m.get("visual_id") or ""), str(m.get("ucmv_view") or "")
-        if rule_for(str(m.get("visual_type") or "")).status in (
-            "decorative",
-            "unsupported",
-        ):
-            continue
-        if visual_id in bookmark.hidden:
-            hidden += 1
-            continue
-        if not view:
-            continue
-        predicates = bookmark.page_filters + bookmark.visual_filters.get(visual_id, [])
-        clauses: list[str] = []
-        for predicate in predicates:
-            clause = predicate.render(lambda column: dimensions.resolve(view, column))
-            if clause is None:
-                missing = ", ".join(str(c) for c in predicate.columns)
-                lost.append(
-                    f"widget left out: its metric view has no known dimension for {missing}"
-                )
-                break
-            clauses.append(clause)
-        else:
-            tag = f"bm{index}_"
-            entry, outcome, _ = _widget_for(
-                m, built.datasets, grid, where=" AND ".join(clauses) or None, tag=tag
-            )
-            if entry:
-                layout.append(entry)
-            else:
-                lost.append(f"widget left out: {outcome['note']}")
-    if hidden:
-        lost.append(f"{hidden} visual(s) the bookmark hides are left out of the copy")
-    return layout, lost
-
-
 def _bookmark_features(
     bookmarks: list[Bookmark],
     pages: Mapping[str, Page],
     built: Built,
-    dimensions: _Dimensions,
+    dimensions: Dimensions,
+    slicers: list[Mapping[str, object]],
+    mode: str = FILTER_DEFAULTS,
 ) -> list[Feature]:
     features: list[Feature] = []
     names = {str(p["name"]) for p in built.pages}
@@ -363,7 +327,25 @@ def _bookmark_features(
         if copies >= MAX_BOOKMARK_PAGES:
             add("skipped", "", f"only {MAX_BOOKMARK_PAGES} bookmark pages are built")
             continue
-        layout, lost = _bookmark_page(bookmark, index, visuals, built, dimensions)
+        tag = f"bm{index}_"
+        chosen = (
+            selections(bookmark, built.datasets.mode) if mode != STATIC_COPY else None
+        )
+        if chosen and not bookmark.untranslated:
+            layout, lost = filter_page(
+                bookmark, chosen, tag, source, visuals, slicers, built, dimensions
+            )
+            done = "filter_page"
+            fixed = (
+                f"interactive copy of {source!r}: the bookmark's selection is the "
+                "default value of its filter widgets"
+            )
+        else:
+            layout, lost = static_page(bookmark, tag, visuals, built, dimensions)
+            done = "page_copy"
+            fixed = (
+                f"copy of {source!r} with the bookmark's filters fixed in its datasets"
+            )
         lost = bookmark.untranslated + lost + bookmark.notes
         if not layout:
             add("unmapped", "", _some(lost) or "no widget of the page could be copied")
@@ -386,11 +368,10 @@ def _bookmark_features(
                 "layout": layout,
             }
         )
-        fixed = f"copy of {source!r} with the bookmark's filters fixed in its datasets"
         if lost:
             add("partial", title, f"{fixed}; {_some(lost)}")
         else:
-            add("page_copy", title, fixed)
+            add(done, title, fixed)
     return features
 
 
@@ -413,7 +394,7 @@ def build_with_features(
         built = build_pages(mappings, slicers, dataset_mode=dataset_mode)
         return built.dashboard, built.outcomes, []
     pages = load_pages(features.report)
-    dimensions = _Dimensions.of(mappings, slicers)
+    dimensions = Dimensions.of(mappings, slicers, features.view_dimensions)
     by_page: dict[str, list[Mapping[str, object]]] = {}
     for m in mappings:
         by_page.setdefault(str(m.get("page_name") or "Default"), []).append(m)
@@ -428,7 +409,12 @@ def build_with_features(
     found = _drill_features(drills, built, dimensions)
     if features.bookmarks:
         found += _bookmark_features(
-            read_bookmarks(features.report), pages, built, dimensions
+            read_bookmarks(features.report),
+            pages,
+            built,
+            dimensions,
+            slicers,
+            features.bookmark_mode,
         )
     return built.dashboard, built.outcomes, found
 

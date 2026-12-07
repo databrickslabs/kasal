@@ -209,3 +209,46 @@ def test_a_subquery_source_is_refused():
         parse_filter(
             {"From": [{"Name": "q", "Expression": {"Subquery": {}}}], "Where": [{}]}
         )
+
+
+# ── a choice of text values is also kept as a selection (a filter widget's default) ──
+
+
+def test_a_choice_of_text_values_is_kept_as_a_selection():
+    chosen = parse_filter(in_filter("Store", "Region", "'West'", "'It''s'")).selection
+    assert chosen.column == Column("Store", "Region")
+    assert chosen.values == ("West", "It's")
+    equal = parse_filter(comparison_filter("Store", "Region", 0, "'West'")).selection
+    assert equal.values == ("West",)
+
+
+@pytest.mark.parametrize(
+    "filter_object",
+    [
+        in_filter("Calendar", "Year", "2024L", "2025L"),  # numbers
+        in_filter("Store", "Region", "'West'", "null"),  # a blank among the values
+        comparison_filter("Calendar", "Year", 2, "2024L"),  # a range
+        comparison_filter("Calendar", "Year", 0, "2024L"),  # a number
+        {
+            "From": [{"Name": "t", "Entity": "Store"}],
+            "Where": [
+                {
+                    "Condition": {
+                        "Not": {
+                            "Expression": in_filter("Store", "Region", "'West'")[
+                                "Where"
+                            ][0]["Condition"]
+                        }
+                    }
+                }
+            ],
+        },
+        {  # two conditions in one filter
+            "From": [{"Name": "t", "Entity": "Store"}],
+            "Where": in_filter("Store", "Region", "'West'")["Where"] * 2,
+        },
+    ],
+)
+def test_what_a_filter_widget_cannot_hold_has_no_selection(filter_object):
+    predicate = parse_filter(filter_object)
+    assert predicate is not None and predicate.selection is None

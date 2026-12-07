@@ -15,13 +15,17 @@ levels, tuples of columns) raises :class:`UnsupportedFilter` with the reason to 
 
 A predicate is SQL text with column placeholders. ``render`` fills them with the metric view
 dimension each column resolves to, and returns None when a column has no dimension.
+
+A predicate that is nothing but a choice of text values of one column also carries that
+choice (``selection``): it is what a filter widget can hold as its default value, so a
+bookmark with only such filters can be rebuilt as an interactive page.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 _COMPARISON = {0: "=", 1: ">", 2: ">=", 3: "<", 4: "<="}
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
@@ -45,10 +49,20 @@ class Column:
 
 
 @dataclass(frozen=True)
+class Selection:
+    """Text values chosen on one column: the state a filter widget can be pre-set to."""
+
+    column: Column
+    values: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Predicate:
     """SQL text interleaved with the columns it tests."""
 
     parts: tuple[str | Column, ...]
+    #: Set when the predicate is exactly "column is one of these text values".
+    selection: Selection | None = None
 
     @property
     def columns(self) -> list[Column]:
@@ -106,6 +120,23 @@ def literal_sql(value: object) -> str:
     raise UnsupportedFilter(f"value {text[:40]!r} is not a literal")
 
 
+def _text(node: object) -> str | None:
+    """The plain text of a text literal node; None for any other literal."""
+    value = _obj(_obj(node).get("Literal")).get("Value")
+    text = value.strip() if isinstance(value, str) else ""
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        return text[1:-1].replace("''", "'")
+    return None
+
+
+def _chosen(column: Column, nodes: list[object]) -> Selection | None:
+    """The selection of ``nodes`` on ``column`` when every one is a text literal."""
+    texts = [_text(node) for node in nodes]
+    if not texts or any(text is None for text in texts):
+        return None
+    return Selection(column, tuple(text for text in texts if text is not None))
+
+
 def _literal(node: object) -> str:
     inner = _obj(_obj(node).get("Literal"))
     if "Value" not in inner:
@@ -137,9 +168,8 @@ def _in(
     if not isinstance(rows, list) or not rows:
         raise UnsupportedFilter("selection without literal values")
     column = _column(expressions[0], aliases)
-    values = [
-        _literal(row[0] if isinstance(row, list) and row else None) for row in rows
-    ]
+    nodes = [row[0] if isinstance(row, list) and row else None for row in rows]
+    values = [_literal(node) for node in nodes]
     plain = [v for v in values if v != NULL]
     has_null = len(plain) != len(values)
     listed = ", ".join(plain)
@@ -153,7 +183,7 @@ def _in(
         return _join(column, " IS NULL")
     if has_null:
         return _join("(", column, f" IN ({listed}) OR ", column, " IS NULL)")
-    return _join(column, f" IN ({listed})")
+    return replace(_join(column, f" IN ({listed})"), selection=_chosen(column, nodes))
 
 
 def _comparison(
@@ -173,7 +203,10 @@ def _comparison(
         return _join(column, " IS NOT NULL" if negate else " IS NULL")
     if negate:
         return _join("(", column, f" <> {value} OR ", column, " IS NULL)")
-    return _join(column, f" {operator} {value}")
+    predicate = _join(column, f" {operator} {value}")
+    if operator == "=":
+        return replace(predicate, selection=_chosen(column, [node.get("Right")]))
+    return predicate
 
 
 def _condition(
@@ -226,6 +259,8 @@ def parse_filter(filter_object: object) -> Predicate | None:
             raise UnsupportedFilter("filter over a subquery")
         aliases[str(entry.get("Name"))] = str(entry.get("Entity"))
     conditions = [_condition(_obj(item).get("Condition"), aliases) for item in where]
+    if len(conditions) == 1:
+        return conditions[0]
     joined: list[str | Column | Predicate] = []
     for index, condition in enumerate(conditions):
         joined += [" AND ", condition] if index else [condition]

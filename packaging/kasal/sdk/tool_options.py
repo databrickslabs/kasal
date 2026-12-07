@@ -219,6 +219,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
         {
             "access_token",
             "auth_method",
+            "bookmark_mode",
             "bookmark_pages",
             "catalog",
             "client_id",

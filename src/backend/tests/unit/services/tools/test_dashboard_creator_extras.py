@@ -67,6 +67,7 @@ def test_the_new_options_have_no_schema_default_and_are_stored_from_the_configur
     for name in (
         "report_definition_json",
         "bookmark_pages",
+        "bookmark_mode",
         "drillthrough_pages",
         "screenshot_comparison",
     ):
@@ -115,7 +116,7 @@ def test_the_report_definition_adds_bookmark_pages_and_the_drillthrough_filter()
         "source": "report_definition_json",
     }
     assert output["feature_coverage"]["by_feature"]["drillthrough"] == {
-        "filter_widget": 1,
+        "drill_through": 1,
         "unsupported": 1,
     }
     detail = next(p for p in posted["pages"] if p["displayName"] == "Product detail")
@@ -137,6 +138,45 @@ def test_the_report_definition_adds_bookmark_pages_and_the_drillthrough_filter()
         "| bookmark | Since 2024 | Sales | page_copy | Since 2024 |"
         in output["coverage_report"]
     )
+
+
+def test_bookmark_mode_picks_preset_filters_or_the_static_copy():
+    definition = json.dumps(report_definition())
+    tool = _tool(report_definition_json=definition, bookmark_mode="filter_defaults")
+    output, posted = _run(tool)
+    notes = {f["name"]: f["note"] for f in output["feature_outcomes"]}
+    assert "interactive copy of 'Sales'" in notes["Bikes focus"]
+    bikes = next(p for p in posted["pages"] if p["displayName"] == "Bikes focus")
+    assert "defaultSelection" in bikes["layout"][0]["widget"]["spec"]["selection"]
+
+    # The static copy is the default: a pre-set filter that did not apply would
+    # show unfiltered data under the bookmark's name.
+    for mode in (None, "static_copy", " Static_Copy ", "something else"):
+        options = {} if mode is None else {"bookmark_mode": mode}
+        tool = _tool(report_definition_json=definition, **options)
+        output, posted = _run(tool)
+        notes = {f["name"]: f["note"] for f in output["feature_outcomes"]}
+        assert "fixed in its datasets" in notes["Bikes focus"]
+        assert "defaultSelection" not in json.dumps(posted)
+
+
+def test_the_views_dimensions_come_from_the_mapper_output():
+    mapped = mapper_output()
+    mapped["view_dimensions"] = {
+        "main.shop.ucm_orders": ["region", "year", "category", "manager"]
+    }
+    tool = DatabricksDashboardCreatorTool(
+        visual_mappings_json=json.dumps(mapped),
+        warehouse_id="wh-1",
+        report_definition_json=json.dumps(report_definition()),
+    )
+    output, posted = _run(tool)
+    statuses = {f["name"]: f["status"] for f in output["feature_outcomes"]}
+    assert statuses["One manager"] == "partial"
+    assert "One manager" in [p["displayName"] for p in posted["pages"]]
+    # a bare list of mappings (no mapper output around it) still builds
+    assert extras.view_dimensions(json.dumps(mapped["visual_mappings"])) == {}
+    assert extras.view_dimensions("not json") == {}
 
 
 def test_an_argument_overrides_the_configured_switches():
