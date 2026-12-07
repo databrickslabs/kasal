@@ -23,6 +23,7 @@ from kasal.sdk.artifacts import (
     scrub,
     write_run_outputs,
 )
+from kasal.sdk.handoff import HANDOFF_FILES
 
 SECRET = 's3cr3t "quoted" \\ v\u00e4lue/+&'
 YAML_SALES = "version: 1.1\nsource: main.sales.fact_sales\n"
@@ -274,9 +275,13 @@ def _earlier_run(out: Path) -> None:
         _history_row(2, "pipeline_config", {"proposed_config": {"catalog": "main"}}),
     ]
     execution = {"result": {"content": json.dumps(_ucmv_answer())}}
-    write_run_outputs(
-        out, execution=execution, history=history, traces=[{"event_type": "x"}]
-    )
+    # A flow: the config generator's answer is in the trace, with what it read.
+    config_answer = {
+        "proposed_config": {"catalog": "main"},
+        **{key: [] for key in HANDOFF_FILES},
+    }
+    traces = [_tool_call("Pipeline Config Generator", config_answer)]
+    write_run_outputs(out, execution=execution, history=history, traces=traces)
 
 
 def test_what_an_earlier_run_wrote_is_removed_and_nothing_else(tmp_path):

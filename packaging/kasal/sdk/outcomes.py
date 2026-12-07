@@ -1,0 +1,326 @@
+"""How a run ended, and the numbers its tools reported.
+
+``RunOutcome`` is what ``kasal.sdk.run`` returns per run (and, for a model
+list, per run and model). ``ModelResult`` gathers the outcomes of one model
+across the runs of a command; ``model_results`` builds them.
+
+**Where each number comes from.** ``RunMetrics`` holds only what a tool's
+answer states under a named field. The answers are looked for in the run's
+result and in the tool calls its trace records (a flow's result is its last
+crew's answer only). A field that is absent, or not a number, is ``None``:
+nothing is estimated or counted from other data.
+
+==========================  ====================================================
+``measures_translated``     UC Metric View Generator answer (the one with
+                            ``yaml`` and ``sql``): the sum of
+                            ``stats.<table>.translated``
+``measures_untranslated``   the same answer: the sum of
+                            ``stats.<table>.untranslatable``
+``metric_views_deployed``   Metric View Deployer answer (the one with
+                            ``deployment_results``): ``summary.deployed``.
+                            A dry run deploys nothing and reports 0
+``measures_compared``       reconciliation answer (the one with ``views`` and
+                            ``overall``): ``overall.total_measures``
+``matching_share``          the same answer: ``overall.cells_aligned`` as a
+                            percentage of ``overall.cells_total``; ``None``
+                            when no cell was compared
+==========================  ====================================================
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+from kasal.sdk.tool_errors import as_json_object, unwrapped
+
+__all__ = [
+    "COMPLETED",
+    "ERROR",
+    "FAILED",
+    "NOT_STARTED",
+    "REFUSED",
+    "SKIPPED",
+    "TIMED_OUT",
+    "WAITING_FOR_APPROVAL",
+    "METRIC_FIELDS",
+    "ModelResult",
+    "RunMetrics",
+    "RunOutcome",
+    "model_results",
+    "run_metrics",
+]
+
+COMPLETED = "COMPLETED"
+FAILED = "FAILED"
+WAITING_FOR_APPROVAL = "WAITING_FOR_APPROVAL"
+TIMED_OUT = "TIMED_OUT"
+NOT_STARTED = "NOT_STARTED"
+# Not started because this command declined to: the run would have replaced
+# something on a server, enabled a tool there, or done what only a trusted file
+# may. Nothing was changed anywhere; the command line decides (exit code 2).
+REFUSED = "REFUSED"
+ERROR = "ERROR"
+# Not started because it reads the output of a run that did not succeed in
+# this command (only with keep-going; otherwise the command stops there).
+SKIPPED = "SKIPPED"
+
+_MAX_JSON_DEPTH = 6
+
+
+@dataclass(frozen=True)
+class RunMetrics:
+    """What the tools of a run counted; see the module docstring for the fields."""
+
+    measures_translated: int | None = None
+    measures_untranslated: int | None = None
+    measures_compared: int | None = None
+    matching_share: float | None = None
+    metric_views_deployed: int | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in METRIC_FIELDS}
+
+    def merged(self, other: "RunMetrics") -> "RunMetrics":
+        """Each field from this one, else from ``other`` (a later run of the model)."""
+        return RunMetrics(
+            **{
+                name: (
+                    getattr(self, name)
+                    if getattr(self, name) is not None
+                    else getattr(other, name)
+                )
+                for name in METRIC_FIELDS
+            }
+        )
+
+
+METRIC_FIELDS: tuple[str, ...] = (
+    "measures_translated",
+    "measures_untranslated",
+    "measures_compared",
+    "matching_share",
+    "metric_views_deployed",
+)
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    """How one run ended, and the files written for it.
+
+    ``model`` is empty for a plain run. ``seconds`` is how long this command
+    spent on the run; ``resumed`` marks an outcome carried over from an earlier
+    command (``--resume``) instead of run again.
+    """
+
+    name: str
+    execution_id: str
+    status: str
+    error: str | None
+    files: tuple[Path, ...]
+    model: str = ""
+    seconds: float | None = None
+    metrics: RunMetrics | None = None
+    resumed: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.status == COMPLETED
+
+    def as_dict(self) -> dict[str, Any]:
+        """The outcome as plain data (``kasal run --json``)."""
+        data: dict[str, Any] = {
+            "name": self.name,
+            "execution_id": self.execution_id,
+            "status": self.status,
+            "ok": self.ok,
+            "error": self.error,
+            "files": [str(path) for path in self.files],
+        }
+        if self.model:
+            data.update(
+                model=self.model,
+                seconds=self.seconds,
+                resumed=self.resumed,
+                metrics=(self.metrics or RunMetrics()).as_dict(),
+            )
+        return data
+
+
+@dataclass(frozen=True)
+class ModelResult:
+    """One model of a model list across the runs of a command.
+
+    ``ok`` only when every run asked for has a successful outcome for this
+    model: a run that was never reached (the command stopped before it) counts
+    against it. ``metrics`` takes each number from the first run that reports
+    it. ``error`` is the first failure, prefixed with its run.
+    """
+
+    model: str
+    runs: tuple[RunOutcome, ...]
+    ok: bool
+    status: str
+    error: str | None
+    seconds: float | None
+    metrics: RunMetrics
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "ok": self.ok,
+            "status": self.status,
+            "error": self.error,
+            "seconds": self.seconds,
+            **self.metrics.as_dict(),
+            "runs": [outcome.as_dict() for outcome in self.runs],
+        }
+
+
+def model_results(
+    outcomes: Sequence[RunOutcome], names: Sequence[str], models: Sequence[str]
+) -> list[ModelResult]:
+    """One ``ModelResult`` per name in ``models``, in that order.
+
+    ``names`` are the runs the command was asked for. A model without an
+    outcome for one of them (the command stopped first) is ``NOT_STARTED``.
+    """
+    results: list[ModelResult] = []
+    for model in models:
+        own = tuple(outcome for outcome in outcomes if outcome.model == model)
+        done = {outcome.name for outcome in own if outcome.ok}
+        failed = next((outcome for outcome in own if not outcome.ok), None)
+        ok = all(name in done for name in names) and failed is None
+        metrics = RunMetrics()
+        for outcome in own:
+            metrics = metrics.merged(outcome.metrics or RunMetrics())
+        times = [outcome.seconds for outcome in own if outcome.seconds is not None]
+        if failed is not None:
+            status, error = failed.status, f"{failed.name}: {failed.error or 'failed'}"
+        elif ok:
+            status, error = COMPLETED, None
+        else:
+            missing = [name for name in names if name not in done]
+            status = NOT_STARTED
+            error = f"{', '.join(missing)}: not started, the command stopped first"
+        results.append(
+            ModelResult(
+                model=model,
+                runs=own,
+                ok=ok,
+                status=status,
+                error=error,
+                seconds=round(sum(times), 1) if times else None,
+                metrics=metrics,
+            )
+        )
+    return results
+
+
+# --------------------------------------------------------------------------
+# the numbers in the tools' answers
+# --------------------------------------------------------------------------
+
+
+def _find(
+    value: Any, is_wanted: Callable[[Mapping[str, Any]], bool], depth: int = 0
+) -> Mapping[str, Any] | None:
+    """The first mapping inside ``value`` that ``is_wanted`` accepts."""
+    if depth > _MAX_JSON_DEPTH:
+        return None
+    if isinstance(value, str):
+        parsed = as_json_object(value)
+        return _find(parsed, is_wanted, depth + 1) if parsed is not None else None
+    if isinstance(value, Mapping):
+        if is_wanted(value):
+            return value
+        children: Iterable[Any] = value.values()
+    elif isinstance(value, (list, tuple)):
+        children = value
+    else:
+        return None
+    for child in children:
+        found = _find(child, is_wanted, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _answer(
+    result: Any,
+    answers: Sequence[Mapping[str, Any]],
+    is_wanted: Callable[[Mapping[str, Any]], bool],
+) -> Mapping[str, Any]:
+    """The answer of that shape: in the result, else in the newest tool answer."""
+    found = _find(unwrapped(result), is_wanted)
+    for answer in reversed(list(answers)):
+        if found is not None:
+            break
+        found = _find(answer, is_wanted)
+    return found or {}
+
+
+def _count(value: Any) -> int | None:
+    """A whole number as the tool stated it; anything else is not a count."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return int(value)
+
+
+def _summed(stats: Any, field: str) -> int | None:
+    """The sum of ``stats.<table>.<field>``; ``None`` when no table states it."""
+    if not isinstance(stats, Mapping):
+        return None
+    counts = [
+        _count(entry.get(field)) for entry in stats.values() if isinstance(entry, dict)
+    ]
+    stated = [count for count in counts if count is not None]
+    return sum(stated) if stated else None
+
+
+def _is_generator(value: Mapping[str, Any]) -> bool:
+    return isinstance(value.get("yaml"), dict) and isinstance(value.get("sql"), dict)
+
+
+def _is_deployer(value: Mapping[str, Any]) -> bool:
+    return isinstance(value.get("deployment_results"), dict) and isinstance(
+        value.get("summary"), dict
+    )
+
+
+def _is_reconciliation(value: Mapping[str, Any]) -> bool:
+    return isinstance(value.get("views"), dict) and isinstance(
+        value.get("overall"), dict
+    )
+
+
+def run_metrics(result: Any, answers: Sequence[Mapping[str, Any]] = ()) -> RunMetrics:
+    """The numbers the tools of a run reported.
+
+    Args:
+        result: The run record's ``result``.
+        answers: The tool answers of the run's trace
+            (``tool_errors.trace_tool_answers``).
+    """
+    generator = _answer(result, answers, _is_generator)
+    deployer = _answer(result, answers, _is_deployer)
+    overall = _answer(result, answers, _is_reconciliation).get("overall")
+    overall = overall if isinstance(overall, Mapping) else {}
+    summary = deployer.get("summary")
+    cells = _count(overall.get("cells_total"))
+    aligned = _count(overall.get("cells_aligned"))
+    share = (
+        round(100.0 * aligned / cells, 2)
+        if cells and aligned is not None and aligned <= cells
+        else None
+    )
+    return RunMetrics(
+        measures_translated=_summed(generator.get("stats"), "translated"),
+        measures_untranslated=_summed(generator.get("stats"), "untranslatable"),
+        measures_compared=_count(overall.get("total_measures")),
+        matching_share=share,
+        metric_views_deployed=(
+            _count(summary.get("deployed")) if isinstance(summary, Mapping) else None
+        ),
+    )

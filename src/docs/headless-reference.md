@@ -5,6 +5,7 @@ Every command option, `kasal.yml` key, reference kind, environment variable, val
 - [Commands](#commands)
 - [Exit codes](#exit-codes)
 - [Settings file](#settings-file)
+- [Model lists](#model-lists)
 - [References](#references)
 - [Environment variables](#environment-variables)
 - [What validate checks](#what-validate-checks)
@@ -33,13 +34,14 @@ It writes `kasal.yml`, every `crew_*.json` example into `crews/` and every `flow
 
 ### kasal validate
 
-`kasal validate [RUN...] [-f FILE] [--var NAME=VALUE] [--check-secrets] [--allow-host HOST] [--trust] [--verbose]` checks the settings file and the files of its runs without starting anything.
+`kasal validate [RUN...] [-f FILE] [--var NAME=VALUE] [--models FILE] [--check-secrets] [--allow-host HOST] [--trust] [--verbose]` checks the settings file and the files of its runs without starting anything.
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `RUN...` | All runs, in the file's order | The runs to check, in the order they would execute |
 | `-f`, `--file` | `kasal.yml` in the current folder | The settings file |
 | `--var NAME=VALUE` | None | Set or override a variable; repeatable. `true` and `false` become booleans and plain numbers (`12`, `-3`, `0.5`) become numbers. Everything else stays text, including `00123`, `2024_01`, `on`, `null` and ids |
+| `--models FILE` | `models` of the file | Check with this [model list](#model-lists) instead of the one in the settings file |
 | `--check-secrets` | Off | Also read each referenced secret once; signs in to Databricks |
 | `--allow-host HOST` | None | Confirm the host of `server.url`; repeatable. Required for a server that is not on this machine |
 | `--trust` | Off | Allow what only a file you wrote or reviewed should do; see [what validate checks](#what-validate-checks) |
@@ -49,13 +51,18 @@ Findings are printed to standard error, one per line, as `<run>: <message>`; adv
 
 ### kasal run
 
-`kasal run RUN... [-f FILE] [--var NAME=VALUE] [--out DIR] [--json] [--replace] [--enable-tools] [--allow-host HOST] [--trust] [--verbose]` executes the named runs in order and stops at the first that does not succeed.
+`kasal run RUN... [-f FILE] [--var NAME=VALUE] [--models FILE] [--keep-going | --fail-fast] [--parallel N] [--resume] [--out DIR] [--json] [--replace] [--enable-tools] [--allow-host HOST] [--trust] [--verbose]` executes the named runs in order and stops at the first that does not succeed. With a [model list](#model-lists) it executes them once per model and carries on after a model that fails.
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `RUN...` | Required | The runs to execute, in order |
 | `-f`, `--file` | `kasal.yml` in the current folder | The settings file |
 | `--var NAME=VALUE` | None | Set or override a variable; repeatable. Read as in `kasal validate` |
+| `--models FILE` | `models` of the file | A model list in a `.csv`, `.yaml` or `.yml` file, used instead of `models` in the settings file. Relative to the current folder. Also accepted by `kasal validate` |
+| `--keep-going` | On with a model list, off without | Carry on after a run that does not succeed. A run that reads the output of a failed run is not started and ends as `SKIPPED` |
+| `--fail-fast` | Off with a model list, on without | Stop at the first run that does not succeed; nothing more is started, for any model. Excludes `--keep-going` |
+| `--parallel N` | `1` | With a model list on a deployed server: run N models side by side, at most 8. Refused in-process, and without a model list |
+| `--resume` | Off | With a model list: do not run again what succeeded in the last command; see [model lists](#model-lists) |
 | `--out DIR` | `output_dir` of the file | Write output here instead. Relative to the current folder; `output_dir` in the file is relative to the file |
 | `--json` | Off | Print the result as JSON on standard output instead of a table |
 | `--replace` | Off | On a deployed server: overwrite a crew or flow already saved there under the same name. Without it the run is refused and nothing is changed. In-process runs always replace |
@@ -83,6 +90,32 @@ Progress goes to standard error, one line at a time. The result goes to standard
     }
   ],
   "skipped": ["generate"]
+}
+```
+
+With a model list the table has one line per model and run, with the numbers of the [summary](#model-lists), and `--json` prints one entry per model instead of `runs` and `skipped`:
+
+```json
+{
+  "ok": false,
+  "output_dir": "/path/to/project/out",
+  "models": [
+    {
+      "model": "sales",
+      "ok": false,
+      "status": "FAILED",
+      "error": "generate: …",
+      "seconds": 412.6,
+      "measures_translated": null,
+      "measures_untranslated": null,
+      "measures_compared": null,
+      "matching_share": null,
+      "metric_views_deployed": null,
+      "runs": [{"name": "config", "model": "sales", "status": "COMPLETED", "…": "…"}]
+    }
+  ],
+  "failed": ["sales"],
+  "summaries": ["/path/to/project/out/generate/summary.md"]
 }
 ```
 
@@ -151,6 +184,13 @@ runs:
     model: ""
     auto_approve: false
     timeout_minutes: 120
+
+models:
+  - name: sales
+    workspace_id: 00000000-0000-0000-0000-000000000011
+    dataset_id: 00000000-0000-0000-0000-000000000012
+    variables:
+      schema_name: sales_metrics
 ```
 
 The top-level keys are:
@@ -168,6 +208,7 @@ The top-level keys are:
 | `model` | Text | Empty | The run-level model of every run. It does not replace the model saved on an agent; see the note below |
 | `output_dir` | Path | `out` | Each run writes to `<output_dir>/<run name>/` |
 | `runs` | Mapping | Empty | The named runs |
+| `models` | List | Empty | A [model list](#model-lists): every run is executed once per entry |
 
 A run name starts with a letter or digit and holds only letters, digits, `.`, `_` and `-`, because it becomes a folder name. Each entry under `runs` has these keys:
 
@@ -190,6 +231,57 @@ The rules for `tool_configs` are:
 The run-level `model` is recorded on the run and is used as the manager model of a hierarchical crew that saved none. Each agent runs on the model saved on it. To change an agent's model, edit `llm` on that agent in the crew file.
 
 The file is not meant to hold a credential. `kasal validate` warns when a `variables` or `tool_configs` entry whose name reads as a credential (`client_secret`, `password`, `api_key`, `token` and similar) holds a typed-in value.
+
+## Model lists
+
+A model list runs every run named on the command line once per model. It is the `models` key of the settings file, or a file given with `--models`. Each entry has these keys; like the rest of the file, an unknown key is an error:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | Text | The `dataset_id` | The model's name. It follows the run-name rule, because it becomes a folder name. It cannot be the name of a file or folder a run writes (`result.json`, `metric_views` and the like), and two models cannot have the same name, also when only the case differs |
+| `workspace_id` | Text | None | The variable `workspace_id` for this model |
+| `dataset_id` | Text | None | The variable `dataset_id` for this model. Required when the entry has no `name` |
+| `variables` | Mapping | Empty | Any other variable for this model |
+
+A `--models` file is YAML (the list itself, or a mapping with the one key `models`) or CSV. A CSV file has a header row; the columns `name`, `workspace_id` and `dataset_id` are those keys and every other column is a variable of that name. A cell is read like a `--var` value, and an empty cell sets nothing.
+
+For each model:
+
+- **Variables.** The file's `variables`, overridden by the model's, overridden by `--var`. `${var:model_name}` is the model's name unless a variable of that name is defined.
+- **Output.** The run writes to `<output_dir>/<run>/<model>/`, and `${output:RUN/FILE}` reads `<output_dir>/RUN/<model>/FILE`: a hand-off stays inside the model.
+- **Crews on the server.** The crews of the run are saved as `<crew name> [<model>]` and a flow as `<flow name> [<model>]`. The route that starts a saved crew takes no tool settings, so a run's values reach its tools only through the crew as it is saved; with one crew for all models, a second model started side by side would overwrite the values of the first. The crews stay on the server after the run and are updated in place by the next command, which on a deployed server needs `--replace`.
+
+The order is model by model: all runs of the first model, then all runs of the second. After a run that does not succeed:
+
+| Mode | What happens |
+|---|---|
+| Keep going (the default for a model list) | The command carries on. A run that reads the output of a run that did not succeed in this command is not started and ends as `SKIPPED`: its input would be missing, or left over from an earlier command |
+| Fail fast (the default without a model list) | Nothing more is started, for any model. With `--parallel`, the runs that are in flight finish |
+
+`--parallel N` runs N models at once, each with its runs in order. It needs a deployed server and is refused in-process: there Kasal runs inside the command on `server.data_dir`, which one run at a time may use. The cap is 8. Every run calls Power BI, which throttles its callers; the Power BI tools wait and retry a throttled call themselves, and this command adds no retry of its own.
+
+A model list writes two files into `<output_dir>/<run>/`, for every run of the command. They are rewritten after each model:
+
+| File | Content |
+|---|---|
+| `summary.json` | `run`, `models` (how many), `succeeded`, `failed`, `not_run` (the models without a row yet) and `rows` |
+| `summary.md` | The rows as a table |
+
+A row has `model`, `status`, `ok`, `execution_id`, `seconds`, `error`, `folder`, `resumed` and five numbers. Each number is read from a named field of a tool's answer, in the run's result or the trace of its tool calls. A number the run did not report is `null`; none is estimated:
+
+| Row field | Tool answer | Field |
+|---|---|---|
+| `measures_translated` | UC Metric View Generator (the answer with `yaml` and `sql`) | Sum of `stats.<table>.translated` |
+| `measures_untranslated` | Same | Sum of `stats.<table>.untranslatable` |
+| `metric_views_deployed` | Metric View Deployer (the answer with `deployment_results`) | `summary.deployed`; a dry run reports 0 |
+| `measures_compared` | Reconciliation (the answer with `views` and `overall`) | `overall.total_measures` |
+| `matching_share` | Same | `overall.cells_aligned` as a percentage of `overall.cells_total`; `null` when no cell was compared |
+
+The command exits with code 0 only when every model has a successful outcome for every run named. A model the command never reached counts as failed.
+
+`--resume` reads `summary.json` of each run named. A model's run is skipped when its row says `ok` with the status `COMPLETED` and `<output_dir>/<run>/<model>/result.json` still exists; its row is carried over with `resumed: true`. Once one run of a model runs again, the runs after it run again too. Without a readable summary every model runs.
+
+The summary holds no credential: a row's error is scrubbed like every other message, and a model's variables are not written.
 
 ## References
 
@@ -233,7 +325,7 @@ An in-process run sets four variables regardless of your environment, and restor
 
 ## What validate checks
 
-`kasal validate` reports findings per run, in the order the runs would execute. These block a run:
+`kasal validate` reports findings per run, in the order the runs would execute. With a model list, what depends on a model's variables or on its own files is checked per model: a finding every model has is reported once, and any other is prefixed with the models that have it (`config: model finance: …`). These block a run:
 
 | Finding | Detail |
 |---|---|
@@ -245,7 +337,8 @@ An in-process run sets four variables regardless of your environment, and restor
 | Unknown tool option | An option under `tool_configs` that the tool cannot take from its configuration, with the nearest real option: `'dryrun' is not an option of this tool (did you mean 'dry_run'?)`. Checked for the Power BI and metric view tools |
 | Placeholder left | A `<YOUR_…>` value still in a tool configuration after `tool_configs` is merged in |
 | Unresolved reference | A `${…}` that cannot be resolved |
-| Output not available | An `${output:RUN/FILE}` whose run comes later in the same command, whose file no run can write, or whose file does not exist and whose run is not part of the command |
+| Output not available | An `${output:RUN/FILE}` whose run comes later in the same command, whose file no run can write, or whose file does not exist and whose run is not part of the command. The files of one run that do not exist are named in one finding |
+| Model list not usable | A model name that is not a folder name, that is the name of a file or folder a run writes, or that two models share |
 | Engine setting as input | `inputs` holds one of the 17 keys the engine reads as settings of the run. The server refuses the same names; they are listed under [run a saved crew by id](./api_endpoints.md#run-a-saved-crew-by-id) |
 | Deploy without warehouse | The Metric View Deployer would create views (`dry_run` is not true) and `warehouse_id` is empty |
 | Server host not confirmed | `server.url` names a host that is not on this machine and was not passed with `--allow-host` |
@@ -336,7 +429,7 @@ A run with a tool error or a held-back file is reported as `FAILED` and the comm
 | `WAITING_FOR_APPROVAL` | A flow reached an approval gate and `auto_approve` is `false` |
 | `TIMED_OUT` | `timeout_minutes` passed; the message says whether the server stopped the run |
 | `ERROR` | Contact with the run was lost while waiting; or the run completed and its record, history or traces could not be read back, or its output could not be written |
-| `SKIPPED` | An earlier run of the same command did not succeed |
+| `SKIPPED` | An earlier run of the same command did not succeed. With `--keep-going` (the default for a model list): the run reads the output of a run that did not succeed |
 
 For a failed in-process run the message ends with the log file to read: `<data_dir>/logs/crew.log` for a crew, `flow.log` for a flow.
 
@@ -349,6 +442,12 @@ A run writes to `<output folder>/<run name>/`. Once a run has started, the files
 | `result.json` | Id, status, error, run name, type, crew or flow id, model, timestamps, the result, and the four lists below | The run record |
 | `traces.jsonl` | One trace event per line | The run's traces |
 | `pipeline_config.json` | The proposed pipeline configuration | Newest `pipeline_config` row of the conversion history; the config generator's answer when the history has none |
+| `measures.json` | Every measure with its DAX, as the config generator read it. Feeds `measures_json` of the UC Metric View Generator | `measures_json` of the config generator's live answer |
+| `mquery.json` | The query behind each table. Feeds `mquery_json` | `mquery_json` of the same answer |
+| `relationships.json` | The model's relationships. Feeds `relationships_json` | `relationships_json` of the same answer |
+| `visual_usage_index.json` | Where each measure is drawn. Feeds `visual_usage_index` | `visual_usage_index` of the same answer |
+| `implicit_column_measures.json` | Columns a visual aggregates without a measure. Feeds `implicit_column_measures` | `implicit_column_measures` of the same answer |
+| `report_scope.json` | The report-scope draft. Feeds `report_scope` | `report_scope` of the same answer |
 | `metric_views/<view>.yml` | One metric view definition per view | The `uc_metrics` rows of the conversion history; the run's result when there are none |
 | `metric_views.json` | The metric view definitions as one JSON object, `{view name: YAML text}`: the form the Metric View Deployer takes as `yaml_specs_json`. The worklist `none_allocated_measures` is left out | Same |
 | `sql/<view>.sql` | The statement that deploys that view | Same |
@@ -365,10 +464,12 @@ The three files of one view share a file name: every run of characters other tha
 |---|---|
 | `tool_errors` | The tool failures found in the result |
 | `skipped` | Files that were not written because they contain a credential of the run |
-| `unavailable` | Of `report.md`, `review.csv` and `scope.csv`, the ones that could not be recovered |
+| `unavailable` | Of `report.md`, `review.csv`, `scope.csv` and the six hand-off files, the ones that could not be recovered |
 | `redactions` | Where a value in `result.json` or `traces.jsonl` was replaced because its key names a credential |
 
 `report.md`, `review.csv` and `scope.csv` exist only in the generator's live answer; the conversion history does not store them. They are taken from the run's result, or from the trace of the tool call when the result is another crew's answer, as in a flow. When the generator stored views and neither place holds its answer whole, the three are listed under `unavailable`.
+
+The six hand-off files (`measures.json` to `report_scope.json`) are what a flow hands from the config crew to the generator crew. Run as two commands, the `generate` run reads them with `${output:config/<file>}`; without them the generator reads the model again through the Power BI API, where many measures come back as a bare column name instead of their DAX. They exist only in the config generator's live answer: the history row holds the measures in another shape. They are taken from the run's result, or from the trace of the tool call when the result is the agent's summary or another crew's answer. Set `result_as_answer: true` for the Pipeline Config Generator, as the scaffold does, so that the result is the tool's answer. A file is written whenever the answer has its key, also when the value is empty. When the run stored a pipeline configuration and neither place holds the answer whole, the six are listed under `unavailable`.
 
 On Linux and macOS the data directory, the output folders and the files in them are readable by their owner only (`0700` and `0600`).
 
@@ -379,7 +480,7 @@ Credentials are kept out of the files in these ways:
 - **Inputs are never written.** They hold the tool configurations the run started with.
 - **By value, in the records.** In `result.json`, `traces.jsonl` and the three report files, every credential of the run is replaced wherever it occurs, also in its JSON-escaped, URL-quoted and base64 forms. This covers every value from `${secret:…}` and `${env:…}`, every value under a credential-named key however it got there, the sign-in token of the run, and the values of `DATABRICKS_TOKEN`, `DATABRICKS_CLIENT_SECRET` and `DATABRICKS_API_KEY` when they are in the environment. Values shorter than four characters are not searched for.
 - **By key, in the records.** In `result.json` and `traces.jsonl`, a value under a key that names a credential is also replaced by `***REDACTED***`, also where the key and value appear inside text.
-- **Data for the next step is never rewritten.** Metric view definitions, their SQL, the mappings, `metric_views.json` and `pipeline_config.json` are consumed by the next step, so they are not changed and not judged by key names; a measure called `Token Count` is not a credential. One that contains a credential of the run is not written. It is named under `skipped`, and the run fails.
+- **Data for the next step is never rewritten.** Metric view definitions, their SQL, the mappings, `metric_views.json`, `pipeline_config.json` and the six hand-off files are consumed by the next step, so they are not changed and not judged by key names; a measure called `Token Count` is not a credential. One that contains a credential of the run is not written. It is named under `skipped`, and the run fails.
 - **Logs and `--verbose` are not masked.** The files under `<data_dir>/logs` are the backend's own logs, and `--verbose` prints them and the full error. Both can show credentials.
 
 The same rule decides which keys name a credential for the typed-in warning, for collecting values to mask and for redaction. Long hints such as `secret`, `password`, `credential`, `api_key`, `authorization`, `bearer`, `private_key` and `connection_string` match anywhere in the name; `token`, `pat`, `sas` and `pwd` match only as a whole word, so `max_tokens` and `parent_path` are not credentials. A key whose last word says it refers to one, such as `secret_scope` or `client_secret_name`, is not a credential.
@@ -390,15 +491,17 @@ The same rule decides which keys name a credential for the typed-in warning, for
 
 | Name | What it is |
 |---|---|
-| `load_settings`, `Settings`, `RunSpec`, `SettingsError` | The settings file |
+| `load_settings`, `Settings`, `RunSpec`, `ModelSpec`, `SettingsError` | The settings file. A `ModelSpec` is one entry of a model list: `name` and `variables` |
+| `load_models` | Reads a model list from a `.csv`, `.yaml` or `.yml` file |
 | `validate`, `Problem` | What `kasal validate` calls. A `Problem` has `run`, `message` and `blocking`, and prints as the command prints it |
-| `run`, `RunOutcome` | What `kasal run` calls. A `RunOutcome` has `name`, `execution_id`, `status`, `error`, `files`, `ok` and `as_dict()` |
+| `run`, `RunOutcome` | What `kasal run` calls. A `RunOutcome` has `name`, `execution_id`, `status`, `error`, `files`, `ok` and `as_dict()`, and also `model` (empty without a model list), `seconds`, `metrics` and `resumed` |
+| `RunMetrics`, `ModelResult`, `model_results` | The numbers of a run (`measures_translated`, `measures_untranslated`, `measures_compared`, `matching_share`, `metric_views_deployed`; `None` where the run reported none), and one model across the runs of a command: `model`, `runs`, `ok`, `status`, `error`, `seconds`, `metrics` |
 | `Resolver`, `ResolutionError` | Reference resolution |
 | `load_definition`, `Definition`, `DefinitionError` | Crew and flow files |
 | `local_app`, `remote_app`, `databricks_env`, `TransportError` | Kasal in this process, or a deployed server. Both are `async with` blocks that yield an `httpx.AsyncClient` |
 | `KasalClient`, `KasalError`, `ApprovalRequired`, `ExistsError` | Import, start, wait, read results |
 
-The modules behind them (`kasal.sdk.settings`, `secrets`, `definitions`, `transport`, `client`, `artifacts`, `validation`, `runner`) can be imported directly, for example `with_tool_configs` from `kasal.sdk.definitions` and `write_run_outputs` from `kasal.sdk.artifacts`. Those names are not covered by the stability promise.
+The modules behind them (`kasal.sdk.settings`, `secrets`, `definitions`, `transport`, `client`, `artifacts`, `validation`, `runner`, `models`, `outcomes`, `summary`) can be imported directly, for example `with_tool_configs` from `kasal.sdk.definitions` and `write_run_outputs` from `kasal.sdk.artifacts`. Those names are not covered by the stability promise.
 
 Run the runs of a settings file in-process:
 
@@ -428,6 +531,28 @@ if __name__ == "__main__":
 The main guard is required for an in-process run. A run executes in a child process that imports the calling script again; without `if __name__ == "__main__":` the child would start a second app. `local_app` refuses to start inside such a child and says so. The `kasal` command is not affected.
 
 `run` takes `replace`, `allow_hosts`, `trust` and `enable_tools` as keyword arguments, with the meaning of the command-line switches of those names; `replace` defaults to true in-process and false on a deployed server. `validate` takes `trust` and `allow_hosts` the same way. A refused run comes back as a `RunOutcome` with the status `REFUSED`.
+
+`run` also takes `models`, `keep_going`, `parallel` and `resume`, with the meaning of the command-line flags. `models` is a list of `ModelSpec`; `None` takes the `models` of the settings and an empty list runs without one. `keep_going=None` is the default of the command: true for a model list. A value the command would refuse (`parallel` above 8, or above 1 in-process) raises `SettingsError` before anything is started. Run a model list and read one result per model:
+
+```python
+import asyncio
+from pathlib import Path
+
+from kasal.sdk import load_models, load_settings, model_results, run
+
+
+def main() -> None:
+    settings = load_settings(Path("kasal.yml"))
+    models = load_models(Path("models.csv"))
+    names = ["config", "generate"]
+    outcomes = asyncio.run(run(settings, names, models=models, on_event=print))
+    for result in model_results(outcomes, names, [model.name for model in models]):
+        print(result.model, result.status, result.metrics.measures_translated, result.error)
+
+
+if __name__ == "__main__":
+    main()
+```
 
 Drive a deployed Kasal step by step with the client:
 

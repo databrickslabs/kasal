@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kasal.sdk import runner
+from kasal.sdk import runner, session
 from kasal.sdk.client import KasalError
 from kasal.sdk.settings import load_settings
 
@@ -115,7 +115,7 @@ def test_the_sign_in_token_of_the_invocation_is_scrubbed_too(
 
     monkeypatch.setattr(transport, "databricks_env", databricks_env)
     monkeypatch.setattr(transport, "local_app", local_app)
-    monkeypatch.setattr(runner, "KasalClient", lambda _http: client)
+    monkeypatch.setattr(session, "KasalClient", lambda _http: client)
     events: list[str] = []
 
     outcomes = asyncio.run(
@@ -211,7 +211,7 @@ def test_the_bearer_token_sent_to_a_deployed_server_is_scrubbed(
 
     client.wait = wait  # type: ignore[method-assign]
     monkeypatch.setattr(transport, "remote_app", remote_app)
-    monkeypatch.setattr(runner, "KasalClient", lambda _http: client)
+    monkeypatch.setattr(session, "KasalClient", lambda _http: client)
     events: list[str] = []
 
     outcomes = asyncio.run(
@@ -260,7 +260,7 @@ def test_auth_env_names_no_profile_anywhere(
 
     monkeypatch.setattr(transport, "databricks_env", databricks_env)
     monkeypatch.setattr(transport, "local_app", local_app)
-    monkeypatch.setattr(runner, "KasalClient", lambda _http: FakeClient())
+    monkeypatch.setattr(session, "KasalClient", lambda _http: FakeClient())
 
     outcomes = asyncio.run(
         runner.run(settings, ["config"], resolver=resolver_for(settings))
@@ -298,7 +298,7 @@ def test_a_deployed_server_gets_the_profile_and_the_allowed_hosts(
         yield object()
 
     monkeypatch.setattr(transport, "remote_app", remote_app)
-    monkeypatch.setattr(runner, "KasalClient", lambda _http: FakeClient())
+    monkeypatch.setattr(session, "KasalClient", lambda _http: FakeClient())
 
     asyncio.run(
         runner.run(

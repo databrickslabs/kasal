@@ -11,6 +11,7 @@ How to migrate a Power BI semantic model to Unity Catalog Metric Views from a te
 - [Generate the metric views](#generate-the-metric-views)
 - [Deploy the metric views](#deploy-the-metric-views)
 - [Run the whole pipeline as one flow](#run-the-whole-pipeline-as-one-flow)
+- [Migrate many models with one command](#migrate-many-models-with-one-command)
 - [Use another Power BI sign-in](#use-another-power-bi-sign-in)
 - [Keep the project in git](#keep-the-project-in-git)
 - [Related](#related)
@@ -22,10 +23,9 @@ Three runs, each a crew with one tool. Each run writes its result to its own fol
 ```mermaid
 flowchart LR
     PBI[("Power BI<br/>semantic model")] --> C["kasal run config<br/>Tool 90"]
-    C -->|"out/config/<br/>pipeline_config.json"| G["kasal run generate<br/>Tool 86"]
+    C -->|"out/config/<br/>pipeline_config.json<br/>measures.json, mquery.json<br/>and four more"| G["kasal run generate<br/>Tool 86"]
     C -.->|"copy"| RV{{"You review and edit<br/>pipeline_config.reviewed.json"}}
     RV -.->|"read as your own file"| G
-    PBI -.->|"measures and queries,<br/>read again"| G
     G -->|"out/generate/<br/>metric_views.json"| D["kasal run deploy<br/>Tool 88, dry run"]
     G --> F["out/generate/<br/>metric_views/*.yml<br/>sql/*.sql"]
     D -->|"dry_run: false"| UC[("Unity Catalog<br/>metric views")]
@@ -35,8 +35,8 @@ The runs of the scaffold are:
 
 | Run | Crew file | Tool | Reads | Writes |
 |---|---|---|---|---|
-| `config` | `crew_ucmv_pipeline_config_generator.json` | Pipeline Config Generator (90) | The Power BI model | `out/config/pipeline_config.json` |
-| `generate` | `crew_uc_metric_view_generator.json` | UC Metric View Generator (86) | `${output:config/pipeline_config.json}`, the Power BI model | `out/generate/metric_views/*.yml`, `out/generate/sql/*.sql`, `out/generate/metric_views.json` |
+| `config` | `crew_ucmv_pipeline_config_generator.json` | Pipeline Config Generator (90) | The Power BI model | `out/config/pipeline_config.json`, and the model as it was read: `measures.json`, `mquery.json`, `relationships.json`, `visual_usage_index.json`, `implicit_column_measures.json`, `report_scope.json` |
+| `generate` | `crew_uc_metric_view_generator.json` | UC Metric View Generator (86) | The seven files of `config`, each as `${output:config/<file>}` | `out/generate/metric_views/*.yml`, `out/generate/sql/*.sql`, `out/generate/metric_views.json` |
 | `deploy` | `crew_metric_view_deployer.json` | Metric View Deployer (88) | `${output:generate/metric_views.json}` | `out/deploy/result.json` |
 | `pipeline` | `flow_ucmv_full_pipeline.json` | Tools 90, 86, 91 and 92 in one flow of four crews | The Power BI model | `out/pipeline/…` |
 | `dashboard` | `flow_pbi_to_dashboard_pipeline.json` | Tools 78, 94 and 95 in one flow of three crews | The report, and the metric views of the latest `generate` or `pipeline` run | `out/dashboard/…` |
@@ -106,7 +106,18 @@ Run the first step:
 kasal run config
 ```
 
-The crew calls the Pipeline Config Generator, which reads the model's measures, relationships and table sources from Power BI and proposes a pipeline config. The run writes `out/config/pipeline_config.json`. The scaffold gives it 30 minutes. For what the tool reads and which service principal each call uses, see [tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md).
+The crew calls the Pipeline Config Generator, which reads the model's measures, relationships and table sources from Power BI and proposes a pipeline config. The run writes `out/config/pipeline_config.json`, and beside it what the tool read from the model:
+
+| File | Content | Option of the generator it feeds |
+|---|---|---|
+| `out/config/measures.json` | Every measure with its DAX | `measures_json` |
+| `out/config/mquery.json` | The query behind each table | `mquery_json` |
+| `out/config/relationships.json` | The model's relationships | `relationships_json` |
+| `out/config/visual_usage_index.json` | Where each measure is drawn in the report | `visual_usage_index` |
+| `out/config/implicit_column_measures.json` | Columns a visual aggregates without a measure | `implicit_column_measures` |
+| `out/config/report_scope.json` | The report-scope draft | `report_scope` |
+
+The scaffold sets `result_as_answer: true` for this run, so the run's result is the tool's answer as it is, and the six files are written from it. A file is written also when its content is empty (a model without a report has no visual usage), so the `generate` run always finds it. The scaffold gives the run 30 minutes. For what the tool reads and which service principal each call uses, see [tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md).
 
 ## Review the pipeline config
 
@@ -135,7 +146,24 @@ Run the second step:
 kasal run generate
 ```
 
-The run hands the pipeline config to the UC Metric View Generator as `config_json`: the output of the `config` run, or your reviewed file. The generator reads the measures and queries from Power BI again with the same credentials, translates them, and writes:
+The run hands the pipeline config to the UC Metric View Generator as `config_json`: the output of the `config` run, or your reviewed file. It also hands over the six files the `config` run wrote beside it, so the generator works on the model as the `config` run read it:
+
+```yaml
+  generate:
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${output:config/pipeline_config.json}
+        measures_json: ${output:config/measures.json}
+        mquery_json: ${output:config/mquery.json}
+        relationships_json: ${output:config/relationships.json}
+        visual_usage_index: ${output:config/visual_usage_index.json}
+        implicit_column_measures: ${output:config/implicit_column_measures.json}
+        report_scope: ${output:config/report_scope.json}
+```
+
+Keep these lines. Without `measures_json` and `mquery_json` the generator reads the model a second time through the Power BI API, and there many measures come back as a bare column name instead of their DAX, so they cannot be translated. On one real model, 167 of 361 measures (46 %) were translated without the hand-over and 334 of 421 (79 %) with it. This is the same hand-over a flow makes from the config crew to the generator crew. The Power BI credentials stay in the run: the generator uses them only when `measures.json` or `mquery.json` is empty. A file a run reads can be at most 5 MB; a model whose `measures.json` is larger is refused with a message that names the file.
+
+The generator translates the measures and writes:
 
 | File | Content |
 |---|---|
@@ -151,7 +179,7 @@ To change the result, edit your reviewed config and run `generate` again. Once t
 
 The generator can also write `metric_views/none_allocated_measures.yml`: its worklist of measures it could not place on any table. It is left out of `metric_views.json`, because it is not a view to deploy. A `generate` that produces nothing but that worklist counts as failed.
 
-`kasal run generate` on its own reads the pipeline config that an earlier command left in `out/config/`, and `kasal validate` prints a warning that it does. When that file does not exist, the run is refused: run `kasal run config generate`.
+`kasal run generate` on its own reads the files that an earlier command left in `out/config/`, and `kasal validate` prints a warning that it does. When a file does not exist, the run is refused and the message names the missing files: run `kasal run config generate`. An `out/config/` written by an older version of the package has the pipeline config only; run `config` again to get the six other files.
 
 ## Deploy the metric views
 
@@ -201,6 +229,63 @@ Use the three single runs while you are still tuning the config, and the flow fo
 
 The scaffold has one more flow, `dashboard`: it reads the report's visuals, maps them to metric views and creates an AI/BI dashboard. It maps to the metric views of the latest `generate` or `pipeline` run in the project's data directory, so run one of those first. It also stops twice for approval.
 
+## Migrate many models with one command
+
+A model list runs the same runs once per Power BI model. Write the list into `kasal.yml`, or into a file of its own:
+
+```yaml
+models:
+  - name: sales                 # optional; without it the dataset id is the name
+    workspace_id: 00000000-0000-0000-0000-000000000011
+    dataset_id: 00000000-0000-0000-0000-000000000012
+    variables:                  # any other variable that differs for this model
+      report_id: 00000000-0000-0000-0000-000000000013
+      schema_name: sales_metrics
+  - name: finance
+    workspace_id: 00000000-0000-0000-0000-000000000011
+    dataset_id: 00000000-0000-0000-0000-000000000022
+    variables:
+      report_id: 00000000-0000-0000-0000-000000000023
+      schema_name: finance_metrics
+```
+
+```bash
+kasal run config generate                       # the list in kasal.yml
+kasal run config generate --models models.csv   # or a list in a file
+```
+
+A CSV file has a header row. The columns `name`, `workspace_id` and `dataset_id` are those fields; every other column is a variable of that name, and an empty cell sets nothing:
+
+```text
+name,workspace_id,dataset_id,report_id,schema_name
+sales,00000000-0000-0000-0000-000000000011,00000000-0000-0000-0000-000000000012,00000000-0000-0000-0000-000000000013,sales_metrics
+finance,00000000-0000-0000-0000-000000000011,00000000-0000-0000-0000-000000000022,00000000-0000-0000-0000-000000000023,finance_metrics
+```
+
+What a model changes:
+
+- **Variables.** A model's variables override the `variables` of the file for its runs, and `--var` overrides both. `${var:model_name}` is the model's name.
+- **Output folder.** Each model writes to `out/<run>/<model>/`. A file one run hands to the next stays inside the model: for `sales`, `${output:config/pipeline_config.json}` reads `out/config/sales/pipeline_config.json`. The name becomes a folder name, so it holds only letters, digits, `.`, `_` and `-`.
+- **Order.** All runs of the first model, then all runs of the second.
+
+What the command does after a failure, and at the end:
+
+| Behavior | Default | Flag |
+|---|---|---|
+| Carry on after a model that fails | Yes for a model list. A run that reads the output of a failed run of the same model is skipped | `--fail-fast` stops the whole command at the first failure. `--keep-going` gives a command without a model list the same behavior |
+| Run models side by side | No, one after another | `--parallel N`, at most 8, on a deployed Kasal only |
+| Skip what succeeded in the last command | No | `--resume` |
+
+The command ends with one line per model and run, and writes the same rows to `out/<run>/summary.md` and `out/<run>/summary.json`: status, measures translated and untranslated, measures compared and the matching share, metric views deployed, time and error. A number is a dash (`null` in the JSON) when the run did not report it; the `config` run reports none. The files are rewritten after each model, so a command that is interrupted leaves the rows of the models that finished. The exit code is 0 only when every model succeeded.
+
+`--resume` reads `out/<run>/summary.json`. It skips a model's run that succeeded in the last command and whose `result.json` is still in its folder, and runs the rest. When an earlier run of a model runs again, the later runs of that model run again too.
+
+**In-process runs are sequential.** Without `server.url`, Kasal runs inside the command on `server.data_dir`, which one command and one run at a time may use. `--parallel 2` is refused there with a message that says so. Against a deployed Kasal, each model is its own execution through the API and up to eight run at once. Each run calls Power BI, which throttles callers; the Power BI tools wait and retry a throttled call themselves, so a higher number mostly adds waiting.
+
+**Each model gets crews of its own on the server.** A run's values reach its tools through the crew as it is saved, so every model's crew is saved under `<crew name> [<model>]`, and a flow under `<flow name> [<model>]`. Two models never share a crew: side by side, the second would overwrite the values of the first while it runs. These crews are kept after the run. The run record on the server points at the crew it ran, and the next command updates the same crews in place, so their number is the number of models and does not grow. On a deployed server the next command therefore needs `--replace`, as for any crew that is already saved there. Like every imported crew, they hold the run's tool settings, credentials included; delete them in the UI when the migration is done.
+
+The four command-line-only switches work as for a single run: `--allow-host`, `--replace`, `--enable-tools` and `--trust` cannot be set in the model list either.
+
 ## Use another Power BI sign-in
 
 The scaffold uses service principals. The Power BI tools accept three sign-ins, and the keys you put under `tool_configs` decide which one is used:
@@ -236,10 +321,11 @@ Commit the files that define the migration, and leave out what a run produces:
 | `kasal.yml` | Yes | It holds names and ids, no credentials |
 | `crews/`, `flows/` | Yes | The definitions the runs execute |
 | `pipeline_config.reviewed.json` | Yes | The reviewed input of `generate` |
+| `models.csv` | Yes | The model list, when you keep it in a file. It holds ids and names; keep credentials out of its variables |
 | `.kasal/` | No | The local database and logs. It holds the tool settings of the imported crews, credentials included; `kasal init` adds it to `.gitignore` |
 | `out/` | No | Run output; the files a run writes are replaced by the next run of the same name. `kasal init` adds it to `.gitignore`. Copy what you want to keep, such as the metric view YAML files, to a tracked folder |
 
-Output files never contain the run's inputs, and credentials are replaced in the records before they are written. The data files (`pipeline_config.json`, the metric views, `metric_views.json`) are never rewritten: one that would contain a credential of the run is not written at all, and the run fails. For the rules, see [credentials in output](../headless-reference.md#credentials-in-output).
+Output files never contain the run's inputs, and credentials are replaced in the records before they are written. The data files (`pipeline_config.json`, the six files beside it, the metric views, `metric_views.json`) are never rewritten: one that would contain a credential of the run is not written at all, and the run fails. For the rules, see [credentials in output](../headless-reference.md#credentials-in-output).
 
 ## Related
 

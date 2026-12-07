@@ -28,6 +28,23 @@ wrote or reviewed should do), ``replace`` and ``enable_tools`` (change what is
 saved on a deployed server). Without them such a run ends as ``REFUSED`` and
 nothing was changed.
 
+**Many models, one command.** A ``models:`` list in the settings file (or
+``run(..., models=load_models(path))``) runs every named run once per model,
+with that model's variables, into ``<output_dir>/<run>/<model>/``::
+
+      outcomes = asyncio.run(
+          run(settings, ["config", "generate"], keep_going=True, parallel=4)
+      )
+      names = [model.name for model in settings.models]
+      for result in model_results(outcomes, ["config", "generate"], names):
+          print(result.model, result.ok, result.metrics.measures_translated)
+
+``keep_going`` defaults to true for a model list (a plain command stops at the
+first failure), ``parallel`` needs a deployed server, ``resume=True`` skips what
+succeeded in the last command. Each outcome carries its ``model``, its
+``seconds`` and its ``metrics`` (``RunMetrics``: numbers the tools reported,
+``None`` where a run reported none).
+
 **The main guard is not optional for an in-process run.** A run executes in a
 child process, and that child imports the script again; without the guard the
 script would start a second Kasal inside the child. ``local_app`` refuses to
@@ -40,8 +57,8 @@ the result. ``databricks_env`` is the sign-in a profile-based in-process run
 passes to ``local_app``.
 
 The modules behind these names (``settings``, ``secrets``, ``definitions``,
-``transport``, ``client``, ``artifacts``, ``validation``, ``runner``) can be
-imported directly; only what is listed in ``__all__`` is kept stable.
+``transport``, ``client``, ``artifacts``, ``validation``, ``runner``,
+``models``, ``outcomes``, ``summary``) can be imported directly; only what is listed in ``__all__`` is kept stable.
 
 Names are loaded on first use, so ``import kasal.sdk`` is cheap and never needs
 the backend; only an in-process run loads it.
@@ -58,10 +75,15 @@ _EXPORTS = {
     "Definition": "definitions",
     "DefinitionError": "definitions",
     "load_definition": "definitions",
-    "RunOutcome": "runner",
+    "ModelResult": "outcomes",
+    "RunMetrics": "outcomes",
+    "RunOutcome": "outcomes",
+    "model_results": "outcomes",
+    "load_models": "models",
     "run": "runner",
     "ResolutionError": "secrets",
     "Resolver": "secrets",
+    "ModelSpec": "settings",
     "RunSpec": "settings",
     "Settings": "settings",
     "SettingsError": "settings",
@@ -81,9 +103,12 @@ __all__ = [
     "ExistsError",
     "KasalClient",
     "KasalError",
+    "ModelResult",
+    "ModelSpec",
     "Problem",
     "ResolutionError",
     "Resolver",
+    "RunMetrics",
     "RunOutcome",
     "RunSpec",
     "Settings",
@@ -91,8 +116,10 @@ __all__ = [
     "TransportError",
     "databricks_env",
     "load_definition",
+    "load_models",
     "load_settings",
     "local_app",
+    "model_results",
     "remote_app",
     "run",
     "validate",

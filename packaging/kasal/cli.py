@@ -23,6 +23,12 @@ or changed), 130 interrupted (Ctrl-C or SIGTERM).
 `kasal run` writes progress to stderr, one line at a time, and the result to
 stdout (a table, or JSON with `--json`), so the result can be piped.
 
+With a model list (`models:` in the settings file, or `--models FILE`) every
+run is executed once per model, carrying on after a model that fails
+(`--fail-fast` stops instead), and the exit code is 0 only when every model
+succeeded. `--parallel N` runs N models side by side on a deployed server;
+`--resume` does not run again what succeeded in the last command.
+
 Four switches exist on the command line only, never in the settings file or
 the environment: `--allow-host`, `--trust`, `--replace`, `--enable-tools`.
 Each lets a run do something a settings file taken from someone else must not
@@ -34,7 +40,6 @@ import asyncio
 import dataclasses
 import json
 import os
-import re
 import shutil
 import sys
 import traceback
@@ -290,6 +295,19 @@ def _settings_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--models",
+        default="",
+        metavar="FILE",
+        help=(
+            "A model list (.csv, .yaml or .yml), used instead of `models:` in the "
+            "settings file: every run is executed once per model, with that "
+            "model's variables, into <output_dir>/<run>/<model>/. CSV: a header "
+            "row; the columns name, workspace_id and dataset_id are those "
+            "fields, every other column is a variable. Relative to the current "
+            "folder"
+        ),
+    )
+    parser.add_argument(
         "--allow-host",
         action="append",
         default=[],
@@ -322,25 +340,23 @@ def _settings_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-_INTEGER = re.compile(r"-?(0|[1-9]\d*)")
-_DECIMAL = re.compile(r"-?(0|[1-9]\d*)\.\d+")
-
-
 def _scalar(text: str) -> Any:
-    """A `--var` value: a boolean or a plain number where it is one, else text.
+    """A `--var` value: a boolean or a plain number where it is one, else text
+    (`kasal.sdk.models.scalar` says why nothing else is converted)."""
+    from kasal.sdk.models import scalar
 
-    `--var dry_run=false` must be the boolean, not the text "false" (which a
-    tool reads as true). Nothing else is converted: read as YAML, `00123` would
-    become 83, `2024_01` 202401, `1:30` 90 and `on` true, and an id or a schema
-    name would reach the tool as something else.
-    """
-    if text.lower() in ("true", "false"):
-        return text.lower() == "true"
-    if _INTEGER.fullmatch(text):
-        return int(text)
-    if _DECIMAL.fullmatch(text):
-        return float(text)
-    return text
+    return scalar(text)
+
+
+def _load(args: argparse.Namespace) -> Any:
+    """The settings file with what the command line sets: `--var`, `--models`."""
+    from kasal.sdk.models import load_models
+    from kasal.sdk.settings import load_settings
+
+    settings = load_settings(Path(args.file), variables=_variables(args.var))
+    if args.models:
+        settings = dataclasses.replace(settings, models=load_models(Path(args.models)))
+    return settings
 
 
 def _variables(pairs: Sequence[str]) -> dict[str, Any]:
@@ -376,7 +392,6 @@ def _refused(message: str, problems: Sequence[Any] = (), *, as_json: bool) -> in
 
 def _validate(argv: Sequence[str]) -> int:
     from kasal.sdk import runner
-    from kasal.sdk.settings import load_settings
 
     parser = argparse.ArgumentParser(
         prog="kasal validate",
@@ -399,7 +414,7 @@ def _validate(argv: Sequence[str]) -> int:
     args = parser.parse_intermixed_args(list(argv))
 
     def command() -> int:
-        settings = load_settings(Path(args.file), variables=_variables(args.var))
+        settings = _load(args)
         problems = runner.validate(
             settings,
             args.runs,
@@ -411,7 +426,8 @@ def _validate(argv: Sequence[str]) -> int:
         if blocking:
             return _fail(f"{blocking} problem(s) in {settings.path}")
         checked = args.runs or list(settings.runs)
-        print(f"OK: {', '.join(checked) or 'no runs'} ({settings.path})")
+        models = f" for {len(settings.models)} model(s)" if settings.models else ""
+        print(f"OK: {', '.join(checked) or 'no runs'}{models} ({settings.path})")
         return EXIT_OK
 
     # Nothing runs here, so a failure nobody foresaw is a problem with the setup.
@@ -425,15 +441,18 @@ def _progress(line: str) -> None:
 
 def _run(argv: Sequence[str]) -> int:
     from kasal.sdk import runner
-    from kasal.sdk.settings import load_settings
+    from kasal.sdk.models import MAX_PARALLEL
 
     parser = argparse.ArgumentParser(
         prog="kasal run",
         description=(
             "Run crews / flows of the settings file without the UI: in-process, "
             "or on the server named under server.url. Runs execute in the order "
-            "given and stop at the first that does not succeed. Progress goes "
-            "to stderr, the result to stdout."
+            "given and stop at the first that does not succeed. With a model "
+            "list (models: in the settings file, or --models) each run is "
+            "executed once per model, carrying on after a model that fails, and "
+            "a summary is written to <output_dir>/<run>/summary.md. Progress "
+            "goes to stderr, the result to stdout."
         ),
     )
     parser.add_argument(
@@ -473,12 +492,54 @@ def _run(argv: Sequence[str]) -> int:
             "(In-process runs always enable them.)"
         ),
     )
+    after_failure = parser.add_mutually_exclusive_group()
+    after_failure.add_argument(
+        "--keep-going",
+        dest="keep_going",
+        action="store_const",
+        const=True,
+        default=None,
+        help=(
+            "Carry on after a run that does not succeed. A run that reads the "
+            "output of a failed run is skipped. The default for a model list"
+        ),
+    )
+    after_failure.add_argument(
+        "--fail-fast",
+        dest="keep_going",
+        action="store_const",
+        const=False,
+        help=(
+            "Stop at the first run that does not succeed; nothing more is "
+            "started, for any model. The default without a model list"
+        ),
+    )
+    parser.add_argument(
+        "--parallel",
+        type=int,
+        default=1,
+        metavar="N",
+        help=(
+            f"With a model list on a deployed server: run N models side by side "
+            f"(default 1, at most {MAX_PARALLEL}; each run calls Power BI, which "
+            "throttles). In-process the models always run one after another: "
+            "the data folder serves one run at a time"
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "With a model list: do not run again what succeeded in the last "
+            "command (read from <output_dir>/<run>/summary.json); run the rest"
+        ),
+    )
     _settings_arguments(parser)
     # Intermixed: `kasal run a --var k=v b` names two runs, not one.
     args = parser.parse_intermixed_args(list(argv))
 
     def command() -> int:
-        settings = load_settings(Path(args.file), variables=_variables(args.var))
+        settings = _load(args)
         if args.out:
             settings = dataclasses.replace(
                 settings, output_dir=Path(args.out).expanduser().resolve()
@@ -496,6 +557,12 @@ def _run(argv: Sequence[str]) -> int:
                 [problem for problem in problems if problem.blocking],
                 as_json=args.json,
             )
+        options: dict[str, Any] = {}
+        if settings.models or args.parallel != 1 or args.resume:
+            # Only when asked for: a plain command calls `run` as it always did.
+            options = {"parallel": args.parallel, "resume": args.resume}
+        if args.keep_going is not None:
+            options["keep_going"] = args.keep_going
         outcomes = asyncio.run(
             runner.run(
                 settings,
@@ -506,30 +573,16 @@ def _run(argv: Sequence[str]) -> int:
                 allow_hosts=tuple(args.allow_host),
                 trust=args.trust,
                 enable_tools=args.enable_tools,
+                **options,
             )
         )
-        done = {outcome.name for outcome in outcomes}
-        not_run = [name for name in args.runs if name not in done]
-        succeeded = all(outcome.ok for outcome in outcomes) and not not_run
         # A refused run started nothing and changed nothing: the command line
         # has to change, which is what exit code 2 says.
         refused = any(outcome.status == runner.REFUSED for outcome in outcomes)
-        if args.json:
-            result = {
-                "ok": succeeded,
-                "output_dir": str(settings.output_dir),
-                "runs": [outcome.as_dict() for outcome in outcomes],
-                "skipped": not_run,
-            }
-            print(json.dumps(result, indent=2))
+        if settings.models:
+            succeeded = _report_models(settings, args.runs, outcomes, args.json)
         else:
-            for outcome in outcomes:
-                run_id = outcome.execution_id or "-"
-                print(f"{outcome.name:<16} {outcome.status:<22} {run_id}")
-            for name in not_run:
-                print(f"{name:<16} {'SKIPPED':<22} -")
-            if succeeded:
-                print(f"Output: {settings.output_dir}")
+            succeeded = _report_runs(settings, args.runs, outcomes, args.json)
         if succeeded:
             return EXIT_OK
         return EXIT_CONFIG if refused else EXIT_RUN_FAILED
@@ -537,6 +590,71 @@ def _run(argv: Sequence[str]) -> int:
     return _guarded(
         command, args.verbose, unexpected=EXIT_RUN_FAILED, as_json=args.json
     )
+
+
+def _report_runs(
+    settings: Any, names: Sequence[str], outcomes: Sequence[Any], as_json: bool
+) -> bool:
+    """Print the result of a plain command; whether every run succeeded."""
+    done = {outcome.name for outcome in outcomes}
+    not_run = [name for name in names if name not in done]
+    succeeded = all(outcome.ok for outcome in outcomes) and not not_run
+    if as_json:
+        result = {
+            "ok": succeeded,
+            "output_dir": str(settings.output_dir),
+            "runs": [outcome.as_dict() for outcome in outcomes],
+            "skipped": not_run,
+        }
+        print(json.dumps(result, indent=2))
+        return succeeded
+    for outcome in outcomes:
+        run_id = outcome.execution_id or "-"
+        print(f"{outcome.name:<16} {outcome.status:<22} {run_id}")
+    for name in not_run:
+        print(f"{name:<16} {'SKIPPED':<22} -")
+    if succeeded:
+        print(f"Output: {settings.output_dir}")
+    return succeeded
+
+
+def _report_models(
+    settings: Any, names: Sequence[str], outcomes: Sequence[Any], as_json: bool
+) -> bool:
+    """Print the result of a model list; whether every model succeeded."""
+    from kasal.sdk.outcomes import model_results
+    from kasal.sdk.summary import SUMMARY_MD, table
+
+    results = model_results(outcomes, names, [m.name for m in settings.models])
+    succeeded = all(result.ok for result in results)
+    failed = [result.model for result in results if not result.ok]
+    summaries = [
+        str(path)
+        for path in (settings.output_dir / name / SUMMARY_MD for name in names)
+        if path.is_file()
+    ]
+    if as_json:
+        printed = {
+            "ok": succeeded,
+            "output_dir": str(settings.output_dir),
+            "models": [result.as_dict() for result in results],
+            "failed": failed,
+            "summaries": summaries,
+        }
+        print(json.dumps(printed, indent=2))
+        return succeeded
+    for line in table(outcomes):
+        print(line)
+    for result in results:
+        if not result.runs:
+            print(f"{result.model}: {result.error}")
+    print(
+        f"{len(results) - len(failed)} of {len(results)} model(s) succeeded"
+        + (f"; failed: {', '.join(failed)}" if failed else "")
+    )
+    for path in summaries:
+        print(f"Summary: {path}")
+    return succeeded
 
 
 def _fail(message: str) -> int:

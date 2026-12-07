@@ -6,6 +6,8 @@
 #   kasal run deploy            3. dry run: list what would be created. Nothing is sent to Databricks
 #   kasal run config generate   several runs in one go, in order, stopping at the first that fails
 #   kasal run pipeline          config -> generate -> validate -> Genie space as ONE flow run
+#   kasal run config generate --models models.csv
+#                               the same runs once per Power BI model of a list (see `models` below)
 #
 # Values in ${...} are filled in when a run starts:
 #   ${var:NAME}         a value from `variables` below (or --var NAME=VALUE)
@@ -67,6 +69,35 @@ variables:
   schema_name: example_schema
   warehouse_id: ""     # SQL warehouse id. Needed to create the views (`deploy` with dry_run: false)
 
+# Many Power BI models with one command. With a list here (or in a file: --models models.csv)
+# every run named on the command line is executed once per model, with that model's variables
+# over the ones above (--var still wins), and writes to <output_dir>/<run>/<model>/. A file
+# one run hands to the next stays inside the model: ${output:config/pipeline_config.json}
+# reads <output_dir>/config/<model>/pipeline_config.json. ${var:model_name} is the model's name.
+#   - The command carries on after a model that fails (--fail-fast stops instead) and ends
+#     with one row per model; the same rows are in <output_dir>/<run>/summary.md and .json.
+#     The exit code is 0 only when every model succeeded.
+#   - --resume does not run again what succeeded in the last command.
+#   - --parallel N runs N models side by side (at most 8), on a deployed Kasal only. In-process
+#     the models run one after another: data_dir serves one run at a time.
+#   - Each model gets crews of its own on the server, saved as "<crew name> [<model>]", and
+#     they stay there, updated in place by the next command.
+# The name becomes a folder name (letters, digits, . _ -); without one, the dataset id is used.
+#
+# models:
+#   - name: sales
+#     workspace_id: 00000000-0000-0000-0000-000000000011
+#     dataset_id: 00000000-0000-0000-0000-000000000012
+#     variables:
+#       report_id: 00000000-0000-0000-0000-000000000013
+#       schema_name: sales_metrics
+#   - name: finance
+#     workspace_id: 00000000-0000-0000-0000-000000000011
+#     dataset_id: 00000000-0000-0000-0000-000000000022
+#     variables:
+#       report_id: 00000000-0000-0000-0000-000000000023
+#       schema_name: finance_metrics
+
 # Run-level model: used where a run needs a model that no agent names (a crew manager,
 # guardrails). It does NOT replace an agent's own model: that is the `llm` of each agent in
 # the crew file (the examples use databricks-claude-sonnet-4-5). Change it there.
@@ -74,12 +105,18 @@ model: ""
 output_dir: out        # each run writes to <output_dir>/<run name>/ (relative to this file)
 
 runs:
-  # 1. Power BI model -> proposed pipeline config (out/config/pipeline_config.json).
+  # 1. Power BI model -> proposed pipeline config (out/config/pipeline_config.json), and what
+  #    was read from the model on the way: measures.json (each measure with its DAX),
+  #    mquery.json, relationships.json, visual_usage_index.json, implicit_column_measures.json
+  #    and report_scope.json, all in out/config/. `generate` reads them.
   config:
     definition: crews/crew_ucmv_pipeline_config_generator.json
     timeout_minutes: 30
     tool_configs:
       Pipeline Config Generator:
+        # The run's result is the tool's answer as it is, not the agent's summary of it:
+        # the files above are written from that answer.
+        result_as_answer: true
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         report_id: ${var:report_id}
@@ -93,7 +130,6 @@ runs:
 
   # 2. Pipeline config -> metric views (out/generate/metric_views/*.yml, out/generate/sql/*.sql,
   #    and out/generate/metric_views.json, the same views as one file for `deploy`).
-  #    The measures and queries are read from Power BI again with the same credentials.
   #
   #    To review or edit the proposed config first: copy out/config/pipeline_config.json to a
   #    file of your own (it is replaced by the next `kasal run config`), edit that, and read it
@@ -105,10 +141,26 @@ runs:
     tool_configs:
       UC Metric View Generator:
         config_json: ${output:config/pipeline_config.json}
+        # The model as the config run read it, so the generator does not read it again with
+        # less detail: read a second time through the Power BI API, many measures come back
+        # as a bare column name instead of their DAX and cannot be translated. This is what a
+        # flow hands from the config crew to this one. Keep the six lines together; to feed
+        # an edited copy, read your own file instead: measures_json: ${file:measures.reviewed.json}
+        measures_json: ${output:config/measures.json}
+        mquery_json: ${output:config/mquery.json}
+        relationships_json: ${output:config/relationships.json}
+        visual_usage_index: ${output:config/visual_usage_index.json}
+        implicit_column_measures: ${output:config/implicit_column_measures.json}
+        report_scope: ${output:config/report_scope.json}
+        # The crew file sets this already; said here too, because the report files
+        # (report.md, review.csv, scope.csv) are written from the tool's own answer.
+        result_as_answer: true
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         catalog: ${var:catalog}
         schema_name: ${var:schema_name}
+        # Only used when measures.json or mquery.json came out empty: the generator then
+        # reads the model from Power BI itself, as it did before.
         tenant_id: ${secret:tenant_id}
         client_id: ${secret:client_id}
         client_secret: ${secret:client_secret}

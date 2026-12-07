@@ -8,6 +8,7 @@ import yaml
 from kasal import cli
 from kasal.sdk import validation
 from kasal.sdk.definitions import TOOL_OPTIONS, load_definition, referenced_crew_ids
+from kasal.sdk.handoff import HANDOFF_FILES
 from kasal.sdk.secrets import output_references
 from kasal.sdk.settings import literal_secrets, load_settings
 
@@ -251,7 +252,18 @@ def test_runs_hand_their_files_on_through_the_output_folder(scaffold: Path) -> N
             for _, run, file in output_references(settings.runs[name].tool_configs)
         ]
 
-    assert hand_offs("generate") == [("config", "pipeline_config.json")]
+    # The config and, beside it, the model as the config run read it: what a
+    # flow hands from the config crew to the generator.
+    assert hand_offs("generate") == [
+        ("config", "pipeline_config.json"),
+        *(("config", file) for file in HANDOFF_FILES.values()),
+    ]
+    options = settings.runs["generate"].tool_configs["UC Metric View Generator"]
+    for key, file in HANDOFF_FILES.items():
+        assert options[key] == f"${{output:config/{file}}}"
+    assert options["result_as_answer"] is True
+    config = settings.runs["config"].tool_configs["Pipeline Config Generator"]
+    assert config["result_as_answer"] is True
     assert hand_offs("deploy") == [("generate", "metric_views.json")]
     assert "${file:" not in "".join(
         line
@@ -323,9 +335,12 @@ def test_a_run_on_its_own_needs_the_file_of_the_run_before_it(scaffold: Path) ->
     generate = [p for p in validation.validate(settings, ["generate"]) if p.blocking]
     deploy = [p for p in validation.validate(settings, ["deploy"]) if p.blocking]
 
+    # One finding for the seven files of `config`, saying what to run first.
     assert len(generate) == 1
     assert "${output:config/pipeline_config.json}" in generate[0].message
-    assert "kasal run config generate" in generate[0].message
+    for file in HANDOFF_FILES.values():
+        assert f"${{output:config/{file}}}" in generate[0].message
+    assert "run 'config' first: kasal run config generate" in generate[0].message
     assert len(deploy) == 1
     assert "${output:generate/metric_views.json}" in deploy[0].message
 

@@ -3,7 +3,8 @@
 One file describes everything a run needs that is not the crew or flow itself:
 where Kasal runs (in-process or a deployed server), which Databricks profile
 signs in, where secrets are read from, and the named runs with the values they
-put into each tool's configuration.
+put into each tool's configuration. A ``models`` list turns each run into one
+run per model, with that model's variables (``kasal.sdk.models``).
 
 The file never holds a secret. Credentials are named (``${secret:NAME}``) and
 resolved at run time by ``kasal.sdk.secrets``; ``literal_secrets`` reports a
@@ -16,7 +17,7 @@ start with an empty tool configuration.
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -128,8 +129,26 @@ class RunSpec:
 
 
 @dataclass(frozen=True)
+class ModelSpec:
+    """One model of a model list: its name and the variables that are its own.
+
+    The name is the name of the model's output folder (``<output_dir>/<run>/
+    <name>/``) and part of the name its crews are saved under. ``variables``
+    override the file's ``variables`` for this model's runs.
+    """
+
+    name: str
+    variables: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class Settings:
-    """A loaded settings file. Paths are absolute, resolved against the file's folder."""
+    """A loaded settings file. Paths are absolute, resolved against the file's folder.
+
+    ``variables`` are the file's with ``overrides`` (``--var``) already applied.
+    ``overrides`` is kept besides, because it also wins over a model's own
+    variables.
+    """
 
     path: Path
     server: ServerSettings
@@ -139,6 +158,8 @@ class Settings:
     model: str
     output_dir: Path
     runs: dict[str, RunSpec]
+    models: tuple[ModelSpec, ...] = ()
+    overrides: dict[str, Any] = field(default_factory=dict)
 
 
 def is_secret_key(key: str) -> bool:
@@ -268,7 +289,8 @@ def _within_budget(value: object, budget: int) -> int:
     return budget
 
 
-def _read_yaml(path: Path) -> object:
+def read_yaml(path: Path) -> object:
+    """A YAML file of this package (settings, a model list), within the size limits."""
     try:
         if path.stat().st_size > MAX_SETTINGS_BYTES:
             raise SettingsError(
@@ -356,6 +378,54 @@ def _run(root: _Section, name: str, raw: object, base: Path) -> RunSpec:
     return spec
 
 
+#: The two ids every Power BI model has; a model may give them beside its name.
+MODEL_IDS = ("workspace_id", "dataset_id")
+
+
+def model_spec(source: Path, where: str, raw: object) -> ModelSpec:
+    """One entry of a model list: ``name``, ``workspace_id``, ``dataset_id``, ``variables``.
+
+    The two ids are variables of those names, written at the top of the entry
+    because every model has them. Without a ``name`` the model is called by its
+    ``dataset_id``. The name follows the run-name rule: it becomes a folder.
+    """
+    section = _Section(source, where, raw)
+    name = section.text("name")
+    ids = {key: section.text(key) for key in MODEL_IDS}
+    variables = section.mapping("variables")
+    section.done()
+    for key, value in ids.items():
+        if value and key in variables:
+            raise section.error(
+                f"variables.{key}", f"is also set as {key} of the model — set it once"
+            )
+        if value:
+            variables[key] = value
+    name = name or ids["dataset_id"]
+    if not name:
+        raise section.error("name", "is required for a model without a dataset_id")
+    if not RUN_NAME.fullmatch(name):
+        # The name becomes a folder under <output_dir>/<run>/.
+        raise SettingsError(
+            f"{source}: {where} has the name {name!r}, which is not usable; a "
+            "model name starts with a letter or digit and holds only letters, "
+            "digits, '.', '_' and '-'"
+        )
+    return ModelSpec(name=name, variables=variables)
+
+
+def model_specs(source: Path, where: str, raw: object) -> tuple[ModelSpec, ...]:
+    """A model list as written in a file; ``None`` is no list."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise SettingsError(f"{source}: {where} must be a list, not {_kind(raw)}")
+    return tuple(
+        model_spec(source, f"{where}[{index}]", entry)
+        for index, entry in enumerate(raw)
+    )
+
+
 def load_settings(
     path: Path,
     *,
@@ -372,7 +442,7 @@ def load_settings(
     path = Path(path).expanduser().resolve()
     env = os.environ if env is None else env
     base = path.parent
-    root = _Section(path, "", _read_yaml(path))
+    root = _Section(path, "", read_yaml(path))
 
     version = root.take("version")
     if isinstance(version, bool) or version != SETTINGS_VERSION:
@@ -398,12 +468,14 @@ def load_settings(
     databricks.done()
 
     secret_settings = _secrets(root, env)
-    merged_variables = {**root.mapping("variables"), **dict(variables or {})}
+    overrides = dict(variables or {})
+    merged_variables = {**root.mapping("variables"), **overrides}
     model = root.text("model")
     output_dir = _path(base, root.text("output_dir", "out") or "out")
     runs = {
         name: _run(root, name, raw, base) for name, raw in root.mapping("runs").items()
     }
+    models = model_specs(path, "models", root.take("models"))
     root.done()
 
     return Settings(
@@ -415,6 +487,8 @@ def load_settings(
         model=model,
         output_dir=output_dir,
         runs=runs,
+        models=models,
+        overrides=overrides,
     )
 
 
@@ -438,6 +512,10 @@ def literal_secrets(settings: Settings) -> list[str]:
     for name, value in settings.variables.items():
         if is_secret_key(name) and _is_literal(value):
             found.append(f"variables.{name}")
+    for model in settings.models:
+        for name, value in model.variables.items():
+            if is_secret_key(name) and _is_literal(value):
+                found.append(f"models.{model.name}.variables.{name}")
     for run in settings.runs.values():
         for title, config in run.tool_configs.items():
             for key, value in config.items():

@@ -16,6 +16,7 @@ from kasal.sdk.artifacts import (
     scrub,
     write_run_outputs,
 )
+from kasal.sdk.handoff import HANDOFF_FILES
 
 SECRET = 's3cr3t "quoted" \\ välue/+&'
 
@@ -110,7 +111,9 @@ def test_a_metric_view_run_writes_every_deliverable(tmp_path):
     assert record["result"]["stats"] == {"views": 1}, "the text wrapping is removed"
     assert record["redactions"] == []
     assert record["skipped"] == [] and record["tool_errors"] == []
-    assert record["unavailable"] == []
+    # The run stored a pipeline config and its trace does not hold the config
+    # generator's answer, so what that answer carries besides is named.
+    assert record["unavailable"] == sorted(HANDOFF_FILES.values())
     assert files.skipped == () and files.tool_errors == ()
     assert json.loads((tmp_path / "metric_views.json").read_text()) == {
         "ucm_fact_sales": YAML_SALES

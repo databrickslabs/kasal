@@ -10,6 +10,7 @@ How to run exported crews and flows from a terminal, a script or CI with the `ka
 - [Switches that exist only on the command line](#switches-that-exist-only-on-the-command-line)
 - [Sign in to Databricks](#sign-in-to-databricks)
 - [Validate and run](#validate-and-run)
+- [Run a list of models](#run-a-list-of-models)
 - [Read the output](#read-the-output)
 - [Run your own crew or flow](#run-your-own-crew-or-flow)
 - [Run in CI](#run-in-ci)
@@ -216,6 +217,24 @@ A run succeeds only when it completed, no tool reported an error, and every outp
 
 A flow can stop at an approval gate. With `auto_approve: false` (the default) the run ends as `WAITING_FOR_APPROVAL`; on a remote server it keeps waiting there and you can approve it in the UI. With `auto_approve: true` each gate is approved as soon as it is reached.
 
+## Run a list of models
+
+A model list runs the same runs once per model, each with its own variables and its own output folder. Put the list under `models` in `kasal.yml`, or in a CSV or YAML file:
+
+```bash
+kasal run config generate --models models.csv        # every model of the list
+kasal run config generate --models models.csv --resume   # only what did not succeed last time
+kasal run config generate --models models.csv --parallel 4 --allow-host kasal.example.com --replace
+```
+
+- **Each model writes to `<output_dir>/<run>/<model>/`**, and a file one run hands to the next stays inside the model.
+- **The command carries on after a model that fails.** `--fail-fast` stops at the first failure instead. Without a model list, stopping is the default and `--keep-going` carries on.
+- **A summary is written and printed.** `<output_dir>/<run>/summary.md` and `summary.json` have one row per model: status, the numbers the tools reported, time and error. The exit code is `0` only when every model succeeded.
+- **`--parallel N` needs a deployed Kasal.** In-process the models run one after another, because the data directory serves one run at a time; `--parallel 2` is refused there. The cap is 8: every run calls Power BI, which throttles callers, and the Power BI tools retry a throttled call themselves.
+- **Each model has crews of its own on the server**, saved as `<crew name> [<model>]`. They are kept and updated in place by the next command, which on a deployed server needs `--replace`.
+
+For the keys of a list, the summary fields and the resume rule, see [model lists](./headless-reference.md#model-lists). For a worked example, see [migrate many models with one command](./powerbi/03-migration-without-the-ui.md#migrate-many-models-with-one-command).
+
 ## Read the output
 
 Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files the last run of that name wrote are removed, so what is there is the result of this run. A run that could not start, for example because the sign-in failed, leaves the last result where it was. Only files this command writes are removed; anything else you put in the folder stays. Only the files a run produced exist:
@@ -225,13 +244,16 @@ Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files
 | `result.json` | The run: id, status, error and result, plus the lists `tool_errors`, `skipped`, `unavailable` and `redactions` |
 | `traces.jsonl` | One trace event per line |
 | `pipeline_config.json` | The proposed pipeline configuration (a configuration run) |
+| `measures.json`, `mquery.json`, `relationships.json`, `visual_usage_index.json`, `implicit_column_measures.json`, `report_scope.json` | What the configuration run read from the Power BI model, for the generate run |
 | `metric_views/<view>.yml` | One metric view definition per view |
 | `sql/<view>.sql` | The statement that deploys that view |
 | `metric_views.json` | The metric view definitions as one object, the form the deployer takes |
 
 For the complete list and the rules about credentials in output files, see [output files](./headless-reference.md#output-files).
 
-A later run reads a file an earlier run wrote with an `${output:RUN/FILE}` reference. This is how the scaffold links its runs: `generate` reads `${output:config/pipeline_config.json}`, and `deploy` reads `${output:generate/metric_views.json}`. The reference follows `--out`.
+A later run reads a file an earlier run wrote with an `${output:RUN/FILE}` reference. This is how the scaffold links its runs: `generate` reads `${output:config/pipeline_config.json}` and the six files beside it, and `deploy` reads `${output:generate/metric_views.json}`. The reference follows `--out`.
+
+Feed `generate` from `config`, as the scaffold does. The six files hold the model as the configuration run read it, with the DAX of every measure. Without them the generator reads the model again through the Power BI API, where many measures come back as a bare column name, and fewer measures are translated.
 
 A file a run writes is replaced by the next run of the same name: `out/config/pipeline_config.json` is written again by every `kasal run config`. To review and edit a result before the next step, copy it to a file of your own and read that with `${file:…}`. For a worked example, see [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md#review-the-pipeline-config).
 
@@ -319,7 +341,8 @@ Add `--verbose` to see the full error and, for an in-process run, the app's own 
 
 ## Limits
 
-- **One run per data directory at a time.** An in-process run holds its data directory exclusively.
+- **One run per data directory at a time.** An in-process run holds its data directory exclusively. A model list therefore runs its models one after another in-process; `--parallel` needs a deployed Kasal.
+- **A model list leaves one crew per model on the server.** They are updated in place by the next command and not removed; delete them in the UI when they are no longer needed.
 - **The profile token is not renewed in-process.** See [sign in to Databricks](#sign-in-to-databricks).
 - **Tool errors are found only in JSON answers.** A failure a tool reports is recognised when its answer reaches the run's result as JSON. An agent that rewrites the answer in its own words hides it, and the run then counts as successful.
 - **The run-level model does not replace an agent's model.** Edit `llm` in the crew file.
@@ -343,6 +366,7 @@ As of 2026-12-07, these parts were verified against the real backend, in-process
 | Starting a flow | The run starts |
 | A failing run | Ends as `FAILED` with the cause in `crew.log` or `flow.log` |
 | The wheel | Builds, installs into a clean environment, and `kasal init` and `kasal validate` run from it |
+| A model list of two models, one run each, run twice | Each model gets a crew of its own (`<crew name> [<model>]`) holding its own values; the second command updates the same two crews; each model has its folder and the summary has both rows. Both runs end as `FAILED`, because no model can be called without credentials |
 
 These parts are covered by unit tests only and were not verified against real systems:
 
@@ -354,6 +378,11 @@ These parts are covered by unit tests only and were not verified against real sy
 | Tool-error detection on real tool output | The shapes are taken from the tools' code, not from live answers |
 | The metric view files of a real result | Same |
 | Remote mode against a deployed Kasal | The sign-in with `--allow-host`, `--replace` and `--enable-tools` are tested with fakes |
+| The six hand-off files of the config run, and `generate` fed from them | Tested with an answer built from the tool's return shape. The effect on translation was measured once by hand on a real model (46 % without, 79 % with), not with this command |
+| `result_as_answer: true` on the scaffold's `config` run | The setting is read by the engine for every tool; that the run's result is then the tool's whole answer was not checked on a real run |
+| Model lists: a model that succeeds, `--resume`, the numbers of a successful row | Tested with a fake client and a fake server. On the real backend only failing runs were seen (see above), and no list has run against a deployed Kasal |
+| `--parallel` against a deployed Kasal | Tested with fakes only. How a real server and Power BI behave with eight runs at once was not measured |
+| The numbers of the summary | The field names are taken from the tools' code (`stats`, `summary.deployed`, `overall`), not from live answers |
 | Windows | Never run |
 
 ## Related

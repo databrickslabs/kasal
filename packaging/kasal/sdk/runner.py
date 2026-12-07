@@ -29,15 +29,23 @@ written at all, and the run is reported as failed.
 
 ``validate`` (in ``kasal.sdk.validation``) is the same reading of the file
 without starting anything.
+
+**A model list** (``models:`` in the settings file, or ``run(models=...)``)
+turns each run into one run per model: the same steps, with the model's
+variables, its own crews on the server and its own folder,
+``<output_dir>/<run>/<model>/``. ``kasal.sdk.models`` says what makes a run a
+model's own, ``kasal.sdk.fanout`` in which order they start and what a failure
+stops, and ``kasal.sdk.summary`` what is written at the end. There is one
+runner: a plain command is the same loop with no model.
 """
 
 import asyncio
+import dataclasses
 import os
-import signal
-from contextlib import asynccontextmanager, contextmanager
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from kasal.sdk.artifacts import (
     OutputError,
@@ -62,53 +70,61 @@ from kasal.sdk.definitions import (
     required_tool_ids,
     with_tool_configs,
 )
+from kasal.sdk.fanout import fan_out, label
+from kasal.sdk.models import (
+    ModelResolver,
+    Plan,
+    flow_links,
+    for_model,
+    model_settings,
+    plan,
+)
+from kasal.sdk.outcomes import (
+    COMPLETED,
+    ERROR,
+    FAILED,
+    NOT_STARTED,
+    REFUSED,
+    SKIPPED,
+    TIMED_OUT,
+    WAITING_FOR_APPROVAL,
+    RunOutcome,
+    run_metrics,
+)
 from kasal.sdk.secrets import ResolutionError, Resolver
-from kasal.sdk.settings import RunSpec, Settings, SettingsError, is_secret_key
+from kasal.sdk.session import open_client, terminate_cancels
+from kasal.sdk.settings import (
+    RUN_NAME,
+    ModelSpec,
+    RunSpec,
+    Settings,
+    SettingsError,
+    is_secret_key,
+)
+from kasal.sdk.summary import Summary
+from kasal.sdk.tool_errors import trace_tool_answers
 from kasal.sdk.transport import TransportError
 from kasal.sdk.validation import Problem, select_runs, trust_problems, validate
 
-__all__ = ["Problem", "RunOutcome", "run", "select_runs", "validate"]
-
-COMPLETED = "COMPLETED"
-FAILED = "FAILED"
-WAITING_FOR_APPROVAL = "WAITING_FOR_APPROVAL"
-TIMED_OUT = "TIMED_OUT"
-NOT_STARTED = "NOT_STARTED"
-# Not started because this command declined to: the run would have replaced
-# something on a server, enabled a tool there, or done what only a trusted file
-# may. Nothing was changed anywhere; the command line decides (exit code 2).
-REFUSED = "REFUSED"
-ERROR = "ERROR"
+__all__ = [
+    "COMPLETED",
+    "ERROR",
+    "FAILED",
+    "NOT_STARTED",
+    "REFUSED",
+    "SKIPPED",
+    "TIMED_OUT",
+    "WAITING_FOR_APPROVAL",
+    "Problem",
+    "RunOutcome",
+    "run",
+    "select_runs",
+    "validate",
+]
 
 _POLL_SECONDS = 2.0
 
 Emit = Callable[[str], None]
-
-
-@dataclass(frozen=True)
-class RunOutcome:
-    """How one run ended, and the files written for it."""
-
-    name: str
-    execution_id: str
-    status: str
-    error: str | None
-    files: tuple[Path, ...]
-
-    @property
-    def ok(self) -> bool:
-        return self.status == COMPLETED
-
-    def as_dict(self) -> dict[str, Any]:
-        """The outcome as plain data (``kasal run --json``)."""
-        return {
-            "name": self.name,
-            "execution_id": self.execution_id,
-            "status": self.status,
-            "ok": self.ok,
-            "error": self.error,
-            "files": [str(path) for path in self.files],
-        }
 
 
 @dataclass(frozen=True)
@@ -128,10 +144,25 @@ class _Context:
     # server's bearer token is only known once a request carried it.
     ambient: tuple[str, ...]
     sign_in: Sequence[str]
+    # One run at a time looks at the server and imports its crews; the runs
+    # themselves go side by side.
+    preparing: asyncio.Lock
+    # The model this context runs for; empty for a plain run.
+    model: str = ""
 
     @property
     def remote(self) -> bool:
         return bool(self.settings.server.url)
+
+    def for_model(self, model: ModelSpec) -> "_Context":
+        """This context with the model's variables, hand-offs and name."""
+        settings = model_settings(self.settings, model)
+        return dataclasses.replace(
+            self,
+            settings=settings,
+            resolver=ModelResolver(self.resolver, settings, model.name),
+            model=model.name,
+        )
 
     @property
     def secrets(self) -> tuple[str, ...]:
@@ -154,8 +185,21 @@ async def run(
     allow_hosts: Sequence[str] = (),
     trust: bool = False,
     enable_tools: bool = False,
+    models: Sequence[ModelSpec] | None = None,
+    keep_going: bool | None = None,
+    parallel: int = 1,
+    resume: bool = False,
 ) -> list[RunOutcome]:
     """Execute the named runs in order and stop at the first that does not succeed.
+
+    With a model list (``models``, or ``models:`` of the settings when it is
+    ``None``; an empty one is a plain command) every run is executed once per
+    model, model by model, and each outcome names its model. ``keep_going``
+    carries on after a failure instead of stopping; it defaults to true for a
+    model list and false otherwise. ``parallel`` models run side by side, on a
+    deployed server only (1 to ``models.MAX_PARALLEL``). ``resume`` does not
+    run again what succeeded in the last command. A model list writes
+    ``summary.json`` and ``summary.md`` into ``<output_dir>/<run>/``.
 
     With no ``client`` this opens Kasal itself: the deployed server of
     ``server.url``, or the app in-process on ``server.data_dir`` (no port, no
@@ -186,6 +230,9 @@ async def run(
     if not names:
         raise SettingsError(f"{settings.path}: name at least one run to start")
     specs = select_runs(settings, names)
+    spread = plan(
+        settings, models=models, keep_going=keep_going, parallel=parallel, resume=resume
+    )
     emit = on_event or (lambda _line: None)
     resolver = resolver or Resolver(settings, output_dir=settings.output_dir)
     overwrite = (not settings.server.url) if replace is None else replace
@@ -204,93 +251,14 @@ async def run(
             enable_tools=enable_tools,
             ambient=ambient,
             sign_in=own,
+            preparing=asyncio.Lock(),
         )
 
-    with _terminate_cancels():
+    with terminate_cancels():
         if client is not None:
-            return await _run_all(context(client, ()), specs)
-        async with _open_client(settings, emit, quiet, allow_hosts) as (opened, own):
-            return await _run_all(context(opened, own), specs)
-
-
-@contextmanager
-def _terminate_cancels() -> Iterator[None]:
-    """Treat SIGTERM (a cancelled CI job) like Ctrl-C: cancel the running task.
-
-    Without it the process dies where it stands and the server-side run keeps
-    going with nobody waiting for it.
-    """
-    task = asyncio.current_task()
-    loop = asyncio.get_running_loop()
-    installed = False
-    if task is not None:
-        try:
-            loop.add_signal_handler(signal.SIGTERM, task.cancel)
-            installed = True
-        except (NotImplementedError, RuntimeError, ValueError):
-            pass  # not the main thread, or a platform without signal handlers
-    try:
-        yield
-    finally:
-        if installed:
-            loop.remove_signal_handler(signal.SIGTERM)
-
-
-@asynccontextmanager
-async def _open_client(
-    settings: Settings, emit: Emit, quiet: bool, allow_hosts: Sequence[str]
-) -> AsyncIterator[tuple[KasalClient, list[str]]]:
-    """Kasal as the settings name it, and the credentials used to reach it.
-
-    The list is filled as the sign-in is used: a deployed server's bearer token
-    is only known once a request carried it.
-    """
-    # Imported here: the in-process transport pulls in the whole backend, which
-    # a run against a fake or remote client must not need.
-    from kasal.sdk import transport
-
-    # `auth: env` names no profile anywhere: the SDK's own credential chain
-    # (a service principal in DATABRICKS_* variables, in CI) is used as it is.
-    signs_in_with_profile = settings.databricks.auth == "profile"
-    own: list[str] = []
-    if settings.server.url:
-        emit(f"connecting to {settings.server.url}")
-        async with transport.remote_app(
-            settings.server.url,
-            profile=settings.databricks.profile if signs_in_with_profile else None,
-            allow_hosts=tuple(allow_hosts),
-        ) as http:
-            _remember_bearer(http, own)
-            yield KasalClient(http), own
-        return
-    emit(f"starting Kasal in-process (data in {settings.server.data_dir})")
-    extra_env: dict[str, str] = {}
-    if signs_in_with_profile:
-        # A network call (the token of the profile): off the event loop.
-        extra_env = await asyncio.to_thread(
-            transport.databricks_env, settings.databricks.profile
-        )
-    own.extend(value for name, value in extra_env.items() if is_secret_key(name))
-    async with transport.local_app(
-        settings.server.data_dir, extra_env=extra_env, quiet=quiet
-    ) as http:
-        yield KasalClient(http), own
-
-
-def _remember_bearer(http: Any, found: list[str]) -> None:
-    """Note each bearer token the client sends, so an error that quotes it is
-    scrubbed like any other credential. The token is renewed during a long run,
-    hence a hook on every request and not one read at the start."""
-    hooks = getattr(http, "event_hooks", None)
-    if not isinstance(hooks, dict):
-        return  # not an httpx client (a stand-in): nothing to observe
-
-    async def note(request: Any) -> None:
-        scheme, _, token = str(request.headers.get("Authorization", "")).partition(" ")
-        if scheme.lower() == "bearer" and token.strip() and token not in found:
-            found.append(token.strip())
-
-    hooks.setdefault("request", []).append(note)
+            return await _run_all(context(client, ()), specs, spread)
+        async with open_client(settings, emit, quiet, allow_hosts) as (opened, own):
+            return await _run_all(context(opened, own), specs, spread)
 
 
 def _needles(values: Sequence[str]) -> tuple[str, ...]:
@@ -303,31 +271,61 @@ def _needles(values: Sequence[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(form for form in both if form))
 
 
-async def _run_all(context: _Context, specs: Sequence[RunSpec]) -> list[RunOutcome]:
-    outcomes: list[RunOutcome] = []
-    for spec in specs:
-        outcome = await _run_one(context, spec)
-        outcomes.append(outcome)
-        if not outcome.ok:
-            skipped = [later.name for later in specs[len(outcomes) :]]
-            if skipped:
-                context.emit(
-                    f"{spec.name}: did not succeed; skipping {', '.join(skipped)}"
-                )
-            break
+async def _run_all(
+    context: _Context, specs: Sequence[RunSpec], spread: Plan
+) -> list[RunOutcome]:
+    """Every run of the command: once, or once per model of the list."""
+    emit = context.emit
+    summary = Summary(
+        context.settings.output_dir,
+        [spec.name for spec in specs],
+        [model.name for model in spread.models],
+        secrets=lambda: context.secrets,
+    )
+    if spread.models:
+        emit(
+            f"{len(spread.models)} model(s), "
+            + (
+                f"{spread.parallel} at a time"
+                if spread.parallel > 1
+                else "one at a time"
+            )
+            + ("" if spread.keep_going else ", stopping at the first failure")
+        )
+    if spread.resume:
+        for note in await asyncio.to_thread(summary.carry_over):
+            emit(note)
+    contexts = {model.name: context.for_model(model) for model in spread.models}
+
+    async def one(model: ModelSpec | None, spec: RunSpec) -> RunOutcome:
+        return await _run_one(context if model is None else contexts[model.name], spec)
+
+    outcomes = await fan_out(specs, spread, one, summary, emit)
+    for problem in summary.problems:
+        emit(problem)
     return outcomes
 
 
 async def _run_one(context: _Context, spec: RunSpec) -> RunOutcome:
+    """One run (of one model), with how long this command spent on it."""
+    started = time.monotonic()
+    outcome = await _attempt(context, spec)
+    return dataclasses.replace(
+        outcome, model=context.model, seconds=round(time.monotonic() - started, 1)
+    )
+
+
+async def _attempt(context: _Context, spec: RunSpec) -> RunOutcome:
     secrets: tuple[str, ...] = ()
     emit = context.emit
+    name = label(spec.name, context.model)
 
     def hidden(text: str) -> str:
         return str(scrub(text, _needles((*context.secrets, *secrets))))
 
     try:
-        folder = _output_folder(context.settings, spec)
-        definition, crews = _definitions(spec)
+        folder = _output_folder(context.settings, spec, context.model)
+        definition, crews = _definitions(spec, context.model)
         _refuse_untrusted(context, spec, crews)
         # Secret-scope reads and file reads: off the event loop.
         overlays, inputs, own = await asyncio.to_thread(
@@ -335,11 +333,12 @@ async def _run_one(context: _Context, spec: RunSpec) -> RunOutcome:
         )
         secrets = own
         crews = [with_tool_configs(crew, overlays) for crew in crews]
-        await _refuse_unasked_changes(context, definition, crews)
-        execution_id = await _start(context, spec, definition, crews, inputs)
+        async with context.preparing:
+            await _refuse_unasked_changes(context, definition, crews)
+            execution_id = await _start(context, spec, definition, crews, inputs)
     except (_Refused, ExistsError) as refusal:
         message = hidden(_refusal_text(refusal))
-        emit(f"{spec.name}: refused — {message}")
+        emit(f"{name}: refused — {message}")
         return RunOutcome(spec.name, "", REFUSED, message, ())
     except (
         SettingsError,
@@ -349,9 +348,9 @@ async def _run_one(context: _Context, spec: RunSpec) -> RunOutcome:
         TransportError,
     ) as error:
         message = hidden(str(error))
-        emit(f"{spec.name}: not started — {message}")
+        emit(f"{name}: not started — {message}")
         return RunOutcome(spec.name, "", NOT_STARTED, message, ())
-    emit(f"{spec.name}: started as {execution_id}")
+    emit(f"{name}: started as {execution_id}")
     # Only now: a run that could not start leaves the last result in place.
     not_cleared: str | None = None
     try:
@@ -375,33 +374,50 @@ def _refusal_text(refusal: BaseException) -> str:
     return str(refusal)
 
 
-def _output_folder(settings: Settings, spec: RunSpec) -> Path:
+def _output_folder(settings: Settings, spec: RunSpec, model: str = "") -> Path:
     """Where the run writes, checked but not touched.
 
-    Refused when the folder is a symbolic link: the files would land, and the
-    last run's files would be removed, somewhere else.
+    ``<output_dir>/<run>/``, and for a model ``<output_dir>/<run>/<model>/``.
+    Refused when a name is not a plain folder name, or when a folder is a
+    symbolic link: the files would land, and the last run's files would be
+    removed, somewhere else.
     """
-    folder = settings.output_dir / spec.name
-    if folder.parent != settings.output_dir:
+    run_folder = settings.output_dir / spec.name
+    if run_folder.parent != settings.output_dir:
         raise SettingsError(
             f"{settings.path}: the run name {spec.name!r} is not a plain folder name"
         )
-    if folder.is_symlink():
+    if model and not RUN_NAME.fullmatch(model):
+        # Checked when the list is loaded; again here, where the folder is made.
         raise SettingsError(
-            f"{folder} is a symbolic link — output is only written into a real "
-            "folder; remove the link or choose another output_dir"
+            f"{settings.path}: the model name {model!r} is not a plain folder name"
+        )
+    folder = run_folder / model if model else run_folder
+    if folder.is_symlink() or run_folder.is_symlink():
+        raise SettingsError(
+            f"{folder} is, or is below, a symbolic link — output is only written "
+            "into a real folder; remove the link or choose another output_dir"
         )
     if folder.exists() and not folder.is_dir():
         raise SettingsError(f"{folder} is a file — the run needs it as a folder")
     return folder
 
 
-def _definitions(spec: RunSpec) -> tuple[Definition, list[Definition]]:
-    """The run's definition and the crews its tool settings go into."""
+def _definitions(spec: RunSpec, model: str = "") -> tuple[Definition, list[Definition]]:
+    """The run's definition and the crews its tool settings go into.
+
+    For a model, each under the model's own name (``models.for_model``): two
+    models never share a saved crew or flow.
+    """
     definition = load_definition(spec.definition)
-    if definition.kind == "crew":
-        return definition, [definition]
-    return definition, [load_definition(path) for path in spec.crews]
+    crews = (
+        [definition]
+        if definition.kind == "crew"
+        else [load_definition(path) for path in spec.crews]
+    )
+    if not model:
+        return definition, crews
+    return for_model(definition, model), [for_model(crew, model) for crew in crews]
 
 
 def _refuse_untrusted(
@@ -501,26 +517,27 @@ async def _start(
 ) -> str:
     """Import the run's definition with its values in place and start it."""
     client, emit = context.client, context.emit
+    name = label(spec.name, context.model)
     model = spec.model or context.settings.model or None
     needed = _tool_ids(crews)
     if needed:
         enabled = await client.ensure_tools(needed)
         if enabled:
-            emit(
-                f"{spec.name}: enabled tool(s) {', '.join(enabled)} for this workspace"
-            )
+            emit(f"{name}: enabled tool(s) {', '.join(enabled)} for this workspace")
     imported_crews: list[ImportedCrew] = []
     for crew in crews:
         imported_crews.append(await client.import_crew(crew, replace=context.replace))
-        emit(f"{spec.name}: imported crew {imported_crews[-1].name!r}")
+        emit(f"{name}: imported crew {imported_crews[-1].name!r}")
     if definition.kind == "crew":
         return await client.run_crew(
             imported_crews[0].crew_id, inputs=inputs, model=model
         )
+    # The flow file names its crews without the model.
+    links = flow_links(imported_crews, context.model) if context.model else None
     flow_id = await client.import_flow(
-        definition, imported_crews, replace=context.replace
+        definition, links or imported_crews, replace=context.replace
     )
-    emit(f"{spec.name}: imported flow {definition.name!r}")
+    emit(f"{name}: imported flow {definition.name!r}")
     return await client.run_flow(flow_id, inputs=inputs, model=model)
 
 
@@ -535,12 +552,13 @@ async def _finish(
 ) -> RunOutcome:
     """Wait for the run, write its output, and say how it ended."""
     emit, client = context.emit, context.client
+    name = label(spec.name, context.model)
     seen: list[str] = []
 
     def on_status(status: str) -> None:
         if not seen or seen[-1] != status:
             seen.append(status)
-            emit(f"{spec.name}: {status}")
+            emit(f"{name}: {status}")
 
     record: dict[str, Any] = {}
     status = ERROR
@@ -587,6 +605,7 @@ async def _finish(
     # tools reported (FAILED): either way a completed run is not a done one.
     own_failures: list[str] = []
     tool_failures: list[str] = []
+    metrics = None
     if not_cleared is not None:
         own_failures.append(
             "the output was not written: the files of the last run could not "
@@ -597,6 +616,9 @@ async def _finish(
         if read.failure:
             own_failures.append(read.failure)
         if read.record:
+            metrics = run_metrics(
+                read.record.get("result"), trace_tool_answers(read.traces)[0]
+            )
             try:
                 written = await asyncio.to_thread(
                     write_run_outputs,
@@ -619,10 +641,10 @@ async def _finish(
         error = "; ".join(([error] if error else []) + problems)
     if error is not None:
         error = str(scrub(error, secrets)) + _log_hint(context.settings, definition)
-        emit(f"{spec.name}: {status} — {error}")
+        emit(f"{name}: {status} — {error}")
     else:
-        emit(f"{spec.name}: {status} — {len(files)} file(s) in {folder}")
-    return RunOutcome(spec.name, execution_id, status, error, files)
+        emit(f"{name}: {status} — {len(files)} file(s) in {folder}")
+    return RunOutcome(spec.name, execution_id, status, error, files, metrics=metrics)
 
 
 def _why_not_done(written: WrittenOutputs) -> str:
@@ -648,18 +670,19 @@ async def _stop_on_interrupt(
     context: _Context, spec: RunSpec, execution_id: str
 ) -> None:
     """Ask the server to stop the run this command will no longer wait for."""
-    context.emit(f"{spec.name}: interrupted — asking Kasal to stop {execution_id}")
+    name = label(spec.name, context.model)
+    context.emit(f"{name}: interrupted — asking Kasal to stop {execution_id}")
     try:
         answer = await context.client.stop(execution_id)
     except (KasalError, TransportError, OSError):
         context.emit(
-            f"{spec.name}: the stop request did not get through; if the run is on "
+            f"{name}: the stop request did not get through; if the run is on "
             f"a server, stop {execution_id} there"
         )
         return
     state = answer.get("status") if isinstance(answer, Mapping) else None
     context.emit(
-        f"{spec.name}: stop requested" + (f" (the run is {state})" if state else "")
+        f"{name}: stop requested" + (f" (the run is {state})" if state else "")
     )
 
 

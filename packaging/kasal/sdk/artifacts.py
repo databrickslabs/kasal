@@ -17,6 +17,10 @@ Files written, each only when the run has it::
     sql/<view>.sql                 the statement that deploys that view
     mappings/<view>.mapping_candidates.yml   draft Power BI <-> metric view mapping
     pipeline_config.json           the proposed pipeline configuration
+    measures.json, mquery.json, relationships.json, visual_usage_index.json,
+    implicit_column_measures.json, report_scope.json
+                                   what the config generator read from the
+                                   model, for the generator (``kasal.sdk.handoff``)
     report.md                      the migration report
     review.csv                     one row per measure with status and reason
     scope.csv                      the report-scope decision per object
@@ -29,7 +33,9 @@ The generator's worklist of measures it could not place
 
 ``pipeline_config.json`` comes from the history row the config generator
 stores; when the run has none (storing it is allowed to fail), from the
-generator's answer in the result or the trace.
+generator's answer in the result or the trace. The six hand-off files exist
+only in that answer (the history row holds the measures in another shape), so
+they are taken from the result, or from the trace of the tool call.
 
 ``report.md``, ``review.csv`` and ``scope.csv`` exist only in the generator's
 live answer; the history does not store them. They are taken from the run's
@@ -47,8 +53,9 @@ settings the run was started with.
   credential (``settings.is_secret_key``) is replaced as well, also where key
   and value appear inside text, and ``result.json`` lists where under
   ``redactions``.
-- Metric-view definitions, their SQL, the mappings, ``metric_views.json`` and
-  ``pipeline_config.json`` are data the next step consumes, so they are never
+- Metric-view definitions, their SQL, the mappings, ``metric_views.json``,
+  ``pipeline_config.json`` and the hand-off files are data the next step
+  consumes, so they are never
   rewritten and never judged by key names (a measure called ``Token Count`` is
   not a credential). One that contains a value from ``secrets`` is **not
   written**; it is named under ``skipped`` and the caller must treat the run
@@ -69,6 +76,12 @@ from pathlib import Path
 from typing import Any, Collection, Iterable, Mapping, Sequence
 from urllib.parse import quote, quote_plus
 
+from kasal.sdk.handoff import (
+    CONFIG_KEY,
+    HANDOFF_FILES,
+    handoff_texts,
+    live_config_answer,
+)
 from kasal.sdk.settings import is_secret_key
 from kasal.sdk.tool_errors import (
     CATCH_ALL_VIEW,
@@ -89,6 +102,7 @@ __all__ = [
     "remove_previous_outputs",
     "scrub",
     "tool_errors",
+    "write_private_file",
     "write_run_outputs",
 ]
 
@@ -103,6 +117,7 @@ ARTIFACT_FILES = frozenset(
         "report.md",
         "review.csv",
         "scope.csv",
+        *HANDOFF_FILES.values(),
     }
 )
 #: Folders a run can leave, one file per metric view in each.
@@ -479,7 +494,8 @@ class _Writer:
             folder.mkdir(exist_ok=True, mode=_PRIVATE_DIR)
         return folder
 
-    def write(self, relative: str, text: str) -> None:
+    def write(self, relative: str, text: str, *, exact: bool = False) -> None:
+        """Write one file; ``exact`` leaves out the newline other files end with."""
         parts = Path(relative)
         if parts.is_absolute() or ".." in parts.parts:
             raise OutputError(f"refusing to write outside {self.root}: {relative}")
@@ -492,8 +508,18 @@ class _Writer:
             # a file that existed keeps its old mode otherwise
             if hasattr(os, "fchmod"):
                 os.fchmod(handle.fileno(), _PRIVATE_FILE)
-            handle.write(text if text.endswith("\n") else text + "\n")
+            handle.write(text if exact or text.endswith("\n") else text + "\n")
         self.written.append(path)
+
+
+def write_private_file(
+    out_dir: Path, name: str, text: str, *, root: Path | None = None
+) -> Path:
+    """Write one file as a run's outputs are written: for the owner only, into
+    a real folder, never through a symbolic link (``OutputError`` otherwise)."""
+    writer = _Writer(Path(out_dir), root)
+    writer.write(name, text)
+    return writer.written[0]
 
 
 def remove_previous_outputs(out_dir: Path, *, root: Path | None = None) -> None:
@@ -611,48 +637,22 @@ def _report_texts(answer: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
-def _proposed_config(value: Any, depth: int = 0) -> Any:
-    """The config generator's ``proposed_config`` inside a value, wherever it sits."""
-    if depth > _MAX_JSON_DEPTH:
-        return None
-    if isinstance(value, str):
-        parsed = as_json_object(value)
-        return _proposed_config(parsed, depth + 1) if parsed is not None else None
-    if isinstance(value, Mapping):
-        config = value.get("proposed_config")
-        if isinstance(config, Mapping) and config:
-            return dict(config)
-        children: Iterable[Any] = value.values()
-    elif isinstance(value, (list, tuple)):
-        children = value
-    else:
-        return None
-    for child in children:
-        found = _proposed_config(child, depth + 1)
-        if found is not None:
-            return found
-    return None
+def _consumed_files(
+    history: Sequence[Mapping[str, Any]], live: Mapping[str, Any]
+) -> dict[str, str]:
+    """``pipeline_config.json`` and the hand-off files: what the next run reads.
 
-
-def _pipeline_config(
-    history: Sequence[Mapping[str, Any]],
-    result: Any,
-    answers: Sequence[Mapping[str, Any]],
-) -> Any:
-    """The newest stored configuration, else the one in the generator's answer."""
+    The configuration is the newest stored one, else the one in the config
+    generator's live answer; the hand-off values exist in that answer only.
+    """
     stored = [
-        row["proposed_config"]
+        row[CONFIG_KEY]
         for row in _rows(history, "pipeline_config")
-        if row.get("proposed_config")
+        if row.get(CONFIG_KEY)
     ]
-    if stored:
-        return stored[-1]
-    found = _proposed_config(result)
-    for answer in reversed(list(answers)):
-        if found is not None:
-            break
-        found = _proposed_config(answer)
-    return found
+    config = stored[-1] if stored else live.get(CONFIG_KEY)
+    texts = {"pipeline_config.json": _text(config)} if config is not None else {}
+    return {**texts, **handoff_texts(live)}
 
 
 def write_run_outputs(
@@ -726,13 +726,16 @@ def write_run_outputs(
         needles,
     )
 
-    config = _pipeline_config(history, result, answers)
-    if config is not None:
-        text = _text(config)
+    live = live_config_answer(result, answers)
+    consumed = _consumed_files(history, live)
+    handoff = set(HANDOFF_FILES.values())
+    for name, text in consumed.items():
         if _holds_secret(text, needles):
-            skipped.append("pipeline_config.json")
+            skipped.append(name)
         else:
-            writer.write("pipeline_config.json", text)
+            # A hand-off file is the value and nothing else: the generator
+            # tells "no measures handed over" by the exact text `[]`.
+            writer.write(name, text, exact=name in handoff)
 
     reports = _report_texts(answer)
     for name, text in reports.items():
@@ -742,6 +745,8 @@ def write_run_outputs(
     unavailable = (
         sorted(set(_REPORT_FILES) - set(reports)) if stored and not answer else []
     )
+    if consumed and not live:  # a stored configuration, and no live answer
+        unavailable += sorted(HANDOFF_FILES.values())
     unavailable += [
         f"the answer of {tool} (the trace holds only its beginning, so it "
         "could not be checked for a failure)"

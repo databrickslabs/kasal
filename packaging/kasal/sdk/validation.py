@@ -20,6 +20,10 @@ start; the others are advice. What is checked, per run:
 - a deployed server whose host was not named on the command line;
 - what only a file you wrote or reviewed should do (see ``trust_problems``).
 
+With a model list, what depends on a model's variables or on its own files
+(references, a deploy without a warehouse, example ids) is checked per model.
+A finding every model has is reported once; any other names its models.
+
 Offline, unless ``check_secrets`` is set: then each referenced secret is read
 once and the value discarded.
 """
@@ -27,7 +31,7 @@ once and the value discarded.
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 from urllib.parse import urlsplit
 
 from kasal.sdk.artifacts import ARTIFACT_FILES, ARTIFACT_FOLDERS
@@ -49,6 +53,7 @@ from kasal.sdk.definitions import (
     uses_code_execution,
     with_tool_configs,
 )
+from kasal.sdk.models import ModelResolver, model_settings, plan
 from kasal.sdk.secrets import (
     Reference,
     ResolutionError,
@@ -56,7 +61,13 @@ from kasal.sdk.secrets import (
     find_references,
     output_references,
 )
-from kasal.sdk.settings import RunSpec, Settings, SettingsError, literal_secrets
+from kasal.sdk.settings import (
+    ModelSpec,
+    RunSpec,
+    Settings,
+    SettingsError,
+    literal_secrets,
+)
 
 SETTINGS = "settings"
 DEPLOYER = "Metric View Deployer"
@@ -153,6 +164,7 @@ def validate(
     """
     try:
         specs = select_runs(settings, names)
+        models = plan(settings).models
     except SettingsError as error:
         return [_block(SETTINGS, str(error))]
     resolver = resolver or Resolver(settings, output_dir=settings.output_dir)
@@ -164,12 +176,13 @@ def validate(
         targets, found = _definition_problems(spec)
         problems.extend(found)
         problems.extend(_input_problems(spec))
-        problems.extend(
-            _reference_problems(
-                settings, spec, earlier, selected, resolver, check_secrets
-            )
-        )
-        problems.extend(_deploy_problems(spec, targets, resolver))
+
+        def of_model(own: Settings, reads: Resolver) -> list[Problem]:
+            return _reference_problems(
+                own, spec, earlier, selected, reads, check_secrets
+            ) + _deploy_problems(spec, targets, reads)
+
+        problems.extend(_per_model(settings, resolver, models, of_model))
         problems.extend(trust_problems(spec, targets, resolver, trust=trust))
         prefix = f"runs.{spec.name}."
         for where in typed_in:
@@ -184,7 +197,46 @@ def validate(
         earlier.append(spec.name)
     problems.extend(server_problems(settings, allow_hosts))
     problems.extend(_sign_in_problems(settings, specs))
-    problems.extend(_variable_problems(settings, specs, typed_in))
+    problems.extend(
+        _per_model(
+            settings,
+            resolver,
+            models,
+            lambda own, _reads: _variable_problems(own, specs, typed_in),
+        )
+    )
+    return problems
+
+
+def _per_model(
+    settings: Settings,
+    resolver: Resolver,
+    models: Sequence[ModelSpec],
+    check: Callable[[Settings, Resolver], list[Problem]],
+) -> list[Problem]:
+    """The findings of ``check`` for a plain command, or for every model.
+
+    Each model is checked with its own variables and its own output folder. A
+    finding all models share is reported once, as it reads for a plain
+    command; one that only some have names them.
+    """
+    if not models:
+        return check(settings, resolver)
+    found: dict[Problem, list[str]] = {}
+    for model in models:
+        own = model_settings(settings, model)
+        for problem in check(own, ModelResolver(resolver, own, model.name)):
+            found.setdefault(problem, []).append(model.name)
+    problems: list[Problem] = []
+    for problem, names in found.items():
+        if len(names) == len(models):
+            problems.append(problem)
+            continue
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        who = f"model {', '.join(names[:3])}{more}"
+        problems.append(
+            Problem(problem.run, f"{who}: {problem.message}", problem.blocking)
+        )
     return problems
 
 
@@ -420,26 +472,36 @@ def _reference_problems(
         leaks = _leak_warnings(spec)
     except ResolutionError:
         return problems  # a malformed reference, already reported above
+    # Files a run of an EARLIER command wrote: judged together, per run, so
+    # that seven files of one run are one finding and not seven.
+    kept: dict[str, list[Reference]] = {}
     for reference, run_name, file_name in handed_over:
+        if (
+            run_name in settings.runs
+            and run_name not in earlier
+            and run_name not in selected
+        ):
+            kept.setdefault(run_name, []).append(reference)
+            continue
         problem = _output_problem(
-            settings, spec, resolver, reference, run_name, file_name, earlier, selected
+            settings, spec, reference, run_name, file_name, earlier
         )
         if problem is not None:
             problems.append(problem)
+    for run_name, references in kept.items():
+        problems.extend(_kept_file_problems(spec, resolver, run_name, references))
     return problems + leaks
 
 
 def _output_problem(
     settings: Settings,
     spec: RunSpec,
-    resolver: Resolver,
     reference: Reference,
     run_name: str,
     file_name: str,
     earlier: Sequence[str],
-    selected: Sequence[str],
 ) -> Problem | None:
-    """What is wrong with one ``${output:RUN/FILE}``, if anything."""
+    """What is wrong with an ``${output:RUN/FILE}`` of a run of this command."""
     if run_name not in settings.runs:
         known = ", ".join(settings.runs) or "none"
         return _block(
@@ -456,23 +518,44 @@ def _output_problem(
             f"{', '.join(sorted(ARTIFACT_FILES))} and one file per metric view "
             f"under {', '.join(ARTIFACT_FOLDERS)}",
         )
-    if run_name in selected:
-        return _block(
-            spec.name,
-            f"{reference} is written by the run {run_name!r}, which this command "
-            f"starts after {spec.name!r} — name {run_name!r} first",
-        )
-    if (resolver.output_dir / run_name / file_name).is_file():
-        return _warn(
-            spec.name,
-            f"{reference} uses the existing file from an earlier invocation — "
-            f"name {run_name!r} before {spec.name!r} to write it anew",
-        )
     return _block(
         spec.name,
-        f"{reference} does not exist yet — run {run_name!r} first: "
-        f"kasal run {run_name} {spec.name}",
+        f"{reference} is written by the run {run_name!r}, which this command "
+        f"starts after {spec.name!r} — name {run_name!r} first",
     )
+
+
+def _kept_file_problems(
+    spec: RunSpec, resolver: Resolver, run_name: str, references: Sequence[Reference]
+) -> list[Problem]:
+    """The files of ``run_name`` this run reads, when this command does not start it."""
+    missing = [
+        str(reference)
+        for reference in references
+        if not resolver.output_path(reference).is_file()
+    ]
+    present = [str(ref) for ref in references if str(ref) not in missing]
+    problems: list[Problem] = []
+    if missing:
+        problems.append(
+            _block(
+                spec.name,
+                f"{', '.join(missing)} "
+                f"{'does' if len(missing) == 1 else 'do'} not exist yet — run "
+                f"{run_name!r} first: kasal run {run_name} {spec.name}",
+            )
+        )
+    if present:
+        problems.append(
+            _warn(
+                spec.name,
+                f"{', '.join(present)} "
+                f"{'uses the existing file' if len(present) == 1 else 'use the existing files'} "
+                f"from an earlier invocation — name {run_name!r} before "
+                f"{spec.name!r} to write {'it' if len(present) == 1 else 'them'} anew",
+            )
+        )
+    return problems
 
 
 def _can_be_written(file_name: str) -> bool:
@@ -696,7 +779,7 @@ def _variable_problems(
                 )
             )
     for where in typed_in:
-        if where.startswith("variables."):
+        if where.startswith(("variables.", "models.")):
             problems.append(
                 _warn(
                     SETTINGS,

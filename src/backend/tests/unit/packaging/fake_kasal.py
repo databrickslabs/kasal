@@ -284,6 +284,12 @@ class FakeKasal:
         self.stop_requests: list[str] = []
         self.stopped: list[str] = []
         self.runs: list[dict] = []  # the bodies runs were started with
+        # Run id -> name of the crew it runs, and the crews whose runs end
+        # FAILED. The first run of a crew is "run-crew-1", as it always was.
+        self.run_crews: dict[str, str] = {}
+        self.failing_crews: set[str] = set()
+        self.running = 0  # runs started and not yet seen as ended
+        self.most_running = 0
         self.history_rows: list[dict] = []
         self.trace_rows: list[dict] = [{"id": 1, "event_type": "x"}]
         self.fail: dict[tuple[str, str], Any] = {}
@@ -526,9 +532,11 @@ class FakeKasal:
         if problem:
             return _error(400, problem)
         self.runs.append({"crew_id": crew_id, **body})
-        return httpx.Response(
-            200, json={"execution_id": "run-crew-1", "status": "RUNNING"}
-        )
+        run_id = f"run-crew-{len(self.runs)}"
+        self.run_crews[run_id] = self.crews[crew_id]["name"]
+        self.running += 1
+        self.most_running = max(self.most_running, self.running)
+        return httpx.Response(200, json={"execution_id": run_id, "status": "RUNNING"})
 
     def _whole_crew_problem(self, crew: dict) -> str | None:
         """Why the crew cannot be run as saved, as the run route would say."""
@@ -613,6 +621,12 @@ class FakeKasal:
                 200, json={"execution_id": "run-flow-1", "status": "RUNNING"}
             )
         run_id = parts[1]
+        failed = self.run_crews.get(run_id) in self.failing_crews
+        if parts[-1] == "status" and failed:
+            self.current_status = "FAILED"
+            return httpx.Response(
+                200, json={"execution_id": run_id, "status": "FAILED"}
+            )
         if parts[-1] == "status":
             entry = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
             if isinstance(entry, BaseException):
@@ -635,6 +649,17 @@ class FakeKasal:
             self.stopped.append(run_id)
             return httpx.Response(
                 200, json={"execution_id": run_id, "status": "STOPPING"}
+            )
+        if run_id in self.run_crews:
+            self.running -= 1  # the record is read once, when the run has ended
+        if failed:
+            return httpx.Response(
+                200,
+                json={
+                    "execution_id": run_id,
+                    "status": "FAILED",
+                    "error": "Failed to prepare crew",
+                },
             )
         return httpx.Response(
             200,

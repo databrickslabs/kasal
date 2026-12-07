@@ -197,6 +197,26 @@ kasal run config
 
 A headless project is the crew and flow JSON files the UI exports, plus one settings file, `kasal.yml`, that names the runs and where credentials are read from. For the steps, see [run Kasal without the UI](./headless-runs.md); for every key and option, see the [headless reference](./headless-reference.md).
 
+### Run many models with one command
+
+A model list runs the same runs once per Power BI model:
+
+```bash
+kasal run config generate --models models.csv
+kasal run config generate --models models.csv --resume
+```
+
+| Flag | What it does |
+|---|---|
+| `--models FILE` | A model list in a `.csv`, `.yaml` or `.yml` file, instead of `models` in `kasal.yml`. Each model has a name, a `workspace_id`, a `dataset_id` and variables of its own, and writes to `out/<run>/<model>/` |
+| `--keep-going`, `--fail-fast` | Carry on after a failure, or stop at the first. A model list carries on by default; a command without one stops |
+| `--parallel N` | Run N models side by side, at most 8. Only against a deployed Kasal (`server.url`): in-process the data directory serves one run at a time, so the models run one after another |
+| `--resume` | Do not run again what succeeded in the last command |
+
+The command prints one line per model and writes `out/<run>/summary.md` and `summary.json`: status, measures translated and untranslated, measures compared and the matching share, metric views deployed, time and error. It exits with `0` only when every model succeeded. The same is available from Python as `kasal.sdk.run(settings, names, models=..., keep_going=..., parallel=..., resume=...)`.
+
+Each model gets crews of its own on the server, saved as `<crew name> [<model>]`, and they are kept there. As of 2026-12-07, a model list has run in-process on the real backend without credentials (the crews, folders and summary are as described; the runs fail for lack of a model). Everything else, a succeeding model, `--resume`, `--parallel` and a deployed Kasal included, is tested with a fake client and a fake server only. For the keys and rules, see [model lists](./headless-reference.md#model-lists).
+
 ## Command reference
 
 The package installs one command. Its first argument selects what it does:
@@ -215,8 +235,8 @@ The headless commands end with one of four exit codes:
 
 | Exit code | Meaning | Returned by |
 |---|---|---|
-| `0` | Done; for `run`, every named run succeeded | `init`, `validate`, `run` |
-| `1` | A run did not succeed | `run` |
+| `0` | Done; for `run`, every named run succeeded, for every model of a model list | `init`, `validate`, `run` |
+| `1` | A run did not succeed, or a model of a model list did not | `run` |
 | `2` | The configuration cannot be used, the command is unknown, or a run was refused; nothing was started or changed | `init`, `validate`, `run` |
 | `130` | Interrupted with Ctrl-C or SIGTERM; the server is asked to stop the run first | `validate`, `run` |
 
