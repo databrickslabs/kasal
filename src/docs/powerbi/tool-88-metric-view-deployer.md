@@ -1,19 +1,19 @@
 # Tool 88 - metric view deployer
 
-**What it is:** Validates or deploys the UC Metric View YAML + SQL output from Tool 86 to a Databricks workspace via the UC REST API. Dry-run is the default; no deployment happens unless explicitly requested.
+**What it is:** Lists or deploys the UC Metric View YAML output from Tool 86 to a Databricks workspace. With `dry_run: true` nothing is sent to Databricks. A tool with no `dry_run` setting deploys for real, and the tool's seeded configuration has `dry_run: false`, so set `dry_run: true` yourself when you want a dry run.
 
 ---
 
 ## Why it exists
 
-Tool 86 generates the YAML and SQL. Tool 88 is the "last mile": it takes that output and either validates it (dry-run) or executes the `CREATE METRIC VIEW` statements in Databricks. The dry-run default gives the SA and customer an opportunity to review before anything is deployed.
+Tool 86 generates the YAML and SQL. Tool 88 is the "last mile": it takes that output and either lists what it would create (dry run) or executes the `CREATE METRIC VIEW` statements in Databricks. A dry run gives the SA and customer an opportunity to review the list of views and their target names before anything is deployed.
 
 ## What problem it solves
 
-- **Safe deployment:** Dry-run by default means no accidental production deployments
-- **YAML validation:** Checks structure, SQL syntax, and naming conventions before touching Databricks
+- **Safe deployment:** A configured `dry_run: true` is a lock: the tool stays a dry run whatever the agent passes when it calls the tool
+- **Checks on a real deploy:** Scans each YAML for dangerous SQL patterns before executing, and after each deploy confirms that the view exposes its declared measures
 - **Incremental updates:** Handles `409 Conflict` (metric view already exists) with an update flow
-- **Per-view status:** Reports `validated`, `deployed`, `updated`, or `error` per metric view
+- **Per-view status:** Reports `validated` (dry run), `deployed`, `deployed_incomplete`, `deployed_grants_incomplete`, `skipped` or `error` per metric view
 
 ---
 
@@ -23,9 +23,9 @@ Tool 86 generates the YAML and SQL. Tool 88 is the "last mile": it takes that ou
 Input: yaml_specs_json + sql_specs_json (from Tool 86 output)
     |
     v
-If dry_run=true:
-  Validate YAML structure, SQL syntax, dangerous pattern detection
-  Return: validation report per metric view (no Databricks API calls)
+If dry_run=true (in the tool's configuration OR passed by the agent):
+  No SQL and no Databricks API call
+  Return: per metric view the status "validated", the target view name and the YAML line count
     |
     v
 If dry_run=false:
@@ -40,7 +40,7 @@ If dry_run=false:
 
 - **SSRF prevention:** `databricks_host` must end in `.cloud.databricks.com`, `.azuredatabricks.net`, `.gcp.databricks.com`, `.databricksapps.com`, or `.databricks.azure.cn`
 - **Dangerous SQL detection:** Scans YAML for `DROP`, `TRUNCATE`, `DELETE` patterns before executing
-- **Dry-run default:** `dry_run: true` is intentional; require explicit opt-in to deploy
+- **Dry-run lock:** the run is a dry run when either the tool's configuration or the agent's call says `dry_run: true`. A configured `dry_run: true` therefore cannot be turned off by the agent. With no `dry_run` configured and none passed, the tool deploys
 
 ---
 
@@ -52,7 +52,7 @@ If dry_run=false:
 | `sql_specs_json` | Yes | - | SQL specs from Tool 86 output |
 | `catalog` | No | `main` | Target catalog |
 | `schema_name` | No | `default` | Target schema |
-| `dry_run` | No | `true` | Validate only; set `false` to deploy |
+| `dry_run` | No | `false` (the seeded tool configuration; a tool with no setting also deploys) | `true`: send nothing, list the views and their target names. A configured `true` cannot be overridden by the agent |
 | `databricks_host` | Deploy only | - | Workspace URL (e.g. `https://xyz.cloud.databricks.com`) |
 | `databricks_token` | Deploy only | - | PAT token for deployment |
 | `warehouse_id` | Deploy only | - | SQL warehouse ID |
@@ -114,22 +114,22 @@ For live deployment (after customer approval):
       "status": "validated",
       "view_name": "my_catalog.metrics.fact_sales_uc_metric_view",
       "yaml_lines": 42,
-      "sql_lines": 38,
-      "response": null
+      "dry_run": true
     },
     "fact_hr": {
       "status": "validated",
       "view_name": "my_catalog.metrics.fact_hr_uc_metric_view",
       "yaml_lines": 31,
-      "sql_lines": 27,
-      "response": null
+      "dry_run": true
     }
   },
   "summary": {
     "total": 2,
     "validated": 2,
     "deployed": 0,
-    "updated": 0,
+    "deployed_incomplete": 0,
+    "deployed_grants_incomplete": 0,
+    "skipped": 0,
     "errors": 0,
     "dry_run": true
   }

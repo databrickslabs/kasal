@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional, Type
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, PrivateAttr
 
 from src.services.tools.base import BaseTool
 from src.services.tools.metric_view_deployer_utils.connection import (
@@ -41,6 +41,12 @@ from src.services.tools.metric_view_deployer_utils.inspection import (
     inspection_summary,
 )
 from src.services.tools.metric_view_deployer_utils.reconciliation_gate import gate
+from src.services.tools.metric_view_deployer_utils.schema import (
+    DEFAULT_SLOW_S as _DEFAULT_SLOW_S,
+)
+from src.services.tools.metric_view_deployer_utils.schema import (
+    MetricViewDeployerSchema,
+)
 from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     SqlRunner,
     first_cell,
@@ -58,54 +64,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _MODES = ("deploy", "verify", "check")
-_DEFAULT_SLOW_S = 30.0
 _EMPTY_YAML = "no metric view: empty YAML (a table without measures)"
 # A view whose source is still a placeholder (e.g. the measures that span several
 # facts, emitted as ``source: TODO.<...>`` for a human to place) cannot deploy.
 _PLACEHOLDER_SOURCE = _re.compile(r"^source:\s*['\"]?TODO\b", _re.MULTILINE)
 _PLACEHOLDER_YAML = "no metric view: the source is still a TODO placeholder"
-
-
-class MetricViewDeployerSchema(BaseModel):
-    """Input schema for MetricViewDeployerTool."""
-
-    ucmv_output: Optional[str] = Field(
-        None,
-        description="Full JSON output from UC Metric View Generator (auto-injected by flow)",
-    )
-    yaml_specs_json: Optional[str] = Field(
-        None,
-        description="JSON dict of table_key → YAML string (from UC Metric View Generator)",
-    )
-    catalog: Optional[str] = Field(None, description="Target UC catalog")
-    schema_name: Optional[str] = Field(None, description="Target UC schema")
-    dry_run: bool = Field(False, description="If True, validate only without deploying")
-    databricks_host: Optional[str] = Field(
-        None, description="Override workspace URL (optional)"
-    )
-    warehouse_id: Optional[str] = Field(None, description="Databricks SQL warehouse ID")
-    catalog_remap: Optional[str] = Field(
-        None,
-        description='JSON dict of source catalog replacements, e.g. {"acme_prod": "main"}',
-    )
-    mode: Optional[str] = Field(
-        None,
-        description="deploy (default) | verify: deployed definition vs YAML | "
-        "check: every measure executes. verify and check are read-only.",
-    )
-    preserve_grants: bool = Field(
-        True,
-        description="Re-apply direct grants after a redeploy (CREATE OR REPLACE drops them)",
-    )
-    group_by: Optional[str] = Field(
-        None, description="check mode: also run each measure grouped by this dimension"
-    )
-    timing: bool = Field(
-        False, description="check mode: report per-measure seconds and a SLOW flag"
-    )
-    slow_threshold_s: float = Field(
-        _DEFAULT_SLOW_S, description="check mode: seconds above which a measure is SLOW"
-    )
 
 
 @dataclass(frozen=True)
@@ -747,7 +710,9 @@ class MetricViewDeployerTool(BaseTool):
                     "error": f"Unknown mode {mode!r}; expected one of: {', '.join(_MODES)}"
                 }
             )
-        dry_run = bool(_get("dry_run"))
+        # Either side asking for a dry run makes it one: a configured dry run
+        # is a lock an agent's argument cannot open.
+        dry_run = bool(kwargs.get("dry_run") or self._default_config.get("dry_run"))
         opts = _RunOptions(
             catalog=str(_get("catalog") or "main"),
             schema=str(_get("schema_name") or "default"),

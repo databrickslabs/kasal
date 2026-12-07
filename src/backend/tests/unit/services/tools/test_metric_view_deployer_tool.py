@@ -3,6 +3,8 @@
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
 
 
@@ -597,3 +599,129 @@ class TestPostDeployGuardRail:
         entry = data["deployment_results"]["fact_sales"]
         assert entry["status"] == "deployed"
         assert entry["schema_check"]["schema_verified"] is None
+
+
+# ---------------------------------------------------------------------------
+# A configured option against the arguments the agent passes
+# ---------------------------------------------------------------------------
+
+_ONE_VIEW = json.dumps({"fact_sales": SAMPLE_YAML})
+
+
+def _run_as_an_agent(tool: MetricViewDeployerTool, **arguments: object):
+    """Call the tool through ``run()``, as the executor does.
+
+    ``run()`` validates the arguments against the schema and passes the result
+    on with the schema's defaults filled in; ``_run()`` alone skips that step,
+    which is where a configured option used to be lost.
+    """
+    with (
+        patch.object(
+            MetricViewDeployerTool,
+            "_deploy_views",
+            return_value={"fact_sales": {"status": "deployed"}},
+        ) as deploy,
+        patch.object(
+            MetricViewDeployerTool,
+            "_validate_views",
+            return_value={"fact_sales": {"status": "validated"}},
+        ) as validate,
+    ):
+        answer = json.loads(tool.run(yaml_specs_json=_ONE_VIEW, **arguments))
+    return answer, deploy, validate
+
+
+class TestConfiguredOptionsAgainstArguments:
+    def test_a_configured_dry_run_holds_when_the_agent_omits_it(self):
+        tool = MetricViewDeployerTool(dry_run=True, warehouse_id="wh")
+
+        answer, deploy, validate = _run_as_an_agent(tool)
+
+        deploy.assert_not_called()
+        validate.assert_called_once()
+        assert answer["summary"]["dry_run"] is True
+
+    def test_a_configured_dry_run_holds_when_the_agent_says_deploy(self):
+        """Configuration is a lock: an argument cannot turn it into a deploy."""
+        tool = MetricViewDeployerTool(dry_run=True, warehouse_id="wh")
+
+        answer, deploy, _ = _run_as_an_agent(tool, dry_run=False)
+
+        deploy.assert_not_called()
+        assert answer["summary"]["dry_run"] is True
+
+    @pytest.mark.parametrize("configured", [{}, {"dry_run": False}])
+    def test_the_agent_can_ask_for_a_dry_run_of_a_tool_set_to_deploy(self, configured):
+        tool = MetricViewDeployerTool(warehouse_id="wh", **configured)
+
+        answer, deploy, validate = _run_as_an_agent(tool, dry_run=True)
+
+        deploy.assert_not_called()
+        validate.assert_called_once()
+        assert answer["summary"]["dry_run"] is True
+
+    @pytest.mark.parametrize("configured", [{}, {"dry_run": False}])
+    def test_with_no_dry_run_anywhere_the_tool_deploys_as_before(self, configured):
+        tool = MetricViewDeployerTool(warehouse_id="wh", **configured)
+
+        answer, deploy, validate = _run_as_an_agent(tool)
+
+        deploy.assert_called_once()
+        validate.assert_not_called()
+        assert answer["summary"]["dry_run"] is False
+
+    @pytest.mark.parametrize(
+        ("configured", "arguments", "expected"),
+        [
+            ({}, {}, True),
+            ({"preserve_grants": False}, {}, False),
+            ({"preserve_grants": False}, {"preserve_grants": True}, True),
+            ({"preserve_grants": True}, {"preserve_grants": False}, False),
+            ({}, {"preserve_grants": False}, False),
+        ],
+    )
+    def test_preserve_grants_is_the_argument_then_the_configuration_then_true(
+        self, configured, arguments, expected
+    ):
+        tool = MetricViewDeployerTool(warehouse_id="wh", **configured)
+
+        _, deploy, _ = _run_as_an_agent(tool, **arguments)
+
+        assert deploy.call_args.args[1].preserve_grants is expected
+
+    def test_configured_check_options_reach_a_check_the_agent_starts_bare(self):
+        tool = MetricViewDeployerTool(
+            mode="check", warehouse_id="wh", timing=True, slow_threshold_s=5
+        )
+        with patch.object(
+            MetricViewDeployerTool, "_inspect_views", return_value="{}"
+        ) as inspect:
+            tool.run(yaml_specs_json=_ONE_VIEW)
+
+        options = inspect.call_args.args[2]
+        assert options.timing is True
+        assert options.slow_s == 5.0
+
+    def test_a_bare_check_keeps_the_default_threshold(self):
+        tool = MetricViewDeployerTool(mode="check", warehouse_id="wh")
+        with patch.object(
+            MetricViewDeployerTool, "_inspect_views", return_value="{}"
+        ) as inspect:
+            tool.run(yaml_specs_json=_ONE_VIEW)
+
+        options = inspect.call_args.args[2]
+        assert options.timing is False
+        assert options.slow_s == 30.0
+
+    def test_no_option_with_a_configured_value_has_a_schema_default(self):
+        """A schema default reaches the tool as an argument and beats the setting."""
+        from src.services.tools.metric_view_deployer_utils.schema import (
+            MetricViewDeployerSchema,
+        )
+
+        defaulted = {
+            name: field.default
+            for name, field in MetricViewDeployerSchema.model_fields.items()
+            if field.default is not None
+        }
+        assert defaulted == {}
