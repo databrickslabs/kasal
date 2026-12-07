@@ -68,6 +68,7 @@ from kasal.sdk.settings import (
     SettingsError,
     literal_secrets,
 )
+from kasal.sdk.tool_flags import withheld_note
 
 SETTINGS = "settings"
 DEPLOYER = "Metric View Deployer"
@@ -529,11 +530,8 @@ def _kept_file_problems(
     spec: RunSpec, resolver: Resolver, run_name: str, references: Sequence[Reference]
 ) -> list[Problem]:
     """The files of ``run_name`` this run reads, when this command does not start it."""
-    missing = [
-        str(reference)
-        for reference in references
-        if not resolver.output_path(reference).is_file()
-    ]
+    absent = [ref for ref in references if not resolver.output_path(ref).is_file()]
+    missing = [str(reference) for reference in absent]
     present = [str(ref) for ref in references if str(ref) not in missing]
     problems: list[Problem] = []
     if missing:
@@ -541,7 +539,8 @@ def _kept_file_problems(
             _block(
                 spec.name,
                 f"{', '.join(missing)} "
-                f"{'does' if len(missing) == 1 else 'do'} not exist yet — run "
+                f"{'does' if len(missing) == 1 else 'do'} not exist yet"
+                f"{withheld_note(resolver.output_path(absent[0]))} — run "
                 f"{run_name!r} first: kasal run {run_name} {spec.name}",
             )
         )

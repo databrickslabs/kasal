@@ -111,7 +111,9 @@ class RunOutcome:
 
     ``model`` is empty for a plain run. ``seconds`` is how long this command
     spent on the run; ``resumed`` marks an outcome carried over from an earlier
-    command (``--resume``) instead of run again.
+    command (``--resume``) instead of run again. ``warnings`` are what the run's
+    tools flagged without failing, and ``degraded`` the inputs a tool could not
+    read (``kasal.sdk.tool_flags``); a run with a degraded answer is ``FAILED``.
     """
 
     name: str
@@ -123,6 +125,8 @@ class RunOutcome:
     seconds: float | None = None
     metrics: RunMetrics | None = None
     resumed: bool = False
+    warnings: tuple[str, ...] = ()
+    degraded: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -145,6 +149,11 @@ class RunOutcome:
                 resumed=self.resumed,
                 metrics=(self.metrics or RunMetrics()).as_dict(),
             )
+        # Only when a tool flagged something: a clean run reads as it always did.
+        if self.warnings:
+            data["warnings"] = list(self.warnings)
+        if self.degraded:
+            data["degraded"] = list(self.degraded)
         return data
 
 

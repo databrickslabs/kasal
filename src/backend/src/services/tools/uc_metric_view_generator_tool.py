@@ -43,6 +43,7 @@ from src.services.tools.uc_metric_view_generator_utils.output_steps import (
     run_expression_validation,
 )
 from src.services.tools.uc_metric_view_generator_utils.pbi_api_extraction import (
+    api_relationships,
     extract_from_pbi_api,
     validate_pbi_inputs,
 )
@@ -693,8 +694,8 @@ class UCMetricViewGeneratorTool(BaseTool):
                     raw.measures = json.dumps(extracted["measures"])
                 if extracted.get("mquery") and raw.mquery == "[]":
                     raw.mquery = json.dumps(extracted["mquery"])
-                if extracted.get("relationships") and not raw.relationships:
-                    raw.relationships = json.dumps(extracted["relationships"])
+                # Raises when the API call failed and the caller gave no relationships.
+                raw.relationships = api_relationships(extracted, raw.relationships)
                 if extracted.get("scan_data") and not raw.scan:
                     raw.scan = json.dumps(extracted["scan_data"])
             except Exception as e:

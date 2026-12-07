@@ -62,7 +62,11 @@ settings the run was started with.
   as failed.
 
 **Tool failures** are recognised by ``kasal.sdk.tool_errors``, in the run's
-result and in the answers of the tool calls its trace records.
+result and in the answers of the tool calls its trace records. What a tool
+flagged without failing is read by ``kasal.sdk.tool_flags``: its warnings go to
+``tool_warnings``; when it read the model only in part (``degraded``),
+``pipeline_config.json`` and the hand-off files are not written and are named
+under ``withheld``, so that a later run cannot build on them unnoticed.
 """
 
 from __future__ import annotations
@@ -90,6 +94,7 @@ from kasal.sdk.tool_errors import (
     trace_tool_answers,
     unwrapped,
 )
+from kasal.sdk.tool_flags import tool_flags
 
 __all__ = [
     "ARTIFACT_FILES",
@@ -190,11 +195,18 @@ class WrittenOutputs:
         tool_errors: Failures the run's tools reported in their answers (see
             the module docstring). Not empty means the run did not do its work,
             whatever its status says.
+        tool_warnings: What the tools flagged and did not fail on.
+        degraded: Inputs a tool could not read although the model has them
+            (``kasal.sdk.tool_flags``). Not empty means the run must fail.
+        withheld: Files for the next run that were not written for that reason.
     """
 
     files: tuple[Path, ...]
     skipped: tuple[str, ...]
     tool_errors: tuple[str, ...]
+    tool_warnings: tuple[str, ...] = ()
+    degraded: tuple[str, ...] = ()
+    withheld: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------
@@ -726,10 +738,18 @@ def write_run_outputs(
         needles,
     )
 
+    def shown(texts: Iterable[str]) -> list[str]:
+        return [_redact_text(_scrub_text(text, needles))[0] for text in texts]
+
+    flags = tool_flags(result, answers)
     live = live_config_answer(result, answers)
     consumed = _consumed_files(history, live)
     handoff = set(HANDOFF_FILES.values())
+    # A partial read: what the next run would build on is not written at all.
+    withheld = sorted(consumed) if flags.degraded else []
     for name, text in consumed.items():
+        if name in withheld:
+            continue
         if _holds_secret(text, needles):
             skipped.append(name)
         else:
@@ -756,11 +776,12 @@ def write_run_outputs(
     found = tool_errors(result)
     for other in answers:
         found += tool_errors(other)
-    errors = [
-        _redact_text(_scrub_text(message, needles))[0]
-        for message in dict.fromkeys(found)
-    ]
+    errors = shown(dict.fromkeys(found))
+    warnings, degraded = shown(flags.warnings), shown(flags.degraded)
     record["tool_errors"] = errors
+    record["tool_warnings"] = warnings
+    record["degraded"] = degraded
+    record["withheld"] = withheld
     record["skipped"] = skipped
     record["unavailable"] = unavailable
     record["redactions"] = redactions
@@ -771,4 +792,7 @@ def write_run_outputs(
         files=tuple(writer.written),
         skipped=tuple(skipped),
         tool_errors=tuple(errors),
+        tool_warnings=tuple(warnings),
+        degraded=tuple(degraded),
+        withheld=tuple(withheld),
     )

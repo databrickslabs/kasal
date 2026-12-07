@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from kasal.sdk.settings import RUN_NAME, Settings
+from kasal.sdk.tool_flags import withheld_note
 
 #: The content of a ``${file:…}`` or ``${output:…}`` reference becomes a tool
 #: setting and is sent to the server; a file larger than this is refused.
@@ -293,9 +294,9 @@ class Resolver:
         return self._output_dir / run / file
 
     @staticmethod
-    def _read(reference: Reference, path: Path) -> str:
+    def _read(reference: Reference, path: Path, why: str = "") -> str:
         if not path.is_file():
-            raise ResolutionError(f"{reference}: {path} is not a file")
+            raise ResolutionError(f"{reference}: {path} is not a file{why}")
         try:
             if path.stat().st_size > MAX_FILE_BYTES:
                 raise ResolutionError(
@@ -368,7 +369,8 @@ class Resolver:
         if reference.kind == "file":
             return self._read(reference, self._file_path(reference.name))
         if reference.kind == "output":
-            return self._read(reference, self.output_path(reference))
+            path = self.output_path(reference)
+            return self._read(reference, path, withheld_note(path))
         return self._secret(reference.name)
 
     # -- values ------------------------------------------------------------

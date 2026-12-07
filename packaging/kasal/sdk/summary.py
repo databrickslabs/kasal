@@ -7,7 +7,10 @@ For every run of the command, ``<output_dir>/<run>/`` gets::
 
 A row is one model's outcome of that run: status, the numbers its tools
 reported (``kasal.sdk.outcomes`` says which field each comes from; a number
-the run did not report is ``null``), how long it took, and the error. The
+the run did not report is ``null``), how long it took, and the error. A row
+whose tools flagged something also has ``warnings`` and, when a tool read the
+model only in part, ``degraded`` (``kasal.sdk.tool_flags``); the table lists
+the warnings below it. The
 files are rewritten after each model, so a command that is interrupted leaves
 the rows of the models that finished, and ``--resume`` can pick up from them.
 
@@ -67,6 +70,23 @@ def _time(seconds: float | None) -> str:
     return "-" if seconds is None else f"{seconds:.0f} s"
 
 
+def _flagged(outcome: RunOutcome) -> dict[str, Any]:
+    """``warnings`` and ``degraded`` of a row, each only when there is one."""
+    flagged: dict[str, Any] = {}
+    if outcome.warnings:
+        flagged["warnings"] = list(outcome.warnings)
+    if outcome.degraded:
+        flagged["degraded"] = list(outcome.degraded)
+    return flagged
+
+
+def _texts(value: Any) -> tuple[str, ...]:
+    """The texts of a list in a summary someone may have edited."""
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
+
+
 def _row(outcome: RunOutcome) -> dict[str, Any]:
     return {
         "model": outcome.model,
@@ -78,6 +98,7 @@ def _row(outcome: RunOutcome) -> dict[str, Any]:
         "error": outcome.error,
         "folder": outcome.model,
         "resumed": outcome.resumed,
+        **_flagged(outcome),
     }
 
 
@@ -96,6 +117,7 @@ def _earlier_row(run: str, row: Mapping[str, Any]) -> RunOutcome:
         status=str(row.get("status") or ""),
         error=error if isinstance(error, str) else None,
         resumed=row.get("resumed") is True,
+        degraded=_texts(row.get("degraded")),
     )
 
 
@@ -129,6 +151,7 @@ def _carried(run: str, row: Mapping[str, Any]) -> RunOutcome:
         seconds=_number(row.get("seconds"), float),
         metrics=metrics,
         resumed=True,
+        warnings=_texts(row.get("warnings")),
     )
 
 
@@ -150,6 +173,10 @@ def _markdown(run: str, models: Sequence[str], rows: Sequence[RunOutcome]) -> st
         cells += [_shown(metrics[name]) for _, name in _COLUMNS]
         cells += [_time(row.seconds), error]
         lines.append("| " + " | ".join(cells) + " |")
+    for row in rows:
+        if row.warnings:
+            lines += ["", f"Warnings of {row.model}:"]
+            lines += [f"- {' '.join(text.split())}" for text in row.warnings]
     pending = [model for model in models if model not in {row.model for row in rows}]
     if pending:
         lines += ["", f"Not run: {', '.join(pending)}"]

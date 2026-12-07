@@ -4,15 +4,26 @@ Pulls measures, M-Query sources, relationships and scan data straight from the
 Power BI API when the caller supplies a workspace/dataset and credentials
 instead of pre-extracted JSON. Each source falls back to the TMDL/admin paths in
 :mod:`pbi_extraction_fallbacks` when the primary path comes back empty.
+
+Every call goes through the shared Power BI retry (``services/powerbi/http_retry``):
+throttling, and transient failures (a timeout, a dropped connection, 502/503/504).
+
+Relationships have no fallback. When that call still fails, the reason is returned
+under ``relationships_error`` and :func:`api_relationships` turns it into an error
+for the tool, unless the caller supplied the relationships itself: a model that has
+relationships must not be converted as if it had none.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import urllib.parse
 from collections.abc import Callable
 from types import ModuleType
+
+from src.services.powerbi.http_retry import send_with_throttle_retry
 
 from .pbi_extraction_fallbacks import extract_measures_fallback, extract_mquery_fallback
 from .shared_types import RunAsync
@@ -20,6 +31,36 @@ from .shared_types import RunAsync
 logger = logging.getLogger(__name__)
 
 UUID_PATTERN = re.compile(r"^[a-fA-F0-9\-]{8,50}$")
+RELATIONSHIPS_ERROR_KEY = "relationships_error"
+_DETAIL_CHARS = 300
+
+
+class PbiExtractionError(RuntimeError):
+    """A part of the model that the conversion cannot do without was not read."""
+
+
+def api_relationships(extracted: dict[str, object], supplied: object) -> object:
+    """The relationships JSON the run uses: the caller's, else the API's.
+
+    Raises:
+        PbiExtractionError: the caller gave none and the API call failed. An
+            empty answer of a call that worked is a model without relationships.
+    """
+    if supplied:
+        return supplied
+    failure = extracted.get(RELATIONSHIPS_ERROR_KEY)
+    if failure:
+        raise PbiExtractionError(
+            "the model's relationships could not be read from Power BI, and "
+            "without them joins, measure allocation and cross-table measures "
+            "would be built as if the model had none. Nothing was generated. "
+            "Run it again; if it keeps failing, check the credential's access to "
+            f"the dataset. Detail: {str(failure)[:_DETAIL_CHARS]}"
+        )
+    found = extracted.get("relationships")
+    return json.dumps(found) if found else supplied
+
+
 ALLOWED_PBI_DOMAINS = frozenset(
     {
         "api.powerbi.com",
@@ -137,7 +178,10 @@ def _relationships_from_api(
         "serializerSettings": {"includeNulls": True},
     }
 
-    resp = req_lib.post(url, headers=headers, json=payload, timeout=60)  # ids UUID-checked, host allow-listed by validate_pbi_inputs — nosemgrep: tmp.databricks.ssrf.requests-user-url  # fmt: skip
+    resp = send_with_throttle_retry(
+        lambda: req_lib.post(url, headers=headers, json=payload, timeout=60),  # ids UUID-checked, host allow-listed by validate_pbi_inputs — nosemgrep: tmp.databricks.ssrf.requests-user-url  # fmt: skip
+        "executeQueries (relationships)",
+    )
     if resp.status_code == 200:
         raw = resp.json()
         rows = raw.get("results", [{}])[0].get("tables", [{}])[0].get("rows", [])
@@ -160,6 +204,9 @@ def _relationships_from_api(
         )
     else:
         logger.warning("[UCMV] Relationships API returned %s", resp.status_code)
+        result[RELATIONSHIPS_ERROR_KEY] = (
+            f"the relationships query returned HTTP {resp.status_code}"
+        )
 
 
 def extract_from_pbi_api(
@@ -273,5 +320,6 @@ def extract_from_pbi_api(
         )
     except Exception as e:
         logger.warning("[UCMV] Relationship extraction failed: %s", e, exc_info=True)
+        result[RELATIONSHIPS_ERROR_KEY] = str(e)
 
     return result

@@ -96,6 +96,8 @@ Progress goes to standard error, one line at a time. The result goes to standard
 }
 ```
 
+A run whose tools flagged something has two more fields: `warnings`, the texts, and, when a tool read its input only in part, `degraded`, the names of what is missing. A run without either has neither field. Each warning is also printed to standard error when its run ends, as a line that starts with `warning: <run>:`. For more information, see [warnings and a partial read](#warnings-and-a-partial-read).
+
 With a model list the table has one line per model and run, with the numbers of the [summary](#model-lists), and `--json` prints one entry per model instead of `runs` and `skipped`:
 
 ```json
@@ -157,7 +159,7 @@ The headless commands end with one of these codes:
 | Code | Meaning | Returned by |
 |---|---|---|
 | `0` | Done: for `run`, every named run succeeded | `init`, `validate`, `run` |
-| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED` and the other statuses that are not `COMPLETED` or `REFUSED`); the runs after it were not started. Also: the benchmark gate of `--compare-to` failed | `run` |
+| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED` and the other statuses that are not `COMPLETED` or `REFUSED`); the runs after it were not started. A run whose tool read its input only in part is `FAILED`; a warning alone does not change the code. Also: the benchmark gate of `--compare-to` failed | `run` |
 | `2` | The configuration cannot be used, or a run was refused; nothing was started or changed. This covers a blocking finding, an unknown command, a data directory in use, a sign-in that failed, and a run with the status `REFUSED` | `init`, `validate`, `run` |
 | `130` | Interrupted with Ctrl-C or SIGTERM. The server is asked to stop the run in flight first | `validate`, `run` |
 
@@ -284,7 +286,7 @@ A model list writes two files into `<output_dir>/<run>/`, for every run of the c
 | `summary.json` | `run`, `models` (how many), `succeeded`, `failed`, `not_run` (the models without a row yet) and `rows` |
 | `summary.md` | The rows as a table |
 
-A row has `model`, `status`, `ok`, `execution_id`, `seconds`, `error`, `folder`, `resumed` and five numbers. Each number is read from a named field of a tool's answer, in the run's result or the trace of its tool calls. A number the run did not report is `null`; none is estimated:
+A row has `model`, `status`, `ok`, `execution_id`, `seconds`, `error`, `folder`, `resumed` and five numbers. A row whose tools flagged something also has `warnings` and, for a partial read, `degraded`; `summary.md` lists the warnings per model below the table. Each number is read from a named field of a tool's answer, in the run's result or the trace of its tool calls. A number the run did not report is `null`; none is estimated:
 
 | Row field | Tool answer | Field |
 |---|---|---|
@@ -413,11 +415,12 @@ The import follows these rules:
 
 ## When a run counts as successful
 
-A run succeeded when all three hold:
+A run succeeded when all four hold:
 
 1. Its final status is `COMPLETED`.
 2. No tool reported an error in its answer.
-3. No output file was held back.
+3. No tool marked its answer as a partial read (`degraded`).
+4. No output file was held back.
 
 The tools answer a failure as text and the run still ends `COMPLETED`, so the status alone would let a deploy that created nothing pass. These answers count as tool errors, and no others:
 
@@ -432,7 +435,22 @@ A verdict is not a failure: a validator's `INVALID` or `REVIEW`, a deployer chec
 
 A crew's result is its tool's answer. A flow's result is the answer of its last crew only, so for a flow the answers of the tools that ran before it are read from the run's traces. When a tool was called more than once in a task, its last answer counts.
 
-A run with a tool error or a held-back file is reported as `FAILED` and the command exits with code 1. A tool error can only be found when the tool's answer arrives as JSON. An agent that rewrites the answer in its own words hides it.
+A run with a tool error, a partial read or a held-back file is reported as `FAILED` and the command exits with code 1. A tool error, a warning or a partial read can only be found when the tool's answer arrives as JSON. An agent that rewrites the answer in its own words hides it.
+
+### Warnings and a partial read
+
+A tool that did its work, but not all of it, says so in its answer. Both fields are read where the errors are read: in the run's result, then in the answers of the tool calls in its traces.
+
+| Field of the answer | Meaning | What the command does |
+|---|---|---|
+| `warnings`, a list of texts | Something to know: a fallback was used, an optional source was not available | Prints each as `warning: <run>: <text>` to standard error when the run ends, writes them to `result.json` as `tool_warnings`, and carries them into `--json` and the summary row. The status and the exit code do not change |
+| `degraded`, a list of names | The tool could not read an input although the model has it. The Pipeline Config Generator names `table_sources` when no table's Power Query could be read | The run is `FAILED`, the message names what is missing and says to run it again, and the command exits with code 1 before the next run starts. `pipeline_config.json` and the hand-off files are not written; `result.json` names them under `withheld` |
+
+The files are withheld so that a later command cannot build on a partly read model without being told. `kasal run generate` after a degraded `config` run is refused: the message names the missing files and says that the last `config` run read the model only in part. Run `kasal run config generate` again. What the tool answered is still in `result.json` under `result`, to read.
+
+An input the conversion cannot do without is not a partial read but an error: when the Pipeline Config Generator cannot read the model's relationships, it answers with an error and nothing is generated. For more information, see [when a Power BI call fails](./powerbi/tool-90-pipeline-config-generator.md#when-a-power-bi-call-fails).
+
+A warning passes through the same replacement of credentials as every other text the command prints or writes.
 
 ## Run statuses
 
@@ -441,7 +459,7 @@ A run with a tool error or a held-back file is reported as `FAILED` and the comm
 | Status | Meaning |
 |---|---|
 | `COMPLETED` | The run succeeded, by the rule above |
-| `FAILED` | The server reported a failure, a tool reported an error, or a file was held back |
+| `FAILED` | The server reported a failure, a tool reported an error, a tool read its input only in part, or a file was held back |
 | `CANCELLED`, `STOPPED`, `REJECTED` | The server's final status for a run that was stopped or whose approval was refused. `STOPPED` is also written by this command for a run it asked to stop on Ctrl-C or SIGTERM |
 | `REFUSED` | The run needs `--trust`, `--replace` or `--enable-tools` and the flag was not given. Nothing was started and nothing was changed on the server; the command exits with code 2 |
 | `NOT_STARTED` | A reference could not be resolved, a file could not be used, or the server refused the import or the start |
@@ -458,7 +476,7 @@ A run writes to `<output folder>/<run name>/`. Once a run has started, the files
 
 | File | Content | Source |
 |---|---|---|
-| `result.json` | Id, status, error, run name, type, crew or flow id, model, timestamps, the result, and the four lists below | The run record |
+| `result.json` | Id, status, error, run name, type, crew or flow id, model, timestamps, the result, and the seven lists below | The run record |
 | `traces.jsonl` | One trace event per line | The run's traces |
 | `pipeline_config.json` | The proposed pipeline configuration | Newest `pipeline_config` row of the conversion history; the config generator's answer when the history has none |
 | `measures.json` | Every measure with its DAX, as the config generator read it. Feeds `measures_json` of the UC Metric View Generator | `measures_json` of the config generator's live answer |
@@ -477,11 +495,14 @@ A run writes to `<output folder>/<run name>/`. Once a run has started, the files
 
 The three files of one view share a file name: every run of characters other than letters, digits, `.`, `_` and `-` in the view name becomes `_`. `metric_views.json` keeps the original view names as its keys. When several generator calls of one run produced the same view, the later one wins. The generator's worklist of measures it could not place on any table, `none_allocated_measures`, is written to `metric_views/` like a view and left out of `metric_views.json`: it is not something to deploy.
 
-`result.json` carries four lists:
+`result.json` carries seven lists:
 
 | List | Content |
 |---|---|
 | `tool_errors` | The tool failures found in the result |
+| `tool_warnings` | What the tools flagged in `warnings` and did not fail on |
+| `degraded` | The inputs a tool could not read although the model has them. Not empty: the run is `FAILED` |
+| `withheld` | `pipeline_config.json` and the hand-off files of a run with a `degraded` answer, which were not written for that reason |
 | `skipped` | Files that were not written because they contain a credential of the run |
 | `unavailable` | Of `report.md`, `review.csv`, `scope.csv` and the six hand-off files, the ones that could not be recovered |
 | `redactions` | Where a value in `result.json` or `traces.jsonl` was replaced because its key names a credential |
@@ -634,7 +655,7 @@ The transports take these arguments:
 | `remote_app(url, profile, allow_hosts=())` | The server address; a CLI profile, or `None` for the credentials in the environment; the hosts the server may be on | Raises `TransportError` for a host that is not on this machine and not in `allow_hosts`. Redirects are not followed |
 | `databricks_env(profile)` | A CLI profile | Returns `DATABRICKS_HOST` and a short-lived `DATABRICKS_TOKEN` to pass to `local_app` as `extra_env` |
 
-`write_run_outputs(out_dir, execution=, history=, traces=, secrets=())` returns `WrittenOutputs` with `files`, `skipped` and `tool_errors`. It removes nothing; `run` calls `remove_previous_outputs` from the same module once a run has started.
+`write_run_outputs(out_dir, execution=, history=, traces=, secrets=())` returns `WrittenOutputs` with `files`, `skipped`, `tool_errors`, `tool_warnings`, `degraded` and `withheld`. A `RunOutcome` has `warnings` and `degraded`. It removes nothing; `run` calls `remove_previous_outputs` from the same module once a run has started.
 
 ## See also
 

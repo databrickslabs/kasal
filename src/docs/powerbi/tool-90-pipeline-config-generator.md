@@ -103,6 +103,40 @@ Typical result: **11 keys auto-filled, 4 need review, 11 need manual domain know
 
 ---
 
+## When a Power BI call fails
+
+Every call the tool makes to Power BI and Fabric goes through one retry policy:
+
+| The call ends with | What the tool does |
+|---|---|
+| HTTP 429 (throttled) | Waits as long as the service asks, else 2, 4, 8, 16 seconds; at most 5 calls and 240 seconds of waiting |
+| A timeout, a refused or dropped connection, HTTP 502, 503 or 504 | Tries again after 2 and then 4 seconds: 3 calls in all |
+| Any other answer (400, 401, 403, 404, 500) | Does not retry: the same request would get the same answer |
+
+The two query calls (relationships, measures) are then tried once more with the service principal when a service account was rejected, as before.
+
+What a call that still fails means depends on what is built from it:
+
+| Input | When it cannot be read | Why |
+|---|---|---|
+| Relationships | The tool answers `{"error": "…"}` and generates nothing | Joins, measure allocation and cross-table measures are derived from the relationships, and there is no second source for them. A model that has relationships must not be processed as if it had none. A call that works and returns no rows is a model without relationships, and is not a failure |
+| Measures | The measures are taken from the model scan and the failure is a warning. When the scan has none either, the tool answers with an error | Without measures there is nothing to convert |
+| Table sources (Power Query) | The Admin Scanner, the Fabric definition and the service-principal retry are tried in turn, each failure a warning. When none of them returns a table, the answer is returned with `"degraded": ["table_sources"]`. A rejected client secret is an error | The three are fallbacks for one another. With no table source at all, the generator would build views only for the tables that hold measures |
+| Report definition, report discovery, dataset parameters, tracked tables, the enrichment steps | A warning, or a line in `enrichment_log` | They refine the result; the model is complete without them |
+
+The answer therefore always says how complete it is:
+
+- `warnings`: every failed call and fallback, as text.
+- `degraded`: the inputs that are missing from this answer although the model has them. An empty list means the extraction is complete.
+
+`summary.dax_degraded` is a different check: it says that most measures came back as a bare column name instead of DAX, and has its own warning.
+
+Run headless, a degraded answer fails the run and its files are withheld; see [warnings and a partial read](../headless-reference.md#warnings-and-a-partial-read). In the UI and in a flow, read `warnings` and `degraded` in the tool's answer before you use the config.
+
+The UC Metric View Generator's own extraction (when it is given a workspace and dataset instead of the config run's files) uses the same retry, and answers with an error when the relationships could not be read and none were handed to it.
+
+---
+
 ## Workflow after running Tool 90
 
 1. Download the proposed config from Tool 90 output

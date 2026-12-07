@@ -23,6 +23,10 @@ from src.services.tools.metric_view_utils.utils import run_async as _run_async
 from src.services.tools.pipeline_config_generator_utils.dax_enrichment import (
     enrich_config_from_dax,
 )
+from src.services.tools.pipeline_config_generator_utils.extraction_outcome import (
+    degraded_inputs,
+    extraction_error,
+)
 from src.services.tools.pipeline_config_generator_utils.inputs import (
     ConfigGenInputs,
     input_error,
@@ -77,6 +81,8 @@ class _ConfigGenRun:
     token: str
     admin_token: str
     warnings: list[str] = field(default_factory=list)
+    # input ("relationships", "measures") -> why its call failed for good
+    failed: dict[str, str] = field(default_factory=dict)
     relationships: list[dict] = field(default_factory=list)
     measures: list[dict] = field(default_factory=list)
     admin_tables: dict = field(default_factory=dict)
@@ -303,7 +309,9 @@ class PipelineConfigGeneratorTool(BaseTool):
             gen = self._import_generate_config()
             run = self._acquire_tokens(gen, inputs)
             self._extract_pbi_artifacts(run)
-            error = rejected_login_error(run.admin_tables, run.warnings)
+            error = rejected_login_error(
+                run.admin_tables, run.warnings
+            ) or extraction_error(run.failed, run.measures)
             if error:
                 logger.error("[PipelineConfigGen] %s", error)
                 return json.dumps({"error": error})
@@ -431,8 +439,9 @@ class PipelineConfigGeneratorTool(BaseTool):
         """Run one XMLA fetch; on failure retry once with the Service Principal token.
 
         The Execute Queries / XMLA endpoints are often rejected for Service Account
-        (ROPC) tokens. Returns ``[]`` when every attempt fails and records why in
-        ``run.warnings``.
+        (ROPC) tokens. Each fetch already retries a transient failure. Returns ``[]``
+        when every attempt fails and records why in ``run.warnings`` and, under
+        ``noun``, in ``run.failed`` (``extraction_outcome`` decides what that means).
         """
         try:
             logger.info("[PipelineConfigGen] %s...", start)
@@ -443,7 +452,8 @@ class PipelineConfigGeneratorTool(BaseTool):
             logger.warning("[PipelineConfigGen] %s failed: %s", label, e, exc_info=True)
             sp_tok = self._sp_data_token(run)
             if not sp_tok:
-                run.warnings.append(f"{label} failed: {e}")
+                run.failed[noun] = f"{label} failed: {e}"
+                run.warnings.append(run.failed[noun])
                 return []
             try:
                 logger.info(
@@ -458,6 +468,7 @@ class PipelineConfigGeneratorTool(BaseTool):
                 msg = f"{label} failed (SA + SP): {e2}"
                 logger.warning("[PipelineConfigGen] %s", msg, exc_info=True)
                 run.warnings.append(msg)
+                run.failed[noun] = msg
                 return []
 
     def _scan_admin_model(self, run: _ConfigGenRun) -> None:
@@ -704,6 +715,12 @@ class PipelineConfigGeneratorTool(BaseTool):
             client_id=run.inputs.client_id,
             client_secret=run.inputs.client_secret,
         )
+        if run.report_def is None:
+            run.warnings.append(
+                f"API 4 (Report Definition) returned nothing for report {run.report_id}: "
+                "measure and dimension metadata from the report's visuals, the "
+                "visual usage and the report scope are missing."
+            )
         # Business-usage signal: which page/visual each measure is drawn on. Same
         # PBIR parts API 4 already fetched, no extra call. Never fatal.
         try:
@@ -1029,6 +1046,9 @@ class PipelineConfigGeneratorTool(BaseTool):
                 ),
             },
             "warnings": run.warnings,
+            # Inputs missing from this answer although the model has them (see
+            # ``extraction_outcome``). Empty: the extraction is complete.
+            "degraded": degraded_inputs(run.admin_tables),
             # Additive-enrichment audit trail: what was auto-filled and what still
             # needs review. Surfaced in the Config Editor.
             "enrichment_log": enrichment_log,

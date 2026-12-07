@@ -1304,7 +1304,7 @@ def get_fabric_token(
         }
         context = "Auth (Fabric API)"
 
-    resp = requests.post(url, data=data, timeout=30)  # fixed Entra login host, tenant id validated — nosemgrep: tmp.databricks.ssrf.requests-user-url  # fmt: skip
+    resp = send_with_throttle_retry(lambda: requests.post(url, data=data, timeout=30), context)  # fixed Entra login host, tenant id validated — nosemgrep: tmp.databricks.ssrf.requests-user-url  # fmt: skip
     _check_response(resp, context)
     return cast(str, resp.json()["access_token"])
 

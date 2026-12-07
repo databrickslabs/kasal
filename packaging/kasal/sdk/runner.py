@@ -18,9 +18,11 @@ References are resolved just before each run starts, not all up front: a later
 run reads a file an earlier run of the same invocation wrote
 (``config_json: ${output:config/pipeline_config.json}``).
 
-**A run succeeded when it completed AND its tools reported no error AND every
-file was written.** The tools answer an error as text rather than failing the
-run, so "COMPLETED" alone would let a deploy that created nothing pass as done.
+**A run succeeded when it completed AND its tools reported no error AND none of
+them read its input only in part AND every file was written.** The tools answer
+an error as text rather than failing the run, so "COMPLETED" alone would let a
+deploy that created nothing pass as done. A tool's warnings are printed, one
+``warning:`` line each, and change nothing else (``kasal.sdk.tool_flags``).
 
 Resolved credentials exist in memory and in the request to the server. They are
 never part of an event or an outcome, and the writer takes them out of every
@@ -103,6 +105,7 @@ from kasal.sdk.settings import (
 )
 from kasal.sdk.summary import Summary
 from kasal.sdk.tool_errors import trace_tool_answers
+from kasal.sdk.tool_flags import degraded_reason
 from kasal.sdk.transport import TransportError
 from kasal.sdk.validation import Problem, select_runs, trust_problems, validate
 
@@ -615,6 +618,7 @@ async def _finish(
     own_failures: list[str] = []
     tool_failures: list[str] = []
     metrics = None
+    flagged: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
     if not_cleared is not None:
         own_failures.append(
             "the output was not written: the files of the last run could not "
@@ -641,7 +645,10 @@ async def _finish(
                 own_failures.append(f"the output was not written: {refused}")
             else:
                 files = tuple(written.files)
-                if written.tool_errors or written.skipped:
+                flagged = (written.tool_warnings, written.degraded)
+                for warning in written.tool_warnings:
+                    emit(f"warning: {name}: {warning}")
+                if written.tool_errors or written.skipped or written.degraded:
                     tool_failures.append(_why_not_done(written))
     if status == COMPLETED and (own_failures or tool_failures):
         status = ERROR if own_failures else FAILED
@@ -653,7 +660,16 @@ async def _finish(
         emit(f"{name}: {status} — {error}")
     else:
         emit(f"{name}: {status} — {len(files)} file(s) in {folder}")
-    return RunOutcome(spec.name, execution_id, status, error, files, metrics=metrics)
+    return RunOutcome(
+        spec.name,
+        execution_id,
+        status,
+        error,
+        files,
+        metrics=metrics,
+        warnings=flagged[0],
+        degraded=flagged[1],
+    )
 
 
 def _why_not_done(written: WrittenOutputs) -> str:
@@ -671,6 +687,10 @@ def _why_not_done(written: WrittenOutputs) -> str:
             f"contain a credential: {', '.join(written.skipped)} — a tool echoed "
             "a value it was given; do not use the remaining files as a complete "
             "result"
+        )
+    if written.degraded:
+        reasons.append(
+            degraded_reason(written.degraded, written.tool_warnings, written.withheld)
         )
     return "; ".join(reasons)
 

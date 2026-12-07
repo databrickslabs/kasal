@@ -117,7 +117,17 @@ The crew calls the Pipeline Config Generator, which reads the model's measures, 
 | `out/config/implicit_column_measures.json` | Columns a visual aggregates without a measure | `implicit_column_measures` |
 | `out/config/report_scope.json` | The report-scope draft | `report_scope` |
 
-The scaffold sets `result_as_answer: true` for this run, so the run's result is the tool's answer as it is, and the six files are written from it. A file is written also when its content is empty (a model without a report has no visual usage), so the `generate` run always finds it. The scaffold gives the run 30 minutes. For what the tool reads and which service principal each call uses, see [tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md).
+The tool retries a Power BI call that times out or loses its connection. When a call still fails, the run does not end as if the model had been read whole:
+
+| What happened | What you see | What to do |
+|---|---|---|
+| The relationships, or every source of the measures, could not be read | `config: FAILED`, the tool's error names the call that failed, exit code 1. Nothing is written besides `result.json` and the traces | Run `kasal run config` again. If it fails the same way, check the non-admin credential's access to the dataset |
+| No table source (Power Query) could be read by any of the three ways the tool tries: a **degraded** extraction | `config: FAILED`, the message says `table_sources missing`, exit code 1. `pipeline_config.json` and the six files are not written; `out/config/result.json` lists them under `withheld` and the reasons under `tool_warnings` | Read the `warning:` lines, fix the access they name (the admin credential, or a Fabric-enabled workspace), and run `kasal run config` again |
+| Something optional was not available, for example no report was found for the dataset | One `warning: config: …` line per warning on standard error; the run is `COMPLETED` and the exit code stays 0 | Read the warning and decide whether the result is what you want |
+
+In the first two cases `kasal run config generate` stops before `generate`, and `kasal run generate` on its own is refused after a degraded `config` run, so `generate` never builds on a partly read model. For the rule, see [warnings and a partial read](../headless-reference.md#warnings-and-a-partial-read).
+
+The scaffold sets `result_as_answer: true` for this run, so the run's result is the tool's answer as it is, and the six files are written from it. That is also what lets the command read the tool's warnings. A file is written also when its content is empty (a model without a report has no visual usage), so the `generate` run always finds it. The scaffold gives the run 30 minutes. For what the tool reads and which service principal each call uses, see [tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md).
 
 ## Review the pipeline config
 
