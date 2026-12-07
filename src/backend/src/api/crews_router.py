@@ -3,7 +3,7 @@ import logging
 from typing import Annotated, Any, Dict, List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, status
 from pydantic import ValidationError
 
 from src.core.exceptions import ForbiddenError, NotFoundError, UnprocessableEntityError
@@ -18,6 +18,7 @@ from src.schemas.crew import (
     CrewCloneRequest,
     CrewCreate,
     CrewResponse,
+    CrewRunRequest,
     CrewUpdate,
 )
 from src.schemas.crew_feedback import (
@@ -30,8 +31,10 @@ from src.schemas.crew_publication import (
     CrewPublicationResponse,
     CrewPublicationUpdate,
 )
+from src.schemas.execution import ExecutionCreateResponse
 from src.services.catalog.crew_feedback import CrewFeedbackService
 from src.services.catalog.crews import CrewService
+from src.services.execution.saved_crew_run import SavedCrewRunService
 from src.services.publications.publication import PublicationService
 from src.utils.sensitive_data_utils import mask_sensitive_strings
 
@@ -48,6 +51,15 @@ logger = logging.getLogger(__name__)
 # Dependency to get CrewService
 def get_crew_service(session: SessionDep) -> CrewService:
     return CrewService(session)
+
+
+def get_saved_crew_run_service(session: SessionDep) -> SavedCrewRunService:
+    return SavedCrewRunService(session)
+
+
+SavedCrewRunServiceDep = Annotated[
+    SavedCrewRunService, Depends(get_saved_crew_run_service)
+]
 
 
 def _crew_to_response(crew: Crew, secrets_visible: bool = True) -> CrewResponse:
@@ -272,6 +284,55 @@ async def clone_crew(
     if not crew:
         raise NotFoundError(f"Crew {crew_id} not found")
     return _crew_to_response(crew)
+
+
+@router.post(
+    "/{crew_id}/run",
+    response_model=ExecutionCreateResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def run_crew(
+    crew_id: UUID,
+    background_tasks: BackgroundTasks,
+    service: SavedCrewRunServiceDep,
+    group_context: GroupContextDep,
+    body: CrewRunRequest | None = None,
+) -> ExecutionCreateResponse:
+    """Run a saved crew by id, as it is saved now.
+
+    The server builds the run configuration from the crew's rows and its saved
+    settings (process, manager model, reasoning), so a caller without a canvas
+    (the headless CLI, a script) needs only the id. The run is followed with
+    the same endpoints as one started with ``POST /executions``
+    (``GET /executions/{execution_id}/status``), and answers 200 like it.
+
+    Admins, editors and operators can run a crew. The run uses the credentials
+    saved in the crew's tool settings, which an operator cannot read; that is
+    why this route checks the role although ``POST /executions``, where the
+    caller sends the whole definition, does not.
+
+    Args:
+        crew_id: ID of the saved crew
+        background_tasks: FastAPI background tasks
+        service: Saved-crew run service injected by dependency
+        group_context: Group context from headers
+        body: Optional inputs and run-level model
+
+    Returns:
+        The execution id, its initial status and the run name
+    """
+    if not check_role_in_context(group_context, ["admin", "editor", "operator"]):
+        raise ForbiddenError("Only admins, editors and operators can run a crew")
+
+    request = body or CrewRunRequest()
+    created = await service.start(
+        crew_id,
+        group_context,
+        inputs=request.inputs,
+        model=request.model,
+        background_tasks=background_tasks,
+    )
+    return ExecutionCreateResponse.model_validate(created)
 
 
 @router.post("/debug", response_model=None)

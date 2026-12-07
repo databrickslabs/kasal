@@ -122,8 +122,9 @@ middleware in `src/backend/src/main.py`. For the per-route role checks, see
 
 ## Crews
 
-A crew is a saved workflow definition. **Running one is not a crew endpoint** —
-see [Executions](#executions).
+A crew is a saved workflow definition. A saved crew is run by id with
+`POST /crews/{crew_id}/run`; a workflow that is not saved (a canvas, a flow) is
+run by posting its configuration — see [Executions](#executions).
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -133,6 +134,7 @@ see [Executions](#executions).
 | `PUT` | `/crews/{crew_id}` | Update a crew |
 | `DELETE` | `/crews/{crew_id}` | Delete a crew |
 | `DELETE` | `/crews` | Delete every crew in the teamspace |
+| `POST` | `/crews/{crew_id}/run` | Run a saved crew by id and return its `execution_id` |
 | `POST` | `/crews/debug` | Echo a crew payload back with validation detail |
 | `GET` | `/crews/{crew_id}/feedback` | Read feedback recorded against a crew |
 | `POST` | `/crews/{crew_id}/feedback` | Record feedback |
@@ -231,7 +233,9 @@ Flow *runs* go through `/executions` like everything else.
 ## Executions
 
 **This is how work is started.** A crew or a flow is executed by POSTing its
-configuration — there is no per-crew run endpoint.
+configuration. A saved crew can also be started by id, without sending its
+configuration: [`POST /crews/{crew_id}/run`](#run-a-saved-crew-by-id). Either
+way the run is followed with the endpoints below.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
@@ -271,6 +275,64 @@ and switch to `RUNNING` when admitted. `POST /executions/{execution_id}/stop`
 on a queued run removes it from the queue, so it never starts. A run's timeout
 counts from when its process starts, not from when it was queued.
 
+### Run a saved crew by id
+
+`POST /crews/{crew_id}/run` starts a crew from its saved definition. The server
+builds the run configuration from the crew's current agents and tasks and from
+its saved settings (process, manager model, reasoning), with the credentials in
+the tool configurations decrypted on load. A caller with no canvas (a script,
+the headless CLI) sends only the id.
+
+```json
+{
+  "inputs": {"topic": "sales"},
+  "model": "databricks-claude-sonnet-4-5"
+}
+```
+
+Both keys are optional, and so is the body. Any other key is refused with `422`,
+so a misspelt `inputs` cannot start a run without inputs.
+
+- `inputs` fills the `{placeholders}` in the crew's agent and task text.
+  Seventeen keys are refused with `400`, because the engine reads them as
+  settings of the run and not as values for the text. Someone allowed to run a
+  crew is not necessarily allowed to edit it:
+
+  | Group | Keys |
+  | --- | --- |
+  | Settings saved with the crew, taken from the saved crew | `process`, `manager_llm`, `reasoning_llm`, `reasoning_config` |
+  | Engine settings a saved crew does not carry | `tools`, `max_rpm`, `memory_backend_config`, `manager_agent`, `execution_effort`, `resolved_effort`, `reasoning`, `planning`, `planning_llm` |
+  | Written by the server itself | `run_name`, `flow_id`, `correlation_id`, `trigger_hops` |
+
+  `kasal validate` refuses the same names under `inputs` before a run starts.
+- `model` is the run-level model. It is recorded on the run and used as the
+  manager model of a hierarchical crew that saved none. It does not replace the
+  model saved on each agent.
+
+The response is the one `POST /executions` returns, with status `200`:
+
+```json
+{"execution_id": "…", "status": "RUNNING", "run_name": "…"}
+```
+
+The run is recorded against the crew, so a resume rebuilds it from the saved
+crew, and it is followed with `GET /executions/{execution_id}/status` like any
+other run. `kasal run` starts a crew with this route after importing its JSON
+file; see [run Kasal without the UI](./headless-runs.md).
+
+Admins, editors and operators may call it. The role is checked here although
+`POST /executions` does not check one: this run uses the credentials saved in
+the crew's tool settings, which an operator cannot read, while a caller of
+`POST /executions` sends the whole definition.
+
+| Status | When |
+| --- | --- |
+| `400` | `inputs` names one of the refused keys; the crew has no agent or no task; an agent or task the crew lists no longer exists; or two agents, or two tasks, of the crew share a name |
+| `401` | The request carries no identity |
+| `403` | The caller's role may not run crews |
+| `404` | No crew with that id in the caller's teamspace (a crew of another teamspace reads the same) |
+| `422` | `crew_id` is not a UUID, `inputs` is not an object, or the body has a key other than `inputs` and `model` |
+
 There is **no `/executions/{id}/logs`**. Per-step detail is in the traces
 (below); process logs are streamed over SSE.
 
@@ -306,8 +368,9 @@ The response carries `execution_id`; poll
 `/executions/{execution_id}/status` until it reaches a terminal status, then
 read `/executions/{execution_id}` for the result.
 
-To run a **saved** crew, send its stored `agents_yaml` / `tasks_yaml` (read them
-from `GET /crews/{crew_id}`) — or use the UI, which does exactly this.
+To run a **saved** crew, start it by id with
+[`POST /crews/{crew_id}/run`](#run-a-saved-crew-by-id); the server builds the
+configuration from the saved crew.
 
 To run a **flow**, POST the same endpoint with `execution_type: "flow"` and
 either `flow_id` or an inline `nodes` / `edges` definition.

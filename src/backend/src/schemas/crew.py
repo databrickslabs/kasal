@@ -208,6 +208,33 @@ class CrewCloneRequest(BaseModel):
     )
 
 
+class CrewRunRequest(BaseModel):
+    """Request to run a saved crew by id (``POST /crews/{crew_id}/run``).
+
+    Unknown keys are refused: a misspelt ``inputs`` would otherwise start a run
+    with no inputs and report success.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    inputs: Dict[str, object] = Field(
+        default_factory=dict,
+        description=(
+            "Values for the {placeholders} in the crew's agent and task text. "
+            "The crew's own settings (process, manager_llm, reasoning_llm, "
+            "reasoning_config) come from the saved crew and are refused here."
+        ),
+    )
+    model: Optional[str] = Field(
+        None,
+        description=(
+            "Run-level model: recorded on the run and used as the manager "
+            "model of a hierarchical crew that saved none. Agents keep the "
+            "model saved on them."
+        ),
+    )
+
+
 # Properties shared by models stored in DB
 class CrewInDBBase(CrewBase):
     """Base Pydantic model for crews in the database, including id and timestamps."""
