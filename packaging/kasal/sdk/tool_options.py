@@ -29,6 +29,12 @@ TOOL_TITLES: dict[str, str] = {
     "101": "UCMV Workbench",
 }
 
+#: The model endpoint the UC Metric View Generator translates DAX with when
+#: ``use_llm_fallback`` is on and no ``llm_model`` is set. A copy, kept equal to
+#: the tool by the same test as the option names; a benchmark record names the
+#: endpoint of its run with it.
+GENERATOR_DEFAULT_LLM_MODEL = "databricks-claude-sonnet-4-5"
+
 #: Tool title -> the options a configuration can set on the tool: the keys its
 #: constructor takes into its stored configuration (or, for a tool that reads
 #: its configuration directly, the fields of its argument schema and the names

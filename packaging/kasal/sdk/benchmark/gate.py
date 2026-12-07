@@ -208,7 +208,9 @@ def compare_runs(
 
     A model of the previous run that the new run has no result for is a
     regression. A model that is new has nothing to be compared with: it is
-    named in ``notes`` and does not fail the gate.
+    named in ``notes`` and does not fail the gate. So is a model whose two
+    results were not translated by the same thing (the rules alone, or a model
+    endpoint): the rules are applied all the same, and the reader is told.
     """
     regressions: list[Regression] = []
     notes: list[str] = []
@@ -225,5 +227,12 @@ def compare_runs(
         if model not in previous:
             notes.append(f"{model}: no previous result, nothing to compare with")
             continue
+        if new[model].translator != previous[model].translator:
+            notes.append(
+                f"{model}: the previous result was translated by "
+                f"{previous[model].translator} and the new one by "
+                f"{new[model].translator}; a difference between the two can come "
+                "from the translation model and not from a change of the code"
+            )
         regressions += compare(new[model], previous[model], margin_points=margin_points)
     return GateResult(tuple(regressions), tuple(notes))

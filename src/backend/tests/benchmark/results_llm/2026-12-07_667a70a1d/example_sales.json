@@ -2,10 +2,10 @@
   "schema_version": 1,
   "model": "example_sales",
   "date": "2026-12-07",
-  "kasal_commit": "628253f38-dirty",
-  "llm_endpoint": null,
+  "kasal_commit": "667a70a1d",
+  "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
-  "label": "offline, deterministic translation only, not reconciled",
+  "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 9,
   "translated": 6,
@@ -20,7 +20,7 @@
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
-  "run_time_seconds": 0.88,
+  "run_time_seconds": 13.2,
   "measures": [
     {
       "name": "Order Count",

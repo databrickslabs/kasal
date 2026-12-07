@@ -18,6 +18,7 @@ __all__ = [
     "DEFAULT_BAR_PCT",
     "FAILING_VERDICTS",
     "LABELS",
+    "OFFLINE_LLM_LABEL",
     "RUN_KINDS",
     "SCHEMA_VERSION",
     "VERDICTS",
@@ -56,6 +57,12 @@ LABELS = {
     OFFLINE: "offline, deterministic translation only, not reconciled",
     LIVE: "live: deployed, checked and compared with Power BI",
 }
+#: An offline run whose generator had its LLM fallback on. ``{endpoint}`` is the
+#: model endpoint that was asked; the rules still translate what they can first.
+OFFLINE_LLM_LABEL = (
+    "offline model definition, LLM translation on ({endpoint}), "
+    "not deployed, not reconciled"
+)
 
 
 class RecordError(ValueError):
@@ -150,7 +157,14 @@ class BenchmarkRecord:
 
     @property
     def label(self) -> str:
+        if self.run_kind == OFFLINE and self.llm_endpoint:
+            return OFFLINE_LLM_LABEL.format(endpoint=self.llm_endpoint)
         return LABELS.get(self.run_kind, self.run_kind)
+
+    @property
+    def translator(self) -> str:
+        """What translated the DAX: the endpoint, or the rules alone."""
+        return self.llm_endpoint or "the rules alone (no LLM)"
 
     @property
     def share_at_bar(self) -> float | None:

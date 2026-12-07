@@ -8,6 +8,9 @@
 #   kasal run pipeline          config -> generate -> validate -> Genie space as ONE flow run
 #   kasal run config generate --models models.csv
 #                               the same runs once per Power BI model of a list (see `models` below)
+#   kasal run config benchmark benchmark_check --results results --var benchmark_model=NAME
+#                               measure what is translated and how much agrees with Power BI
+#                               (see the `benchmark` run below)
 #
 # Values in ${...} are filled in when a run starts:
 #   ${var:NAME}         a value from `variables` below (or --var NAME=VALUE)
@@ -182,6 +185,63 @@ runs:
         catalog: ${var:catalog}
         schema_name: ${var:schema_name}
         warehouse_id: ${var:warehouse_id}
+        dry_run: true
+
+  # Benchmark: how many measures of a model are translated, and how many agree with Power BI.
+  # `benchmark` is `generate` with the comparison switched on: the generator creates the views
+  # in the schema below (use a scratch schema), compares every measure with Power BI and
+  # reports the cells that agree. `benchmark_check` then reads each measure of the created
+  # views once. Both need warehouse_id. Run them with the flags that record the result:
+  #     kasal run config benchmark benchmark_check --results results \
+  #         --var benchmark_model=NAME [--compare-to results/<date>_<commit>] [--margin 2]
+  # --results writes results/<date>_<commit>/<model>.json and summary.md; --compare-to fails
+  # the command (exit 1) when the result is worse than that earlier one. With a model list
+  # there is one result per model and no benchmark_model is needed. The class of each measure
+  # is taken from the file named by the variable benchmark_inventory, when there is one.
+  benchmark:
+    definition: crews/crew_uc_metric_view_generator.json
+    timeout_minutes: 240       # longer than a profile's token lasts: see databricks.auth above
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${output:config/pipeline_config.json}
+        measures_json: ${output:config/measures.json}
+        mquery_json: ${output:config/mquery.json}
+        relationships_json: ${output:config/relationships.json}
+        visual_usage_index: ${output:config/visual_usage_index.json}
+        implicit_column_measures: ${output:config/implicit_column_measures.json}
+        report_scope: ${output:config/report_scope.json}
+        result_as_answer: true
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        # The result names this endpoint as the one that translated the DAX. With
+        # use_llm_fallback: false only the rules translate, and the result says so.
+        use_llm_fallback: true
+        llm_model: databricks-claude-sonnet-4-5
+        enable_reconciliation: true
+        # 1 records the first translation. More cycles let the generator correct the
+        # measures that disagree, which makes two results harder to compare.
+        max_reconciliation_cycles: 1
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+
+  benchmark_check:
+    definition: crews/crew_metric_view_deployer.json
+    timeout_minutes: 45
+    tool_configs:
+      Metric View Deployer:
+        yaml_specs_json: ${output:benchmark/metric_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        mode: check
+        # A check creates nothing, whatever dry_run says. It is set so that `kasal validate`
+        # does not ask for the warehouse of a deploy before warehouse_id is filled in.
         dry_run: true
 
   # The same pipeline as ONE run: a flow of four crews, each handing its result to the next

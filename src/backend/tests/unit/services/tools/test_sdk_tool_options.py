@@ -261,3 +261,29 @@ def test_what_a_configuration_cannot_set_is_not_listed(title, option):
 )
 def test_what_a_configuration_sets_is_listed(title, option):
     assert option in OPTIONS[title]
+
+
+def test_the_sdk_names_the_generators_default_translation_model():
+    """A benchmark record names the endpoint of a run that sets no `llm_model`."""
+    sys.path.insert(0, str(_PACKAGING))
+    try:
+        from kasal.sdk.tool_options import GENERATOR_DEFAULT_LLM_MODEL
+    finally:
+        sys.path.remove(str(_PACKAGING))
+    from src.services.tools.uc_metric_view_generator_utils.llm_config import (
+        build_llm_config,
+    )
+
+    config = build_llm_config(
+        use_llm=True,
+        llm_workspace_url="https://example.com",
+        llm_token="x",
+        llm_model=None,
+        translation_mode=None,
+        domain_context=None,
+        in_recon_loop=False,
+    )
+    assert config is not None
+    assert config["llm_model"] == GENERATOR_DEFAULT_LLM_MODEL
+    seeded = get_tool_configs()["86"]
+    assert seeded["use_llm_fallback"] is False, "the SDK reads unset as off"

@@ -29,6 +29,10 @@ run is executed once per model, carrying on after a model that fails
 succeeded. `--parallel N` runs N models side by side on a deployed server;
 `--resume` does not run again what succeeded in the last command.
 
+With a run named `benchmark` among the runs, `--results DIR` records what it
+translated, per model, and `--compare-to DIR` gates that against an earlier
+result: a regression is printed to stderr and the exit code is 1.
+
 Four switches exist on the command line only, never in the settings file or
 the environment: `--allow-host`, `--trust`, `--replace`, `--enable-tools`.
 Each lets a run do something a settings file taken from someone else must not
@@ -441,6 +445,7 @@ def _progress(line: str) -> None:
 
 def _run(argv: Sequence[str]) -> int:
     from kasal.sdk import runner
+    from kasal.sdk.benchmark import hook as benchmark
     from kasal.sdk.models import MAX_PARALLEL
 
     parser = argparse.ArgumentParser(
@@ -535,6 +540,7 @@ def _run(argv: Sequence[str]) -> int:
         ),
     )
     _settings_arguments(parser)
+    benchmark.add_arguments(parser)
     # Intermixed: `kasal run a --var k=v b` names two runs, not one.
     args = parser.parse_intermixed_args(list(argv))
 
@@ -544,6 +550,8 @@ def _run(argv: Sequence[str]) -> int:
             settings = dataclasses.replace(
                 settings, output_dir=Path(args.out).expanduser().resolve()
             )
+        # Before anything starts: a benchmark flag that cannot work is exit 2.
+        recording = benchmark.prepare(args, args.runs, settings)
         problems = runner.validate(
             settings,
             args.runs,
@@ -583,6 +591,18 @@ def _run(argv: Sequence[str]) -> int:
             succeeded = _report_models(settings, args.runs, outcomes, args.json)
         else:
             succeeded = _report_runs(settings, args.runs, outcomes, args.json)
+        if recording is not None and not refused:
+            # With --json, stdout is the result alone: the benchmark lines go
+            # to stderr with the progress.
+            recorded = benchmark.finish(
+                recording,
+                settings,
+                args.runs,
+                outcomes,
+                say=_progress if args.json else print,
+                warn=_progress,
+            )
+            succeeded = succeeded and recorded
         if succeeded:
             return EXIT_OK
         return EXIT_CONFIG if refused else EXIT_RUN_FAILED

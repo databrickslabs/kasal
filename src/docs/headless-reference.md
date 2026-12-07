@@ -51,7 +51,7 @@ Findings are printed to standard error, one per line, as `<run>: <message>`; adv
 
 ### kasal run
 
-`kasal run RUN... [-f FILE] [--var NAME=VALUE] [--models FILE] [--keep-going | --fail-fast] [--parallel N] [--resume] [--out DIR] [--json] [--replace] [--enable-tools] [--allow-host HOST] [--trust] [--verbose]` executes the named runs in order and stops at the first that does not succeed. With a [model list](#model-lists) it executes them once per model and carries on after a model that fails.
+`kasal run RUN... [-f FILE] [--var NAME=VALUE] [--models FILE] [--keep-going | --fail-fast] [--parallel N] [--resume] [--out DIR] [--json] [--results DIR] [--compare-to DIR] [--margin N] [--replace] [--enable-tools] [--allow-host HOST] [--trust] [--verbose]` executes the named runs in order and stops at the first that does not succeed. With a [model list](#model-lists) it executes them once per model and carries on after a model that fails.
 
 | Argument | Default | Meaning |
 |---|---|---|
@@ -65,6 +65,9 @@ Findings are printed to standard error, one per line, as `<run>: <message>`; adv
 | `--resume` | Off | With a model list: do not run again what succeeded in the last command; see [model lists](#model-lists) |
 | `--out DIR` | `output_dir` of the file | Write output here instead. Relative to the current folder; `output_dir` in the file is relative to the file |
 | `--json` | Off | Print the result as JSON on standard output instead of a table |
+| `--results DIR` | `<output_dir>/benchmark_results` with `--compare-to`, else nothing is recorded | With a run named `benchmark`: write the benchmark result to `DIR/<date>_<commit>/`, one `<model>.json` per model and `summary.md`. Relative to the current folder. See [benchmark flags](#benchmark-flags) |
+| `--compare-to DIR` | None | With a run named `benchmark`: a result folder of an earlier command to gate against. Each regression is printed to standard error and the command exits with code 1 |
+| `--margin N` | `2` | With `--compare-to`: points the share of measures at the 90 % bar may fall before the gate fails |
 | `--replace` | Off | On a deployed server: overwrite a crew or flow already saved there under the same name. Without it the run is refused and nothing is changed. In-process runs always replace |
 | `--enable-tools` | Off | On a deployed server: switch on, for the whole workspace, the tools the run's crews use and that are not enabled there; needs an admin. Without it the run is refused and names them. In-process runs always enable them |
 | `--allow-host HOST` | None | Confirm the host of `server.url`; repeatable. Required for a server that is not on this machine (`localhost`, `127.0.0.1` and `::1` need none) |
@@ -129,6 +132,20 @@ Four switches exist only on the command line: `--allow-host`, `--trust`, `--repl
 
 `--allow-host` is required for every server that is not on this machine. Everything a run sends goes to `server.url`: the Databricks sign-in and, inside the crew, every credential of the run. The address can come from a file or an environment variable you did not write, so the host is confirmed where only you write.
 
+#### Benchmark flags
+
+`--results`, `--compare-to` and `--margin` record and gate a [Power BI migration benchmark](./powerbi/benchmark.md). They need a run named `benchmark` among the runs (the metric view generator; the `kasal init` template has one). Without it the command exits with code 2 and starts nothing. It does the same for `--margin` without `--compare-to`, for a `--compare-to` folder that holds no readable result, and for a command without a model list that does not name its model in the variable `benchmark_model`.
+
+When the runs have returned, the command builds one record per model from `<output_dir>/benchmark/` (with a model list: `<output_dir>/benchmark/<model>/`):
+
+- A run named `benchmark_check` (the deployer in mode `check`) is read as well when it is among the runs and succeeded.
+- The record is `live` when the answer of `benchmark` holds a comparison with Power BI, and `offline` otherwise.
+- The endpoint in the record is the run's `llm_model` when its `use_llm_fallback` is true (the generator's default model when none is set), and none otherwise. It is read from the settings and the crew file, not measured.
+- The class of each measure is read from the file the variable `benchmark_inventory` names, relative to the settings file, when it is set.
+- A model whose `benchmark` run did not succeed is not recorded. With `--compare-to` it then counts as a regression.
+
+The command prints one line per model and the path of `summary.md` to standard output (to standard error with `--json`). It exits with code 1 when the gate fails or when a model whose run succeeded cannot be recorded, even though every run succeeded. Without one of the three flags a `benchmark` run records nothing.
+
 ### kasal serve
 
 `kasal serve [--host HOST] [--port PORT] [--data-dir DIR] [--version]` starts the server and the UI, as plain `kasal` does. For more information, see [run the server with its UI](./PIP_PACKAGE.md#run-the-server-with-its-ui).
@@ -140,7 +157,7 @@ The headless commands end with one of these codes:
 | Code | Meaning | Returned by |
 |---|---|---|
 | `0` | Done: for `run`, every named run succeeded | `init`, `validate`, `run` |
-| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED` and the other statuses that are not `COMPLETED` or `REFUSED`); the runs after it were not started | `run` |
+| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED` and the other statuses that are not `COMPLETED` or `REFUSED`); the runs after it were not started. Also: the benchmark gate of `--compare-to` failed | `run` |
 | `2` | The configuration cannot be used, or a run was refused; nothing was started or changed. This covers a blocking finding, an unknown command, a data directory in use, a sign-in that failed, and a run with the status `REFUSED` | `init`, `validate`, `run` |
 | `130` | Interrupted with Ctrl-C or SIGTERM. The server is asked to stop the run in flight first | `validate`, `run` |
 

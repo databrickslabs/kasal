@@ -179,6 +179,8 @@ def test_the_template_names_only_files_that_init_writes(scaffold: Path) -> None:
         "config",
         "generate",
         "deploy",
+        "benchmark",
+        "benchmark_check",
         "pipeline",
         "dashboard",
     ]
@@ -307,7 +309,9 @@ def test_the_fresh_scaffold_can_run_and_says_what_is_still_an_example(
         )
     # Only the runs that really are long get the reminder about the profile's token.
     reminder = next(line for line in lines if "may run longer than" in line)
-    assert reminder.startswith("settings: warning: generate, pipeline may run longer")
+    assert reminder.startswith(
+        "settings: warning: generate, benchmark, pipeline may run longer"
+    )
     assert len(problems) == 6
 
 
@@ -350,7 +354,10 @@ def test_the_cli_accepts_the_scaffold(
 ) -> None:
     assert code_of(["validate", "-f", str(scaffold / "kasal.yml")]) == 0
     captured = capsys.readouterr()
-    assert "OK: config, generate, deploy, pipeline, dashboard" in captured.out
+    assert (
+        "OK: config, generate, deploy, benchmark, benchmark_check, pipeline, dashboard"
+        in captured.out
+    )
     assert "warning: " in captured.err
 
 
@@ -366,4 +373,10 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
     problems = [p for p in validation.validate(settings) if p.blocking]
 
     assert problems and all("client_secret" in p.message for p in problems)
-    assert {p.run for p in problems} == {"config", "generate", "pipeline", "dashboard"}
+    assert {p.run for p in problems} == {
+        "config",
+        "generate",
+        "benchmark",
+        "pipeline",
+        "dashboard",
+    }

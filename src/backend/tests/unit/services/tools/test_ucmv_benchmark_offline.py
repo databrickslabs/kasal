@@ -158,6 +158,37 @@ def test_the_latest_result_folder_is_the_newest_day_and_a_clean_commit_first(tmp
     assert offline.latest_results(tmp_path) == tmp_path / "2026-12-07_aaa"
 
 
+def test_a_result_translated_by_a_model_is_never_the_latest_offline_result(tmp_path):
+    """Like with like: the offline gate compares with a deterministic result."""
+
+    def result(folder: str, **fields):
+        (tmp_path / folder).mkdir()
+        record = {"run_kind": "offline", "llm_endpoint": None, **fields}
+        (tmp_path / folder / "m.json").write_text(json.dumps(record), "utf-8")
+
+    result("2026-12-01_aaa")
+    result("2026-12-08_bbb", llm_endpoint="an-endpoint")
+    result("2026-12-09_ccc", run_kind="live")
+    assert offline.latest_results(tmp_path) == tmp_path / "2026-12-01_aaa"
+    assert not offline.is_deterministic(tmp_path / "2026-12-08_bbb")
+
+
+def test_the_committed_llm_results_are_labelled_as_what_they_are():
+    """Kept in a folder of their own, each naming its endpoint, none compared."""
+    assert offline.LLM_RESULTS_DIR != offline.RESULTS_DIR
+    folders = [p for p in offline.LLM_RESULTS_DIR.iterdir() if p.is_dir()]
+    assert folders, f"no committed result in {offline.LLM_RESULTS_DIR}"
+    for folder in folders:
+        assert not offline.is_deterministic(folder)
+        for record in load_run(folder).values():
+            assert record.run_kind == "offline" and record.llm_endpoint
+            assert record.label == (
+                f"offline model definition, LLM translation on "
+                f"({record.llm_endpoint}), not deployed, not reconciled"
+            )
+            assert record.compared is None and record.share_at_bar is None
+
+
 def test_the_translator_is_not_worse_than_the_last_committed_result(records):
     """The regression gate, offline: fails when a change loses a translation.
 
@@ -166,5 +197,7 @@ def test_the_translator_is_not_worse_than_the_last_committed_result(records):
     """
     previous = offline.latest_results()
     assert previous is not None, f"no committed result in {offline.RESULTS_DIR}"
+    assert offline.is_deterministic(previous)
+    assert all(r.llm_endpoint is None for r in load_run(previous).values())
     result = compare_runs(records, load_run(previous))
     assert result.passed, "\n".join(r.message for r in result.regressions)

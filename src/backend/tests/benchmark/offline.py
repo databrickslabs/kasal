@@ -31,6 +31,9 @@ from unittest.mock import AsyncMock, patch
 BENCHMARK_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BENCHMARK_DIR / "models"
 RESULTS_DIR = BENCHMARK_DIR / "results"
+#: Results of runs with the generator's LLM fallback on (src/docs/powerbi/benchmark.md).
+#: Kept apart: this driver and the offline gate read ``RESULTS_DIR`` only.
+LLM_RESULTS_DIR = BENCHMARK_DIR / "results_llm"
 _REPOSITORY = BENCHMARK_DIR.parents[3]
 _PACKAGING = _REPOSITORY / "packaging"
 if str(_PACKAGING) not in sys.path:
@@ -160,9 +163,29 @@ def offline_record(
     )
 
 
+def is_deterministic(folder: Path) -> bool:
+    """Whether a run folder holds results of this driver: offline, no LLM.
+
+    A folder whose results were translated with a model endpoint, or compared
+    with Power BI, is not one: the offline gate compares like with like. A
+    result file that cannot be read does not count against the folder.
+    """
+    for path in folder.glob("*.json"):
+        try:
+            record = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("llm_endpoint") or record.get("run_kind") != "offline":
+            return False
+    return True
+
+
 def latest_results(results_dir: Path = RESULTS_DIR) -> Path | None:
-    """The newest run folder of ``results_dir``: the latest day, and on one day a
-    clean commit before a ``-dirty`` one. ``None`` when there is none.
+    """The newest run folder of ``results_dir`` that is deterministic (see
+    ``is_deterministic``): the latest day, and on one day a clean commit before
+    a ``-dirty`` one. ``None`` when there is none.
 
     Folders are ``<date>_<commit>``. Two clean commits of one day cannot be put
     in order by name: keep one folder per day.
@@ -172,7 +195,7 @@ def latest_results(results_dir: Path = RESULTS_DIR) -> Path | None:
     runs = [
         path
         for path in results_dir.iterdir()
-        if path.is_dir() and _RUN_FOLDER.match(path.name)
+        if path.is_dir() and _RUN_FOLDER.match(path.name) and is_deterministic(path)
     ]
     if not runs:
         return None

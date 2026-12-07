@@ -94,9 +94,9 @@ jobs:
           path: ${{ runner.temp }}/results
           if-no-files-found: warn
 
-  # Needs the `benchmark` and `benchmark_check` runs in the SDK template and
-  # `kasal run --compare-to` (see "Live run" in src/docs/powerbi/benchmark.md).
-  # Until they are merged the first step stops the job and says so.
+  # Runs `benchmark` and `benchmark_check` of the SDK template with
+  # `kasal run --results --compare-to --margin` (see "Run it live" in
+  # src/docs/powerbi/benchmark.md). Not executed yet against a workspace.
   #
   # Repository secrets: DATABRICKS_HOST, DATABRICKS_CLIENT_ID,
   # DATABRICKS_CLIENT_SECRET (a service principal that may use the warehouse
@@ -134,10 +134,16 @@ jobs:
           python-version: '3.11'
           enable-cache: true
       - run: uv sync --frozen
-      - name: The benchmark run is part of this checkout
+      - name: The inputs of a live run are set
         run: |
-          uv run python -m kasal run --help | grep -q -- '--compare-to' || {
-            echo "::error::kasal run has no --compare-to yet: the benchmark run is not merged. Use the offline job."
+          for flag in --results --compare-to --margin; do
+            uv run python -m kasal run --help | grep -q -- "$flag" || {
+              echo "::error::kasal run has no $flag"
+              exit 1
+            }
+          done
+          test -d "tests/benchmark/models/$MODEL" || {
+            echo "::error::no benchmark model named $MODEL in tests/benchmark/models"
             exit 1
           }
           test -n "$PBI_WORKSPACE_ID" && test -n "$PBI_DATASET_ID" && test -n "$WAREHOUSE_ID" || {
@@ -156,7 +162,8 @@ jobs:
         run: |
           previous="$(cd "$BACKEND" && uv run python -c 'from tests.benchmark import offline; print(offline.latest_results() or "")')"
           uv run --project "$BACKEND" python -m kasal run config benchmark benchmark_check \
-            --var "model=$MODEL" \
+            --var "benchmark_model=$MODEL" \
+            --var "benchmark_inventory=$BACKEND/tests/benchmark/models/$MODEL/inventory.json" \
             --var "workspace_id=$PBI_WORKSPACE_ID" \
             --var "dataset_id=$PBI_DATASET_ID" \
             --var "catalog=$CATALOG" \

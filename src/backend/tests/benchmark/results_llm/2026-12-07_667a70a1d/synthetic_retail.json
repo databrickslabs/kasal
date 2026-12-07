@@ -2,21 +2,21 @@
   "schema_version": 1,
   "model": "synthetic_retail",
   "date": "2026-12-07",
-  "kasal_commit": "628253f38-dirty",
-  "llm_endpoint": null,
+  "kasal_commit": "667a70a1d",
+  "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
-  "label": "offline, deterministic translation only, not reconciled",
+  "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 34,
-  "translated": 12,
-  "untranslated": 22,
+  "translated": 14,
+  "untranslated": 20,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 1,
-    "No matching pattern": 4,
-    "SELECTEDVALUE+SWITCH (parameterized)": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Post-aggregation banding of a measure into string labels (High/Medium/Low) is display-layer logic. Use the gross_margin_pct": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; SELECTEDVALUE slicer dispatch pattern - not a metric view measure. Define each option (Sales Amount, Gross Margin, Units So": 1,
     "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.": 8,
     "cross-fact: its columns span the tables Returns, Sales": 2,
-    "not written to the view: a column, join or dimension it reads is not in the view": 3,
+    "not written to the view: a column, join or dimension it reads is not in the view": 4,
     "prior year: the view has no period a window can order by (a fiscper / calmonth column, or the measure's calendar joined)": 1,
     "reads columns that are in no table of the input: netvalue": 1,
     "uses a prior-year measure that is not in this view (the view has no period a window can order by)": 1
@@ -26,7 +26,7 @@
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
-  "run_time_seconds": 0.03,
+  "run_time_seconds": 30.5,
   "measures": [
     {
       "name": "Sales Amount",
@@ -101,16 +101,16 @@
     {
       "name": "Sales per Customer",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Discounted Sales",
       "class": "iterator",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Online Sales",
@@ -208,21 +208,21 @@
       "class": "switch",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Post-aggregation banding of a measure into string labels (High/Medium/Low) is display-layer logic. Use the gross_margin_pct"
     },
     {
       "name": "Selected Metric",
       "class": "switch",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "SELECTEDVALUE+SWITCH (parameterized)"
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; SELECTEDVALUE slicer dispatch pattern - not a metric view measure. Define each option (Sales Amount, Gross Margin, Units So"
     },
     {
       "name": "Channel Weighted Sales",
       "class": "switch",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not written to the view: a column, join or dimension it reads is not in the view"
     },
     {
       "name": "Returned Units",
