@@ -101,6 +101,21 @@ With `enable_reconciliation`, prior-year measures are compared in a second pass:
 
 Periods the metric view has and Power BI returns no row for (history before the model's calendar starts, rows the refresh does not load) are not compared: there is nothing to compare them with. Each view's report counts them under `periods_not_in_power_bi` (`periods`, `first`, `last`), and `review_summary` carries the same. When the two sides share no period at all, nothing is left out, so a period format that does not match stays visible.
 
+### Measures that read a slicer or parameter
+
+A metric view has no visual context, so a measure that reads the user's selection (`SELECTEDVALUE`, `ISFILTERED`, `HASONEVALUE`) is translated only where the result does not depend on the selection. With `slicer_parameters` off (the default):
+
+| Shape | Handling |
+|-------|----------|
+| Display dispatch: a `SWITCH` or `IF` over the selection that returns one of several measures, a format, or a label | Left untranslated. Classed `display_layer` and excluded from the comparison. |
+| The selection is read but the result never uses it (the variable is unused, or the code that used it is commented out) | Left untranslated for now. Ignoring the unused read would be correct, but no measure in the extracts seen so far becomes translatable from it. |
+| The selection changes which rows are summed (a period picked on a calendar, a precedence over several slicers) | Left untranslated. One measure cannot express it. |
+| The selection is a scalar multiplier over a small table of known options | Not generated. The correct shape is one measure per option (`<name>_<option>`), compared with `pbi_kind: switch`. It also needs the measures that consume the scalar expanded per option. |
+
+With `slicer_parameters: true`, a selection on a disconnected selector table becomes a parameter of the view instead; see "Slicer selections as metric view parameters" under [Configuration](#configuration) for what that covers and what it refuses.
+
+Known issue: `derive_switch_decompositions` (`services/powerbi/switch_decomposition.py`) collapses a `SELECTEDVALUE` + `SWITCH` into a single measure when at most one branch resolves to SQL (`len(distinct) <= 1`). The unresolved options then answer with that one branch's value. A dispatcher with unresolved branches should emit only the resolved options, with the others left out and reported.
+
 ### Cross-fact measures (combined source)
 
 A measure whose DAX reads columns of two fact tables cannot sit on one metric view. Inside the reconciliation loop, the generator builds one **combined source** per pair of facts those measures need: a `UNION ALL` of the two facts' source views, each projected to the shared grain (the group-by columns both facts have), with each fact's measure columns `NULL` in the other arm. The measures are translated on it like any other measure, and the view is a normal entry in the output (YAML, resolved measures, source-layer DDL, comparison).
