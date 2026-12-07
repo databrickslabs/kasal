@@ -11,7 +11,7 @@ against the YAML the view "differs", yet nothing Kasal wrote has changed.
   external_additive_change   every difference is a dimension that only the deployed
                              view has: no measure added, changed or removed, no
                              dimension of the YAML changed or removed, the same
-                             source, joins and filter
+                             source, joins, filter, parameters and materialization
   drift                      anything else, exactly as before
 
 ``plan_redeploy`` and ``merge_dimensions`` serve a redeploy that keeps such

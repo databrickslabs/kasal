@@ -3,8 +3,16 @@
 ``DESCRIBE TABLE EXTENDED <view> AS JSON`` carries the live YAML as ``view_text``, starting
 at the ``version:`` key. A failed deploy leaves the previous view live, so a name-only
 schema check cannot prove the new definition landed; this compares the live definition
-field by field: source, joins, filter, and per measure / dimension expr, comment,
-display_name, format, synonyms and window.
+field by field: source, joins, filter, parameters, materialization, and per measure /
+dimension expr, comment, display_name, format, synonyms and window.
+
+The comparison is of the parsed YAML, never of the text. Databricks does not return the
+text it was given: it writes the definition again (seen on a serverless SQL warehouse on
+2026-12-07). YAML comments are gone, ``version: '1.1'`` comes back as ``version: 1.1``, a
+one-line ``|-`` block comes back as a quoted scalar, an expression holding a comma comes
+back double-quoted, there is a blank line between items, and a materialization schedule
+comes back in upper case. None of that changes a parsed value except the schedule, which
+is why ``materialization`` is compared without regard to case.
 """
 
 from __future__ import annotations
@@ -20,7 +28,10 @@ _BODY_START = "version:"
 _MAX_LISTED = 50
 _COLLAPSE_WHITESPACE = frozenset({"expr", "comment"})
 _ITEM_FIELDS = ("expr", "comment", "display_name", "format", "synonyms", "window")
-_TOP_LEVEL_FIELDS = ("source", "joins", "filter")
+#: ``version`` and the view's ``comment`` are not compared. The other top-level keys a
+#: metric view can have are; a block only the deployed view has is a difference.
+_TOP_LEVEL_FIELDS = ("source", "joins", "filter", "parameters", "materialization")
+_CASE_INSENSITIVE = frozenset({"materialization"})
 
 
 def parse_yaml_spec(text: str) -> dict | None:
@@ -126,9 +137,28 @@ def definition_differences(
             only_deployed(kind, name) for name in theirs if name not in ours
         ]
     differences += [
-        field for field in _TOP_LEVEL_FIELDS if repo.get(field) != deployed.get(field)
+        field
+        for field in _TOP_LEVEL_FIELDS
+        if not _same_block(field, repo.get(field), deployed.get(field))
     ]
     return differences
+
+
+def _same_block(field: str, ours: object, theirs: object) -> bool:
+    if field in _CASE_INSENSITIVE:
+        return _folded(ours) == _folded(theirs)
+    return ours == theirs
+
+
+def _folded(value: object) -> object:
+    """``value`` with every text in it collapsed and lower-cased."""
+    if isinstance(value, str):
+        return " ".join(value.split()).casefold()
+    if isinstance(value, Mapping):
+        return {key: _folded(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_folded(item) for item in value]
+    return value
 
 
 def count_measures_without_format(spec: Mapping[str, object]) -> int:

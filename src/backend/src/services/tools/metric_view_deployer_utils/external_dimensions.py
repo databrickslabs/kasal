@@ -200,10 +200,10 @@ def annotate(entry: dict[str, object], prepared: Prepared) -> dict[str, object]:
     if entry.get("status") == "error":
         if report.get("action") == "kept":
             notes.append(
-                f"the YAML was deployed with {len(_names(report.get('kept')))} "
-                "dimension(s) carried over from the deployed view "
-                f"({', '.join(_names(report.get('kept')))}); if the error names one "
-                "of them, set external_dimensions to 'overwrite'"
+                "the view is as it was; the statement that failed carried over "
+                f"{len(_names(report.get('kept')))} dimension(s) from the deployed "
+                f"view ({', '.join(_names(report.get('kept')))}); if the error names "
+                "one of them, set external_dimensions to 'overwrite'"
             )
     elif report.get("action") == "overwritten":
         notes.append(

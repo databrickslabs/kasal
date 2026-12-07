@@ -151,7 +151,7 @@ A deployed metric view can gain dimensions that the YAML does not have, for exam
 
 - No measure was added, changed or removed.
 - No dimension of the YAML was removed, renamed or changed in `expr`, `comment`, `display_name`, `format`, `synonyms` or `window`.
-- `source`, `joins` and `filter` are equal.
+- `source`, `joins`, `filter`, `parameters` and `materialization` are equal. A `materialization` block that somebody added to the deployed view is a difference, so such a view is `differs` even when dimensions were added too.
 
 The result carries the added names in `added_dimensions`, and the summary counts the view under `external_additive_change`. Any other difference stays `differs`, including an added dimension that comes with a changed measure and a dimension whose name differs only in case.
 
@@ -187,11 +187,41 @@ Rules that are easy to miss:
 - **The YAML wins a name.** A deployed-only dimension whose name the YAML already uses for another column when case is ignored (a dimension `Fiscal_Year` or a measure `fiscal_year` against a deployed `fiscal_year`) is not kept and is listed under `collisions`. A dimension the YAML now defines under exactly the same name is deployed as the YAML has it.
 - **`provenance` says how sure the deployer is.** The deployer keeps no record of what it deployed earlier. `external_additive_change` means the deployed view was this YAML plus the dimensions. `unproven` means the YAML also differs elsewhere, so a dimension may have been added outside Kasal or may come from an earlier YAML that this one dropped. Both are kept under `keep`.
 - **A kept dimension can make the statement fail**, for example when it reads a join the new YAML no longer has. The view then stays as it was, and the error names the kept dimensions. Set `overwrite` to deploy without them.
+- **Only dimensions are kept.** A redeploy replaces everything else the deployed view has and the YAML does not, including a `materialization` block added outside Kasal. `verify` names such a block before you deploy, and the redeploy reports `provenance: unproven`.
+- **`ask` reads the view, a dry run does not.** A real run with `ask` sends `CREATE SCHEMA IF NOT EXISTS` and one `DESCRIBE`, and nothing that changes the view.
 - **The `yaml` key of the result stays Kasal's YAML.** The kept dimensions are in the deployed view, not in the YAML handed to the next step, so a later `verify` reports the view as `external_additive_change` again.
 
 ### Use ask with an approval gate
 
 `ask` does not open a gate of its own. In a flow, put an approval gate on the connection after the deploy step: the run waits there, and the reviewer sees `decisions_needed` in the step's output. To answer, set `external_dimensions` to `keep` or `overwrite` in the tool's configuration and run the deploy again. To require a person's approval before the tool is called at all, set `requires_approval: true` on the tool in the teamspace's tool configuration.
+
+### What was tested on a real workspace
+
+On 2026-12-07 the behavior above was run against a real Databricks workspace: a serverless SQL warehouse, Unity Catalog, metric views on the `samples.tpch` tables in YAML version 1.1 (the version the generator writes), one of them with a join. The deployer ran through the headless SDK, and the change from outside was an `ALTER VIEW ... AS $$ ... $$` sent with the Databricks CLI.
+
+The following table lists what the workspace answered:
+
+| Step | Result |
+|------|--------|
+| Deploy, then `verify` and `check` | `deployed`, `verified`, every measure `ok` |
+| `ALTER VIEW` from outside adds two dimensions, then `verify` with the original YAML | `external_additive_change` with both names |
+| Redeploy with `keep` | Both dimensions are in the view afterwards, with their `comment`, `display_name`, `format`, `synonyms` and a multi-line `expr`, and a query that groups by them returns rows |
+| Redeploy with `overwrite` | The dimensions are gone and the result names them |
+| Redeploy with `ask` | `needs_decision`, the view listed under `decisions_needed`, the view unchanged |
+| `dry_run: true` with each of the three values | No statement reached the warehouse (its query history shows none) and the view is unchanged |
+| A change from outside that also changes a measure, or removes a dimension | `differs` |
+| A change from outside that adds dimensions and a `materialization` block | `differs`. The first version reported `external_additive_change` here; this run found it |
+| The YAML gains a dimension `Clerk` while the view has an added `clerk` | `clerk` under `collisions`, the YAML's `Clerk` deployed, the other added dimension kept |
+| A kept dimension reads a column the new source no longer has | `error` with the warehouse's `UNRESOLVED_COLUMN` message, the kept names, and the view unchanged |
+| `publish_handoff: true` | Both views under `ready`; the warehouse received the same statements as a deploy without it |
+
+Three things about the platform were observed in the same run:
+
+- **The warehouse does not return the text it was given.** `view_text` in `DESCRIBE TABLE EXTENDED ... AS JSON` starts at `version:` and is the definition written again: YAML comments are gone, `version: '1.1'` is `version: 1.1`, a one-line block scalar is a quoted string, an expression with a comma is double-quoted, items are separated by a blank line, and a materialization schedule is in upper case. The deployer compares parsed values, so none of this shows as a difference.
+- **Two names that differ only in case cannot be in one view.** The warehouse refuses the statement ("Measure and dimension names must be unique"). A collision therefore only arises when the YAML gains a name, as in the table.
+- **A missing view answers `TABLE_OR_VIEW_NOT_FOUND`**, which the deployer reads as a first deploy. The extra `DESCRIBE` before each deploy is one statement per view; it ran for 0.15 to 0.19 seconds on the warehouse, and the next statement started about one second after it.
+
+Not tested: what the product's own "Fix and publish" writes when it publishes a metric view to Power BI. Only a simulated `ALTER VIEW` was run, so whether the product adds anything besides dimensions, or adds them in another way, is not known. Also not tested: grants on the redeployed view (the views had no direct grants), a classic SQL warehouse, and a view with a `window` measure.
 
 ## Hand off to Power BI publishing
 

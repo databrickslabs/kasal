@@ -36,9 +36,20 @@ def _grant_rows(*rows) -> dict:
 def _describe(
     view_text: str, measures=("total_revenue", "order_count"), dims=("region",)
 ):
-    cols = [{"name": d, "is_measure": False} for d in dims]
-    cols += [{"name": m, "is_measure": True} for m in measures]
-    doc = {"view_text": view_text, "columns": cols}
+    # The keys of a real DESCRIBE ... AS JSON document (see _metric_view_live_describe):
+    # a dimension column has no ``is_measure`` key at all, a measure has it as true.
+    cols = [{"name": d, "type": {"name": "string"}, "nullable": True} for d in dims]
+    cols += [
+        {"name": m, "type": {"name": "bigint"}, "nullable": True, "is_measure": True}
+        for m in measures
+    ]
+    doc = {
+        "table_name": "fact_sales",
+        "columns": cols,
+        "type": "METRIC_VIEW",
+        "view_text": view_text,
+        "language": "YAML",
+    }
     return {
         "success": True,
         "state": "SUCCEEDED",

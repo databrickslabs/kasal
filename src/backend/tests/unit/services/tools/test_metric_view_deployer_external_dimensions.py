@@ -36,7 +36,7 @@ class LiveView:
             return {"success": False, "error": "TABLE_OR_VIEW_NOT_FOUND"}
         spec = yaml.safe_load(self.text)
         return _describe(
-            "pre\n" + self.text,
+            self.text,
             measures=[m["name"] for m in spec["measures"]],
             dims=[d["name"] for d in spec.get("dimensions", [])],
         )
@@ -78,9 +78,7 @@ def _dimensions(text: str) -> list[str]:
 
 
 def _verify(live_text: str) -> dict:
-    warehouse = FakeWarehouse(
-        [("DESCRIBE TABLE EXTENDED", _describe("pre\n" + live_text))]
-    )
+    warehouse = FakeWarehouse([("DESCRIBE TABLE EXTENDED", _describe(live_text))])
     data = _run(MetricViewDeployerTool(), warehouse, mode="verify")
     assert warehouse.statements("CREATE OR REPLACE VIEW") == []
     return data
@@ -237,7 +235,7 @@ class TestRedeployKeeps:
         def describe(sql):
             if not state["ddl"]:
                 return {"success": False, "error": "PERMISSION_DENIED"}
-            return _describe("pre\n" + YAML)
+            return _describe(YAML)
 
         def ddl(sql):
             state["ddl"] = True
