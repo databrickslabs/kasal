@@ -43,6 +43,20 @@ SQL Emitter: generate CREATE METRIC VIEW SQL per fact table
 Output: {yaml: {...}, sql: {...}, stats: {...}, migration_report: "..."}
 ```
 
+### Order of the translation steps
+
+For each fact table, a measure passes these steps until one gives it SQL the guards accept:
+
+1. **Rules.** The pattern translator. With `use_llm_fallback` and the default `translation_mode` (`llm_first`), only its exact patterns run.
+2. **A measure of the view under a filter.** `CALCULATE([Sales Amount], Sales[channel] = "Online")` becomes `SUM(source.sales_amount) FILTER (WHERE source.channel = 'Online')` when the referenced measure is one plain aggregate of the fact (`SUM`, `COUNT`, `AVG`, `MIN`, `MAX` of one column, or `COUNT(*)`) and every filter is a literal predicate on a column the fact's Power Query groups by. A filter on a dimension table, on a column the query aggregates, `ALL`, `REMOVEFILTERS` or a time function is not this rule.
+3. **Measure arithmetic.** A measure that is arithmetic over measures of the same view becomes `MEASURE()` references.
+4. **LLM** (`use_llm_fallback: true`). Every measure that has no accepted SQL at this point is sent: a measure no rule matched, and a measure whose rule SQL a guard rejected. The prompt names the guard's finding for the latter.
+5. **Measure arithmetic again**, for a measure that reads one the LLM translated.
+
+**Guards.** SQL from any step is accepted only when it passes the same checks; otherwise the measure stays untranslated with the finding as its reason, and no other measure is resolved against it. The checks reject SQL that still holds DAX (`CALCULATE(`, `SUMX(`, `TOTALYTD(`, `REMOVEFILTERS(`, a `Table[column]`, a variable), a SQL window function (`OVER`), and SQL that dropped a part of the DAX: a ratio's denominator, an exclusion, a year shift, a period function (`TOTALYTD`, `PREVIOUSMONTH`, `DATESINPERIOD`), or the removal of a filter (`CALCULATE` whose only filter arguments are `ALL`, `REMOVEFILTERS`, `ALLEXCEPT` or `ALLSELECTED`). An LLM answer also has to read the columns and measures the DAX reads. The checks run again on the finished view, and the writer leaves out a measure that reads a column, join or dimension the view does not have.
+
+A filtered aggregate equals Power BI wherever the report does not itself filter or group by the filtered column: a DAX filter argument replaces the report's filter on that column, a metric view filter narrows it.
+
 ---
 
 ## Two input modes
@@ -85,7 +99,7 @@ The window orders by a dimension the generator adds to the view:
 | The view has | Dimension added | One year back |
 |--------------|-----------------|---------------|
 | A period column with year-first keys: `fiscper` (YYYYPPP), `calmonth` / `yearmonth` (YYYYMM) | `<period>_key`: the period as a number | 1000 keys (YYYYPPP) or 100 keys (YYYYMM) |
-| The calendar the DAX shifts on, joined | `<date>_month`: the month of the calendar date | `-1 year` |
+| The calendar the DAX shifts on, joined: by `join_key_map` in the pipeline config, or by a join built from the model's relationships whose key is the shifted column | `<date>_month`: the month of the calendar date | `-1 year` |
 
 A view with neither does not emit the measure; the reason is in the review list.
 

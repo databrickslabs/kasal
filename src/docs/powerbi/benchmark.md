@@ -298,49 +298,60 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ## Current numbers
 
-Two result sets of 2026-12-07, both of Kasal commit `667a70a1d`, both from the model definition files. Neither says that an expression is correct: no view was created and nothing was compared with Power BI.
+Results of 2026-12-07 from the model definition files. None says that an expression is correct: no view was created and nothing was compared with Power BI.
 
 - **Deterministic:** the rule-based translator alone, no LLM endpoint. Label: "offline, deterministic translation only, not reconciled".
 - **LLM on:** the generator with `use_llm_fallback: true` and its default model, through `kasal run` in-process. Label: "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled".
+- **Before:** Kasal commit `667a70a1d`.
+- **After:** commit `f333d08a2` with the changes described below not yet committed (`f333d08a2-dirty`).
 
-| Model | Measures in scope | Translated, deterministic | Translated, LLM on | Untranslated, deterministic | Untranslated, LLM on | Compared | At or above 90 % | Run time, deterministic | Run time, LLM on |
-|---|---|---|---|---|---|---|---|---|---|
-| `example_sales` | 9 | 6 | 6 | 3 | 3 | n/a | n/a | 0.7 s | 13.2 s |
-| `synthetic_retail` | 34 | 12 | 14 | 22 | 20 | n/a | n/a | 0.03 s | 30.5 s |
+| Model | Measures in scope | Deterministic, before | Deterministic, after | LLM on, before | LLM on, after | Compared | At or above 90 % | Run time, LLM on, after |
+|---|---|---|---|---|---|---|---|---|
+| `example_sales` | 9 | 6 | 7 | 6 | 7 | n/a | n/a | 19.1 s |
+| `synthetic_retail` | 34 | 12 | 17 | 14 | 22 | n/a | n/a | 44.6 s |
 
-The run time with the LLM on is the whole crew run (the agent's own model calls included), not only the translation.
+The run time with the LLM on is the whole crew run (the agent's own model calls included), not only the translation. The deterministic runs take under a second.
 
-By class, translated of in scope (deterministic, then LLM on):
+By class, translated of in scope, `synthetic_retail`:
 
-| Class | `example_sales`, deterministic | `example_sales`, LLM on | `synthetic_retail`, deterministic | `synthetic_retail`, LLM on |
+| Class | Deterministic, before | Deterministic, after | LLM on, before | LLM on, after |
 |---|---|---|---|---|
-| `aggregate` | 3 of 3 | 3 of 3 | 8 of 8 | 8 of 8 |
-| `arithmetic` | 3 of 3 | 3 of 3 | 3 of 4 | 4 of 4 |
-| `calculate_filter` | None in the model | None in the model | 1 of 6 | 1 of 6 |
-| `context_removal` | None in the model | None in the model | 0 of 2 | 0 of 2 |
-| `time_intelligence` | 0 of 2 | 0 of 2 | 0 of 5 | 0 of 5 |
-| `switch` | None in the model | None in the model | 0 of 3 | 0 of 3 |
-| `iterator` | None in the model | None in the model | 0 of 1 | 1 of 1 |
-| `cross_fact` | 0 of 1 | 0 of 1 | 0 of 2 | 0 of 2 |
-| `renamed_column` | None in the model | None in the model | 0 of 1 | 0 of 1 |
-| `display` | None in the model | None in the model | 0 of 2 (expected: display measures are not data) | 0 of 2 |
+| `aggregate` | 8 of 8 | 8 of 8 | 8 of 8 | 8 of 8 |
+| `arithmetic` | 3 of 4 | 3 of 4 | 4 of 4 | 4 of 4 |
+| `calculate_filter` | 1 of 6 | 4 of 6 | 1 of 6 | 6 of 6 |
+| `context_removal` | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
+| `time_intelligence` | 0 of 5 | 2 of 5 | 0 of 5 | 2 of 5 |
+| `switch` | 0 of 3 | 0 of 3 | 0 of 3 | 1 of 3 |
+| `iterator` | 0 of 1 | 0 of 1 | 1 of 1 | 1 of 1 |
+| `cross_fact` | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
+| `renamed_column` | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
+| `display` | 0 of 2 (expected: display measures are not data) | 0 of 2 | 0 of 2 | 0 of 2 |
 
-What the LLM changed, and why it is so little:
+`example_sales`: `aggregate` 3 of 3 and `arithmetic` 3 of 3 in all four; `time_intelligence` 0 of 2 before and 1 of 2 after (both ways); `cross_fact` 0 of 1 in all four.
 
-- **Two more measures are translated**, both in `synthetic_retail`: `Sales per Customer` (a `VAR` with a guarded division) and `Discounted Sales` (a `SUMX` over a row expression).
-- **One translation call was made**, for `synthetic_retail`; its answer shows on five measures. The endpoint is sent only what the rules leave untranslated when the LLM step runs. `example_sales` got no translation call.
-- **It declined two** as display logic: `Selected Metric` (a slicer picks the measure) and `Margin Band` (a text label from a measure's value). It translated `Channel Weighted Sales`, and the generator then left it out because the view does not have the column it reads.
-- **The `CALCULATE` filter, context removal and month-shift measures never reach the endpoint.** The measure-arithmetic step of the rules takes them first and leaves a `CALCULATE(` in the expression; the generator's check for expressions that would be silently wrong then removes them, after the LLM step has run. They are untranslated in both result sets with the same reason.
-- **Time intelligence is declined by design** outside a run that compares with Power BI: the generator translates prior-year and year-to-date measures only when the comparison can check them.
+What changed between before and after:
 
-A second run with the LLM on, through `kasal run benchmark --results`, gave the same counts and the same translated measures.
+- **A measure the rules cannot translate validly reaches the LLM.** Before, the measure-arithmetic step took `CALCULATE([Sales Amount], <filter>)` and left `CALCULATE(MEASURE(sales_amount), ...)` as its SQL. The check for silently wrong SQL removed it, but only on the finished view, after the LLM step, so the endpoint was never asked. Now the checks run on each step's SQL, and a rejected measure is sent to the endpoint with the finding. In `synthetic_retail` the endpoint is now asked for 13 measures of the `Sales` view (before: 5).
+- **A filtered measure of the view is a rule.** `Online Sales` and `Store Sales` (`CALCULATE([Sales Amount], Sales[channel] ...)`) are translated without the LLM, and `Online Sales %` by measure arithmetic over them.
+- **Prior year works on a calendar joined from the relationships.** `Sales PY`, `Sales YoY %` and `Net Revenue PY` get their window (`offset: -1 year` over `date_month`). Before, the window needed the calendar join to be declared in the pipeline config (`join_key_map`), which the benchmark models do not have.
+- **A decimal is not a join alias.** The writer read `0.9` in `source.sales_amount * 0.9` as a column of an undeclared join `0` and left the measure out. `Channel Weighted Sales` (translated by the LLM in both runs) is now written.
+- **By the LLM, after:** `Bike Sales` (a filter on the joined `product` dimension) and `Large Order Sales` (a filter on `quantity` and `channel`), next to `Sales per Customer`, `Discounted Sales` and `Channel Weighted Sales`.
+- **Declined by the LLM, and still open:** `Sales All Channels` and `Share of All Products` (removing a filter needs a window measure over the whole dimension, which the translation step cannot return), `Sales YTD`, `Net Revenue YTD`, `Sales Previous Month` and `Sales Rolling 3 Months` (time intelligence is translated only in a run that compares with Power BI), `Selected Metric`, `Margin Band` and `Margin Colour` (display logic). An answer that kept a removed filter, or dropped the period function, would be rejected by the checks.
 
-The result files, with the reason for every untranslated measure, are in `src/backend/tests/benchmark/results/2026-12-07_667a70a1d/` (deterministic) and `src/backend/tests/benchmark/results_llm/2026-12-07_667a70a1d/` (LLM on).
+Assumptions under which the newly translated expressions equal Power BI (none was checked against Power BI):
+
+- A filtered aggregate (`Online Sales`, `Store Sales`, `Bike Sales`, `Large Order Sales`, and `Online Sales %` through them): the report does not itself filter or group by the filtered column. There Power BI shows the filtered value in every row, the view only in the matching one.
+- `Large Order Sales` filters on `quantity`, a column the Power Query aggregates. The view reads the source table, so the expression is equal only when the source table has the grain of the Power BI table. That holds for the benchmark's source tables.
+- A prior-year measure: the query groups by the window's month dimension and by no other time dimension.
+
+A second run with the LLM on gave the same counts and the same translated measures.
+
+The result files, with the reason for every untranslated measure, are in `src/backend/tests/benchmark/results/` (deterministic) and `src/backend/tests/benchmark/results_llm/` (LLM on): `2026-12-07_667a70a1d/` before, `2026-12-07_f333d08a2-dirty/` after.
 
 ## Verification status
 
 - **Verified:** the offline run of both models, the result files above, the record builder, the gate and the command line, `kasal run --results --compare-to --margin` included. They are covered by unit tests that need no network.
-- **Measured once, on one workspace:** the translation with the LLM fallback on, through `kasal run` in-process on the model definition files, with the endpoint `databricks-claude-sonnet-4-5` (two runs, same counts). The steps under [Run it with the LLM translation on](#run-it-with-the-llm-translation-on) are the ones that were executed.
+- **Measured on one workspace:** the translation with the LLM fallback on, through `kasal run` in-process on the model definition files, with the endpoint `databricks-claude-sonnet-4-5` (two runs before and two after the changes of 2026-12-07, same counts within each pair). The steps under [Run it with the LLM translation on](#run-it-with-the-llm-translation-on) are the ones that were executed.
 - **Not verified:** a live run. No benchmark model was deployed to a workspace, checked or compared with Power BI, and no Power BI model was built from the definitions. The `benchmark` and `benchmark_check` runs of the template pass `kasal validate`; with the comparison switched on they, the `source_tables.sql` files and the live job of the CI workflow have not been executed.
 - **Not measured yet:** Microsoft's sample reports, RLS roles (they are in each model's `roles.json` and no run reads them), and whether any translated expression returns the numbers Power BI returns.
 

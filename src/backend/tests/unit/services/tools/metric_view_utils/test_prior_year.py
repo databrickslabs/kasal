@@ -257,3 +257,52 @@ def test_the_emitter_does_not_write_a_window_without_its_dimension():
     dax = [kept]
     drop_phantom_dimensions(spec, base, [], dax, [])
     assert dax == [kept] and not spec.untranslatable
+
+
+def _relationship_join_spec(on):
+    return _spec(
+        [{"name": "country", "expr": "source.country"}],
+        [_measure("sales_py", "SUM(source.amount)", "", "Sales PY")],
+        joins=[{"name": "calendar", "source": "c.s.calendar", "join_on": on}],
+    )
+
+
+def test_a_calendar_joined_from_the_relationships_on_the_shifted_column_gives_the_month():
+    # No join_key_map: the generator built the join from the model's relationships.
+    mapping = [_entry("Sales PY", PY, "Fact")]
+    prior_year.take_out_shifts(mapping, {})
+    spec = _relationship_join_spec("source.order_date = calendar.date")
+    done = prior_year.add_windows({"Fact": spec}, mapping, {})
+    assert done == {"Fact": ["sales_py"]}
+    assert spec.dimensions[-1]["name"] == "date_month"
+    assert spec.dimensions[-1]["expr"] == (
+        "DATE_TRUNC('MONTH', TRY_CAST(calendar.date AS DATE))"
+    )
+    assert spec.measures[0].window_spec == {
+        "order": "date_month",
+        "range": "current",
+        "offset": "-1 year",
+        "semiadditive": "last",
+    }
+
+
+def test_a_relationship_join_on_another_calendar_column_is_not_used():
+    # The shift is on Calendar[Date]; the join's key is a surrogate. Whether the calendar
+    # has a column "date" is not known from the join, so the measure stays a gap.
+    mapping = [_entry("Sales PY", PY, "Fact")]
+    prior_year.take_out_shifts(mapping, {})
+    spec = _relationship_join_spec("source.date_key = calendar.date_key")
+    assert prior_year.add_windows({"Fact": spec}, mapping, {}) == {}
+    assert spec.measures == []
+    assert "no period a window can order by" in spec.untranslatable[0].skip_reason
+
+
+def test_a_join_to_another_table_is_not_the_shifts_calendar():
+    mapping = [_entry("Sales PY", PY, "Fact")]
+    prior_year.take_out_shifts(mapping, {})
+    spec = _spec(
+        [],
+        [_measure("sales_py", "SUM(source.amount)", "", "Sales PY")],
+        joins=[{"name": "ship_calendar", "join_on": "source.d = ship_calendar.date"}],
+    )
+    assert prior_year.add_windows({"Fact": spec}, mapping, {}) == {}

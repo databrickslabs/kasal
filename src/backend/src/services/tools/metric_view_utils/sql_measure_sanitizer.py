@@ -154,6 +154,18 @@ _SILENT_WRONG_CHECKS: list[tuple[str, "re.Pattern[str]"]] = [
         "untranslated DAX (SUMX/FILTER/CALCULATE)",
         re.compile(r"\b(SUMX|CALCULATE)\s*\(|FILTER\s*\(\s*\w+\s*,", re.IGNORECASE),
     ),
+    # DAX filter-context and time-intelligence functions: none is a SQL function, so a
+    # measure that still calls one was not translated (``TOTALYTD(MEASURE(x), source.date)``)
+    (
+        "untranslated DAX function",
+        re.compile(
+            r"\b(TOTAL[YQM]TD|DATES[YQM]TD|DATESINPERIOD|DATESBETWEEN|"
+            r"PREVIOUS(?:DAY|MONTH|QUARTER|YEAR)|NEXT(?:DAY|MONTH|QUARTER|YEAR)|"
+            r"REMOVEFILTERS|ALLEXCEPT|ALLSELECTED|KEEPFILTERS|USERELATIONSHIP|"
+            r"SELECTEDVALUE|HASONEVALUE|ISFILTERED|ISINSCOPE|SELECTEDMEASURE)\s*\(",
+            re.IGNORECASE,
+        ),
+    ),
     # dangling bare single-letter var identifiers (a, b) left in arithmetic
     (
         "dangling DAX var identifier",
@@ -176,7 +188,65 @@ _SILENT_WRONG_CHECKS: list[tuple[str, "re.Pattern[str]"]] = [
 ]
 
 
-def detect_lost_dax_component(dax: str, sql: str | None) -> str | None:
+_PERIOD_FUNCTION = re.compile(
+    r"\b(TOTAL[YQM]TD|DATES[YQM]TD|DATESINPERIOD|DATESBETWEEN|"
+    r"PREVIOUS(?:DAY|MONTH|QUARTER)|NEXT(?:DAY|MONTH|QUARTER|YEAR))\s*\(",
+    re.IGNORECASE,
+)
+_PERIOD_SQL = re.compile(
+    r"\bLAG\s*\(|\bLEAD\s*\(|DATE_ADD|ADD_MONTHS|DATE_TRUNC|OVER\s*\(|WINDOW|"
+    r"\b(?:YEAR|QUARTER|MONTH)\s*\(",
+    re.IGNORECASE,
+)
+_CALCULATE_CALL = re.compile(r"\bCALCULATE\s*\(", re.IGNORECASE)
+_CONTEXT_REMOVAL = re.compile(
+    r"^\s*(ALL|ALLSELECTED|ALLEXCEPT|ALLNOBLANKROW|REMOVEFILTERS)\s*\(", re.IGNORECASE
+)
+_LOD_SIGNAL = re.compile(
+    r"WINDOW|RANGE:\s*ALL|MEASURE\s*\(\s*\w*_ALL\w*\s*\)", re.IGNORECASE
+)
+
+
+def _call_arguments(text: str, open_at: int) -> list[str] | None:
+    """The top-level arguments of the call whose ``(`` is at ``open_at``, None when it
+    does not close (strings and brackets are skipped)."""
+    depth = 0
+    in_string = False
+    start = open_at + 1
+    arguments: list[str] = []
+    for i in range(open_at, len(text)):
+        char = text[i]
+        if char == '"':
+            in_string = not in_string
+        elif in_string:
+            continue
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                arguments.append(text[start:i])
+                return arguments
+        elif char == "," and depth == 1:
+            arguments.append(text[start:i])
+            start = i + 1
+    return None
+
+
+def _only_removes_context(dax: str) -> bool:
+    """Whether a ``CALCULATE`` of the DAX has filter arguments and every one of them only
+    removes filter context (``ALL``, ``REMOVEFILTERS``, ...)."""
+    for call in _CALCULATE_CALL.finditer(dax):
+        arguments = _call_arguments(dax, call.end() - 1)
+        filters = [a for a in (arguments or [])[1:] if a.strip()]
+        if filters and all(_CONTEXT_REMOVAL.match(a) for a in filters):
+            return True
+    return False
+
+
+def detect_lost_dax_component(
+    dax: str, sql: str | None, *, windowed: bool = False
+) -> str | None:
     """Compare the ORIGINAL DAX against the GENERATED SQL and return a reason when
     the SQL silently DROPPED a component the DAX clearly had — producing valid
     SQL that returns a WRONG number.
@@ -203,6 +273,24 @@ def detect_lost_dax_component(dax: str, sql: str | None) -> str | None:
                 "prior-year shift dropped — SQL emits the current-period value "
                 "(SAMEPERIODLASTYEAR/DATEADD in DAX not reflected in SQL)"
             )
+
+    # 1b. A period function of the DAX (year to date, previous month, a rolling period)
+    #     with nothing in the SQL that moves or bounds a period: the SQL is the measure
+    #     over the periods of the query, not over the ones the DAX selects.
+    if not windowed and _PERIOD_FUNCTION.search(dax) and not _PERIOD_SQL.search(sql):
+        return (
+            "time intelligence dropped — the DAX selects other periods "
+            "(TOTALYTD / PREVIOUSMONTH / DATESINPERIOD ...) and the SQL does not"
+        )
+
+    # 1c. A CALCULATE whose only filter arguments remove filter context (ALL,
+    #     REMOVEFILTERS, ...). An aggregate cannot ignore the query's filters: only a
+    #     window measure can, so SQL without one is the measure with its filters kept.
+    if not windowed and _only_removes_context(dax) and not _LOD_SIGNAL.search(sql):
+        return (
+            "filter-context removal dropped — the DAX ignores a filter (ALL / "
+            "REMOVEFILTERS) and the SQL is the measure with that filter still applied"
+        )
 
     # 2. DAX is a DIVIDE/ratio but the SQL has no division at all → the whole
     #    denominator was dropped, leaving a bare numerator.
@@ -359,3 +447,37 @@ def sanitize_measure_sql(sql: str, *, is_base: bool) -> tuple[str | None, str | 
         sql = coalesce_wrap_base(sql)
 
     return sql, note
+
+
+NOT_EMITTED_PREFIX = "TODO — not emitted (would be silently wrong/invalid: "
+
+
+def rejection_reason(
+    dax: str | None, sql: str | None, *, windowed: bool = False
+) -> str | None:
+    """Why a translated (non-base) measure must not be emitted, None when it may be.
+
+    The one verdict every translation path asks for: the rules and the measure arithmetic
+    before the LLM step (so a rejected measure is still offered to the LLM), the LLM's own
+    answer, and the pipeline once more on the finished view. The SQL is judged as it would
+    be emitted (after ``sanitize_measure_sql``). ``windowed``: the measure carries a
+    window, which the SQL text does not show."""
+    if not sql:
+        return None
+    emitted, _note = sanitize_measure_sql(sql, is_base=False)
+    return detect_silent_wrong(emitted) or detect_lost_dax_component(
+        dax or "", emitted, windowed=windowed
+    )
+
+
+def not_emitted_reason(bad: str) -> str:
+    """The skip reason of a measure a guard rejected (``bad``: ``rejection_reason``)."""
+    return f"{NOT_EMITTED_PREFIX}{bad}). Original DAX needs manual translation."
+
+
+def rejected_because(skip_reason: str | None) -> str | None:
+    """The guard's finding in a ``not_emitted_reason`` text, None for any other reason."""
+    text = skip_reason or ""
+    if not text.startswith(NOT_EMITTED_PREFIX):
+        return None
+    return text[len(NOT_EMITTED_PREFIX) :].split("). Original DAX", 1)[0]

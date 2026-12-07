@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .dependency_graph import build_dependency_graph
+from .filtered_measure_refs import plain_aggregate, resolve_filtered_references
 from .implicit_column_builder import build_implicit_measures
 from .join_detector import _sanitize_alias
 from .m_transform_folder import MTransformFolder
 from .measure_arithmetic import resolve_measure_arithmetic
 from .pbi_parameter_resolver import PbiParameterResolver
 from .slicer_parameter_text import with_parameter_lines
+from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .sql_post_processor import SqlPostProcessor
 from .table_structure import build_table_structure
 from .utils import col_to_readable, run_async, spark_sql_compat, to_snake_case
@@ -208,14 +210,22 @@ def _route_dax_measures(
     base_names: set,
     translated: list,
     untranslatable: list,
+    group_by_columns: Sequence[str] = (),
 ) -> int:
     """Rule-translate each measure (only trivial ones in llm_first mode); the rest goes to
     ``untranslatable`` for the LLM. A measure the previous verify-numbers cycle flagged
     (``refinement_feedback_by_measure``) always goes to the LLM with its hint: on the rule
-    path it would get the same SQL again, and the cycle could not improve it. Returns the
-    number of cross-table measures translated."""
+    path it would get the same SQL again, and the cycle could not improve it.
+
+    A rule's SQL the guards reject (``rejection_reason``) is not a translation: the measure
+    goes to ``untranslatable`` with the finding, here and not only when the view is finished,
+    so that the LLM step is offered it and nothing is resolved against it. Last, the measures
+    that are a plain aggregate of this view under a filter on the fact's own columns are
+    translated (``filtered_measure_refs``). Returns the number of cross-table measures
+    translated."""
     feedback = (ctx.llm_config or {}).get("refinement_feedback_by_measure") or {}
     cross_table_translated = 0
+    aggregates: dict[str, str] = {}
     for dm in dax_measures:
         result = ctx.translator.translate(dm, table_key, trivial_only=trivial_only)
         flagged = llm_enabled and (
@@ -228,15 +238,45 @@ def _route_dax_measures(
             )
         if result.is_translatable:
             result.sql_expr = clean_unresolved_vars_fn(result.sql_expr)
-            if result.measure_name not in base_names:
-                translated.append(result)
-                base_names.add(result.measure_name)
-                if result.category == "cross_table_translated":
-                    cross_table_translated += 1
+            if result.measure_name in base_names:
+                if not result.window_spec and plain_aggregate(result.sql_expr):
+                    aggregates[result.original_name] = result.sql_expr
+                continue
+            # A rule's window measure is judged on the finished view, as before: steps
+            # 5a-fix and 5a-fix2 below still change or drop its window.
+            bad = (
+                None
+                if result.window_spec
+                else rejection_reason(result.dax_expression, result.sql_expr)
+            )
+            if bad:
+                result.is_translatable = False
+                result.sql_expr = None
+                result.window_spec = None
+                result.skip_reason = not_emitted_reason(bad)
+                untranslatable.append(result)
+                continue
+            translated.append(result)
+            base_names.add(result.measure_name)
+            if not result.window_spec and plain_aggregate(result.sql_expr):
+                aggregates[result.original_name] = result.sql_expr
+            if result.category == "cross_table_translated":
+                cross_table_translated += 1
         else:
             untranslatable.append(result)
             if result.category == "cross_table":
                 ctx.cross_table_measures.append(result)
+    for found in resolve_filtered_references(
+        untranslatable,
+        table_key,
+        aggregates,
+        group_by_columns,
+        lambda condition, key: ctx.translator._dax_condition_to_sql(condition, key),
+    ):
+        untranslatable.remove(found)
+        if found.measure_name not in base_names:
+            translated.append(found)
+            base_names.add(found.measure_name)
     return cross_table_translated
 
 
@@ -325,6 +365,125 @@ def _llm_context(
     )
 
 
+def _llm_fallback_step(
+    ctx: TableProcessorContext,
+    table_key: str,
+    table_info: TableInfo,
+    joins: list[dict],
+    translated: list[TranslationResult],
+    untranslatable: list[TranslationResult],
+    base_names: set[str],
+    original_to_snake: dict[str, str],
+    _topo_priority: dict[str, int],
+) -> tuple[list[TranslationResult], list[TranslationResult]]:
+    """Step 5d: offer every measure that has no valid translation to the LLM (opt-in,
+    ``use_llm_fallback``). Returns ``(translated, untranslatable)``; ``base_names`` and
+    ``original_to_snake`` are updated in place with what the LLM translated.
+
+    "No valid translation" is what the rules and their guards left: a measure no rule
+    matched, and a measure whose rule SQL the guards rejected (``_route_dax_measures``,
+    ``measure_arithmetic``). The LLM's answer passes the same guards before it counts
+    (``dax_llm_fallback._apply_parsed``), and the pipeline checks the finished view again.
+    """
+    if not (ctx.llm_config and ctx.llm_config.get("use_llm_fallback")):
+        return translated, untranslatable
+    source_table = table_info.source_table
+    from .dax_llm_fallback import translate_batch_with_llm
+
+    # Precedence: if config-gen supplied an AUTHORITATIVE SWITCH decomposition
+    # for a measure (Step 6, real SQL from the $SYSTEM.MDSCHEMA_MEASURES API),
+    # that customer-validated SQL wins over a best-effort LLM attempt: exclude it.
+    #
+    # BUT `derive_switch_decompositions` also emits SKELETON entries whose
+    # `raw_expr` is a literal "TODO: SQL expression for SWITCH measure ..."
+    # placeholder (no real SQL). Those are NOT authoritative — they're exactly
+    # the measures we want the skill-corpus LLM to translate. So only a
+    # decomposition carrying real SQL (structured num/den, or a raw_expr that
+    # isn't a TODO stub) suppresses the LLM. TODO skeletons fall through.
+    _decomp_entries = ctx.config.get("switch_decompositions", {}).get(table_key, {})
+    _authoritative_names: set[str] = set()
+    if isinstance(_decomp_entries, list):
+        _authoritative_names = {
+            d.get("name", "") for d in _decomp_entries if _is_real_switch_decomp(d)
+        }
+    elif isinstance(_decomp_entries, dict):
+        # dict form: values are per-branch sql_expr maps — treat any present
+        # branch SQL as authoritative (Step 6 emits it directly).
+        _authoritative_names = {
+            k for k, v in _decomp_entries.items() if isinstance(v, dict) and v
+        }
+    _llm_batch = [
+        m
+        for m in untranslatable
+        if m.category != "external_measure"  # EXTERNALMEASURE: never translated in part
+        and m.original_name not in _authoritative_names
+        and to_snake_case(m.original_name) not in _authoritative_names
+    ]
+
+    _table_context = _llm_context(ctx, table_key, table_info, source_table, joins)
+    _agg_cols: list[str] = _source_column_names(table_info)
+
+    try:
+        llm_results = run_async(
+            translate_batch_with_llm(
+                measures=_llm_batch,
+                table_key=table_key,
+                base_names=base_names,
+                original_to_snake=original_to_snake,
+                view_columns=frozenset(c.lower() for c in _agg_cols),
+                # The DAX of the view's measures, for the one-level reference rule: a
+                # measure a referenced measure reads is a legitimate MEASURE() target.
+                measure_dax={
+                    m.original_name: m.dax_expression
+                    for m in [*translated, *untranslatable]
+                    if m.dax_expression
+                },
+                model=ctx.llm_config.get("llm_model", "databricks-claude-sonnet-4-5"),
+                # Feed the dependency-graph topo order so a dependent measure
+                # lands in a later concurrency chunk than the measure it
+                # references — its MEASURE() ref resolves (Step 3.9).
+                topo_priority=_topo_priority,
+                # Fact-table schema/join context so the LLM uses real column
+                # and alias names instead of guessing.
+                table_context=_table_context,
+                # Reconciliation feedback from a prior iterative-loop cycle:
+                # {original_measure_name -> mismatch hint}. Absent on the first
+                # pass and in non-iterative runs.
+                feedback=(ctx.llm_config or {}).get("refinement_feedback_by_measure"),
+                # Optional customer-supplied domain context (vocabulary,
+                # business rules, fiscal-calendar quirks). Same for every
+                # measure on the table, so it rides the per-batch prompt.
+                domain_context=(ctx.llm_config or {}).get("domain_context", ""),
+                # Time-intelligence is only translated when reconciliation is
+                # active to validate it; otherwise the model declines it (no
+                # unvalidated prior-year/YTD math).
+                time_intel_enabled=bool(
+                    (ctx.llm_config or {}).get("reconciliation_active")
+                ),
+            )
+        )
+        llm_translated = []
+        for m in llm_results:
+            if m.is_translatable:
+                llm_translated.append(m)
+                base_names.add(m.measure_name)
+                original_to_snake[m.original_name] = m.measure_name
+        if llm_translated:
+            translated.extend(llm_translated)
+            untranslatable = [
+                m
+                for m in untranslatable
+                if m.measure_name not in {t.measure_name for t in llm_translated}
+            ]
+            logger.info(
+                f"[DAX_LLM] {len(llm_translated)} measures translated via LLM fallback for {table_key}"
+            )
+    except Exception as e:
+        logger.warning(f"[DAX_LLM] LLM fallback failed for {table_key}: {e}")
+        # Fail-open: LLM errors never block measures
+    return translated, untranslatable
+
+
 def process_table(
     table_key: str,
     table_info: TableInfo,
@@ -387,6 +546,7 @@ def process_table(
         base_names,
         translated,
         untranslatable,
+        table_info.group_by_columns,
     )
 
     # 5a-fix. window.order: hardcoded 'date_key' -> the table's GROUP BY period dim.
@@ -481,105 +641,17 @@ def process_table(
     )
 
     # ── Step 5d: LLM fallback for remaining untranslatable measures (opt-in) ──
-    if ctx.llm_config and ctx.llm_config.get("use_llm_fallback"):
-        from .dax_llm_fallback import translate_batch_with_llm
-
-        # Precedence: if config-gen supplied an AUTHORITATIVE SWITCH decomposition
-        # for a measure (Step 6, real SQL from the $SYSTEM.MDSCHEMA_MEASURES API),
-        # that customer-validated SQL wins over a best-effort LLM attempt: exclude it.
-        #
-        # BUT `derive_switch_decompositions` also emits SKELETON entries whose
-        # `raw_expr` is a literal "TODO: SQL expression for SWITCH measure ..."
-        # placeholder (no real SQL). Those are NOT authoritative — they're exactly
-        # the measures we want the skill-corpus LLM to translate. So only a
-        # decomposition carrying real SQL (structured num/den, or a raw_expr that
-        # isn't a TODO stub) suppresses the LLM. TODO skeletons fall through.
-        _decomp_entries = ctx.config.get("switch_decompositions", {}).get(table_key, {})
-        _authoritative_names: set[str] = set()
-        if isinstance(_decomp_entries, list):
-            _authoritative_names = {
-                d.get("name", "") for d in _decomp_entries if _is_real_switch_decomp(d)
-            }
-        elif isinstance(_decomp_entries, dict):
-            # dict form: values are per-branch sql_expr maps — treat any present
-            # branch SQL as authoritative (Step 6 emits it directly).
-            _authoritative_names = {
-                k for k, v in _decomp_entries.items() if isinstance(v, dict) and v
-            }
-        _llm_batch = [
-            m
-            for m in untranslatable
-            if m.category
-            != "external_measure"  # EXTERNALMEASURE: never translated in part
-            and m.original_name not in _authoritative_names
-            and to_snake_case(m.original_name) not in _authoritative_names
-        ]
-
-        _table_context = _llm_context(ctx, table_key, table_info, source_table, joins)
-        _agg_cols: list[str] = _source_column_names(table_info)
-
-        try:
-            llm_results = run_async(
-                translate_batch_with_llm(
-                    measures=_llm_batch,
-                    table_key=table_key,
-                    base_names=base_names,
-                    original_to_snake=original_to_snake,
-                    view_columns=frozenset(c.lower() for c in _agg_cols),
-                    # The DAX of the view's measures, for the one-level reference rule: a
-                    # measure a referenced measure reads is a legitimate MEASURE() target.
-                    measure_dax={
-                        m.original_name: m.dax_expression
-                        for m in [*translated, *untranslatable]
-                        if m.dax_expression
-                    },
-                    model=ctx.llm_config.get(
-                        "llm_model", "databricks-claude-sonnet-4-5"
-                    ),
-                    # Feed the dependency-graph topo order so a dependent measure
-                    # lands in a later concurrency chunk than the measure it
-                    # references — its MEASURE() ref resolves (Step 3.9).
-                    topo_priority=_topo_priority,
-                    # Fact-table schema/join context so the LLM uses real column
-                    # and alias names instead of guessing.
-                    table_context=_table_context,
-                    # Reconciliation feedback from a prior iterative-loop cycle:
-                    # {original_measure_name -> mismatch hint}. Absent on the first
-                    # pass and in non-iterative runs.
-                    feedback=(ctx.llm_config or {}).get(
-                        "refinement_feedback_by_measure"
-                    ),
-                    # Optional customer-supplied domain context (vocabulary,
-                    # business rules, fiscal-calendar quirks). Same for every
-                    # measure on the table, so it rides the per-batch prompt.
-                    domain_context=(ctx.llm_config or {}).get("domain_context", ""),
-                    # Time-intelligence is only translated when reconciliation is
-                    # active to validate it; otherwise the model declines it (no
-                    # unvalidated prior-year/YTD math).
-                    time_intel_enabled=bool(
-                        (ctx.llm_config or {}).get("reconciliation_active")
-                    ),
-                )
-            )
-            llm_translated = []
-            for m in llm_results:
-                if m.is_translatable:
-                    llm_translated.append(m)
-                    base_names.add(m.measure_name)
-                    original_to_snake[m.original_name] = m.measure_name
-            if llm_translated:
-                translated.extend(llm_translated)
-                untranslatable = [
-                    m
-                    for m in untranslatable
-                    if m.measure_name not in {t.measure_name for t in llm_translated}
-                ]
-                logger.info(
-                    f"[DAX_LLM] {len(llm_translated)} measures translated via LLM fallback for {table_key}"
-                )
-        except Exception as e:
-            logger.warning(f"[DAX_LLM] LLM fallback failed for {table_key}: {e}")
-            # Fail-open: LLM errors never block measures
+    translated, untranslatable = _llm_fallback_step(
+        ctx,
+        table_key,
+        table_info,
+        joins,
+        translated,
+        untranslatable,
+        base_names,
+        original_to_snake,
+        _topo_priority,
+    )
 
     # ── Step 5c: Multi-pass cascade — reclassify DIVIDE/SAMEPERIODLASTYEAR/No-match
     for _cascade_pass in range(5):

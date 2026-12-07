@@ -27,7 +27,9 @@ The window orders by a number or a date, so the view needs one of:
   more with ``prior_year_period_steps`` in the pipeline config): the view gets ``<period>_key``
   (the period as a number), and one year back is 1000 (or 100) keys back;
 - the calendar the DAX shifts on, joined: the view gets ``<date>_month`` (the month of the
-  calendar's date), and one year back is ``-1 year``.
+  calendar's date), and one year back is ``-1 year``. The join is the one the pipeline
+  config declares (``join_key_map``), or one built from the model's relationships whose key
+  is the shifted column.
 
 A prior-year measure in a view with neither is not emitted (with the reason). Queried, a
 prior-year measure returns a value when the query groups by that dimension and by no other
@@ -144,7 +146,7 @@ def _calendar_date(
     joined = config.get("join_key_map")
     entry = joined.get(info.get("calendar")) if isinstance(joined, Mapping) else None
     if not isinstance(entry, Mapping):
-        return ""
+        return _relationship_calendar_date(spec, info)
     alias = str(entry.get("alias") or "")
     if not alias or not any(j.get("name") == alias for j in spec.joins):
         return ""
@@ -153,6 +155,27 @@ def _calendar_date(
     for column in columns:
         if column and _loose(column) == wanted:
             return f"{alias}.{column}"
+    return ""
+
+
+def _relationship_calendar_date(
+    spec: MetricViewSpec, info: Mapping[str, object]
+) -> str:
+    """``alias.column`` when the view joins the shift's calendar on the shifted column
+    itself, by a join the generator built from the model's relationships (no
+    ``join_key_map`` entry). Only the join's own key is taken: it is the one calendar
+    column the view is known to have."""
+    calendar, wanted = _loose(info.get("calendar")), _loose(info.get("column"))
+    if not calendar or not wanted:
+        return ""
+    for join in spec.joins:
+        alias = str(join.get("name") or "")
+        if _loose(alias) != calendar:
+            continue
+        on = str(join.get("join_on") or join.get("on") or "")
+        for column in re.findall(rf"\b{re.escape(alias)}\.`?(\w+)`?", on):
+            if _loose(column) == wanted:
+                return f"{alias}.{column}"
     return ""
 
 

@@ -814,8 +814,8 @@ class MetricViewPipeline:
         wrong or SQL that won't run.
         """
         from .sql_measure_sanitizer import (
-            detect_lost_dax_component,
-            detect_silent_wrong,
+            not_emitted_reason,
+            rejection_reason,
             sanitize_measure_sql,
         )
 
@@ -838,16 +838,15 @@ class MetricViewPipeline:
             # SQL silently dropped — the latter needs the ORIGINAL dax to compare.
             bad = None
             if not is_base:
-                bad = detect_silent_wrong(new_sql) or detect_lost_dax_component(
-                    getattr(m, "dax_expression", "") or "", new_sql
+                bad = rejection_reason(
+                    getattr(m, "dax_expression", ""),
+                    new_sql,
+                    windowed=bool(getattr(m, "window_spec", None)),
                 )
             if bad:
                 m.is_translatable = False
                 m.sql_expr = None
-                m.skip_reason = (
-                    f"TODO — not emitted (would be silently wrong/invalid: {bad}). "
-                    f"Original DAX needs manual translation."
-                )
+                m.skip_reason = not_emitted_reason(bad)
                 demoted.append(m)
                 self._filter_warnings.append(
                     f"{spec.fact_table_key}: {m.measure_name}: demoted to TODO ({bad})"

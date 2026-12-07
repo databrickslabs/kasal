@@ -105,3 +105,44 @@ def test_if_blank_guard_becomes_case():
 def test_if_blank_guard_without_closing_paren_is_left_alone():
     expr = "IF(ISBLANK(MEASURE(x)), NULL, MEASURE(p)"
     assert _if_blank_to_case(expr) == expr
+
+
+def test_a_calculate_left_in_the_sql_is_not_a_resolution():
+    """``CALCULATE([Sales], <filter>)`` over a measure of the view used to be resolved to
+    ``CALCULATE(MEASURE(sales), ...)``: not SQL. The measure stays open, with the finding, and
+    nothing is resolved against it (so the LLM step is offered it)."""
+    sales = _result("sales", "SUM(T[x])", "SUM(source.x)")
+    online = _result("online", 'CALCULATE([sales], T[channel] = "Online")')
+    online.skip_reason = "Cannot resolve [sales]"
+    share = _result("share", "DIVIDE([online], [sales])")
+    names = {"sales"}
+    translated, untranslatable = _run([sales], [online, share], names)
+    assert [m.measure_name for m in translated] == ["sales"]
+    assert {m.measure_name for m in untranslatable} == {"online", "share"}
+    assert online.sql_expr is None and "online" not in names
+    assert online.skip_reason.startswith(
+        "TODO — not emitted (would be silently wrong/invalid: untranslated DAX"
+    )
+
+
+def test_a_period_function_left_in_the_sql_is_not_a_resolution():
+    sales = _result("sales", "SUM(T[x])", "SUM(source.x)")
+    ytd = _result("ytd", "TOTALYTD([sales], Calendar[date])")
+    _, untranslatable = _run([sales], [ytd], {"sales"})
+    assert untranslatable == [ytd] and ytd.sql_expr is None
+
+
+def test_the_llms_verdict_is_not_replaced_by_the_rules():
+    sales = _result("sales", "SUM(T[x])", "SUM(source.x)")
+    online = _result("online", 'CALCULATE([sales], T[channel] = "Online")')
+    online.skip_reason = "LLM declined [unsupported] — no UC metric-view equivalent"
+    _run([sales], [online], {"sales"})
+    assert online.skip_reason.startswith("LLM declined")
+
+
+def test_a_text_result_is_not_arithmetic():
+    margin = _result("margin", "SUM(T[x])", "SUM(source.x)")
+    colour = _result("colour", 'IF([margin] < 0.2, "#D64550", "#1AAB40")')
+    colour.skip_reason = "No matching pattern"
+    _, untranslatable = _run([margin], [colour], {"margin"})
+    assert untranslatable == [colour] and colour.skip_reason == "No matching pattern"

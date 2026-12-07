@@ -56,6 +56,22 @@ logger = logging.getLogger(__name__)
 # ─── SQL injection prevention ────────────────────────────────────────────────
 
 
+_STRING_LITERAL = re.compile(r"'(?:[^'\\]|''|\\.)*'")
+
+
+def _undeclared_alias(expr: str, declared: set[str]) -> str | None:
+    """The first ``alias.column`` of ``expr`` whose alias is not a declared join (or
+    ``source``), None when every one is. A decimal (``0.8``) and the text of a string
+    literal are not ``alias.column``."""
+    for alias_m in re.finditer(
+        r"(?<![\w.])([A-Za-z_]\w*)\.(\w+)", _STRING_LITERAL.sub("''", expr)
+    ):
+        alias = alias_m.group(1)
+        if alias not in declared and alias.lower() not in declared:
+            return alias
+    return None
+
+
 def _check_dangerous_sql(expr: str) -> bool:
     """Check if a SQL expression contains dangerous patterns.
 
@@ -558,22 +574,11 @@ def emit_yaml(
     _declared_aliases = {j["name"] for j in spec.joins} if spec.joins else set()
     _declared_aliases.add("source")
 
-    def _has_invalid_alias(expr: str) -> str | None:
-        """Return the first undeclared alias found in expr, or None."""
-        for alias_m in re.finditer(r"\b(\w+)\.(\w+)", expr):
-            alias = alias_m.group(1)
-            if (
-                alias not in _declared_aliases
-                and alias.lower() not in _declared_aliases
-            ):
-                return alias
-        return None
-
     for measure_list in (dax_measures, switch_measures, implicit_measures):
         drop_idx = []
         for i, m in enumerate(measure_list):
             if m.sql_expr:
-                bad_alias = _has_invalid_alias(m.sql_expr)
+                bad_alias = _undeclared_alias(m.sql_expr, _declared_aliases)
                 if bad_alias:
                     m.is_translatable = False
                     m.skip_reason = f"References undeclared join alias: {bad_alias}"

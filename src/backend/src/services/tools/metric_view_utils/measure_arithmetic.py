@@ -7,9 +7,11 @@ rules can already resolve) and again after everything that translates measures h
 was not in the list yet, while that measure is in the view by the end, is resolved by the
 second run. Each run repeats until no measure is resolved.
 
-A measure is resolved only when every measure it reads is translated in this view and its
-SQL passes the DAX-only check; the silent-wrong guards in ``sql_measure_sanitizer`` run later
-on the emitted measures and are not touched here.
+A measure is resolved only when every measure it reads is translated in this view, its SQL
+passes the DAX-only check and the guards of ``sql_measure_sanitizer`` accept it
+(``rejection_reason``). A measure they reject stays untranslated, with their finding as its
+reason, which is what lets the LLM step try it. The pipeline runs the same guards once more
+on the finished view.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from collections.abc import Callable
 
 from .data_classes import TranslationResult
 from .prior_year_dax import _arguments
+from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .utils import to_snake_case
 
 # (start, end, numerator, denominator) of a DIVIDE(...) call, as dax_var_chain reports it.
@@ -275,6 +278,18 @@ def _resolve_one(
     )
     if sql is None:
         return False
+    bad = rejection_reason(m.dax_expression, sql)
+    if bad:
+        # Not SQL (``CALCULATE(MEASURE(x), ...)``) or not the DAX's meaning: the measure
+        # stays open, with the finding, so the LLM step is offered it and no measure of
+        # the view is resolved against it. The LLM's own verdict, once it has one, stays.
+        if not (m.skip_reason or "").startswith("LLM "):
+            m.skip_reason = not_emitted_reason(bad)
+        return False
+    if '"' in sql:
+        return (
+            False  # a DAX text value: a label or a colour, not arithmetic over measures
+        )
     m.sql_expr = sql
     m.is_translatable = True
     m.skip_reason = ""

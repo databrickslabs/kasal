@@ -18,7 +18,6 @@ from functools import partial
 from src.services.settings.engine_settings import setting as engine_setting
 
 from .data_classes import TranslationResult
-from .llm_reference_check import column_violation, reference_violation
 from .dax_llm_prompts import _BATCH_OUTPUT_CONTRACT as _BATCH_OUTPUT_CONTRACT
 from .dax_llm_prompts import _FALLBACK_INSTRUCTIONS as _FALLBACK_INSTRUCTIONS
 from .dax_llm_prompts import _OUTPUT_CONTRACT as _OUTPUT_CONTRACT
@@ -30,6 +29,8 @@ from .dax_llm_prompts import _SYSTEM_PROMPT as _SYSTEM_PROMPT
 from .dax_llm_prompts import _SYSTEM_PROMPT_BATCH as _SYSTEM_PROMPT_BATCH
 from .dax_llm_prompts import _load_skill_corpus as _load_skill_corpus
 from .function_ref_retriever import render_function_refs
+from .llm_reference_check import column_violation, reference_violation
+from .sql_measure_sanitizer import rejected_because, rejection_reason
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,19 @@ def _time_intel_directive(enabled: bool) -> str:
     )
 
 
+def _rule_rejection_line(measure: TranslationResult) -> str:
+    """One prompt line for a measure whose rule-based SQL a guard rejected: what was wrong
+    with it, so the answer does not repeat it. Empty for any other measure."""
+    finding = rejected_because(measure.skip_reason)
+    if not finding:
+        return ""
+    return (
+        f"\n   A RULE-BASED TRANSLATION WAS REJECTED ({finding}): translate the whole "
+        "DAX, leave no DAX function in the SQL, and decline (success=false) what a "
+        "metric view cannot express."
+    )
+
+
 def _build_user_prompt(
     measure_name: str,
     dax_expression: str,
@@ -89,6 +103,7 @@ def _build_user_prompt(
     table_context: str = "",
     domain_context: str = "",
     time_intel_enabled: bool = False,
+    rejection_line: str = "",
 ) -> str:
     """Build the user prompt with context.
 
@@ -114,7 +129,7 @@ def _build_user_prompt(
 Name: {measure_name}
 
 ## DAX Expression
-{dax_expression}
+{dax_expression}{rejection_line}
 
 ## Available MEASURE() references (already translated)
 {available_measures}
@@ -136,10 +151,16 @@ def _parse_response(response_text: str) -> dict:
             text = text.split("```json")[1].split("```")[0].strip()
         elif text.startswith("```"):
             text = text.split("```")[1].split("```")[0].strip()
-        parsed: dict = json.loads(text)
-        return parsed
-    except json.JSONDecodeError:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, IndexError):
         return {"success": False, "error": "Failed to parse LLM response"}
+    # One measure was asked for: an array of one object is that object. Anything else
+    # that is not an object is no answer (it used to raise and end the table's LLM step).
+    if isinstance(parsed, list) and len(parsed) == 1:
+        parsed = parsed[0]
+    if not isinstance(parsed, dict):
+        return {"success": False, "error": "Failed to parse LLM response"}
+    return parsed
 
 
 def _strip_code_fences(text: str) -> str:
@@ -184,6 +205,7 @@ def _build_batch_user_prompt(
         hint = _fb.get(m.original_name) or _fb.get(m.measure_name)
         if hint:
             entry += f"\n   PREVIOUS ATTEMPT MISMATCHED POWER BI — FIX IT: {hint}"
+        entry += _rule_rejection_line(m)
         lines.append(entry)
     measures_block = "\n".join(lines)
     # Retrieval: inject deep UCMV-legal references for the long-tail DAX functions
@@ -302,12 +324,17 @@ def _apply_parsed(
             logger.warning(
                 f"[DAX_LLM] LLM output contains DAX constructs for {measure.original_name}"
             )
+            measure.skip_reason = "LLM translation rejected: DAX left in the SQL"
             return
+        # The guards every translation passes (sql_measure_sanitizer): DAX left in the SQL,
+        # malformed SQL, a component of the DAX the SQL dropped. The pipeline runs them on
+        # the finished view as well; here the measure keeps the reason and no other measure
+        # is resolved against it.
         # A MEASURE() of a measure the DAX does not read: the LLM resolved a reference to a
         # sibling measure. Not translated, with the reason (llm_reference_check).
         # A DAX column the view has, read as a sibling column instead (column_violation).
-        violation = None
-        if view_columns:
+        violation = rejection_reason(measure.dax_expression, sql_expr)
+        if view_columns and violation is None:
             violation = column_violation(
                 measure.dax_expression or "", sql_expr, view_columns
             )
@@ -436,6 +463,8 @@ async def translate_with_llm(
     table_context: str = "",
     domain_context: str = "",
     time_intel_enabled: bool = False,
+    view_columns: frozenset[str] | None = None,
+    measure_dax: Mapping[str, str] | None = None,
 ) -> TranslationResult:
     """Attempt LLM translation of a single untranslatable measure.
 
@@ -449,22 +478,19 @@ async def translate_with_llm(
                measure's table (goes in the user prompt, not the cached prefix).
     """
     _cache = cache if cache is not None else OrderedDict()
+    apply = partial(
+        _apply_parsed,
+        original_to_snake=original_to_snake,
+        view_columns=view_columns,
+        measure_dax=measure_dax,
+    )
 
     # Cache key includes table_context: identical DAX on different tables (with
     # different source columns/joins) must translate independently.
     cache_key = _content_hash(measure.dax_expression + "\x00" + table_context)
     if cache_key in _cache:
         _cache.move_to_end(cache_key)
-        cached = _cache[cache_key]
-        if cached.get("success"):
-            measure.sql_expr = cached["sql_expr"]
-            measure.is_translatable = True
-            measure.confidence = cached.get("confidence", "medium")
-            measure.category = "llm_translated"
-            measure.dax_class = cached.get("dax_class")
-            measure.skip_reason = ""
-        elif cached.get("dax_class"):
-            measure.dax_class = cached.get("dax_class")
+        apply(measure, _cache[cache_key])
         return measure
 
     # Build prompt
@@ -476,6 +502,7 @@ async def translate_with_llm(
         table_context=table_context,
         domain_context=domain_context,
         time_intel_enabled=time_intel_enabled,
+        rejection_line=_rule_rejection_line(measure),
     )
 
     # Inject a deep, UCMV-legal reference for the long-tail DAX functions THIS
@@ -503,42 +530,9 @@ async def translate_with_llm(
         _cache.popitem(last=False)
     _cache[cache_key] = parsed
 
-    if parsed.get("success") and parsed.get("sql_expr"):
-        sql_expr = parsed["sql_expr"]
-
-        # Validate: no DAX-only constructs in output
-        if not _validate_sql(sql_expr):
-            logger.warning(
-                f"[DAX_LLM] LLM output contains DAX constructs for {measure.original_name}"
-            )
-            return measure
-
-        measure.sql_expr = sql_expr
-        measure.is_translatable = True
-        measure.confidence = parsed.get("confidence", "medium")
-        measure.category = "llm_translated"
-        # dax_class = translation provenance/quality (7-cat); NOT emission routing.
-        measure.dax_class = parsed.get("dax_class")
-        measure.skip_reason = ""
-
-        usage = response.get("usage", {}) or {}
-        tokens = usage.get("total_tokens", 0)
-        cache_read = usage.get("cache_read_input_tokens", 0)
-        logger.info(
-            f"[DAX_LLM] Translated {measure.original_name} → {sql_expr[:80]}... "
-            f"(confidence={measure.confidence}, dax_class={measure.dax_class}, "
-            f"tokens={tokens}, cache_read={cache_read})"
-        )
-    else:
-        # Even on non-success, record the classification for reporting/telemetry.
-        measure.dax_class = parsed.get("dax_class") or measure.dax_class
-        reason = parsed.get(
-            "error", parsed.get("explanation", "LLM could not translate")
-        )
-        logger.info(
-            f"[DAX_LLM] Could not translate {measure.original_name} (dax_class={measure.dax_class}): {reason}"
-        )
-
+    # One interpretation of an answer for the batch and the single-measure path: the
+    # same guards, the same reasons.
+    apply(measure, parsed, response.get("usage", {}) or {})
     return measure
 
 
@@ -687,6 +681,8 @@ async def translate_batch_with_llm(
                             table_context=table_context,
                             domain_context=domain_context,
                             time_intel_enabled=time_intel_enabled,
+                            view_columns=view_columns,
+                            measure_dax=measure_dax,
                         )
                         for m in need_llm
                     )
@@ -725,6 +721,8 @@ async def translate_batch_with_llm(
                                 table_context=table_context,
                                 domain_context=domain_context,
                                 time_intel_enabled=time_intel_enabled,
+                                view_columns=view_columns,
+                                measure_dax=measure_dax,
                             )
                             for m in missing
                         )
