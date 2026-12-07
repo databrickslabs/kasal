@@ -539,11 +539,137 @@ def _recommendation_lines() -> list[str]:
     return lines
 
 
+def _cell(value: object) -> str:
+    """Text for one markdown table cell."""
+    return (
+        str(value if value is not None else "").replace("|", "\\|").replace("\n", " ")
+    )
+
+
+def _counts(by_status: object) -> str:
+    if not isinstance(by_status, dict) or not by_status:
+        return "-"
+    return ", ".join(f"{n} {status}" for status, n in sorted(by_status.items()))
+
+
+def _page_status_rows(pages: list) -> list[str]:
+    rows = [
+        "| Page | Visuals | Migrated | By status | Bookmarks / drill-through "
+        "| Screenshot comparison |",
+        "|------|---------|----------|-----------|---------------------------"
+        "|-----------------------|",
+    ]
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        features = [f for f in page.get("features") or [] if isinstance(f, dict)]
+        listed = (
+            "; ".join(
+                f"{f.get('feature')} '{f.get('name')}': {f.get('status')}"
+                for f in features
+            )
+            or "-"
+        )
+        shot = page.get("screenshot") or {}
+        if not isinstance(shot, dict) or not shot:
+            compared = "-"
+        elif shot.get("status") == "compared":
+            compared = f"{shot.get('differences', 0)} difference(s)"
+        else:
+            compared = f"not compared: {shot.get('reason', '')}"
+        rows.append(
+            f"| {_cell(page.get('page'))} | {page.get('visuals', 0)} "
+            f"| {page.get('migrated_pct', 0)}% | {_cell(_counts(page.get('by_status')))} "
+            f"| {_cell(listed)} | {_cell(compared)} |"
+        )
+    return rows
+
+
+def dashboard_coverage_lines(dashboard: dict | None) -> list[str]:
+    """The dashboard rebuild in the migration report: status per page and per visual,
+    bookmarks and drill-through, and the screenshot differences.
+
+    ``dashboard`` is the Databricks Dashboard Creator's output (``visual_coverage``,
+    ``page_coverage``, ``visual_outcomes``, ``feature_outcomes``,
+    ``screenshot_comparison``). No section at all when it is absent: the metric views
+    are generated before any dashboard exists.
+    """
+    if not dashboard or not dashboard.get("visual_outcomes"):
+        return []
+    lines = ["## Dashboard Rebuild Coverage", ""]
+    summary = dashboard.get("visual_coverage") or {}
+    lines.append(
+        f"{summary.get('total', 0)} visual(s), {summary.get('migrated_pct', 0)}% "
+        f"rebuilt ({_counts(summary.get('by_status'))}). Decorative visuals are counted "
+        "but are not part of the share."
+    )
+    lines.append("")
+    pages = dashboard.get("page_coverage") or []
+    if pages:
+        lines += ["### Per page", "", *_page_status_rows(pages), ""]
+    lines += [
+        "### Per visual",
+        "",
+        "| Page | Visual | Power BI type | Status | Widget | Note |",
+        "|------|--------|---------------|--------|--------|------|",
+    ]
+    for o in dashboard.get("visual_outcomes") or []:
+        if isinstance(o, dict):
+            lines.append(
+                f"| {_cell(o.get('page'))} | {_cell(o.get('visual_id'))} "
+                f"| {_cell(o.get('visual_type'))} | {_cell(o.get('status'))} "
+                f"| {_cell(o.get('widget')) or '-'} | {_cell(o.get('note'))} |"
+            )
+    lines.append("")
+    features = [
+        f for f in dashboard.get("feature_outcomes") or [] if isinstance(f, dict)
+    ]
+    if features:
+        lines += [
+            "### Bookmarks and drill-through",
+            "",
+            "| Feature | Name | Page | Status | Dashboard page | Note |",
+            "|---------|------|------|--------|----------------|------|",
+        ]
+        lines += [
+            f"| {_cell(f.get('feature'))} | {_cell(f.get('name'))} "
+            f"| {_cell(f.get('page'))} | {_cell(f.get('status'))} "
+            f"| {_cell(f.get('target')) or '-'} | {_cell(f.get('note'))} |"
+            for f in features
+        ]
+        lines.append("")
+    shots = dashboard.get("screenshot_comparison") or {}
+    compared = [p for p in shots.get("pages") or [] if isinstance(p, dict)]
+    differences = [
+        (p.get("page"), d)
+        for p in compared
+        for d in p.get("differences") or []
+        if isinstance(d, dict)
+    ]
+    if differences:
+        lines += [
+            "### Screenshot differences",
+            "",
+            "Found by a vision model on the page images; check each before acting on it.",
+            "",
+            "| Page | Kind | Visual | Detail |",
+            "|------|------|--------|--------|",
+        ]
+        lines += [
+            f"| {_cell(page)} | {_cell(d.get('kind'))} | {_cell(d.get('visual'))} "
+            f"| {_cell(d.get('detail'))} |"
+            for page, d in differences
+        ]
+        lines.append("")
+    return lines
+
+
 def emit_migration_report(
     all_specs: dict[str, MetricViewSpec],
     stats: dict[str, dict],
     config: dict | None = None,
     limitations: dict | None = None,
+    dashboard: dict | None = None,
 ) -> str:
     """Generate a markdown migration report.
 
@@ -553,6 +679,8 @@ def emit_migration_report(
     - Join map (which dimensions are joined to which facts)
     - Untranslatable DAX measures with explanations
     - M:N relationships (if any were skipped)
+    - Dashboard rebuild coverage per page and per visual, when ``dashboard`` (the
+      Dashboard Creator's output) is given
     - Recommendations
     """
     lines: list[str] = []
@@ -572,6 +700,7 @@ def emit_migration_report(
     lines.extend(_business_usage_lines(all_specs))
     lines.extend(_limitation_lines(lim))
     lines.extend(_native_feature_lines(lim))
+    lines.extend(dashboard_coverage_lines(dashboard))
     lines.extend(_recommendation_lines())
 
     return "\n".join(lines)

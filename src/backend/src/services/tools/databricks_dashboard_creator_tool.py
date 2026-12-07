@@ -10,6 +10,14 @@ types map to bar / line / area / pie / scatter / counter / table widgets (see
 ``dashboard_creator_utils/visual_types.py``), slicers become filter widgets, and the
 output carries a per-visual coverage report (mapped / approximated / table fallback /
 filter / decorative / unsupported / unmapped, with a note for every loss).
+
+With the report definition (``report_definition_json``, or fetched from Fabric when a Power
+BI identity, ``workspace_id`` and ``report_id`` are configured) the tool also rebuilds
+bookmarks as filtered page copies and gives drill-through pages a filter widget
+(``dashboard_creator_utils/features.py``), and, behind ``screenshot_comparison`` (off by
+default), compares Power BI page images with supplied Lakeview page images
+(``dashboard_creator_utils/screenshots.py``). Both only add report entries; the comparison
+never changes the dashboard.
 """
 
 import json
@@ -22,16 +30,32 @@ from pydantic import BaseModel, Field, PrivateAttr
 from src.services.tools.base import BaseTool
 from src.services.tools.dashboard_creator_utils.build import (
     build_dashboard,
-    coverage,
     dashboard_counts,
     safe_name,
 )
+from src.services.tools.dashboard_creator_utils.extras import (
+    coverage_result,
+    read_extras,
+)
+from src.services.tools.dashboard_creator_utils.features import build_with_features
 from src.services.tools.dashboard_creator_utils.visual_types import rule_for
 
 if TYPE_CHECKING:
     from src.utils.databricks_auth import AuthContext
 
 logger = logging.getLogger(__name__)
+
+#: The Power BI identity, read from the tool's configuration only (never an argument the
+#: agent fills in). Same names as the other Power BI tools.
+_POWERBI_KEYS = (
+    "tenant_id",
+    "client_id",
+    "client_secret",
+    "access_token",
+    "username",
+    "password",
+    "auth_method",
+)
 
 
 class DatabricksDashboardCreatorSchema(BaseModel):
@@ -60,6 +84,27 @@ class DatabricksDashboardCreatorSchema(BaseModel):
         None,
         description="metric_view (default: datasets are the metric views, filters work) "
         "| sql (one grouped SQL dataset per visual, no filters)",
+    )
+    report_definition_json: Optional[str] = Field(
+        None,
+        description="Power BI report definition (PBIR parts) for bookmarks and "
+        "drill-through pages; fetched from Fabric when not given and a Power BI "
+        "identity is configured",
+    )
+    bookmark_pages: Optional[bool] = Field(
+        None,
+        description="Rebuild bookmarks with a filter state as filtered page copies "
+        "(default: True; needs the report definition)",
+    )
+    drillthrough_pages: Optional[bool] = Field(
+        None,
+        description="Give drill-through pages a filter widget on the drill-through "
+        "field (default: True; needs the report definition)",
+    )
+    screenshot_comparison: Optional[bool] = Field(
+        None,
+        description="Compare Power BI page images (Export To File) with supplied "
+        "Lakeview page images using a vision model (default: False)",
     )
 
 
@@ -100,6 +145,17 @@ class DatabricksDashboardCreatorTool(BaseTool):
             "parent_path",
             "publish_dashboard",
             "dataset_mode",
+            "report_definition_json",
+            "bookmark_pages",
+            "drillthrough_pages",
+            "screenshot_comparison",
+            # Screenshot comparison and the report definition fetch: configuration
+            # only, not arguments (credentials and images are not for an agent to fill).
+            "lakeview_page_images_json",
+            "vision_model",
+            "workspace_id",
+            "report_id",
+            *_POWERBI_KEYS,
         )
         # Seed visual_mappings_json so flow injection check fires
         default_config: dict = {"visual_mappings_json": None}
@@ -439,10 +495,13 @@ class DatabricksDashboardCreatorTool(BaseTool):
 
         # ── 4. Build Lakeview JSON ────────────────────────────────────────────
         dataset_mode = str(_get("dataset_mode") or "metric_view")
-        lakeview_dict, outcomes = build_dashboard(
+        powerbi_config = {key: self._default_config.get(key) for key in _POWERBI_KEYS}
+        extras = read_extras(_get, self._default_config, powerbi_config)
+        lakeview_dict, outcomes, feature_outcomes = build_with_features(
             [m for m in visual_mappings if isinstance(m, dict)],
             self._parse_slicers(raw),
             dataset_mode=dataset_mode,
+            features=extras.features,
         )
         for skipped in self._parse_skipped(raw):
             outcomes.append(
@@ -489,6 +548,9 @@ class DatabricksDashboardCreatorTool(BaseTool):
             except Exception as e:
                 logger.warning(f"[DashboardCreator] Publish failed (non-fatal): {e}")
 
+        # ── 7. Coverage, with the optional screenshot comparison (report only) ─
+        result = coverage_result(extras, lakeview_dict, outcomes, feature_outcomes)
+
         return json.dumps(
             {
                 "dashboard_id": dashboard_id,
@@ -500,8 +562,7 @@ class DatabricksDashboardCreatorTool(BaseTool):
                 "page_count": page_count,
                 "dataset_count": dataset_count,
                 "dataset_mode": dataset_mode,
-                "visual_coverage": coverage(outcomes),
-                "visual_outcomes": outcomes,
+                **result,
                 "catalog": catalog,
                 "schema_name": schema,
                 # CI/CD export — download a ZIP of YAML configuration files
