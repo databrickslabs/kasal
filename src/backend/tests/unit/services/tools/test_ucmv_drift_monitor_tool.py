@@ -7,6 +7,8 @@ extraction, Databricks SQL and the generator are mocked at the tool's seams.
 import json
 from unittest.mock import patch
 
+import pytest
+
 from src.services.tools.ucmv_drift_monitor_tool import UCMVDriftMonitorTool
 
 BASELINE = "version: 1.1\nsource: c.s.fact\nmeasures:\n  - name: revenue\n    expr: SUM(source.amount)\n    comment: 'PBI: Revenue'"
@@ -129,3 +131,84 @@ def test_registered_in_tool_factory():
     from src.services.tools import tool_factory
 
     assert tool_factory.UCMVDriftMonitorTool is UCMVDriftMonitorTool
+
+
+# ---------------------------------------------------------------------------
+# Configured options against arguments (through run(), as the executor calls it)
+# ---------------------------------------------------------------------------
+_LLM = object()  # stands for the completion function handed to the drift check
+
+
+def _as_an_agent(configured: dict, **arguments: object) -> dict:
+    """What the drift check and the semantic sync were given, called through ``run()``.
+
+    ``run()`` validates the arguments against the schema and passes the result
+    on with the schema's defaults filled in; ``_run()`` alone skips that step,
+    which is where a configured option used to be lost.
+    """
+    tool = _tool(**{"llm_compare_legacy": None, **configured})
+    with (
+        patch.object(UCMVDriftMonitorTool, "_extract", return_value={"summary": {}}),
+        patch.object(UCMVDriftMonitorTool, "_sql_fn", return_value=_describe),
+        patch.object(UCMVDriftMonitorTool, "_complete_fn", return_value=_LLM),
+        patch(
+            "src.services.tools.metric_view_utils.drift.run_drift_check",
+            return_value={"warnings": []},
+        ) as drift,
+        patch(
+            "src.services.tools.metric_view_utils.drift.semantic_step.run_semantic_sync",
+            return_value={},
+        ) as sync,
+    ):
+        answer = json.loads(tool.run(**arguments))
+    assert "error" not in answer
+    return {
+        "llm_compare_legacy": drift.call_args.kwargs["complete_fn"] is _LLM,
+        "apply_suspected_changes": drift.call_args.kwargs["apply_suspected_changes"],
+        "semantic_proposals": sync.call_args.kwargs["complete_fn"] is _LLM,
+    }
+
+
+def test_with_nothing_configured_or_passed_the_defaults_hold():
+    assert _as_an_agent({}) == {
+        "llm_compare_legacy": True,
+        "apply_suspected_changes": False,
+        "semantic_proposals": True,
+    }
+
+
+@pytest.mark.parametrize("option", ["llm_compare_legacy", "semantic_proposals"])
+def test_an_llm_switch_is_the_argument_then_the_configuration_then_on(option):
+    assert _as_an_agent({option: False})[option] is False
+    assert _as_an_agent({option: False}, **{option: True})[option] is True
+    assert _as_an_agent({option: True}, **{option: False})[option] is False
+    assert _as_an_agent({}, **{option: False})[option] is False
+
+
+def test_configured_apply_suspected_changes_holds_when_the_agent_omits_it():
+    applied = _as_an_agent({"apply_suspected_changes": True})
+
+    assert applied["apply_suspected_changes"] is True
+
+
+def test_a_configured_show_only_cannot_be_turned_into_apply_by_an_argument():
+    """Configuration is a lock in the safe direction: a suspected change replaces
+    a verified measure in the YAML handed to the deployer, so "show, don't apply"
+    set by a person is not the agent's to lift."""
+    shown = _as_an_agent(
+        {"apply_suspected_changes": False}, apply_suspected_changes=True
+    )
+
+    assert shown["apply_suspected_changes"] is False
+
+
+def test_an_argument_can_hold_back_what_the_configuration_applies():
+    shown = _as_an_agent(
+        {"apply_suspected_changes": True}, apply_suspected_changes=False
+    )
+
+    assert shown["apply_suspected_changes"] is False
+
+
+def test_with_nothing_configured_the_argument_decides_apply_suspected_changes():
+    assert _as_an_agent({}, apply_suspected_changes=True)["apply_suspected_changes"]

@@ -185,7 +185,7 @@ The rules for `tool_configs` are:
 
 - A tool is named by its title, exactly as the tool is called in Kasal, or by its tool id.
 - The options are merged into every agent node and task node that lists the tool or already has a configuration for it. Options you set win; options the file has and you do not name are kept.
-- For the Power BI and metric view tools, each option name is checked against the options the tool can take from its configuration. An option the tool reads only as an argument of a call, such as `manual_overrides` of the UC Metric View Generator or `action` of Genie Space Sync and UCMV Workbench, is reported as not an option: set in a configuration it would never be read. For any other tool the title cannot be checked, and `kasal validate` says so.
+- For the Power BI and metric view tools, each option name is checked against the options the tool can take from its configuration. An option the tool reads only as an argument of a call, such as `action` or `confirm_deploy` of Genie Space Sync and `action` of UCMV Workbench, is reported as not an option: set in a configuration it would never be read. For any other tool the title cannot be checked, and `kasal validate` says so.
 
 The run-level `model` is recorded on the run and is used as the manager model of a hierarchical crew that saved none. Each agent runs on the model saved on it. To change an agent's model, edit `llm` on that agent in the crew file.
 

@@ -41,6 +41,7 @@ Outputs carry verdicts and counts only, never values.
 
 ## Notes
 
+- `confirm` is a lock. `setup_access` runs its statements when the tool's configuration or the agent's call says `confirm: true` and neither says `false`. A configured `confirm: false` therefore stays a dry run whatever the agent passes (the result carries `locked`), and the tool's seeded configuration has `confirm: false`: set `confirm: true` in the configuration to run the setup. A configured `confirm: true` runs it when the agent leaves the argument out. With no `confirm` configured, the agent's argument decides.
 - A fact table needs the column its row filter uses; `rls_warnings` names the ones where it is missing.
 - `load_snapshots` copies data out of the published model. Run it only where that data may land in the target workspace.
 - Snapshot loads are not atomic. If one fails, rerun it.

@@ -446,6 +446,25 @@ def test_refine_cycle_carries_forward_passing_measures_only():
     assert mo and set(o["name"] for o in mo["fact_a"]) == {"good"}
 
 
+def test_overrides_passed_as_json_text_survive_the_refine_cycle():
+    """An agent passes ``manual_overrides`` as JSON text; the carry-forward of a
+    refine cycle is added to it and does not replace it."""
+    passed = {"fact_a": [{"name": "by_hand", "expr": "MAX(z)"}]}
+    gen = _FakeGenWithResolved()
+    run_iterative_ucmv_generation(
+        generator=gen,
+        deployer=_FakeDeployer(ok=True),
+        reconciler=_ReconGoodBug([70, 100]),
+        gen_kwargs={"measures_json": "[]", "manual_overrides": json.dumps(passed)},
+        deploy_kwargs={},
+        recon_kwargs={},
+        max_cycles=5,
+        target_pct=100,
+    )
+    refined = gen.manual_overrides_seen[1]
+    assert [o["name"] for o in refined["fact_a"]] == ["by_hand", "good"]
+
+
 # ── Refinement target: the acceptance bar decides what is retranslated ──
 
 

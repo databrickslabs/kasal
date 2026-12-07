@@ -35,7 +35,12 @@ from src.services.powerbi.fabric_definition import operation_location
 from src.services.powerbi.ids import semantic_model_definition_url
 from src.services.tools.async_bridge import run_async_with_context
 from src.services.tools.base import BaseTool
-from src.services.tools.metric_view_utils.raw_fields import as_map, opt_str
+from src.services.tools.metric_view_utils.raw_fields import (
+    as_map,
+    opt_flag,
+    opt_str,
+    write_confirmed,
+)
 from src.services.tools.powerbi_auth_utils import (
     get_fabric_access_token,
     get_powerbi_access_token,
@@ -152,7 +157,12 @@ _OWN_KEYS = (
 
 
 class UCMVSourceLayerSchema(BaseModel):
-    """Input schema. Normally every value comes from the task form."""
+    """Input schema. Normally every value comes from the task form.
+
+    Every option defaults to ``None`` here, never to its effective value:
+    ``BaseTool.run`` passes the schema's defaults on as arguments, and an
+    argument beats the configured value. The defaults are ``_DEFAULT_CONFIG``.
+    """
 
     action: Optional[str] = Field(
         None,
@@ -179,8 +189,12 @@ class UCMVSourceLayerSchema(BaseModel):
         ),
     )
     confirm: Optional[bool] = Field(
-        False,
-        description="setup_access: false (default) returns the statements only; true runs them.",
+        None,
+        description=(
+            "setup_access: false (default) returns the statements only; true runs them. "
+            "A tool configured with confirm=false stays a dry run whatever is passed "
+            "here; false here is always a dry run."
+        ),
     )
     relationships_json: Optional[str] = Field(
         None,
@@ -226,7 +240,10 @@ class UCMVSourceLayerSchema(BaseModel):
         description="Scope table (CSV or JSON rows); rls_filter rows become review hints.",
     )
     materialized: Optional[bool] = Field(
-        True, description="Emit CREATE MATERIALIZED VIEW (required for row filters)."
+        None,
+        description=(
+            "Emit CREATE MATERIALIZED VIEW (required for row filters). Default: true."
+        ),
     )
     snapshot_tables_json: Optional[str] = Field(
         None,
@@ -242,8 +259,11 @@ class UCMVSourceLayerSchema(BaseModel):
         None, description="Refresh every view starting with this prefix."
     )
     skip_if_unchanged: Optional[bool] = Field(
-        False,
-        description="Skip the refresh when every view was refreshed after Power BI's last refresh.",
+        None,
+        description=(
+            "Skip the refresh when every view was refreshed after Power BI's last "
+            "refresh. Default: false."
+        ),
     )
     pbi_table: Optional[str] = Field(
         None, description="count_check: the Power BI table."
@@ -263,8 +283,11 @@ class UCMVSourceLayerSchema(BaseModel):
         description="count_check: categorical columns to compare ('Col' or 'Col=uc_col').",
     )
     sums: Optional[bool] = Field(
-        False,
-        description="count_check: compare numeric sums per period (names only are reported).",
+        None,
+        description=(
+            "count_check: compare numeric sums per period (names only are reported). "
+            "Default: false."
+        ),
     )
     column_map_json: Optional[str] = Field(
         None, description='count_check: JSON {"PBI name": "uc_name"}.'
@@ -564,7 +587,7 @@ class UCMVSourceLayerTool(BaseTool):
             refresh_view=runner(sql),
         )
 
-    def _setup_access(self, get: Getter) -> dict[str, object]:
+    def _setup_access(self, get: Getter, confirmed: bool) -> dict[str, object]:
         access_schema = (opt_str(get("access_schema")) or "").strip()
         if not is_uc_schema(access_schema):
             raise ValueError(
@@ -575,9 +598,15 @@ class UCMVSourceLayerTool(BaseTool):
             parse_names(get("reader_groups")),
             parse_access_rows(get("access_rows")),
         )
-        if not _flag(get("confirm")):
-            return setup_plan(statements)
-        return run_setup(statements, self._sql(get))
+        if confirmed:
+            return run_setup(statements, self._sql(get))
+        plan = setup_plan(statements)
+        if opt_flag(self._default_config.get("confirm")) is False:
+            plan["locked"] = (
+                "confirm is false in the tool's configuration; an argument cannot "
+                "override it. Set confirm: true there to run these statements."
+            )
+        return plan
 
     def _count_check(self, get: Getter) -> dict[str, object]:
         catalog, schema = self._catalog_schema(get)
@@ -621,6 +650,10 @@ class UCMVSourceLayerTool(BaseTool):
                 return self._default_config.get(key)
             return val
 
+        # A lock, not a preference: a configured confirm=false holds (see the schema).
+        confirmed = write_confirmed(
+            kwargs.get("confirm"), self._default_config.get("confirm")
+        )
         action = str(get("action") or "emit").strip().lower()
         handlers: dict[str, Callable[[Getter], dict[str, object]]] = {
             "emit": self._emit,
@@ -628,7 +661,7 @@ class UCMVSourceLayerTool(BaseTool):
             "load_snapshots": self._load_snapshots,
             "refresh": self._refresh,
             "count_check": self._count_check,
-            "setup_access": self._setup_access,
+            "setup_access": lambda getter: self._setup_access(getter, confirmed),
         }
         if action not in handlers:
             return _fail(action, f"action must be one of {', '.join(ACTIONS)}")

@@ -1,10 +1,13 @@
 """UCMVSourceLayerTool: action dispatch, the no-I/O emit path, deploy wiring."""
 
 import json
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 import pytest
 
+from src.services.tools import ucmv_source_layer_tool as tool_module
 from src.services.tools.ucmv_source_layer_tool import (
     ACTIONS,
     UCMVSourceLayerTool,
@@ -197,3 +200,93 @@ def test_the_model_definition_operation_is_polled_on_fabric_only():
     assert _operation_url(cluster) == fabric
     with pytest.raises(PbiError):
         _operation_url(httpx.Headers({"Location": "https://evil.example.com/op"}))
+
+
+# ---------------------------------------------------------------------------
+# Configured options against arguments (through run(), as the executor calls it)
+# ---------------------------------------------------------------------------
+ACCESS = {"access_schema": "cat.common", "reader_groups": "grp_a"}
+
+
+def _as_an_agent(configured: dict, **arguments: object) -> dict:
+    """Call the tool through ``run()``: it validates the arguments against the
+    schema and passes the result on with the schema's defaults filled in.
+    ``_run()`` alone skips that step, which is where a configured option was lost.
+    """
+    tool = _tool(**configured)
+    tool._sql = lambda _get: lambda statement: SqlResult()  # no Databricks auth
+    tool._pbi = lambda _get: SimpleNamespace(dax=None, last_completed_refresh=None)
+    return json.loads(tool.run(**arguments))
+
+
+def _materialized(configured: dict, **arguments: object) -> bool:
+    out = _as_an_agent(configured, action="emit", **arguments)
+    return "CREATE OR REPLACE MATERIALIZED VIEW" in out["views"]["Dim"]["ddl"]
+
+
+def _skips_if_unchanged(configured: dict, **arguments: object) -> bool:
+    with patch.object(tool_module, "run_refresh", return_value={}) as refresh:
+        _as_an_agent(configured, action="refresh", **arguments)
+    return refresh.call_args.args[0].skip_if_unchanged
+
+
+def _compares_sums(configured: dict, **arguments: object) -> bool:
+    pair = {"pbi_table": "Sales", "uc_object": "sch.src_sales", **configured}
+    with patch.object(tool_module, "run_count_check", return_value={}) as check:
+        _as_an_agent(pair, action="count_check", **arguments)
+    return check.call_args.args[0].sums
+
+
+def _setup_mode(configured: dict, **arguments: object) -> str:
+    out = _as_an_agent({**ACCESS, **configured}, action="setup_access", **arguments)
+    return out["mode"]
+
+
+def test_with_nothing_configured_or_passed_the_defaults_hold():
+    assert _materialized({}) is True
+    assert _skips_if_unchanged({}) is False
+    assert _compares_sums({}) is False
+    assert _setup_mode({}) == "dry_run"
+
+
+@pytest.mark.parametrize(
+    ("reads", "option", "default"),
+    [
+        (_materialized, "materialized", True),
+        (_skips_if_unchanged, "skip_if_unchanged", False),
+        (_compares_sums, "sums", False),
+    ],
+)
+def test_an_option_is_the_argument_then_the_configuration_then_the_default(
+    reads, option, default
+):
+    other = not default
+
+    assert reads({option: other}) is other
+    assert reads({option: other}, **{option: default}) is default
+    assert reads({option: default}, **{option: other}) is other
+    assert reads({}, **{option: other}) is other
+
+
+def test_a_configured_confirm_runs_setup_access_when_the_agent_omits_it():
+    assert _setup_mode({"confirm": True}) == "executed"
+
+
+def test_a_configured_confirm_false_cannot_be_turned_into_a_write_by_an_argument():
+    """Configuration is a lock: setup_access creates the access functions, grants
+    the reader groups and merges rows into row_access_map, so ``confirm: false``
+    set by a person is not the agent's to lift."""
+    out = _as_an_agent(
+        {**ACCESS, "confirm": False}, action="setup_access", confirm=True
+    )
+
+    assert out["mode"] == "dry_run"
+    assert "configuration" in out["locked"]
+
+
+def test_an_argument_can_hold_back_a_setup_the_configuration_confirms():
+    assert _setup_mode({"confirm": True}, confirm=False) == "dry_run"
+
+
+def test_with_nothing_configured_the_argument_confirms_setup_access():
+    assert _setup_mode({}, confirm=True) == "executed"

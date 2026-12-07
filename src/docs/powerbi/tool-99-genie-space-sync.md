@@ -25,7 +25,7 @@ A Genie space changes in the UI, and nobody can see what changed or roll it back
 | `space_id` | all but a first `deploy` | The Genie space |
 | `space_files` | `deploy`, `check` | YAML files from `extract` |
 | `warehouse_id` | `check`, `eval` | SQL warehouse for the row counts |
-| `confirm_deploy` | `deploy` | `false` (default) = dry run |
+| `confirm_deploy` | `deploy` | `false` (default) = dry run. Only the agent's call can confirm: set in the tool's configuration it is not read, and `kasal validate` reports it as not an option |
 | `check_sql` | `check` | Run the SQL (default `true`) |
 | `reconciliation_mappings` | `check` | Optional mappings to check as well |
 | `use_benchmarks`, `eval_questions`, `max_questions` | `eval` | Which questions to ask (default: benchmarks, at most 50) |

@@ -18,8 +18,9 @@ something when the tool takes it from there. What counts as an option:
   keys. A field of the argument schema that the constructor does not store is
   an argument the AGENT passes per call (``action`` of the Genie Space Sync);
   set in a configuration it is never read. Likewise a name the tool reads
-  through ``_get("...")`` without storing it (the generator's
-  ``manual_overrides``) cannot arrive from a configuration at all.
+  through ``_get("...")`` without storing it cannot arrive from a
+  configuration at all (the generator's ``manual_overrides`` was one, until
+  its constructor took it).
 - for a tool without such a constructor, which reads its configuration
   directly: the fields of its argument schema and the names it reads through
   ``_get(...)`` / ``get_filtered_value(...)``.
@@ -217,7 +218,7 @@ class Tool:
 
 
 def test_a_name_that_is_read_but_never_stored_is_not_an_option():
-    """`_get("manual_overrides")` on a tool whose constructor does not take it."""
+    """A `_get("manual_overrides")` on a tool whose constructor does not take it."""
     assert configuration_keys(GENERATOR, {"catalog", "action"}) == {
         "catalog",
         "dry_run",
@@ -234,8 +235,8 @@ def test_a_tool_that_reads_its_configuration_directly_counts_schema_and_reads():
 @pytest.mark.parametrize(
     ("title", "option"),
     [
-        ("UC Metric View Generator", "manual_overrides"),  # read, never stored
         ("Genie Space Sync", "action"),  # an argument of the call
+        ("Genie Space Sync", "confirm_deploy"),  # only the call confirms a deploy
         ("Genie Space Sync", "fabric_token"),
         ("UCMV Workbench", "action"),
     ],
@@ -252,6 +253,7 @@ def test_what_a_configuration_cannot_set_is_not_listed(title, option):
         ("UC Metric View Generator", "config_json"),
         ("UC Metric View Generator", "admin_client_secret"),
         ("UC Metric View Generator", "allow_best_effort"),
+        ("UC Metric View Generator", "manual_overrides"),
         ("Pipeline Config Generator", "report_id"),
         ("Power BI Report References Tool", "workspace_id"),
         ("Genie Space Sync", "confidential_values"),

@@ -29,7 +29,11 @@ from typing import TYPE_CHECKING, ClassVar, Optional, Tuple, Type
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
-from src.services.tools.metric_view_utils.raw_fields import as_map, opt_str
+from src.services.tools.metric_view_utils.raw_fields import (
+    as_map,
+    opt_str,
+    write_confirmed,
+)
 
 if TYPE_CHECKING:
     from src.services.tools.metric_view_utils.drift.semantic_step import SyncReport
@@ -80,7 +84,13 @@ _DEFAULT_LLM = "databricks-claude-sonnet-4-5"
 
 
 class UCMVDriftMonitorSchema(BaseModel):
-    """Input schema for UCMVDriftMonitorTool. Normally all values come from the task form."""
+    """Input schema for UCMVDriftMonitorTool. Normally all values come from the task form.
+
+    Every option defaults to ``None`` here, never to its effective value:
+    ``BaseTool.run`` passes the schema's defaults on as arguments, and an
+    argument beats the configured value. The defaults live where ``_run``
+    reads the options.
+    """
 
     ucmv_names: Optional[str] = Field(
         None,
@@ -103,15 +113,19 @@ class UCMVDriftMonitorSchema(BaseModel):
         None, description="Power BI report GUID (optional)."
     )
     llm_compare_legacy: Optional[bool] = Field(
-        True,
+        None,
         description=(
             "For views deployed before DAX fingerprinting, ask an LLM whether today's DAX "
-            "still matches the deployed SQL (costs tokens; batched)."
+            "still matches the deployed SQL (costs tokens; batched). Default: true."
         ),
     )
     apply_suspected_changes: Optional[bool] = Field(
-        False,
-        description="Also patch measures the LLM only SUSPECTS changed (default: show, don't apply).",
+        None,
+        description=(
+            "Also patch measures the LLM only SUSPECTS changed (default: show, don't "
+            "apply). A tool configured with apply_suspected_changes=false stays show-"
+            "only whatever is passed here; false here always shows only."
+        ),
     )
     semantic_snapshot_table: Optional[str] = Field(
         None,
@@ -147,8 +161,11 @@ class UCMVDriftMonitorSchema(BaseModel):
         ),
     )
     semantic_proposals: Optional[bool] = Field(
-        True,
-        description="Ask the LLM for a proposal per semantic change that needs action (max 40; never applied).",
+        None,
+        description=(
+            "Ask the LLM for a proposal per semantic change that needs action (max 40; "
+            "never applied). Default: true."
+        ),
     )
 
 
@@ -345,7 +362,11 @@ class UCMVDriftMonitorTool(BaseTool):
             if compare_legacy in (None, True, "true", "True")
             else None
         )
-        apply_suspected = get("apply_suspected_changes") in (True, "true", "True")
+        # A lock, not a preference: a configured "show, don't apply" holds.
+        apply_suspected = write_confirmed(
+            kwargs.get("apply_suspected_changes"),
+            self._default_config.get("apply_suspected_changes"),
+        )
 
         report = run_drift_check(
             views,

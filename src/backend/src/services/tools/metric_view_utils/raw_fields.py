@@ -83,3 +83,29 @@ def opt_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def opt_flag(value: object) -> bool | None:
+    """A yes/no setting as a bool, from a bool or its text form; else ``None`` (unset)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1", "yes"):
+            return True
+        if text in ("false", "0", "no"):
+            return False
+    return None
+
+
+def write_confirmed(argument: object, configured: object) -> bool:
+    """Whether a step that needs a yes may go ahead: the lock for a guarded write.
+
+    It takes a yes from the argument or from the configuration, and a no from
+    neither. So a configured ``false`` is a lock an argument cannot lift, a
+    configured ``true`` stands when the argument is omitted, and an argument of
+    ``false`` always holds the step back. With nothing configured the argument
+    decides, and with nothing anywhere the answer is no.
+    """
+    sides = (opt_flag(argument), opt_flag(configured))
+    return True in sides and False not in sides

@@ -27,15 +27,18 @@ from src.services.tools.metric_view_utils.raw_fields import (
     as_list,
     as_map,
 )
-from src.services.tools.metric_view_utils.translation_source import (
-    CARRIED_FORWARD_COMMENT,
-)
 from src.services.tools.metric_view_utils.reconciliation import (
     run_reconciliation_loop,
 )
 from src.services.tools.metric_view_utils.reconciliation.review_list import (
     review_bar,
     with_review,
+)
+from src.services.tools.metric_view_utils.translation_source import (
+    CARRIED_FORWARD_COMMENT,
+)
+from src.services.tools.uc_metric_view_generator_utils.manual_overrides import (
+    parse_manual_overrides,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,15 +137,14 @@ def _source_columns_json(
     DDL (the DDL does not depend on the translation), the layer is deployed, and the views'
     columns are read; the expensive translation then runs once, with the columns known.
     ``None`` when no view could be read (the generator then uses what it can parse)."""
+    from src.services.tools.metric_view_utils.source_columns import (
+        source_columns_enabled,
+    )
     from src.services.tools.metric_view_utils.source_layer_binding import (
         source_layer_leaf_name,
         source_layer_naming,
     )
     from src.services.tools.ucmv_source_columns import read_source_columns
-
-    from src.services.tools.metric_view_utils.source_columns import (
-        source_columns_enabled,
-    )
 
     if not source_columns_enabled(dict(_config(context))):
         return None  # use_source_columns off: no probe, no pre-pass; the layer is still deployed
@@ -244,8 +246,10 @@ def run_iterative_ucmv_generation(
             overrides = _carry_forward_overrides(resolved_state, specs_state, feedback)
             if overrides:
                 merged: dict[str, list[object]] = {
-                    k: list(as_list(v))
-                    for k, v in as_map(kw.get("manual_overrides")).items()
+                    k: list(v)
+                    for k, v in parse_manual_overrides(
+                        kw.get("manual_overrides")
+                    ).items()
                 }
                 for tk, entries in overrides.items():
                     merged.setdefault(tk, []).extend(entries)

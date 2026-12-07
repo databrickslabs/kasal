@@ -119,7 +119,13 @@ _CONFIG_KEYS = (
 
 
 class GenieSpaceSyncSchema(BaseModel):
-    """Input schema for GenieSpaceSyncTool."""
+    """Input schema for GenieSpaceSyncTool.
+
+    An option the tool can also be configured with (``_CONFIG_KEYS``) defaults to
+    ``None`` here, never to its effective value: ``BaseTool.run`` passes the
+    schema's defaults on as arguments, and an argument beats the configured
+    value. The defaults live where the options are read.
+    """
 
     action: str = Field(
         ...,
@@ -145,11 +151,17 @@ class GenieSpaceSyncSchema(BaseModel):
     )
     confirm_deploy: Optional[bool] = Field(
         False,
-        description="deploy only: apply the change. Without it deploy returns a dry-run plan.",
+        description=(
+            "deploy only: apply the change. Without it deploy returns a dry-run plan. "
+            "Only the call can confirm: this cannot be set in the tool's configuration."
+        ),
     )
     check_sql: Optional[bool] = Field(
-        True,
-        description="check only: run example, benchmark and snippet SQL as row counts.",
+        None,
+        description=(
+            "check only: run example, benchmark and snippet SQL as row counts. "
+            "Default: true."
+        ),
     )
     reconciliation_mappings: Optional[str] = Field(
         None,
@@ -159,8 +171,11 @@ class GenieSpaceSyncSchema(BaseModel):
         ),
     )
     use_benchmarks: Optional[bool] = Field(
-        True,
-        description="eval only: ask the space's own benchmark questions (needs EDIT permission).",
+        None,
+        description=(
+            "eval only: ask the space's own benchmark questions (needs EDIT "
+            "permission). Default: true."
+        ),
     )
     eval_questions: Optional[str] = Field(
         None,
@@ -175,15 +190,19 @@ class GenieSpaceSyncSchema(BaseModel):
         description="eval only: most questions asked in one run, 1 to 200 (default 50).",
     )
     statistics_only: Optional[bool] = Field(
-        False,
+        None,
         description=(
             "eval only: leave answer values, result tables and expected values out of the "
-            "output; keep verdicts, counts, latencies and relative differences."
+            "output; keep verdicts, counts, latencies and relative differences. "
+            "Default: false."
         ),
     )
     llm_judge: Optional[bool] = Field(
-        False,
-        description="eval only: also grade each answer with an LLM judge (Kasal LLM layer).",
+        None,
+        description=(
+            "eval only: also grade each answer with an LLM judge (Kasal LLM layer). "
+            "Default: false."
+        ),
     )
     llm_model: Optional[str] = Field(
         None,

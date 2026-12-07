@@ -400,3 +400,106 @@ def test_eval_writes_rows_to_the_results_table_when_asked(env):
     assert any(s.startswith("CREATE TABLE IF NOT EXISTS") for s in statements)
     insert = next(s for s in env.warehouse.statements if s.startswith("INSERT INTO"))
     assert "Total is 42" not in insert
+
+
+# ---------------------------------------------------------------------------
+# Configured options against arguments (through run(), as the executor calls it)
+# ---------------------------------------------------------------------------
+_QUESTIONS = json.dumps([{"id": "q1", "question": "Total?", "key_facts": [42]}])
+
+
+def _as_an_agent(tool, **arguments):
+    """Call the tool through ``run()``: it validates the arguments against the
+    schema and passes the result on with the schema's defaults filled in.
+    ``_run()`` alone skips that step, which is where a configured option was lost.
+    """
+    return json.loads(tool.run(**arguments))
+
+
+def _check(tool, **arguments):
+    return _as_an_agent(
+        tool,
+        action="check",
+        space_files=_extract_files(),
+        warehouse_id="wh-1",
+        **arguments,
+    )
+
+
+def _eval(env, tool, **arguments):
+    env.genie = FakeGenie(_eval_routes())
+    return _as_an_agent(tool, action="eval", space_id=SPACE_ID, **arguments)
+
+
+def test_with_nothing_configured_or_passed_the_defaults_hold(env):
+    assert _check(GenieSpaceSyncTool())["sql_checked"] is True
+
+    result = _eval(env, GenieSpaceSyncTool(), eval_questions=_QUESTIONS)
+
+    assert result["questions"]["from_benchmarks"] == 1  # use_benchmarks: on
+    assert result["statistics_only"] is False
+    assert "Total is 42" in json.dumps(result)
+    assert result["checks"]["judge"] is False
+
+
+def test_check_sql_is_the_argument_then_the_configuration_then_on(env):
+    off = GenieSpaceSyncTool(check_sql=False)
+
+    assert _check(off)["sql_checked"] is False
+    assert _check(off, check_sql=True)["sql_checked"] is True
+    assert (
+        _check(GenieSpaceSyncTool(check_sql=True), check_sql=False)["sql_checked"]
+        is False
+    )
+
+
+def test_use_benchmarks_is_the_argument_then_the_configuration_then_on(env):
+    off = GenieSpaceSyncTool(use_benchmarks=False, eval_questions=_QUESTIONS)
+
+    assert _eval(env, off)["questions"]["from_benchmarks"] == 0
+    assert _eval(env, off, use_benchmarks=True)["questions"]["from_benchmarks"] == 1
+
+
+def test_statistics_only_is_the_argument_then_the_configuration_then_off(env):
+    quiet = GenieSpaceSyncTool(
+        statistics_only=True, use_benchmarks=False, eval_questions=_QUESTIONS
+    )
+
+    result = _eval(env, quiet)
+    assert result["statistics_only"] is True
+    assert "Total is 42" not in json.dumps(result)
+    assert _eval(env, quiet, statistics_only=False)["statistics_only"] is False
+
+
+def test_llm_judge_is_the_argument_then_the_configuration_then_off(env, monkeypatch):
+    monkeypatch.setattr(tool_module, "kasal_completion", lambda model: None)
+    judged = GenieSpaceSyncTool(
+        llm_judge=True, use_benchmarks=False, eval_questions=_QUESTIONS
+    )
+
+    assert _eval(env, judged)["checks"]["judge"] is True
+    assert _eval(env, judged, llm_judge=False)["checks"]["judge"] is False
+
+
+def test_a_deploy_is_confirmed_by_the_call_never_by_the_configuration(env):
+    """``confirm_deploy`` is not an option of the tool: a configuration cannot
+    confirm a deploy on the agent's behalf. Only the call can."""
+    routes = {
+        ("GET", f"/{SPACE_ID}"): GenieApiError(404, "no"),
+        ("GET", ""): {"spaces": []},
+        ("POST", ""): {"space_id": NEW_ID},
+    }
+    env.genie = FakeGenie(routes)
+    tool = GenieSpaceSyncTool(confirm_deploy=True, warehouse_id="wh-1")
+
+    planned = _as_an_agent(tool, action="deploy", space_files=_extract_files())
+
+    assert planned["dry_run"] is True
+    assert "POST" not in env.genie.methods()
+
+    applied = _as_an_agent(
+        tool, action="deploy", space_files=_extract_files(), confirm_deploy=True
+    )
+
+    assert applied["dry_run"] is False
+    assert "POST" in env.genie.methods()

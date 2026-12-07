@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from src.services.tools.uc_metric_view_generator_tool import UCMetricViewGeneratorTool
 
 
@@ -594,3 +596,144 @@ class TestAgentJunkKwargsGuard:
         result = tool._run(measures_json="", mquery_json="", config_json="")
         data = json.loads(result)
         assert not data.get("error", "").startswith("Invalid JSON")
+
+
+# ===========================================================================
+# Configured options against arguments (through run(), as the executor calls it)
+# ===========================================================================
+_RECONCILABLE = {
+    "warehouse_id": "wh",
+    "workspace_id": "ws",
+    "dataset_id": "ds",
+    "access_token": "token",
+    "enable_reconciliation": True,
+}
+
+
+def _loop_limits(configured: dict, **arguments: object) -> tuple[int, float]:
+    """The cycle limit and stop target the reconciliation loop was started with.
+
+    The tool is called through ``run()``, which validates the arguments against
+    the schema and passes the result on with the schema's defaults filled in;
+    ``_run()`` alone skips that step, which is where a configured option was lost.
+    """
+    tool = UCMetricViewGeneratorTool(**_RECONCILABLE, **configured)
+    with patch(
+        "src.services.tools.ucmv_iterative_recon.run_iterative_ucmv_generation",
+        return_value={"loop": "ran"},
+    ) as loop:
+        answer = json.loads(tool.run(measures_json="[]", **arguments))
+    assert answer == {"loop": "ran"}
+    return loop.call_args.kwargs["max_cycles"], loop.call_args.kwargs["target_pct"]
+
+
+class TestConfiguredReconciliationLimits:
+    def test_with_nothing_configured_or_passed_the_defaults_hold(self):
+        assert _loop_limits({}) == (5, 100.0)
+
+    def test_configured_limits_hold_when_the_agent_omits_them(self):
+        limits = _loop_limits(
+            {"max_reconciliation_cycles": 2, "reconciliation_target_pct": 95.0}
+        )
+
+        assert limits == (2, 95.0)
+
+    def test_an_argument_beats_the_configured_limit(self):
+        limits = _loop_limits(
+            {"max_reconciliation_cycles": 2, "reconciliation_target_pct": 95.0},
+            max_reconciliation_cycles=3,
+            reconciliation_target_pct=90.0,
+        )
+
+        assert limits == (3, 90.0)
+
+
+_SALES_MEASURES = json.dumps(
+    [
+        {
+            "measure_name": "total_sales",
+            "original_name": "Total Sales",
+            "dax_expression": "SUM(fact_sales[amount])",
+            "proposed_allocation": "fact_sales",
+        }
+    ]
+)
+_SALES_MQUERY = json.dumps(
+    [
+        {
+            "table_name": "fact_sales",
+            "transpiled_sql": "SELECT region, SUM(amount) AS amount "
+            "FROM cat.sch.sales GROUP BY region",
+            "validation_passed": "Yes",
+        }
+    ]
+)
+_OVERRIDE = {
+    "name": "sales_per_row",
+    "expr": "SUM(source.amount) / NULLIF(COUNT(*), 0)",
+    "comment": "Hand-verified",
+}
+
+
+def _generate(configured: dict, **arguments: object) -> dict:
+    tool = UCMetricViewGeneratorTool(mquery_json=_SALES_MQUERY, **configured)
+    return json.loads(tool.run(measures_json=_SALES_MEASURES, **arguments))
+
+
+class TestManualOverridesOption:
+    """Hand-written SQL per fact table, ``{table key: [{name, expr, ...}]}``."""
+
+    @pytest.mark.parametrize("as_text", [False, True], ids=["mapping", "json text"])
+    def test_a_configured_override_lands_in_the_view(self, as_text):
+        overrides = {"fact_sales": [_OVERRIDE]}
+        configured = json.dumps(overrides) if as_text else overrides
+
+        out = _generate({"manual_overrides": configured})
+
+        assert "error" not in out
+        assert _OVERRIDE["expr"] in out["yaml"]["fact_sales"]
+        assert "total_sales" in out["yaml"]["fact_sales"]
+
+    def test_without_it_the_view_has_no_override(self):
+        assert "sales_per_row" not in _generate({})["yaml"]["fact_sales"]
+
+    def test_an_argument_is_added_to_the_configured_overrides(self):
+        passed = {"name": "max_amount", "expr": "MAX(source.amount)"}
+
+        out = _generate(
+            {"manual_overrides": {"fact_sales": [_OVERRIDE]}},
+            manual_overrides=json.dumps({"fact_sales": [passed]}),
+        )
+
+        assert _OVERRIDE["expr"] in out["yaml"]["fact_sales"]
+        assert passed["expr"] in out["yaml"]["fact_sales"]
+
+    def test_for_the_same_measure_the_argument_wins(self):
+        passed = {"name": "sales_per_row", "expr": "AVG(source.amount)"}
+
+        out = _generate(
+            {"manual_overrides": {"fact_sales": [_OVERRIDE]}},
+            manual_overrides=json.dumps({"fact_sales": [passed]}),
+        )
+
+        assert "AVG(source.amount)" in out["yaml"]["fact_sales"]
+        assert _OVERRIDE["expr"] not in out["yaml"]["fact_sales"]
+
+    @pytest.mark.parametrize(
+        ("bad", "said"),
+        [
+            ("not json", "not valid JSON"),
+            (["fact_sales"], "table key"),
+            ({"fact_sales": _OVERRIDE}, "a list"),
+            ({"fact_sales": ["sales_per_row"]}, "entry 1"),
+            ({"fact_sales": [{"expr": "SUM(source.amount)"}]}, "name"),
+            ({"fact_sales": [{"name": "sales_per_row", "expr": " "}]}, "expr"),
+            ({"fact_sales": [{**_OVERRIDE, "window": "trailing"}]}, "window"),
+        ],
+    )
+    def test_a_malformed_value_is_refused_and_nothing_is_generated(self, bad, said):
+        out = _generate({"manual_overrides": bad})
+
+        assert set(out) == {"error"}
+        assert "manual_overrides" in out["error"]
+        assert said in out["error"]

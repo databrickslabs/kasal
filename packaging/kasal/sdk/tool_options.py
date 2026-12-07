@@ -80,6 +80,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "llm_model",
             "llm_token",
             "llm_workspace_url",
+            "manual_overrides",
             "max_reconciliation_cycles",
             "measures_json",
             "mquery_json",

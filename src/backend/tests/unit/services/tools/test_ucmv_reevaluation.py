@@ -8,6 +8,8 @@ src/docs/powerbi/ucmv-reevaluation-recoverable-measures.md
 import json
 from unittest.mock import patch
 
+import pytest
+
 from src.services.tools.metric_view_utils import capability_version as cv
 from src.services.tools.metric_view_utils.reevaluate import (
     IMPOSSIBLE_CATEGORIES,
@@ -428,3 +430,61 @@ def test_every_registered_tool_is_a_kasal_base_tool():
         if name != "MCPTool" and not issubclass(cls, BaseTool)
     )
     assert not foreign, f"not Kasal BaseTool subclasses: {foreign}"
+
+
+# --------------------------------------------------------------------------
+# Configured options against arguments (through run(), as the executor calls it)
+# --------------------------------------------------------------------------
+def _settings_as_an_agent(configured: dict, **arguments: object) -> dict:
+    """The settings the tool worked with, called through ``run()``.
+
+    ``run()`` validates the arguments against the schema and passes the result
+    on with the schema's defaults filled in; ``_run()`` alone skips that step,
+    which is where a configured option used to be lost.
+    """
+    seen: dict = {}
+
+    async def _fake_load(self, ids, gid, max_datasets):
+        seen["max_datasets"] = max_datasets
+        return []
+
+    with patch.object(UCMVReevaluationTool, "_load_executions", _fake_load):
+        out = json.loads(UCMVReevaluationTool(**configured).run(**arguments))
+    assert seen["max_datasets"] == out["settings"]["max_datasets"]
+    return out["settings"]
+
+
+class TestConfiguredOptionsAgainstArguments:
+    def test_with_nothing_configured_or_passed_the_defaults_hold(self):
+        assert _settings_as_an_agent({}) == {
+            "include_impossible": False,
+            "use_llm": False,
+            "max_measures_per_dataset": 200,
+            "max_datasets": 50,
+            "force": False,
+        }
+
+    @pytest.mark.parametrize(
+        ("option", "configured", "argument"),
+        [
+            ("include_impossible", True, False),
+            ("use_llm", True, False),
+            ("force", True, False),
+            ("max_measures_per_dataset", 25, 7),
+            ("max_datasets", 3, 9),
+        ],
+    )
+    def test_an_option_is_the_argument_then_the_configuration(
+        self, option, configured, argument
+    ):
+        assert _settings_as_an_agent({option: configured})[option] == configured
+        assert (
+            _settings_as_an_agent({option: configured}, **{option: argument})[option]
+            == argument
+        )
+        assert _settings_as_an_agent({}, **{option: configured})[option] == configured
+
+    def test_force_is_not_a_lock_because_the_tool_writes_nothing(self):
+        """``force`` only repeats a retry that is normally skipped; the tool is
+        read-only, so an argument may set it either way."""
+        assert _settings_as_an_agent({"force": False}, force=True)["force"] is True

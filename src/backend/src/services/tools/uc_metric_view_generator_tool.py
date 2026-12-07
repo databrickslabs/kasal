@@ -13,6 +13,12 @@ from typing import Any, ClassVar, Optional, Tuple, Type
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.metric_view_utils.source_columns import (
+    parse_source_columns,
+)
+from src.services.tools.uc_metric_view_generator_utils.best_effort_step import (
+    apply_best_effort,
+)
 from src.services.tools.uc_metric_view_generator_utils.conversion_history_writer import (
     save_dax_to_conversion_history,
 )
@@ -21,6 +27,9 @@ from src.services.tools.uc_metric_view_generator_utils.db_fallback import (
 )
 from src.services.tools.uc_metric_view_generator_utils.llm_config import (
     build_llm_config,
+)
+from src.services.tools.uc_metric_view_generator_utils.manual_overrides import (
+    manual_overrides_of,
 )
 from src.services.tools.uc_metric_view_generator_utils.model_inputs import (
     parse_model_inputs,
@@ -79,12 +88,6 @@ from src.services.tools.uc_metric_view_generator_utils.visual_usage_triage impor
     apply_visual_usage,
     derive_mapping_and_connections,
 )
-from src.services.tools.metric_view_utils.source_columns import (
-    parse_source_columns,
-)
-from src.services.tools.uc_metric_view_generator_utils.best_effort_step import (
-    apply_best_effort,
-)
 from src.services.tools.uc_metric_view_generator_utils.zero_view_diagnosis import (
     diagnose_zero_views,
 )
@@ -125,7 +128,13 @@ def _json_arg(kwargs: dict, defaults: dict, key: str) -> object:
 
 
 class UCMetricViewGeneratorSchema(BaseModel):
-    """Input schema for UCMetricViewGeneratorTool."""
+    """Input schema for UCMetricViewGeneratorTool.
+
+    Every option defaults to ``None`` here, never to its effective value:
+    ``BaseTool.run`` passes the schema's defaults on as arguments, and an
+    argument beats the configured value. The defaults live where the options
+    are read.
+    """
 
     measures_json: Optional[str] = Field(
         None,
@@ -226,7 +235,7 @@ class UCMetricViewGeneratorSchema(BaseModel):
         ),
     )
     enable_reconciliation: Optional[bool] = Field(
-        False,
+        None,
         description=(
             "When true (and warehouse_id + reference_years + Power BI credentials "
             "are provided), run the iterative loop: after each generation cycle, "
@@ -237,11 +246,15 @@ class UCMetricViewGeneratorSchema(BaseModel):
         ),
     )
     max_reconciliation_cycles: Optional[int] = Field(
-        5, description="Max iterative reconciliation cycles (when enabled)."
+        None,
+        description="Max iterative reconciliation cycles (when enabled). Default: 5.",
     )
     reconciliation_target_pct: Optional[float] = Field(
-        100.0,
-        description="Stop early once overall cell alignment reaches this percentage.",
+        None,
+        description=(
+            "Stop early once overall cell alignment reaches this percentage. "
+            "Default: 100."
+        ),
     )
     reference_years: Optional[str] = Field(
         None,
@@ -255,7 +268,7 @@ class UCMetricViewGeneratorSchema(BaseModel):
         "(deploys + queries the metric view).",
     )
     prune_non_visual_measures: Optional[bool] = Field(
-        False,
+        None,
         description=(
             "Triage: when true AND a visual-usage index is available, skip "
             "measures that are not shown or filtered in any report visual, "
@@ -266,15 +279,28 @@ class UCMetricViewGeneratorSchema(BaseModel):
     )
     catalog: Optional[str] = Field(None, description="Target UC catalog name")
     schema_name: Optional[str] = Field(None, description="Target UC schema name")
-    inner_dim_joins: bool = Field(False, description="Use INNER JOIN for dimensions")
-    unflatten_tables: bool = Field(
-        False, description="Unflatten __-separated table names"
+    manual_overrides: Optional[str] = Field(
+        None,
+        description=(
+            "JSON {table key: [{name, expr, original_name, comment, window}]}: "
+            "hand-written SQL for measures the translation gets wrong or cannot do. "
+            "name and expr are required; expr is emitted as the measure's SQL as it "
+            "stands. Added to config_json's manual_overrides and to the overrides "
+            "configured on the tool; an entry passed here replaces the configured "
+            "entry of the same measure."
+        ),
     )
-    use_llm_fallback: bool = Field(
-        False, description="Enable LLM fallback for unmatched DAX patterns (opt-in)"
+    inner_dim_joins: Optional[bool] = Field(
+        None, description="Use INNER JOIN for dimensions (default: false)"
     )
-    validate_against_pbi: bool = Field(
-        False,
+    unflatten_tables: Optional[bool] = Field(
+        None, description="Unflatten __-separated table names (default: false)"
+    )
+    use_llm_fallback: Optional[bool] = Field(
+        None, description="Enable LLM fallback for unmatched DAX patterns (opt-in)"
+    )
+    validate_against_pbi: Optional[bool] = Field(
+        None,
         description=(
             "Opt-in: run the rec#4 validation loop against Power BI. Requires "
             "access_token + workspace_id + dataset_id; compares each measure/view "
@@ -372,6 +398,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "implicit_column_measures",
             "report_scope",
             "config_json",
+            "manual_overrides",
             "naming_config",
             "source_columns_json",
             "domain_context",
@@ -589,8 +616,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             return loop_report
 
         def _parse_json_input(raw_value: Any, default: Any) -> Any:
-            """Parse a JSON input; treat empty/blank as the default (never error)."""
-            return parse_json_input(raw_value, default)
+            return parse_json_input(raw_value, default)  # blank -> default, no error
 
         # JSON inputs (measures/mquery/config/relationships/scan) are injected into
         # _default_config by the flow handoff. A capable agent, told to "call the
@@ -709,7 +735,8 @@ class UCMetricViewGeneratorTool(BaseTool):
             measures = _parse_json_input(raw.measures, [])
             mquery_entries = _parse_json_input(raw.mquery, [])
             config = _parse_json_input(raw.config, {})
-        except json.JSONDecodeError as e:
+            overrides = manual_overrides_of(kwargs, self._default_config)
+        except ValueError as e:  # a JSONDecodeError, or a malformed manual_overrides
             return json.dumps({"error": f"Invalid JSON input: {e}"})
 
         # Rerun pins from a previous output (see previous_run_pins). Pins are planned
@@ -725,7 +752,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             in_recon_loop=bool(kwargs.get("_in_recon_loop")),
             naming_raw=_get_json("naming_config"),
             implicit_column_measures_raw=raw.implicit_column_measures,
-            manual_overrides_raw=_get("manual_overrides"),
+            manual_overrides_raw=overrides,
             pinned_overrides=pin_plan.overrides,
         )
 
