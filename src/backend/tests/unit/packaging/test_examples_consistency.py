@@ -154,3 +154,19 @@ def test_the_readme_says_which_crew_files_each_flow_needs():
             assert (
                 f"`{file_of[crew_id]}`" in row
             ), f"README.md: the row for {path.name} does not name {file_of[crew_id]}"
+
+
+@pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*.json")), ids=lambda p: p.name)
+def test_no_example_tells_the_agent_to_pass_execution_inputs(path: Path) -> None:
+    """The tools read their settings from their configuration, not from arguments.
+
+    A task that said "you have measures_json in the execution inputs, call the
+    tool with all of these" made the agent pass the literal text
+    `{{EXECUTION_INPUTS.measures_json}}`, and the generator answered "Invalid
+    JSON input" (seen in a real run on 2026-12-07). The examples tell the agent
+    to call the tool with no arguments instead.
+    """
+    text = path.read_text(encoding="utf-8").lower()
+
+    assert "execution inputs" not in text
+    assert "execution_inputs" not in text
