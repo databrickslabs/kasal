@@ -203,6 +203,8 @@ Read `out/deploy/result.json` for the outcome. To create the views, set `warehou
         dry_run: false
 ```
 
+Run `generate` with the catalog and schema the views will finally live in. The generator writes that catalog and schema into each definition, as the `source` of the view and of its joins, so the views name their tables, their source views and each other by the target `generate` ran with. The deployer's `catalog` and `schema_name` only set where a view is created: change them at `deploy` alone and the views land in the new place and still read from `<first catalog>.<schema>.<view>`. To move views that are already generated, either run `generate` again with the new target, or give the `Metric View Deployer` a `catalog_remap`: a JSON object of old name to new name, for example `catalog_remap: '{"dev_catalog.sales": "prod_catalog.sales"}'`. It replaces the old text wherever it occurs in a definition, not only in table names, so use a name that is specific enough (catalog and schema together), and run a dry run first: its result carries the definitions as they would be deployed, under `yaml`.
+
 A deploy that creates only some of the views does not pass as done. When the deployer reports a view as failed, as deployed without its measures, or as deployed without its grants, or when it skipped every view, the run ends as `FAILED` and the message names the first one; the rest are under `tool_errors` in `out/deploy/result.json`. For the deployer's other modes (`verify`, `check`) and options, see [tool 88 - metric view deployer](./tool-88-metric-view-deployer.md).
 
 You can name several runs in one command; they execute in order and stop at the first that does not succeed:

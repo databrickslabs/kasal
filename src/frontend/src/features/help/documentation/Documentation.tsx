@@ -113,6 +113,8 @@ const docSections: DocSection[] = [
       { label: 'Tool 86: UC Metric View Generator', file: 'powerbi/tool-86-uc-metric-view-generator' },
       { label: 'Tool 88: Metric View Deployer', file: 'powerbi/tool-88-metric-view-deployer' },
       { label: 'Tool 90: Pipeline Config Generator', file: 'powerbi/tool-90-pipeline-config-generator' },
+      { label: 'Tool 95: Databricks Dashboard Creator', file: 'powerbi/tool-95-dashboard-creator' },
+      { label: 'Migration Benchmark', file: 'powerbi/benchmark' },
     ],
   },
 ];

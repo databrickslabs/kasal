@@ -53,6 +53,7 @@ import { UCMVResultWithAutoSave } from './UCMVResultWithAutoSave';
 import ValidatorResultViewer, { isValidatorResult } from './ValidatorResultViewer';
 import ConfigGenResultView, { isPipelineConfigResult } from './ConfigGenResultView';
 import BIArtifactsView from './BIArtifactsView';
+import DashboardCoverageDownload from './DashboardCoverageDownload';
 import ReevaluationResultViewer, { isReevaluationResult } from './ReevaluationResultViewer';
 import DriftResultViewer from './drift/DriftResultViewer';
 import { isDriftResult } from './drift/driftResult';
@@ -1401,6 +1402,7 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
             </Button>
           </Tooltip>
         )}
+        <DashboardCoverageDownload result={result} />
         {cicdArtifacts.map((artifact, idx) => (
           <Tooltip
             key={idx}

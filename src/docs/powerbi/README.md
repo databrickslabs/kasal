@@ -27,6 +27,7 @@ The tables below map common goals to the tools and guide that cover them.
 | Migrate Fabric hierarchies | 76 | [Tool 76 - hierarchies](./tool-76-hierarchies.md) |
 | Migrate Fabric field parameters / calc groups | 77 | [Tool 77 - field parameters](./tool-77-field-parameters.md) |
 | Understand report-to-measure dependencies | 78 | [Tool 78 - report references](./tool-78-report-references.md) |
+| Rebuild a Power BI report as an AI/BI dashboard on the deployed metric views | 78, 94, 95 | [Tool 95 - Databricks Dashboard Creator](./tool-95-dashboard-creator.md) |
 
 ## Quick navigation
 
@@ -56,6 +57,7 @@ The tables below map common goals to the tools and guide that cover them.
 - [End-to-end UCMV migration guide](./ucmv-migration-guide.md)
 - [From generated to production-ready metric views](./ucmv-production-readiness.md): scope, source layer, verify, reconcile, Genie as code, daily sync, and which crew covers each migration phase
 - [Power BI migration benchmark](./benchmark.md): public models, recorded results per run, and the regression gate
+- [Tool 95 - Databricks Dashboard Creator](./tool-95-dashboard-creator.md): rebuilds a report as an AI/BI dashboard on the deployed metric views, with a coverage report per page and per visual
 - [Tool 99 - Genie Space Sync](./tool-99-genie-space-sync.md)
 - [Tool 100 - UCMV Source Layer Manager](./tool-100-ucmv-source-layer-manager.md)
 - [Tool 101 - UCMV Workbench](./tool-101-ucmv-workbench.md): finish generated metric views to 100 % reconciled (crew "4 · Finish Metric Views to 100 %")

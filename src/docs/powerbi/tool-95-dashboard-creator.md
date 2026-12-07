@@ -138,11 +138,16 @@ The differences come from a model reading two images. Treat them as hints to che
 | `report_definition` | Whether a report definition was available, from where, or why not |
 | `coverage_report` | The same coverage as markdown |
 
-### In the migration report
+### Where to find the coverage
 
-`metric_view_utils/report_emitter.py` renders the coverage as a "Dashboard Rebuild Coverage" section: per page, per visual, bookmarks and drill-through, screenshot differences. `emit_migration_report(..., dashboard=<this tool's output>)` adds it to the migration report; the tool also returns the section on its own as `coverage_report`.
+The coverage report is this tool's own deliverable. It is not part of the migration report of the metric view generator (tool 86), for two reasons:
 
-The metric view generator writes its migration report before a dashboard exists, so its report has the section only when a caller passes the dashboard output in.
+- The generator writes its migration report before a dashboard exists.
+- The Dashboard Creator is never handed that report. It receives the mapper's output only (`visual_mappings`, `dashboard_title`, `catalog`, `schema_name`, `slicers`, `skipped_visuals`, `summary`); the mapper reads the generator's output and does not pass it on.
+
+In the app, the result dialog of a run offers the report as a file: **Dashboard coverage report** downloads `<dashboard title>_dashboard_coverage.md`, next to **Dashboard YAML**. The button is there when the Dashboard Creator's output is the result of the run: a run of the Dashboard Creator crew, or a flow that ends with it. A flow that ends with another crew shows that crew's result; read `coverage_report` in the Dashboard Creator task's output in the run's trace instead.
+
+The same section can be added to a migration report in code. `metric_view_utils/report_emitter.py` renders the coverage as a "Dashboard Rebuild Coverage" section (per page, per visual, bookmarks and drill-through, screenshot differences), and `emit_migration_report(..., dashboard=<this tool's output>)` appends it. No tool calls it that way today.
 
 ---
 
