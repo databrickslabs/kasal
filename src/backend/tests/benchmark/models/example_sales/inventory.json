@@ -1,0 +1,23 @@
+{
+  "measures": {
+    "Order Count": "aggregate",
+    "Gross Revenue": "aggregate",
+    "Net Revenue": "aggregate",
+    "Avg Order Value": "arithmetic",
+    "Discount %": "arithmetic",
+    "Net Revenue YTD": "time_intelligence",
+    "Net Revenue PY": "time_intelligence",
+    "Revenue vs Target %": "cross_fact",
+    "Old Margin %": "arithmetic"
+  },
+  "by_class": {
+    "aggregate": 3,
+    "arithmetic": 3,
+    "cross_fact": 1,
+    "time_intelligence": 2
+  },
+  "measure_count": 9,
+  "calculation_groups": 0,
+  "calculation_items": 0,
+  "rls_roles": 1
+}

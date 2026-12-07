@@ -1,0 +1,32 @@
+[
+  {
+    "table_name": "Sales",
+    "transpiled_sql": "SELECT order_date, product_id, store_id, customer_id, channel, unit_price, discount_rate, SUM(quantity) AS quantity, SUM(sales_amount) AS sales_amount, SUM(cost_amount) AS cost_amount FROM main.kasal_benchmark_synthetic_retail.sales GROUP BY order_date, product_id, store_id, customer_id, channel, unit_price, discount_rate",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Returns",
+    "transpiled_sql": "SELECT return_date, product_id, store_id, return_channel, SUM(return_quantity) AS return_quantity, SUM(refund_amount) AS refund_amount FROM main.kasal_benchmark_synthetic_retail.returns GROUP BY return_date, product_id, store_id, return_channel",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Orders_Renamed",
+    "transpiled_sql": "SELECT order_date AS `Order Date`, SUM(net_value) AS `Net Value` FROM main.kasal_benchmark_synthetic_retail.orders GROUP BY order_date",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Product",
+    "transpiled_sql": "SELECT product_id, product_name, category, subcategory FROM main.kasal_benchmark_synthetic_retail.product",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Store",
+    "transpiled_sql": "SELECT store_id, store_name, country, region FROM main.kasal_benchmark_synthetic_retail.store",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Calendar",
+    "transpiled_sql": "SELECT date, year, month, year_month FROM main.kasal_benchmark_synthetic_retail.calendar",
+    "validation_passed": "Yes"
+  }
+]

@@ -1,0 +1,229 @@
+"""The regression gate: is a new benchmark result worse than the previous one?
+
+A new result fails the gate when, for the same model:
+
+- the number of untranslated measures rose;
+- a measure that was in a metric view is in none now;
+- the share of measures at or above the bar fell by more than the margin
+  (default 2 points);
+- a measure that matched Power BI no longer does.
+
+The last two need both results to be compared with Power BI. A previous
+result that was compared and a new one that was not cannot be told apart from
+a regression, so that fails too, with one message that says so.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Mapping
+
+from kasal.sdk.benchmark.record import MATCHED, NOT_TRANSLATED, BenchmarkRecord
+
+__all__ = [
+    "DEFAULT_MARGIN_POINTS",
+    "GateResult",
+    "Regression",
+    "compare",
+    "compare_runs",
+]
+
+DEFAULT_MARGIN_POINTS = 2.0
+_NAMES_SHOWN = 10
+
+
+@dataclass(frozen=True)
+class Regression:
+    """One way the new result is worse.
+
+    Attributes:
+        model: The benchmark model.
+        rule: ``untranslated_rose``, ``measure_lost``, ``share_at_bar_fell``,
+            ``measure_regressed``, ``not_comparable`` or ``model_missing``.
+        message: What changed, with the numbers of both results.
+        measure: The measure concerned, for the rules about one measure.
+    """
+
+    model: str
+    rule: str
+    message: str
+    measure: str | None = None
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """The gate over every model of a run.
+
+    Attributes:
+        regressions: Empty when the gate passes.
+        notes: What was not compared and why (a model with no previous result).
+    """
+
+    regressions: tuple[Regression, ...]
+    notes: tuple[str, ...]
+
+    @property
+    def passed(self) -> bool:
+        return not self.regressions
+
+
+def _listed(names: list[str]) -> str:
+    shown = ", ".join(names[:_NAMES_SHOWN])
+    more = len(names) - _NAMES_SHOWN
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def compare(
+    new: BenchmarkRecord,
+    previous: BenchmarkRecord,
+    *,
+    margin_points: float = DEFAULT_MARGIN_POINTS,
+) -> list[Regression]:
+    """The regressions of ``new`` against ``previous``; empty when there is none.
+
+    Args:
+        new: The result to judge.
+        previous: The last committed result of the same model.
+        margin_points: How far the share at the bar may fall, in points.
+
+    Raises:
+        ValueError: the two records are of different models.
+    """
+    if new.model != previous.model:
+        raise ValueError(
+            f"cannot compare the model {new.model!r} with {previous.model!r}"
+        )
+    model = new.model
+    found: list[Regression] = []
+    now = {measure.name: measure for measure in new.measures}
+
+    if new.untranslated > previous.untranslated:
+        before = {m.name for m in previous.measures if m.verdict == NOT_TRANSLATED}
+        newly = [
+            m.name
+            for m in new.measures
+            if m.verdict == NOT_TRANSLATED and m.name not in before
+        ]
+        detail = f" (newly untranslated: {_listed(newly)})" if newly else ""
+        found.append(
+            Regression(
+                model,
+                "untranslated_rose",
+                f"{model}: untranslated measures rose from {previous.untranslated} "
+                f"to {new.untranslated}{detail}",
+            )
+        )
+
+    for old in previous.measures:
+        if old.verdict == NOT_TRANSLATED:
+            continue
+        current = now.get(old.name)
+        if current is None:
+            found.append(
+                Regression(
+                    model,
+                    "measure_lost",
+                    f"{model}: the measure {old.name!r} was in a metric view and is "
+                    "not in the new result at all",
+                    old.name,
+                )
+            )
+        elif current.verdict == NOT_TRANSLATED:
+            reason = f": {current.reason}" if current.reason else ""
+            found.append(
+                Regression(
+                    model,
+                    "measure_lost",
+                    f"{model}: the measure {old.name!r} was in a metric view and is "
+                    f"not translated now{reason}",
+                    old.name,
+                )
+            )
+
+    if previous.share_at_bar is not None and new.share_at_bar is None:
+        found.append(
+            Regression(
+                model,
+                "not_comparable",
+                f"{model}: the previous result was compared with Power BI "
+                f"({previous.label}) and the new one was not ({new.label}), so it "
+                "cannot show that nothing got worse",
+            )
+        )
+        return found
+    if previous.share_at_bar is None or new.share_at_bar is None:
+        return found
+    if new.bar_pct != previous.bar_pct:
+        found.append(
+            Regression(
+                model,
+                "not_comparable",
+                f"{model}: the bar changed from {previous.bar_pct:g} % to "
+                f"{new.bar_pct:g} %, so the two shares do not measure the same thing",
+            )
+        )
+        return found
+
+    fall = previous.share_at_bar - new.share_at_bar
+    if fall > margin_points:
+        found.append(
+            Regression(
+                model,
+                "share_at_bar_fell",
+                f"{model}: the share of measures at or above the {new.bar_pct:g} % "
+                f"bar fell from {previous.share_at_bar:g} % to {new.share_at_bar:g} % "
+                f"({fall:.1f} points; the margin is {margin_points:g})",
+            )
+        )
+    for old in previous.measures:
+        current = now.get(old.name)
+        # A measure that is gone or untranslated is already listed above.
+        if old.verdict != MATCHED or current is None:
+            continue
+        if current.verdict in (MATCHED, NOT_TRANSLATED):
+            continue
+        share = (
+            f" at {current.match_share:g} %" if current.match_share is not None else ""
+        )
+        reason = f": {current.reason}" if current.reason else ""
+        found.append(
+            Regression(
+                model,
+                "measure_regressed",
+                f"{model}: the measure {old.name!r} matched Power BI and is now "
+                f"{current.verdict}{share}{reason}",
+                old.name,
+            )
+        )
+    return found
+
+
+def compare_runs(
+    new: Mapping[str, BenchmarkRecord],
+    previous: Mapping[str, BenchmarkRecord],
+    *,
+    margin_points: float = DEFAULT_MARGIN_POINTS,
+) -> GateResult:
+    """The gate over two runs, each ``{model: record}``.
+
+    A model of the previous run that the new run has no result for is a
+    regression. A model that is new has nothing to be compared with: it is
+    named in ``notes`` and does not fail the gate.
+    """
+    regressions: list[Regression] = []
+    notes: list[str] = []
+    for model in sorted(previous):
+        if model not in new:
+            regressions.append(
+                Regression(
+                    model,
+                    "model_missing",
+                    f"{model}: the previous run has a result and the new run has none",
+                )
+            )
+    for model in sorted(new):
+        if model not in previous:
+            notes.append(f"{model}: no previous result, nothing to compare with")
+            continue
+        regressions += compare(new[model], previous[model], margin_points=margin_points)
+    return GateResult(tuple(regressions), tuple(notes))

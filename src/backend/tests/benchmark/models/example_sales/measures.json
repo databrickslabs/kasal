@@ -1,0 +1,56 @@
+[
+  {
+    "measure_name": "order_count",
+    "original_name": "Order Count",
+    "dax_expression": "COUNTROWS(Fact_Sales)",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "gross_revenue",
+    "original_name": "Gross Revenue",
+    "dax_expression": "SUM(Fact_Sales[gross_revenue])",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "net_revenue",
+    "original_name": "Net Revenue",
+    "dax_expression": "SUM(Fact_Sales[net_revenue])",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "avg_order_value",
+    "original_name": "Avg Order Value",
+    "dax_expression": "DIVIDE([Net Revenue], [Order Count])",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "discount_pct",
+    "original_name": "Discount %",
+    "dax_expression": "1 - DIVIDE([Net Revenue], [Gross Revenue])",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "net_revenue_ytd",
+    "original_name": "Net Revenue YTD",
+    "dax_expression": "TOTALYTD([Net Revenue], Dim_Calendar[date])",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "net_revenue_py",
+    "original_name": "Net Revenue PY",
+    "dax_expression": "CALCULATE([Net Revenue], SAMEPERIODLASTYEAR(Dim_Calendar[date]))",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "revenue_vs_target_pct",
+    "original_name": "Revenue vs Target %",
+    "dax_expression": "DIVIDE([Net Revenue], SUM(Sales_Targets[target_revenue]))",
+    "proposed_allocation": "Fact_Sales"
+  },
+  {
+    "measure_name": "old_margin_pct",
+    "original_name": "Old Margin %",
+    "dax_expression": "DIVIDE([Net Revenue] - [Gross Revenue], [Gross Revenue])",
+    "proposed_allocation": "Fact_Sales"
+  }
+]

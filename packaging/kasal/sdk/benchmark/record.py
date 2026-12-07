@@ -1,0 +1,256 @@
+"""The result of one benchmark model in one run.
+
+One record is one JSON file. It says how many of a Power BI model's measures
+Kasal translated, how many it compared with Power BI, and how many of those
+agree, with one line per measure.
+
+A number is ``None`` when the run did not produce it: an offline run reaches
+neither a warehouse nor Power BI, so nothing in it is compared. ``None`` is
+never an estimate and never zero.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+__all__ = [
+    "DEFAULT_BAR_PCT",
+    "FAILING_VERDICTS",
+    "LABELS",
+    "RUN_KINDS",
+    "SCHEMA_VERSION",
+    "VERDICTS",
+    "BenchmarkRecord",
+    "MeasureOutcome",
+    "RecordError",
+]
+
+SCHEMA_VERSION = 1
+#: A measure counts as agreeing with Power BI from this share of its cells on.
+DEFAULT_BAR_PCT = 90.0
+
+MATCHED = "matched"
+BELOW_BAR = "below_bar"
+NOT_COMPARED = "not_compared"
+CHECK_FAILED = "check_failed"
+NOT_DEPLOYED = "not_deployed"
+NOT_TRANSLATED = "not_translated"
+#: Every verdict a measure can have, best first.
+VERDICTS = (
+    MATCHED,
+    BELOW_BAR,
+    NOT_COMPARED,
+    CHECK_FAILED,
+    NOT_DEPLOYED,
+    NOT_TRANSLATED,
+)
+#: Verdicts that say the measure is wrong or missing (``not_compared`` says neither).
+FAILING_VERDICTS = frozenset({BELOW_BAR, CHECK_FAILED, NOT_DEPLOYED, NOT_TRANSLATED})
+
+OFFLINE = "offline"
+LIVE = "live"
+RUN_KINDS = (OFFLINE, LIVE)
+#: What a reader must know before reading the numbers of a run of each kind.
+LABELS = {
+    OFFLINE: "offline, deterministic translation only, not reconciled",
+    LIVE: "live: deployed, checked and compared with Power BI",
+}
+
+
+class RecordError(ValueError):
+    """A result file is not a benchmark record this version can read."""
+
+
+@dataclass(frozen=True)
+class MeasureOutcome:
+    """What happened to one Power BI measure.
+
+    Attributes:
+        name: The measure's name in Power BI.
+        measure_class: What kind of DAX it is. From the model's inventory when
+            it has one, else the generator's own label, else ``None``.
+        verdict: One of ``VERDICTS``.
+        match_share: Share of compared cells that agree with Power BI, 0 to
+            100. ``None`` when the measure was not compared.
+        reason: Why the verdict is not ``matched``, in the tool's words.
+    """
+
+    name: str
+    measure_class: str | None
+    verdict: str
+    match_share: float | None = None
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "class": self.measure_class,
+            "verdict": self.verdict,
+            "match_share": self.match_share,
+            "reason": self.reason,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "MeasureOutcome":
+        verdict = str(data.get("verdict") or "")
+        if verdict not in VERDICTS:
+            raise RecordError(
+                f"measure {data.get('name')!r} has the unknown verdict {verdict!r}"
+            )
+        return cls(
+            name=str(data.get("name") or ""),
+            measure_class=_optional_text(data.get("class")),
+            verdict=verdict,
+            match_share=_optional_number(data.get("match_share")),
+            reason=str(data.get("reason") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class BenchmarkRecord:
+    """One model in one run.
+
+    Attributes:
+        model: The benchmark model's folder name.
+        date: The day of the run, ``YYYY-MM-DD``.
+        kasal_commit: The commit of Kasal that ran, or ``None`` when unknown.
+        llm_endpoint: The model endpoint that translated DAX, or ``None`` when
+            no model was used (the deterministic path) or it is unknown.
+        run_kind: ``offline`` or ``live``.
+        measures_in_scope: Power BI measures of the model.
+        translated: Measures that are in a generated metric view.
+        untranslated: Measures that are in none.
+        untranslated_by_reason: The untranslated measures counted by reason.
+        compared: Measures compared with Power BI. ``None`` offline.
+        cells_compared: Cells of those measures that were compared.
+        cells_matching: Cells that agree.
+        measures_at_or_above_bar: Compared measures at or above ``bar_pct``.
+        run_time_seconds: How long the run took, or ``None`` when unknown.
+        bar_pct: The bar the verdicts were given with.
+        measures: One outcome per measure in scope.
+    """
+
+    model: str
+    date: str
+    kasal_commit: str | None
+    llm_endpoint: str | None
+    run_kind: str
+    measures_in_scope: int
+    translated: int
+    untranslated: int
+    untranslated_by_reason: dict[str, int]
+    compared: int | None
+    cells_compared: int | None
+    cells_matching: int | None
+    measures_at_or_above_bar: int | None
+    run_time_seconds: float | None
+    bar_pct: float = DEFAULT_BAR_PCT
+    measures: tuple[MeasureOutcome, ...] = field(default_factory=tuple)
+
+    @property
+    def label(self) -> str:
+        return LABELS.get(self.run_kind, self.run_kind)
+
+    @property
+    def share_at_bar(self) -> float | None:
+        """Share of the measures IN SCOPE that are at or above the bar, 0 to 100.
+
+        Over the measures in scope, not over the compared ones: a run that
+        compares fewer measures must not look better for it. ``None`` when
+        nothing was compared with Power BI.
+        """
+        if self.measures_at_or_above_bar is None or not self.measures_in_scope:
+            return None
+        return round(100.0 * self.measures_at_or_above_bar / self.measures_in_scope, 1)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "model": self.model,
+            "date": self.date,
+            "kasal_commit": self.kasal_commit,
+            "llm_endpoint": self.llm_endpoint,
+            "run_kind": self.run_kind,
+            "label": self.label,
+            "bar_pct": self.bar_pct,
+            "measures_in_scope": self.measures_in_scope,
+            "translated": self.translated,
+            "untranslated": self.untranslated,
+            "untranslated_by_reason": dict(self.untranslated_by_reason),
+            "compared": self.compared,
+            "cells_compared": self.cells_compared,
+            "cells_matching": self.cells_matching,
+            "measures_at_or_above_bar": self.measures_at_or_above_bar,
+            "share_at_bar": self.share_at_bar,
+            "run_time_seconds": self.run_time_seconds,
+            "measures": [measure.to_dict() for measure in self.measures],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "BenchmarkRecord":
+        if not isinstance(data, Mapping):
+            raise RecordError("a benchmark record is a JSON object")
+        version = data.get("schema_version")
+        if version != SCHEMA_VERSION:
+            raise RecordError(
+                f"schema_version is {version!r}; this version reads {SCHEMA_VERSION}"
+            )
+        run_kind = str(data.get("run_kind") or "")
+        if run_kind not in RUN_KINDS:
+            raise RecordError(f"run_kind is {run_kind!r}; expected one of {RUN_KINDS}")
+        measures = data.get("measures")
+        if not isinstance(measures, list):
+            raise RecordError("`measures` is missing or not a list")
+        by_reason = data.get("untranslated_by_reason")
+        return cls(
+            model=str(data.get("model") or ""),
+            date=str(data.get("date") or ""),
+            kasal_commit=_optional_text(data.get("kasal_commit")),
+            llm_endpoint=_optional_text(data.get("llm_endpoint")),
+            run_kind=run_kind,
+            measures_in_scope=_count(data, "measures_in_scope"),
+            translated=_count(data, "translated"),
+            untranslated=_count(data, "untranslated"),
+            untranslated_by_reason=(
+                {str(reason): int(count) for reason, count in by_reason.items()}
+                if isinstance(by_reason, Mapping)
+                else {}
+            ),
+            compared=_optional_count(data.get("compared")),
+            cells_compared=_optional_count(data.get("cells_compared")),
+            cells_matching=_optional_count(data.get("cells_matching")),
+            measures_at_or_above_bar=_optional_count(
+                data.get("measures_at_or_above_bar")
+            ),
+            run_time_seconds=_optional_number(data.get("run_time_seconds")),
+            bar_pct=_optional_number(data.get("bar_pct")) or DEFAULT_BAR_PCT,
+            measures=tuple(
+                MeasureOutcome.from_dict(item)
+                for item in measures
+                if isinstance(item, Mapping)
+            ),
+        )
+
+
+def _optional_text(value: Any) -> str | None:
+    return str(value) if isinstance(value, str) and value.strip() else None
+
+
+def _optional_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _optional_count(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return int(value)
+
+
+def _count(data: Mapping[str, Any], name: str) -> int:
+    value = _optional_count(data.get(name))
+    if value is None:
+        raise RecordError(f"`{name}` is missing or not a whole number")
+    return value

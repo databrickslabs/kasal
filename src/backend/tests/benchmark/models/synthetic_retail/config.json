@@ -1,0 +1,21 @@
+{
+  "calculation_groups": [
+    {
+      "name": "Time Calculation",
+      "items": [
+        {
+          "name": "Current",
+          "expression": "SELECTEDMEASURE()"
+        },
+        {
+          "name": "YTD",
+          "expression": "CALCULATE(SELECTEDMEASURE(), DATESYTD(Calendar[date]))"
+        },
+        {
+          "name": "PY",
+          "expression": "CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR(Calendar[date]))"
+        }
+      ]
+    }
+  ]
+}

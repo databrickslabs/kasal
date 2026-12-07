@@ -19,6 +19,7 @@ The tables below map common goals to the tools and guide that cover them.
 |----------|-------|-------|
 | Migrate a PBI model to UC Metric Views | 86, 88, 90, 91 | [UCMV migration guide](./ucmv-migration-guide.md) |
 | Run that migration from a terminal or CI, without the UI | 86, 88, 90 | [Power BI to metric views without the UI](./03-migration-without-the-ui.md) |
+| Measure what the translator covers on public models, and gate a change on it | 86, 88 | [Power BI migration benchmark](./benchmark.md) |
 | Keep deployed metric views in sync with PBI | 98, 100 | [Production readiness](./ucmv-production-readiness.md#step-7-keep-it-in-sync-scheduled) |
 | Take generated metric views to production (scope, source layer, verify, reconcile, Genie as code) | 86, 88, 90, 98, 99, 100 | [From generated to production-ready](./ucmv-production-readiness.md) |
 | Convert KPI definitions (YAML to DAX / SQL / UC Metrics) | 73 | [Tool 73 - measure conversion](./tool-73-measure-conversion.md) |
@@ -54,6 +55,7 @@ The tables below map common goals to the tools and guide that cover them.
 - [Tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md)
 - [End-to-end UCMV migration guide](./ucmv-migration-guide.md)
 - [From generated to production-ready metric views](./ucmv-production-readiness.md): scope, source layer, verify, reconcile, Genie as code, daily sync, and which crew covers each migration phase
+- [Power BI migration benchmark](./benchmark.md): public models, recorded results per run, and the regression gate
 - [Tool 99 - Genie Space Sync](./tool-99-genie-space-sync.md)
 - [Tool 100 - UCMV Source Layer Manager](./tool-100-ucmv-source-layer-manager.md)
 - [Tool 101 - UCMV Workbench](./tool-101-ucmv-workbench.md): finish generated metric views to 100 % reconciled (crew "4 · Finish Metric Views to 100 %")
