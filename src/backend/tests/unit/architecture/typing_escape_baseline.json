@@ -435,7 +435,7 @@
   "src/services/external/artifacts.py::Any": 4,
   "src/services/external/authoring.py::Any": 8,
   "src/services/external/interaction.py::Any": 5,
-  "src/services/external/invocation.py::Any": 15,
+  "src/services/external/invocation.py::Any": 13,
   "src/services/external/notify.py::Any": 3,
   "src/services/external/streaming.py::Any": 5,
   "src/services/flow_builder/backend_flow.py::Any": 21,
