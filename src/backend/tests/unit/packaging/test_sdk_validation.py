@@ -755,3 +755,31 @@ def test_no_reminder_when_the_token_is_not_the_runs_problem(
     tmp_path: Path, extra: str
 ) -> None:
     assert long_run(tmp_path, extra) == []
+
+
+def test_a_plain_http_server_off_this_machine_is_blocking(tmp_path: Path) -> None:
+    """The transport refuses it at run time; validate must say so before the run."""
+    problem = one(
+        server_problems(tmp_path, "http://kasal.example.com", "kasal.example.com")
+    )
+
+    assert problem.blocking
+    assert "must use https (http is for localhost only)" in problem.message
+
+
+def test_plain_http_on_this_machine_is_fine(tmp_path: Path) -> None:
+    assert server_problems(tmp_path, "http://127.0.0.1:8000") == []
+
+
+def test_a_typed_in_run_credential_shorter_than_four_characters_blocks(
+    tmp_path: Path,
+) -> None:
+    """Found offline, before anything starts: the run would refuse it."""
+    problem = one(
+        problems_of(tmp_path, run_with("client_secret: q9"), **{"c.json": crew_json()})
+    )
+
+    assert problem.blocking
+    assert "client_secret" in problem.message
+    assert "4 characters" in problem.message
+    assert "q9" not in str(problem)

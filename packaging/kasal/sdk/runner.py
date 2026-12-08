@@ -45,18 +45,16 @@ import asyncio
 import dataclasses
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 
 from kasal.sdk.artifacts import (
     OutputError,
-    WrittenOutputs,
-    environment_secrets,
     remove_previous_outputs,
-    scrub,
     write_run_outputs,
 )
+from kasal.sdk.redaction import CREDENTIAL_VARIABLES, environment_secrets, scrub
 from kasal.sdk.client import (
     ApprovalRequired,
     ExistsError,
@@ -94,18 +92,21 @@ from kasal.sdk.outcomes import (
     run_metrics,
 )
 from kasal.sdk.secrets import ResolutionError, Resolver
+from kasal.sdk.readback import log_hint, read_run, why_not_done
 from kasal.sdk.session import open_client, terminate_cancels
 from kasal.sdk.settings import (
+    MIN_SECRET_LENGTH,
     RUN_NAME,
     ModelSpec,
     RunSpec,
     Settings,
     SettingsError,
+    is_plain_value,
     is_secret_key,
+    is_short_secret,
 )
 from kasal.sdk.summary import Summary
 from kasal.sdk.tool_errors import trace_tool_answers
-from kasal.sdk.tool_flags import degraded_reason
 from kasal.sdk.transport import TransportError
 from kasal.sdk.validation import Problem, select_runs, trust_problems, validate
 
@@ -158,6 +159,10 @@ class _Context:
     # files of the last command are gone, so its row of the summary must not
     # keep saying what they were.
     interrupted: Callable[[RunOutcome], Awaitable[None]] | None = None
+    # The names of the crews and flows this command saved itself, in the order
+    # it saved them. A later run of the command may reuse or replace them on a
+    # deployed server; one saved before the command still needs --replace.
+    saved_here: set[str] = field(default_factory=set)
 
     @property
     def remote(self) -> bool:
@@ -247,6 +252,17 @@ async def run(
     overwrite = (not settings.server.url) if replace is None else replace
     # Databricks credentials this process was started with (a service principal
     # in CI): a server or tool error can quote them like any other.
+    short = [
+        name
+        for name in CREDENTIAL_VARIABLES
+        if is_short_secret(os.environ.get(name, ""))
+    ]
+    if short:
+        raise SettingsError(
+            f"{settings.path}: {', '.join(short)} is set to a value shorter than "
+            f"{MIN_SECRET_LENGTH} characters — a credential that short is almost "
+            "always a mistake; unset it or set the whole value"
+        )
     ambient = tuple(sorted(environment_secrets(os.environ)))
 
     def context(using: KasalClient, own: Sequence[str]) -> _Context:
@@ -455,23 +471,37 @@ def _resolved(
     # What came from ${secret:} and ${env:} (an environment variable is where a
     # CI job keeps its credentials), plus whatever sits under a key that names
     # a credential, however it got there.
+    credentials = list(_credentials({"tool_configs": overlays, "inputs": inputs}))
+    short = [
+        where
+        for where, text in credentials
+        if is_short_secret(text) and not is_plain_value(text)
+    ]
+    if short:
+        raise ResolutionError(
+            f"{', '.join(short)}: a credential shorter than {MIN_SECRET_LENGTH} "
+            "characters — it could not be hidden in the output, and a value that "
+            "short is almost always a mistake; write the whole value, or a "
+            "${secret:NAME} reference"
+        )
     values: list[str] = sorted(resolver.sensitive_values())
-    _under_secret_keys({"tool_configs": overlays, "inputs": inputs}, values)
+    values.extend(text for _, text in credentials)
     return overlays, inputs, _needles(values)
 
 
-def _under_secret_keys(value: Any, found: list[str]) -> None:
-    """Collect the texts stored under a key that names a credential, however
-    they got there (typed in, a variable, a file)."""
+def _credentials(value: Any, where: str = "") -> Iterator[tuple[str, str]]:
+    """Each text stored under a key that names a credential, with where it sits,
+    however it got there (typed in, a variable, a file)."""
     if isinstance(value, Mapping):
         for key, item in value.items():
+            path = f"{where}.{key}" if where else str(key)
             if isinstance(item, str) and is_secret_key(str(key)):
-                found.append(item)
+                yield path, item
             else:
-                _under_secret_keys(item, found)
+                yield from _credentials(item, path)
     elif isinstance(value, (list, tuple)):
-        for item in value:
-            _under_secret_keys(item, found)
+        for index, item in enumerate(value):
+            yield from _credentials(item, f"{where}[{index}]")
 
 
 async def _refuse_unasked_changes(
@@ -485,9 +515,13 @@ async def _refuse_unasked_changes(
     """
     client = context.client
     if not context.replace:
+        # What this command saved itself is not "already there": a later run may replace it.
         flow = definition.name if definition.kind == "flow" else None
+        if flow in context.saved_here:
+            flow = None
         existing = await client.find_existing(
-            crews=[crew.name for crew in crews], flow=flow
+            crews=[crew.name for crew in crews if crew.name not in context.saved_here],
+            flow=flow,
         )
         if existing:
             raise _Refused(
@@ -536,7 +570,9 @@ async def _start(
             emit(f"{name}: enabled tool(s) {', '.join(enabled)} for this workspace")
     imported_crews: list[ImportedCrew] = []
     for crew in crews:
-        imported_crews.append(await client.import_crew(crew, replace=context.replace))
+        replace = context.replace or crew.name in context.saved_here
+        imported_crews.append(await client.import_crew(crew, replace=replace))
+        context.saved_here.add(crew.name)
         emit(f"{name}: imported crew {imported_crews[-1].name!r}")
     if definition.kind == "crew":
         return await client.run_crew(
@@ -544,9 +580,11 @@ async def _start(
         )
     # The flow file names its crews without the model.
     links = flow_links(imported_crews, context.model) if context.model else None
+    replace = context.replace or definition.name in context.saved_here
     flow_id = await client.import_flow(
-        definition, links or imported_crews, replace=context.replace
+        definition, links or imported_crews, replace=replace
     )
+    context.saved_here.add(definition.name)
     emit(f"{name}: imported flow {definition.name!r}")
     return await client.run_flow(flow_id, inputs=inputs, model=model)
 
@@ -625,7 +663,7 @@ async def _finish(
             f"be removed first ({not_cleared})"
         )
     else:
-        read = await _read_run(client, execution_id, record)
+        read = await read_run(client, execution_id, record)
         if read.failure:
             own_failures.append(read.failure)
         if read.record:
@@ -649,14 +687,14 @@ async def _finish(
                 for warning in written.tool_warnings:
                     emit(f"warning: {name}: {warning}")
                 if written.tool_errors or written.skipped or written.degraded:
-                    tool_failures.append(_why_not_done(written))
+                    tool_failures.append(why_not_done(written))
     if status == COMPLETED and (own_failures or tool_failures):
         status = ERROR if own_failures else FAILED
     problems = tool_failures + own_failures
     if problems:
         error = "; ".join(([error] if error else []) + problems)
     if error is not None:
-        error = str(scrub(error, secrets)) + _log_hint(context.settings, definition)
+        error = str(scrub(error, secrets)) + log_hint(context.settings, definition)
         emit(f"{name}: {status} — {error}")
     else:
         emit(f"{name}: {status} — {len(files)} file(s) in {folder}")
@@ -670,29 +708,6 @@ async def _finish(
         warnings=flagged[0],
         degraded=flagged[1],
     )
-
-
-def _why_not_done(written: WrittenOutputs) -> str:
-    """Why a run that completed still counts as failed."""
-    reasons: list[str] = []
-    if written.tool_errors:
-        more = len(written.tool_errors) - 1
-        reasons.append(
-            f"the run completed but a tool reported an error: {written.tool_errors[0]}"
-            + (f" (and {more} more, see result.json)" if more else "")
-        )
-    if written.skipped:
-        reasons.append(
-            f"{len(written.skipped)} file(s) were not written because they "
-            f"contain a credential: {', '.join(written.skipped)} — a tool echoed "
-            "a value it was given; do not use the remaining files as a complete "
-            "result"
-        )
-    if written.degraded:
-        reasons.append(
-            degraded_reason(written.degraded, written.tool_warnings, written.withheld)
-        )
-    return "; ".join(reasons)
 
 
 async def _stop_on_interrupt(
@@ -732,61 +747,3 @@ async def _stop_on_interrupt(
         "the command was interrupted (Ctrl-C or SIGTERM) and the run was asked "
         "to stop; no output was written",
     )
-
-
-@dataclass(frozen=True)
-class _RunData:
-    """What was read back about a run, and what could not be."""
-
-    record: Mapping[str, Any]
-    history: Sequence[Mapping[str, Any]]
-    traces: Sequence[Mapping[str, Any]]
-    failure: str | None
-
-
-async def _read_run(
-    client: KasalClient, execution_id: str, record: Mapping[str, Any]
-) -> _RunData:
-    """The run's record, stored results and traces, each read on its own.
-
-    One that cannot be read is named: the files written from the rest are then
-    incomplete (no stored result means no ``pipeline_config.json`` and no
-    metric views), and the run must not be reported as done.
-    """
-    history: list[dict[str, Any]] = []
-    traces: list[dict[str, Any]] = []
-    unread: list[str] = []
-    if not record:
-        try:
-            record = await client.execution(execution_id)
-        except (KasalError, TransportError) as failure:
-            unread.append(f"the run's record ({failure})")
-    try:
-        history = await client.history(execution_id)
-    except (KasalError, TransportError) as failure:
-        unread.append(f"its stored results ({failure})")
-    try:
-        traces = await client.traces(execution_id)
-    except (KasalError, TransportError) as failure:
-        unread.append(f"its traces ({failure})")
-    failure_text = (
-        "could not read back "
-        + ", ".join(unread)
-        + " — the files written for this run are incomplete"
-        if unread
-        else None
-    )
-    return _RunData(record, history, traces, failure_text)
-
-
-def _log_hint(settings: Settings, definition: Definition) -> str:
-    """Where the cause of a failed in-process run is written.
-
-    The run's own error is often only "Failed to prepare crew"; the reason (no
-    credentials for the model, a tool that could not be built) is in the log
-    the app writes for that kind of run.
-    """
-    if settings.server.url:
-        return ""
-    log = "flow.log" if definition.kind == "flow" else "crew.log"
-    return f" (details: {settings.server.data_dir / 'logs' / log})"

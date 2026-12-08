@@ -188,6 +188,28 @@ def is_secret_key(key: str) -> bool:
     )
 
 
+#: The shortest credential the SDK accepts. A shorter one would match ordinary
+#: words in every output it is searched for in, so a run that would use it is
+#: refused, and the value is never searched for (``artifacts.scrub``).
+MIN_SECRET_LENGTH = 4
+# Values that read as a number, a boolean or a null: plain values, not credentials,
+# even under a credential-named key (``password_length: 8``).
+_PLAIN_VALUE = re.compile(r"^(?:-?\d+(?:\.\d+)?|true|false|null|none|yes|no)$", re.I)
+
+
+def is_plain_value(value: str) -> bool:
+    """Whether a text is a number, a boolean or a null, which no credential is."""
+    return bool(_PLAIN_VALUE.match(value))
+
+
+def is_short_secret(value: str) -> bool:
+    """Whether a credential's text is too short to be one (blanks ignored).
+
+    An empty text is not short: it is simply no value, and is handled as one.
+    """
+    return 0 < len(value.strip()) < MIN_SECRET_LENGTH
+
+
 class _Section:
     """One mapping of the file, read key by key; leftover keys are an error."""
 
@@ -289,6 +311,31 @@ def _within_budget(value: object, budget: int) -> int:
     return budget
 
 
+class _DuplicateKey(yaml.YAMLError):
+    """A mapping key written twice; ``safe_load`` would keep the last one silently."""
+
+    def __init__(self, key: object, line: int) -> None:
+        super().__init__(f"duplicate key {key!r}")
+        self.key = key
+        self.line = line
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """``safe_load`` that refuses a key written twice in one mapping."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> Any:
+        seen: set[Any] = set()
+        for key_node, _value in node.value:
+            key = self.construct_object(key_node, deep=True)
+            try:
+                if key in seen:
+                    raise _DuplicateKey(key, key_node.start_mark.line + 1)
+                seen.add(key)
+            except TypeError:  # an unhashable key: the base loader refuses it
+                continue
+        return super().construct_mapping(node, deep=deep)
+
+
 def read_yaml(path: Path) -> object:
     """A YAML file of this package (settings, a model list), within the size limits."""
     try:
@@ -303,7 +350,12 @@ def read_yaml(path: Path) -> object:
             f"{path}: cannot be read ({type(error).__name__})"
         ) from None
     try:
-        loaded = yaml.safe_load(text)
+        loaded = yaml.load(text, Loader=_StrictLoader)
+    except _DuplicateKey as duplicate:
+        raise SettingsError(
+            f"{path}: the key {duplicate.key!r} is written twice (line "
+            f"{duplicate.line}); keep one of them"
+        ) from None
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark is not None else ""
@@ -445,7 +497,11 @@ def load_settings(
     root = _Section(path, "", read_yaml(path))
 
     version = root.take("version")
-    if isinstance(version, bool) or version != SETTINGS_VERSION:
+    if (
+        not isinstance(version, int)
+        or isinstance(version, bool)
+        or version != SETTINGS_VERSION
+    ):
         raise root.error("version", f"must be {SETTINGS_VERSION}")
 
     server = root.section("server")
@@ -508,17 +564,26 @@ def literal_secrets(settings: Settings) -> list[str]:
     Returns where each one is (never the value). ``secrets.keys`` is not looked
     at: its values are key names inside the scope, not secrets.
     """
-    found: list[str] = []
+    return [where for where, _ in literal_secret_values(settings)]
+
+
+def literal_secret_values(settings: Settings) -> list[tuple[str, str]]:
+    """Each typed-in credential as ``(where, value)``, for a check of the value.
+
+    The value is for measuring it (``validation``): a caller reports the place,
+    never the value. Same places as ``literal_secrets``.
+    """
+    found: list[tuple[str, str]] = []
     for name, value in settings.variables.items():
         if is_secret_key(name) and _is_literal(value):
-            found.append(f"variables.{name}")
+            found.append((f"variables.{name}", value))
     for model in settings.models:
         for name, value in model.variables.items():
             if is_secret_key(name) and _is_literal(value):
-                found.append(f"models.{model.name}.variables.{name}")
+                found.append((f"models.{model.name}.variables.{name}", value))
     for run in settings.runs.values():
         for title, config in run.tool_configs.items():
             for key, value in config.items():
                 if is_secret_key(key) and _is_literal(value):
-                    found.append(f"runs.{run.name}.tool_configs.{title}.{key}")
+                    found.append((f"runs.{run.name}.tool_configs.{title}.{key}", value))
     return found

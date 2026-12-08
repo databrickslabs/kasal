@@ -609,3 +609,44 @@ async def test_stop_of_a_queued_run_reports_that_nothing_was_stopped(client, ser
     answer = await client.stop("run-9")
     assert answer["status"] == "PENDING"
     assert server.stopped == []
+
+
+async def test_an_answer_of_the_wrong_shape_is_a_kasal_error_not_a_crash():
+    """A server answering a list where an object is due must not raise AttributeError."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[1, 2])
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://example.com"
+    ) as http:
+        with pytest.raises(KasalError, match="not an object"):
+            await KasalClient(http).missing_tools(["90"])
+        with pytest.raises(KasalError, match="not an object"):
+            await KasalClient(http).status("run-1")
+        with pytest.raises(KasalError, match="not an object"):
+            await KasalClient(http).execution("run-1")
+
+
+@pytest.mark.parametrize(
+    "enabled, tools, call",
+    [
+        ("not an object", [], "missing_tools"),
+        ({"tools": "not a list"}, [], "missing_tools"),
+        ({"tools": [{"name": "no id"}]}, [], "missing_tools"),
+        ({"tools": []}, "not a list", "ensure_tools"),
+        ({"tools": []}, [{"name": "no id"}], "ensure_tools"),
+    ],
+)
+async def test_a_garbage_tool_list_is_a_kasal_error(enabled, tools, call):
+    answers = {"/api/v1/tools/enabled": enabled, "/api/v1/tools": tools}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answers[request.url.path])
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://example.com"
+    ) as http:
+        kasal = KasalClient(http)
+        with pytest.raises(KasalError):
+            await getattr(kasal, call)(["90"])

@@ -59,17 +59,18 @@ async def open_client(
     # (a service principal in DATABRICKS_* variables, in CI) is used as it is.
     signs_in_with_profile = settings.databricks.auth == "profile"
     own: list[str] = []
+    # Nothing is announced until the transport has opened: a run that exits with
+    # code 2 (a profile that does not load, a data folder in use) started nothing.
     if settings.server.url:
-        emit(f"connecting to {settings.server.url}")
         async with transport.remote_app(
             settings.server.url,
             profile=settings.databricks.profile if signs_in_with_profile else None,
             allow_hosts=tuple(allow_hosts),
         ) as http:
+            emit(f"connecting to {settings.server.url}")
             _remember_bearer(http, own)
             yield KasalClient(http), own
         return
-    emit(f"starting Kasal in-process (data in {settings.server.data_dir})")
     extra_env: dict[str, str] = {}
     if signs_in_with_profile:
         # A network call (the token of the profile): off the event loop.
@@ -80,6 +81,7 @@ async def open_client(
     async with transport.local_app(
         settings.server.data_dir, extra_env=extra_env, quiet=quiet
     ) as http:
+        emit(f"starting Kasal in-process (data in {settings.server.data_dir})")
         yield KasalClient(http), own
 
 

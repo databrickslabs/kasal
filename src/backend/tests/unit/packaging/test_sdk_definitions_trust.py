@@ -202,5 +202,11 @@ def test_one_agent_without_a_name_is_fine():
     assert crew(agent("agent-1", role="a"), agent("agent-2", label="B")).kind == "crew"
 
 
-def test_tasks_without_a_name_are_left_to_the_server():
-    assert crew(task("task-1"), task("task-2")).kind == "crew"
+def test_one_task_without_a_name_is_fine():
+    assert crew(task("task-1")).kind == "crew"
+
+
+def test_two_tasks_without_a_name_are_refused():
+    """Both would be saved with an empty name, and a run keys its tasks by name."""
+    with pytest.raises(DefinitionError, match="two tasks have no name or label"):
+        crew(task("task-1"), task("task-2"))

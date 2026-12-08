@@ -231,8 +231,11 @@ class KasalClient:
         wanted = list(dict.fromkeys(str(t) for t in tool_ids))
         if not wanted:
             return []
-        enabled = await self.request("GET", "/tools/enabled")
-        have = {str(tool["id"]) for tool in (enabled or {}).get("tools", [])}
+        enabled = _object(await self.request("GET", "/tools/enabled"), "tools/enabled")
+        have = {
+            _id_of(tool, "tools/enabled")
+            for tool in _rows(enabled.get("tools", []), "tools/enabled")
+        }
         return [tool_id for tool_id in wanted if tool_id not in have]
 
     async def ensure_tools(self, tool_ids: Sequence[str]) -> list[str]:
@@ -261,7 +264,10 @@ class KasalClient:
         for tool_id in missing:
             if not tool_id.isdigit():
                 raise KasalError(None, f"tool id {tool_id!r} is not a tool number")
-        known = {str(tool["id"]) for tool in await self.request("GET", "/tools") or []}
+        known = {
+            _id_of(tool, "tools")
+            for tool in _rows(await self.request("GET", "/tools"), "tools")
+        }
         unknown = [tool_id for tool_id in missing if tool_id not in known]
         if unknown:
             raise KasalError(
@@ -271,8 +277,10 @@ class KasalClient:
         changed: list[str] = []
         for tool_id in missing:
             try:
-                mapping = await self.request("POST", f"/group-tools/{tool_id}")
-                if not (mapping or {}).get("enabled", False):
+                mapping = _object(
+                    await self.request("POST", f"/group-tools/{tool_id}"), "group-tools"
+                )
+                if not mapping.get("enabled", False):
                     await self.request(
                         "PATCH",
                         f"/group-tools/{tool_id}/enabled",
@@ -317,12 +325,12 @@ class KasalClient:
         found: list[str] = []
         wanted = list(dict.fromkeys(name.strip() for name in crews if name.strip()))
         if wanted:
-            existing = list(await self.request("GET", "/crews") or [])
+            existing = _rows(await self.request("GET", "/crews"), "crews")
             for name in wanted:
                 if named(existing, name, "crew") is not None:
                     found.append(f"crew {name!r}")
         if flow and flow.strip():
-            flows = list(await self.request("GET", "/flows") or [])
+            flows = _rows(await self.request("GET", "/flows"), "flows")
             if named(flows, flow.strip(), "flow") is not None:
                 found.append(f"flow {flow.strip()!r}")
         return found
@@ -407,8 +415,10 @@ class KasalClient:
 
     async def status(self, execution_id: str) -> str:
         """The run's status, upper-cased (``RUNNING``, ``COMPLETED``, ...)."""
-        answer = await self.request("GET", f"/executions/{execution_id}/status")
-        return str((answer or {}).get("status", "")).upper()
+        answer = _object(
+            await self.request("GET", f"/executions/{execution_id}/status"), "status"
+        )
+        return str(answer.get("status", "")).upper()
 
     async def wait(
         self,
@@ -521,8 +531,10 @@ class KasalClient:
         self, execution_id: str, auto_approve: bool, gate: _Gate
     ) -> None:
         """Handle one poll of a run that says it waits for an approval."""
-        answer = await self.request("GET", f"/hitl/execution/{execution_id}")
-        pending = (answer or {}).get("pending_approval") or {}
+        answer = _object(
+            await self.request("GET", f"/hitl/execution/{execution_id}"), "hitl"
+        )
+        pending = answer.get("pending_approval") or {}
         approval_id = pending.get("id")
         if approval_id is None:
             gate.unseen += 1
@@ -557,7 +569,7 @@ class KasalClient:
     async def execution(self, execution_id: str) -> dict[str, Any]:
         """The run's full record, including ``result``."""
         record = await self.request("GET", f"/executions/{execution_id}")
-        return dict(record or {})
+        return _object(record, "execution")
 
     async def traces(self, execution_id: str) -> list[dict[str, Any]]:
         """Every trace event of the run, oldest first; empty when none were recorded.
@@ -579,7 +591,7 @@ class KasalClient:
                 if error.status_code == 404 and not rows:
                     return []
                 raise
-            page = list((answer or {}).get("traces", []))
+            page = list(_object(answer, "traces").get("traces", []))
             added = _append_new(rows, seen, page)
             if len(page) < _TRACE_PAGE or not added:
                 return rows
@@ -610,7 +622,7 @@ class KasalClient:
                     "offset": offset,
                 },
             )
-            page = list((answer or {}).get("history", []))
+            page = list(_object(answer, "history").get("history", []))
             added = _append_new(rows, seen, page)
             if len(page) < _HISTORY_PAGE or not added:
                 return rows
@@ -629,7 +641,7 @@ class KasalClient:
             f"/executions/{execution_id}/stop",
             json={"stop_type": "graceful", "reason": "Stopped by the headless client"},
         )
-        return dict(answer or {})
+        return _object(answer, "stop")
 
 
 @dataclass
@@ -678,6 +690,32 @@ def _append_new(
         rows.append(dict(row))
         added += 1
     return added
+
+
+def _object(answer: Any, what: str) -> dict[str, Any]:
+    """An answer that must be a JSON object; no answer is an empty object."""
+    if answer is None:
+        return {}
+    if not isinstance(answer, dict):
+        raise KasalError(None, f"{what}: the answer is not an object")
+    return answer
+
+
+def _rows(answer: Any, what: str) -> list[dict[str, Any]]:
+    """An answer that must be a JSON list of objects; no answer is an empty list."""
+    if answer is None:
+        return []
+    if not isinstance(answer, list) or not all(isinstance(row, dict) for row in answer):
+        raise KasalError(None, f"{what}: the answer is not a list of objects")
+    return answer
+
+
+def _id_of(answer: Any, what: str) -> str:
+    """The id an answer carries; an answer without one is a KasalError."""
+    identifier = answer.get("id") if isinstance(answer, dict) else None
+    if identifier is None or identifier == "":
+        raise KasalError(None, f"{what}: the answer names no id")
+    return str(identifier)
 
 
 def _tool_label(tool_id: str) -> str:

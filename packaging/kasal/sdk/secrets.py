@@ -33,7 +33,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
-from kasal.sdk.settings import RUN_NAME, Settings
+from kasal.sdk.settings import (
+    MIN_SECRET_LENGTH,
+    RUN_NAME,
+    Settings,
+    is_secret_key,
+    is_short_secret,
+)
 from kasal.sdk.tool_flags import withheld_note
 
 #: The content of a ``${file:…}`` or ``${output:…}`` reference becomes a tool
@@ -57,6 +63,16 @@ _MALFORMED = (
 
 class ResolutionError(ValueError):
     """A reference cannot be resolved. The message never contains a value."""
+
+
+def _too_short(reference: str, source: str) -> str:
+    """The refusal for a credential too short to be one: it names where the value
+    came from, never the value."""
+    return (
+        f"{reference} ({source}): the credential is shorter than {MIN_SECRET_LENGTH} "
+        "characters — a value that short is almost always a mistake, and it "
+        "could not be hidden in the output; give the whole value"
+    )
 
 
 @dataclass(frozen=True)
@@ -278,6 +294,8 @@ class Resolver:
             raise ResolutionError(
                 f"${{env:{name}}}: environment variable {name} is not set"
             )
+        if value and is_secret_key(name) and is_short_secret(value):
+            raise ResolutionError(_too_short(f"${{env:{name}}}", f"variable {name}"))
         if value:
             self._sensitive.add(value)
         return value
@@ -337,8 +355,20 @@ class Resolver:
             )
         return self._reader
 
+    def _secret_source(self, name: str) -> str:
+        """Where a secret is read from, for a message: the variable or the scope key."""
+        env_name = secret_env_name(name)
+        if self._env.get(env_name):
+            return f"environment variable {env_name}"
+        key = self._settings.secrets.keys.get(name, name)
+        return f"key '{key}' of the secret scope"
+
     def _secret(self, name: str) -> str:
         value = self._env.get(secret_env_name(name)) or self._secrets.get(name)
+        if value and is_short_secret(value):
+            raise ResolutionError(
+                _too_short(f"${{secret:{name}}}", self._secret_source(name))
+            )
         if not value:
             problem = self._secret_problem(name)
             if problem:
@@ -357,6 +387,10 @@ class Resolver:
                 ) from None
             if not isinstance(value, str) or not value:
                 raise ResolutionError(f"${{secret:{name}}}: key '{key}' is empty")
+            if is_short_secret(value):
+                raise ResolutionError(
+                    _too_short(f"${{secret:{name}}}", self._secret_source(name))
+                )
             self._secrets[name] = value
         self._sensitive.add(value)
         return value
@@ -381,10 +415,19 @@ class Resolver:
             # The whole value is one reference: a variable keeps its type, so
             # `${var:inner_dim_joins}` can be a list and `${var:dry_run}` a bool.
             return self._lookup(parts[0])
-        return "".join(
-            str(self._lookup(part)) if isinstance(part, Reference) else part
-            for part in parts
-        )
+        pieces: list[str] = []
+        for part in parts:
+            if not isinstance(part, Reference):
+                pieces.append(part)
+                continue
+            value = self._lookup(part)
+            if value is None:
+                # `catalog:` with no value: inside longer text it would be the word "None".
+                raise ResolutionError(
+                    f"{part}: the value is empty — set it in kasal.yml or with --var"
+                )
+            pieces.append(str(value))
+        return "".join(pieces)
 
     def resolve(self, value: Any) -> Any:
         """A copy of ``value`` with every reference replaced.

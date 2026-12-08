@@ -736,3 +736,48 @@ async def test_import_flow_needs_a_name(client):
     nameless = Definition(kind="flow", name="", path=None, raw={**flow.raw, "name": ""})
     with pytest.raises(KasalError, match="no name"):
         await client.import_flow(nameless, [])
+
+
+# ------------------------------------------- a garbage answer from the server
+
+GARBAGE_ANSWERS = [
+    (("GET", "/api/v1/crews"), "not a list"),
+    (("GET", "/api/v1/crews"), [1, 2]),
+    (("POST", "/api/v1/agents"), ["not", "an", "object"]),
+    (("POST", "/api/v1/tasks"), {"name": "an answer without an id"}),
+    (("POST", "/api/v1/crews"), "saved"),
+]
+
+
+@pytest.mark.parametrize("route, answer", GARBAGE_ANSWERS, ids=str)
+async def test_a_garbage_answer_to_a_crew_import_is_a_kasal_error(route, answer):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if (request.method, request.url.path) == route:
+            return httpx.Response(200, json=answer)
+        if (request.method, request.url.path) == ("GET", "/api/v1/crews"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"id": "row-1", "name": "row"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://example.com"
+    ) as http:
+        with pytest.raises(KasalError):
+            await KasalClient(http).import_crew(load_definition(CONFIG_CREW))
+
+
+@pytest.mark.parametrize(
+    "answer", ["not a list", [{"id": "flow-1"}, "stray"]], ids=["text", "mixed"]
+)
+async def test_a_garbage_flow_list_is_a_kasal_error(answer):
+    flow = Definition(
+        kind="flow", name="Flow", path=None, raw={"name": "Flow", "nodes": []}
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://example.com"
+    ) as http:
+        with pytest.raises(KasalError):
+            await KasalClient(http).import_flow(flow, [])

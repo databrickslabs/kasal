@@ -424,12 +424,16 @@ def test_two_agents_with_one_name_are_refused(tmp_path):
     assert str(path) in str(raised.value)
 
 
+def test_two_tasks_without_a_name_are_one_name_and_refused():
+    with pytest.raises(DefinitionError, match="two tasks have no name or label"):
+        crew(task("task-1"), task("task-2"))
+
+
 def test_names_are_compared_per_kind_and_unnamed_nodes_are_left_alone():
     defn = crew(
         agent("agent-1", label="Extract"),
         task("task-1", label="Extract"),  # an agent and a task may share a label
-        task("task-2"),
-        task("task-3"),  # tasks without a label: the server has no default name
+        task("task-2"),  # one task without a label is fine
         # A task is saved under `label`, so two that differ there do not collide.
         task("task-4", label="Deploy", name="same"),
         task("task-5", label="Validate", name="same"),
@@ -529,10 +533,10 @@ def test_flow_detection(raw):
 def test_required_tool_ids_are_strings_once_in_file_order():
     defn = crew(
         agent(tools=[90, "86"]),
-        task("task-1", tools=["86", 88]),
-        task("task-2", tools="90"),
-        task("task-3"),
-        {"id": "task-4", "type": "taskNode"},
+        task("task-1", label="One", tools=["86", 88]),
+        task("task-2", label="Two", tools="90"),
+        task("task-3", label="Three"),
+        {"id": "task-4", "type": "taskNode", "data": {"label": "Four"}},
         {"id": "task-5", "type": "taskNode", "data": "broken"},
     )
 
@@ -555,7 +559,11 @@ def test_placeholders_look_into_nested_values_and_name_the_task():
             },
         ),
         task("task-2", name="Deploy", tool_configs={"Tool B": {"k": "<X1_Y>"}}),
-        task("task-3", tool_configs={"Tool C": {"k": "<A>"}, "Tool D": "broken"}),
+        task(
+            "task-3",
+            label="Three",
+            tool_configs={"Tool C": {"k": "<A>"}, "Tool D": "broken"},
+        ),
         task("task-4", tool_configs="broken"),
         agent(tool_configs={"Tool A": {"token": "<YOUR_TOKEN>"}}),
     )
@@ -566,7 +574,7 @@ def test_placeholders_look_into_nested_values_and_name_the_task():
         "Extract / Tool A / url",
         "Extract / Tool A / nested.deep",
         "Deploy / Tool B / k",
-        "task-3 / Tool C / k",
+        "Three / Tool C / k",
     ]
 
 
@@ -686,11 +694,14 @@ def test_overlay_uses_a_title_a_task_already_configures_even_if_unknown():
 
 def test_overlay_creates_data_and_replaces_broken_configs():
     defn = crew(
-        task("task-1", tools=[90], tool_configs="broken"),
+        task("task-1", label="One", tools=[90], tool_configs="broken"),
         task(
-            "task-2", tools=["90"], tool_configs={"Pipeline Config Generator": "broken"}
+            "task-2",
+            label="Two",
+            tools=["90"],
+            tool_configs={"Pipeline Config Generator": "broken"},
         ),
-        task("task-3", tools=["86"]),
+        task("task-3", label="Three", tools=["86"]),
     )
 
     filled = with_tool_configs(defn, {"Pipeline Config Generator": {"catalog": "dev"}})
@@ -710,3 +721,22 @@ def test_empty_overlays_return_an_equal_copy():
     assert filled.raw == defn.raw
     assert filled.raw is not defn.raw
     assert unknown_tool_titles(defn, {}) == []
+
+
+# ------------------------------------------------ a file nested too deeply
+
+
+def test_a_definition_nested_past_the_limit_is_a_definition_error(tmp_path):
+    path = tmp_path / "deep.json"
+    path.write_text('{"name": "Deep", "nodes": [' + "[" * 150 + "]" * 150 + "]}")
+
+    with pytest.raises(DefinitionError, match="nested too deeply"):
+        load_definition(path)
+
+
+def test_a_definition_past_the_python_recursion_limit_is_a_definition_error(tmp_path):
+    path = tmp_path / "deeper.json"
+    path.write_text('{"name": "Deeper", "nodes": [' + "[" * 5000 + "]" * 5000 + "]}")
+
+    with pytest.raises(DefinitionError, match="nested too deeply"):
+        load_definition(path)

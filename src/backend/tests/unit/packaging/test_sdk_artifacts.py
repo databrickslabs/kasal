@@ -609,3 +609,51 @@ def test_a_completed_run_whose_tool_failed_reports_it(tmp_path):
         files.tool_errors
     )
     assert SECRET not in (tmp_path / "result.json").read_text()
+
+
+# ------------------------------------------------ a multi-line secret, rewritten
+
+PEM = (
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n"
+    "VJTUt9Us8cKjMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictG\n"
+    "-----END PRIVATE KEY-----"
+)
+
+
+@pytest.mark.parametrize(
+    "rewritten",
+    [
+        PEM.replace("\n", " "),  # a tool turned the lines into spaces
+        PEM.replace("\n", "\r\n"),  # Windows line ends
+        PEM.replace("\n", ""),  # the lines joined without anything between
+        json.dumps(PEM)[1:-1],  # the newlines as JSON escapes
+    ],
+    ids=["spaces", "crlf", "joined", "json-escaped"],
+)
+def test_a_multi_line_secret_is_found_when_its_newlines_were_rewritten(rewritten):
+    text = f"the tool echoed [{rewritten}] back"
+    assert scrub(text, [PEM]) == f"the tool echoed [{REDACTED}] back"
+
+
+def test_a_multi_line_secret_is_not_split_by_a_different_line_break_in_the_text():
+    assert scrub("MIIEvQ is part of it", [PEM]) == "MIIEvQ is part of it"
+
+
+def test_a_rewritten_multi_line_secret_is_gone_from_every_run_record(tmp_path):
+    rewritten = PEM.replace("\n", " ")
+    write_run_outputs(
+        tmp_path,
+        execution={
+            "execution_id": "r",
+            "error": f"tool failed with {rewritten}",
+            "result": {"message": f"echo: {rewritten}"},
+        },
+        history=[],
+        traces=[{"id": 1, "output": {"text": rewritten}}],
+        secrets=[PEM],
+    )
+
+    for name in ("result.json", "traces.jsonl"):
+        assert "MIIEvQ" not in (tmp_path / name).read_text(), name
+        assert "VJTUt9" not in (tmp_path / name).read_text(), name

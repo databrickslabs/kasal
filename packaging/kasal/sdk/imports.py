@@ -58,7 +58,15 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from kasal.sdk.client import ExistsError, ImportedCrew, KasalClient, KasalError
+from kasal.sdk.client import (
+    ExistsError,
+    ImportedCrew,
+    KasalClient,
+    KasalError,
+    _id_of,
+    _object,
+    _rows,
+)
 from kasal.sdk.import_rows import (
     _AGENT_CLEARED_WITH_NULL,
     _CREW_COPIED,
@@ -204,7 +212,7 @@ class _CrewImport:
                     if error.status_code in (403, 404):
                         continue  # gone, or not this workspace's: nothing to reuse
                     raise
-                name = str((row or {}).get("name") or "")
+                name = str(_object(row, f"{path} row").get("name") or "")
                 names.setdefault(name, str(row_id))
         for node in self.nodes:
             previous_rows = (
@@ -248,8 +256,9 @@ class _CrewImport:
             created = await self.client.request(
                 "POST", "/agents", json=agent_body(_data(node))
             )
-            self.created_agents.append(str(created["id"]))
-            self._place(node, str(created["id"]))
+            created_id = _id_of(created, "agent")
+            self.created_agents.append(created_id)
+            self._place(node, created_id)
         new_tasks = [
             node
             for node in self._of(TASK_NODE)
@@ -258,8 +267,9 @@ class _CrewImport:
         for node in new_tasks:
             body = task_body(_data(node), self._agent_for(node))
             created = await self.client.request("POST", "/tasks", json=body)
-            self.created_tasks.append(str(created["id"]))
-            self._place(node, str(created["id"]))
+            created_id = _id_of(created, "task")
+            self.created_tasks.append(created_id)
+            self._place(node, created_id)
         contexts = self._contexts()
         for node in new_tasks:
             row_id = self.row_by_node[str(node.get("id") or "")]
@@ -447,13 +457,13 @@ class _CrewImport:
         ]
         if not dropped_agents and not dropped_tasks:
             return
-        crews = await self.client.request("GET", "/crews") or []
-        flows = await self.client.request("GET", "/flows") or []
+        crews = _rows(await self.client.request("GET", "/crews"), "crews")
+        flows = _rows(await self.client.request("GET", "/flows"), "flows")
         elsewhere = _other_crews(previous, crews) + json.dumps(flows, default=str)
         tasks = [t for t in dropped_tasks if t not in elsewhere]
         for task_id in tasks:
             await self._delete("/tasks", task_id)
-        all_tasks = await self.client.request("GET", "/tasks") or []
+        all_tasks = _rows(await self.client.request("GET", "/tasks"), "tasks")
         in_use = {
             str(task.get("agent_id"))
             for task in all_tasks
@@ -507,7 +517,7 @@ async def import_crew(
     nodes = raw.get("nodes") or []
     check_unique_names(nodes)
     check_types(nodes)
-    existing = list(await client.request("GET", "/crews") or [])
+    existing = _rows(await client.request("GET", "/crews"), "crews")
     previous = named(existing, name, "crew")
     if previous is not None and not replace:
         raise ExistsError("crew", name, str(previous.get("id")))
@@ -544,7 +554,7 @@ async def import_crew(
         await work.update_existing_rows()
         await work.remove_dropped_rows(previous)
     return ImportedCrew(
-        crew_id=str(saved["id"]),
+        crew_id=_id_of(saved, "crew"),
         name=name,
         agent_ids=work.agent_ids,
         task_ids=work.task_ids,

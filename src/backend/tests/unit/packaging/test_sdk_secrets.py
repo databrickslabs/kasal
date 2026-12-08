@@ -255,7 +255,7 @@ def test_secret_comes_from_the_scope_and_is_read_once(tmp_path):
 
 
 def test_environment_wins_over_the_scope(tmp_path):
-    scope = Scope({"client-secret": "from-scope", "tenant-key": "t"})
+    scope = Scope({"client-secret": "from-scope", "tenant-key": "tenant-id-value"})
     subject = resolver(
         tmp_path,
         env={"KASAL_SECRET_CLIENT_SECRET": SECRET, "KASAL_SECRET_TENANT_ID": ""},
@@ -264,7 +264,7 @@ def test_environment_wins_over_the_scope(tmp_path):
 
     assert subject.resolve("${secret:client_secret}") == SECRET
     # An empty override is no override.
-    assert subject.resolve("${secret:tenant-id}") == "t"
+    assert subject.resolve("${secret:tenant-id}") == "tenant-id-value"
     assert scope.reads == ["tenant-key"]
 
 

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
+from kasal.sdk.import_rows import UNNAMED_AGENT
 from kasal.sdk.settings import is_secret_key
 from kasal.sdk.tool_options import TOOL_OPTIONS, TOOL_TITLES
 
@@ -41,6 +42,9 @@ CREW_NODE = "crewNode"
 #: A definition file larger than this is not read: an export of a crew or a
 #: flow is a few hundred kilobytes at most.
 MAX_DEFINITION_BYTES = 5 * 1024 * 1024
+
+#: How deeply a definition may nest. An export nests seven or eight levels.
+MAX_DEFINITION_DEPTH = 100
 
 #: Node types that carry tools and their configuration.
 _TOOL_NODES = (AGENT_NODE, TASK_NODE)
@@ -120,17 +124,18 @@ def _refuse_duplicate_names(raw: Mapping[str, Any], source: str) -> None:
         seen: set[str] = set()
         for node in _nodes(raw, node_type):
             name = _saved_name(node)
-            # The server saves every agent without a name as "Unnamed Agent",
-            # so two of them collide like any other pair. A task has no such
-            # default; one without a name is refused by the server on its own.
-            if name in seen and (name or node_type == AGENT_NODE):
+            # The server keeps an agent without a name as "Unnamed Agent", and a
+            # task without one with an empty name (both are accepted). Either way
+            # two of them share one name, so one would be dropped by a run.
+            key = name or (UNNAMED_AGENT if node_type == AGENT_NODE else "")
+            if key in seen:
                 called = f"are called '{name}'" if name else "have no name or label"
                 raise DefinitionError(
                     f"{source}: two {what} {called}. A saved crew is "
                     f"run by the names of its {what}, so one of them would be "
                     "dropped; give each its own label"
                 )
-            seen.add(name)
+            seen.add(key)
 
 
 def definition_from_dict(raw: object, *, path: Path | None = None) -> Definition:
@@ -186,11 +191,33 @@ def load_definition(path: Path) -> Definition:
         )
     try:
         raw = json.loads(text)
+    except RecursionError:
+        raise DefinitionError(f"{path}: is nested too deeply to be read") from None
     except ValueError as error:  # JSONDecodeError
         raise DefinitionError(
             f"{path}: is not valid JSON ({type(error).__name__})"
         ) from None
+    if _nested_beyond(raw, MAX_DEFINITION_DEPTH):
+        raise DefinitionError(f"{path}: is nested too deeply to be read")
     return definition_from_dict(raw, path=path)
+
+
+def _nested_beyond(value: object, limit: int) -> bool:
+    """Whether a parsed value nests deeper than ``limit`` lists or objects.
+
+    Read without recursion: the depth is what a later walk of the file would
+    recurse through, so it is checked before any walk.
+    """
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if depth > limit:
+            return True
+        if isinstance(item, Mapping):
+            pending.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            pending.extend((child, depth + 1) for child in item)
+    return False
 
 
 def _require_crew(defn: Definition, what: str) -> None:

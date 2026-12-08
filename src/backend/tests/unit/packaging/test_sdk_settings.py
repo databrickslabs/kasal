@@ -292,10 +292,10 @@ def test_invalid_yaml_names_the_line_and_not_the_content(tmp_path):
 def test_invalid_yaml_without_a_position(tmp_path, monkeypatch):
     import yaml
 
-    def broken(_text):
+    def broken(_text, **_options):
         raise yaml.YAMLError("no mark")
 
-    monkeypatch.setattr("kasal.sdk.settings.yaml.safe_load", broken)
+    monkeypatch.setattr("kasal.sdk.settings.yaml.load", broken)
     with pytest.raises(SettingsError, match="is not valid YAML$"):
         load(tmp_path, "version: 1\n")
 
@@ -484,10 +484,10 @@ variables:
 
 
 def test_nesting_that_is_too_deep_to_load_is_a_settings_error(tmp_path, monkeypatch):
-    def too_deep(text):
+    def too_deep(text, **_options):
         raise RecursionError
 
-    monkeypatch.setattr(settings_module.yaml, "safe_load", too_deep)
+    monkeypatch.setattr(settings_module.yaml, "load", too_deep)
 
     with pytest.raises(SettingsError, match="is nested too deeply"):
         load(tmp_path, "version: 1\n")
@@ -501,3 +501,24 @@ def test_nesting_that_is_too_deep_to_count_is_a_settings_error(tmp_path, monkeyp
 
     with pytest.raises(SettingsError, match="is nested too deeply"):
         load(tmp_path, "version: 1\n")
+
+
+def test_a_key_written_twice_is_refused_not_silently_overwritten(tmp_path):
+    """YAML keeps the last of two equal keys; a second run must not replace the first."""
+    path = tmp_path / "kasal.yml"
+    path.write_text(
+        "version: 1\n"
+        "runs:\n"
+        "  config:\n    definition: a.json\n"
+        "  config:\n    definition: b.json\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SettingsError, match="config"):
+        load_settings(path, env={})
+
+
+def test_version_must_be_the_whole_number_one(tmp_path):
+    path = tmp_path / "kasal.yml"
+    path.write_text("version: 1.0\nruns: {}\n", encoding="utf-8")
+    with pytest.raises(SettingsError, match="version"):
+        load_settings(path, env={})

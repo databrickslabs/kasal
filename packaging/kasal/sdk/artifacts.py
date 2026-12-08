@@ -48,7 +48,9 @@ settings the run was started with.
 
 - ``result.json``, ``traces.jsonl`` and the three report files are records to
   read. In them every value passed as ``secrets`` is replaced wherever it
-  occurs, also in its JSON-escaped, URL-quoted and base64 forms (``scrub``).
+  occurs, also in its JSON-escaped, URL-quoted and base64 forms (``scrub``); a
+  value that spans lines (a key's PEM body) is found whatever white space a tool
+  put between its lines.
   In ``result.json`` and ``traces.jsonl`` a value under a key that names a
   credential (``settings.is_secret_key``) is replaced as well, also where key
   and value appear inside text, and ``result.json`` lists where under
@@ -71,14 +73,12 @@ under ``withheld``, so that a later run cannot build on them unnoticed.
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Collection, Iterable, Mapping, Sequence
-from urllib.parse import quote, quote_plus
 
 from kasal.sdk.handoff import (
     CONFIG_KEY,
@@ -86,7 +86,18 @@ from kasal.sdk.handoff import (
     handoff_texts,
     live_config_answer,
 )
-from kasal.sdk.settings import is_secret_key
+from kasal.sdk.redaction import (
+    MIN_SECRET_LENGTH,
+    REDACTED,
+    Needles,
+    environment_secrets,
+    holds_secret,
+    redacted,
+    scrub,
+    scrub_text,
+    scrubbed,
+    redact_text,
+)
 from kasal.sdk.tool_errors import (
     CATCH_ALL_VIEW,
     as_json_object,
@@ -111,7 +122,6 @@ __all__ = [
     "write_run_outputs",
 ]
 
-REDACTED = "***REDACTED***"
 #: Files a run can leave directly in its folder (`${output:RUN/FILE}` names one).
 ARTIFACT_FILES = frozenset(
     {
@@ -127,13 +137,6 @@ ARTIFACT_FILES = frozenset(
 )
 #: Folders a run can leave, one file per metric view in each.
 ARTIFACT_FOLDERS = ("metric_views", "sql", "mappings")
-MIN_SECRET_LENGTH = 4
-#: Environment variables that hold a Databricks credential when they are set.
-CREDENTIAL_VARIABLES = (
-    "DATABRICKS_TOKEN",
-    "DATABRICKS_CLIENT_SECRET",
-    "DATABRICKS_API_KEY",
-)
 # What the writer puts into each folder; nothing else is ever removed from one.
 _FOLDER_SUFFIXES = {"metric_views": ".yml", "sql": ".sql", "mappings": ".yml"}
 
@@ -159,21 +162,6 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_JSON_DEPTH = 6
 _PRIVATE_DIR = 0o700
 _PRIVATE_FILE = 0o600
-# "key": "value" inside text, also where the quotes are JSON-escaped (\" or
-# \\\"). The run of backslashes is bounded: an unbounded one makes a long row of
-# backslashes quadratic to search.
-_QUOTED_PAIR = re.compile(
-    r"""(?P<kq>\\{0,7}["'])(?P<key>[A-Za-z0-9_.\-]{1,80})(?P=kq)(?P<sep>\s*:\s*)"""
-    r"""(?P<vq>\\{0,7}["'])(?P<value>.*?)(?<!\\)(?P=vq)""",
-    re.DOTALL,
-)
-# key: and key= without quotes (YAML, query strings, log lines). Only the key
-# is matched here, so that `https:` does not take the rest of an address with it.
-_BARE_KEY = re.compile(r"(?<![A-Za-z0-9_.\-])(?P<key>[A-Za-z0-9_.\-]{1,80})\s*[:=]\s*")
-_BARE_VALUE = re.compile(r"""[^\s"'\\,;&{}\[\]()]+""")
-_NOT_A_CREDENTIAL = re.compile(
-    r"^(?:-?\d+(?:\.\d+)?|true|false|null|none|yes|no)$", re.I
-)
 
 
 class OutputError(RuntimeError):
@@ -207,169 +195,6 @@ class WrittenOutputs:
     tool_warnings: tuple[str, ...] = ()
     degraded: tuple[str, ...] = ()
     withheld: tuple[str, ...] = ()
-
-
-# --------------------------------------------------------------------------
-# credentials
-# --------------------------------------------------------------------------
-
-
-def _forms(secret: str) -> set[str]:
-    """The ways one secret can appear in text that was encoded on its way here."""
-    raw = secret.encode("utf-8")
-    encoded = {
-        base64.b64encode(raw).decode("ascii"),
-        base64.urlsafe_b64encode(raw).decode("ascii"),
-    }
-    forms = {
-        secret,
-        json.dumps(secret)[1:-1],
-        json.dumps(secret, ensure_ascii=False)[1:-1],
-        # escaped twice: JSON text carried inside a JSON string
-        json.dumps(json.dumps(secret)[1:-1])[1:-1],
-        quote(secret, safe=""),
-        quote_plus(secret),
-        *encoded,
-        *(form.rstrip("=") for form in encoded),
-    }
-    return {form for form in forms if len(form) >= MIN_SECRET_LENGTH}
-
-
-def _needles(secrets: Collection[str]) -> list[str]:
-    """Every form of every usable secret, longest first so none is cut in half.
-
-    A value is searched for without the white space around it: a credential
-    read from a file or a variable often ends in a newline, and what a server
-    echoes back does not.
-    """
-    found: set[str] = set()
-    for secret in secrets:
-        if not isinstance(secret, str):
-            continue
-        value = secret.strip()
-        if len(value) >= MIN_SECRET_LENGTH:
-            found |= _forms(value)
-    return sorted(found, key=len, reverse=True)
-
-
-def environment_secrets(env: Mapping[str, str] | None = None) -> set[str]:
-    """The Databricks credentials the environment holds, to pass as ``secrets``.
-
-    A run signed in from the environment (``databricks.auth: env``) never
-    names its credential in the settings file, so nothing else would know to
-    look for it in what the server sends back.
-
-    Args:
-        env: The environment to read; this process's when ``None``.
-    """
-    values = os.environ if env is None else env
-    found = {str(values.get(name) or "").strip() for name in CREDENTIAL_VARIABLES}
-    return {value for value in found if len(value) >= MIN_SECRET_LENGTH}
-
-
-def _scrub_text(text: str, needles: Sequence[str]) -> str:
-    for needle in needles:
-        if needle in text:
-            text = text.replace(needle, REDACTED)
-    return text
-
-
-def _scrubbed(value: Any, needles: Sequence[str]) -> Any:
-    if isinstance(value, str):
-        return _scrub_text(value, needles)
-    if isinstance(value, Mapping):
-        return {
-            _scrubbed(key, needles): _scrubbed(item, needles)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [_scrubbed(item, needles) for item in value]
-    return value
-
-
-def scrub(value: Any, secrets: Collection[str]) -> Any:
-    """A copy of ``value`` with every occurrence of each secret replaced.
-
-    Works through mappings (keys and values), lists and text. A secret is also
-    found in its JSON-escaped, URL-quoted and base64 forms, because a tool's
-    answer travels as text inside JSON and may quote a request it made.
-    White space around a secret is ignored. A secret shorter than
-    ``MIN_SECRET_LENGTH`` characters is not searched for: it would match
-    ordinary words.
-
-    This finds a secret that was encoded as a whole. It cannot find one that
-    was encoded together with other text (base64 of a longer string).
-    """
-    needles = _needles(secrets)
-    return _scrubbed(value, needles) if needles else value
-
-
-def _holds_secret(text: str, needles: Sequence[str]) -> bool:
-    return any(needle in text for needle in needles)
-
-
-def _is_credential(key: str, value: str) -> bool:
-    return (
-        bool(value)
-        and value != REDACTED
-        and is_secret_key(key)
-        and not _NOT_A_CREDENTIAL.match(value)
-    )
-
-
-def _redact_text(text: str) -> tuple[str, bool]:
-    """Replace the value of every credential-named ``key: value`` pair in text."""
-    changed = False
-
-    def quoted(match: re.Match[str]) -> str:
-        nonlocal changed
-        if not _is_credential(match["key"], match["value"]):
-            return match[0]
-        changed = True
-        key = f"{match['kq']}{match['key']}{match['kq']}"
-        return f"{key}{match['sep']}{match['vq']}{REDACTED}{match['vq']}"
-
-    text = _QUOTED_PAIR.sub(quoted, text)
-    pieces: list[str] = []
-    position = 0
-    for found in _BARE_KEY.finditer(text):
-        # The key is judged before its value is read: reading the value of
-        # every `word:` in a long text is what makes this slow.
-        if found.start() < position or not is_secret_key(found["key"]):
-            continue
-        value = _BARE_VALUE.match(text, found.end())
-        if value is None or not _is_credential(found["key"], value[0]):
-            continue
-        pieces += [text[position : found.end()], REDACTED]
-        position = value.end()
-        changed = True
-    pieces.append(text[position:])
-    return "".join(pieces), changed
-
-
-def _redacted(value: Any, where: str, found: list[str]) -> Any:
-    """A copy of ``value`` with credential values replaced; ``found`` gets their paths."""
-    if isinstance(value, Mapping):
-        clean: dict[str, Any] = {}
-        for key, item in value.items():
-            path = f"{where}.{key}" if where else str(key)
-            if is_secret_key(str(key)) and isinstance(item, str) and item:
-                clean[key] = REDACTED
-                found.append(path)
-            else:
-                clean[key] = _redacted(item, path, found)
-        return clean
-    if isinstance(value, (list, tuple)):
-        return [
-            _redacted(item, f"{where}[{index}]", found)
-            for index, item in enumerate(value)
-        ]
-    if isinstance(value, str):
-        text, changed = _redact_text(value)
-        if changed:
-            found.append(f"{where} (inside the text)")
-        return text
-    return value
 
 
 # --------------------------------------------------------------------------
@@ -608,7 +433,7 @@ def _write_views(
     definitions: Mapping[str, Any],
     statements: Mapping[str, Any],
     mappings: Mapping[str, Any],
-    needles: Sequence[str],
+    needles: Needles,
 ) -> list[str]:
     """Write the per-view files and ``metric_views.json``; return what was held back."""
     stems = _file_stems([*definitions, *statements, *mappings])
@@ -622,7 +447,7 @@ def _write_views(
         for name, content in items.items():
             relative = f"{folder}/{stems[name]}{suffix}"
             text = _text(content)
-            if _holds_secret(text, needles):
+            if holds_secret(text, needles):
                 skipped.append(relative)
                 continue
             writer.write(relative, text)
@@ -699,13 +524,13 @@ def write_run_outputs(
         OutputError: a symbolic link is where a folder or file would be written.
     """
     writer = _Writer(Path(out_dir), root)
-    needles = _needles(secrets)
+    needles = Needles(secrets)
     redactions: list[str] = []
 
     def clean(value: Any, where: str) -> Any:
         # Known values first, whole: replacing by key first can cut a value in
         # two at a space and leave its tail behind.
-        return _redacted(_scrubbed(value, needles), where, redactions)
+        return redacted(scrubbed(value, needles), where, redactions)
 
     result = unwrapped(execution.get("result"))
     record: dict[str, Any] = {
@@ -739,7 +564,7 @@ def write_run_outputs(
     )
 
     def shown(texts: Iterable[str]) -> list[str]:
-        return [_redact_text(_scrub_text(text, needles))[0] for text in texts]
+        return [redact_text(scrub_text(text, needles))[0] for text in texts]
 
     flags = tool_flags(result, answers)
     live = live_config_answer(result, answers)
@@ -750,7 +575,7 @@ def write_run_outputs(
     for name, text in consumed.items():
         if name in withheld:
             continue
-        if _holds_secret(text, needles):
+        if holds_secret(text, needles):
             skipped.append(name)
         else:
             # A hand-off file is the value and nothing else: the generator
@@ -759,7 +584,7 @@ def write_run_outputs(
 
     reports = _report_texts(answer)
     for name, text in reports.items():
-        writer.write(name, _scrub_text(text, needles))
+        writer.write(name, scrub_text(text, needles))
     # The generator ran (it stored views) but its live answer is not in the
     # result or a trace: say so, the three files exist nowhere else.
     unavailable = (

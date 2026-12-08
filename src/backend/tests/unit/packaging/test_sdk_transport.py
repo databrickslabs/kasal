@@ -626,3 +626,60 @@ def test_the_lock_on_windows_uses_the_byte_range_lock(tmp_path, monkeypatch):
             with transport._exclusive(tmp_path):
                 pass
     assert calls == [(FakeMsvcrt.LK_NBLCK, 1)]
+
+
+# ------------------------------------------------ server addresses and folders
+
+
+def test_a_plain_http_address_off_this_machine_is_refused_before_anything_is_sent():
+    with pytest.raises(TransportError, match="must use https"):
+        transport.server_address("http://kasal.example.com")
+
+
+def test_a_malformed_address_is_refused_without_quoting_it():
+    """The address can carry a password; the message must not echo it."""
+    with pytest.raises(TransportError) as raised:
+        transport.server_address("https://user:s3cret@kasal.example.com:notaport")
+
+    assert "s3cret" not in str(raised.value)
+
+
+def test_a_folder_of_someone_else_keeps_its_permissions_and_is_refused(tmp_path):
+    folder = tmp_path / "shared"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("not Kasal's")
+    folder.chmod(0o755)
+
+    with pytest.raises(TransportError, match="not Kasal's"):
+        transport._data_directory(folder)
+
+    assert _mode(folder) == 0o755
+
+
+def test_an_empty_folder_is_made_private(tmp_path):
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    folder.chmod(0o755)
+
+    transport._data_directory(folder)
+
+    assert _mode(folder) == 0o700
+
+
+def test_a_folder_marked_as_kasal_data_is_made_private(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    (folder / "kasal.db").write_text("")
+    folder.chmod(0o755)
+
+    transport._data_directory(folder)
+
+    assert _mode(folder) == 0o700
+
+
+def test_a_missing_data_folder_is_created_private(tmp_path):
+    folder = tmp_path / "new" / "data"
+
+    transport._data_directory(folder)
+
+    assert _mode(folder) == 0o700

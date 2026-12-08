@@ -26,7 +26,14 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
-from kasal.sdk.client import ExistsError, ImportedCrew, KasalClient, KasalError
+from kasal.sdk.client import (
+    ExistsError,
+    ImportedCrew,
+    KasalClient,
+    KasalError,
+    _id_of,
+    _rows,
+)
 from kasal.sdk.imports import named
 
 if TYPE_CHECKING:
@@ -277,17 +284,18 @@ async def import_flow(
         "edges": pointed["edges"],
         "flow_config": pointed["c"],
     }
-    existing = list(await client.request("GET", "/flows") or [])
+    existing = _rows(await client.request("GET", "/flows"), "flows")
     previous = named(existing, name, "flow")
     if previous is not None:
         if not replace:
             raise ExistsError("flow", name, str(previous.get("id")))
-        saved = await client.request("PUT", f"/flows/{previous['id']}", json=body)
-        return str((saved or previous)["id"])
+        flow_id = _id_of(previous, "flow")
+        saved = await client.request("PUT", f"/flows/{flow_id}", json=body)
+        return _id_of(saved or previous, "flow")
     first_crew = crew_ids.get(str(raw.get("crew_id") or "")) or next(
         iter(crew_ids.values()), None
     )
     if first_crew:
         body["crew_id"] = first_crew
     saved = await client.request("POST", "/flows", json=body)
-    return str(saved["id"])
+    return _id_of(saved, "flow")

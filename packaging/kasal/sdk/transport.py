@@ -39,6 +39,7 @@ import httpx
 
 LOCAL_BASE_URL = "http://kasal.local"
 LOCK_FILE = ".kasal.lock"
+KASAL_DATABASE = "kasal.db"
 # The four variables local_app decides, whatever the caller's environment says.
 OWNED_ENV = ("DATABASE_TYPE", "SQLITE_DB_PATH", "LOG_DIR", "LOCAL_DEV_AUTH")
 _REQUEST_TIMEOUT = httpx.Timeout(120.0)
@@ -204,11 +205,17 @@ def _host_name(host: str) -> str:
         return name
 
 
-def _server_address(url: str, allow_hosts: Sequence[str]) -> str:
-    """The address as the client uses it, after checking the server may be used.
+_NOT_AN_ADDRESS = (
+    "not a server address: write it as https://HOST[:PORT][/PATH] "
+    "(http is for localhost only)"
+)
 
-    The port plays no part in whether a host is allowed. The sign-in hook pins
-    scheme, host and port of the address returned here.
+
+def server_address(url: str) -> tuple[str, str]:
+    """The address as the client uses it, and its host, when the form is acceptable.
+
+    Accepted: ``https`` (or ``http`` to this machine), a host, no user name or
+    password. The address is not echoed in the refusal: it may carry a password.
     """
     try:
         parts = urlsplit(url.strip())
@@ -216,23 +223,32 @@ def _server_address(url: str, allow_hosts: Sequence[str]) -> str:
         user, password = parts.username, parts.password
         _ = parts.port  # raises for a port that is not a number
     except ValueError:  # a malformed IPv6 literal, a bad port
-        raise TransportError(f"not a server address: {url!r}") from None
+        raise TransportError(_NOT_AN_ADDRESS) from None
     if parts.scheme not in ("http", "https") or not host:
-        raise TransportError(f"not a server address: {url!r}")
+        raise TransportError(_NOT_AN_ADDRESS)
     if user is not None or password is not None:
         raise TransportError("the server address may not carry a user name or password")
-    local = host in _LOCAL_HOSTS
-    if parts.scheme == "http" and not local:
+    if parts.scheme == "http" and host not in _LOCAL_HOSTS:
         raise TransportError(
             "the server address must use https (http is for localhost only)"
         )
+    return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}", host
+
+
+def _server_address(url: str, allow_hosts: Sequence[str]) -> str:
+    """The address as the client uses it, after checking the server may be used.
+
+    The port plays no part in whether a host is allowed. The sign-in hook pins
+    scheme, host and port of the address returned here.
+    """
+    address, host = server_address(url)
     allowed = {_host_name(name) for name in allow_hosts} - {""}
-    if not (local or host in allowed):
+    if not (host in _LOCAL_HOSTS or host in allowed):
         raise TransportError(
             f"{host!r} was not named on the command line, so nothing is sent to it; "
             f"if this is your Kasal server, name it with --allow-host {host}"
         )
-    return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}"
+    return address
 
 
 @asynccontextmanager
@@ -352,13 +368,33 @@ def _private_files() -> Iterator[None]:
         os.umask(before)
 
 
-def _private_directory(path: Path) -> None:
-    """Create ``path`` for its owner only; tighten it when it already exists."""
-    path.mkdir(parents=True, exist_ok=True, mode=_PRIVATE_DIR)
+def _data_directory(path: Path) -> None:
+    """Create the data directory for its owner only, or accept one that is Kasal's.
+
+    A folder that does not exist is created private. An empty folder, or one that
+    already holds Kasal's database or lock file, is made private. Any other folder
+    with files in it is someone else's (``data_dir: ~`` is a home folder): its mode
+    is not changed and the run is refused, rather than locking the owner out.
+    """
+    if path.exists() and not path.is_dir():
+        raise TransportError(f"{path} is not a folder; choose a folder for data_dir")
     try:
+        if path.is_dir() and any(path.iterdir()) and not _is_kasal_folder(path):
+            raise TransportError(
+                f"{path} holds files that are not Kasal's (it has no {LOCK_FILE} or "
+                f"{KASAL_DATABASE}), so its permissions are left as they are. Choose "
+                "an empty folder for server.data_dir, or the folder of an earlier run"
+            )
+        path.mkdir(parents=True, exist_ok=True, mode=_PRIVATE_DIR)
         path.chmod(_PRIVATE_DIR)
-    except OSError:  # not ours to change (a shared folder): the files are still private
-        pass
+    except OSError as error:
+        raise TransportError(
+            f"{path} cannot be made private for this run ({type(error).__name__})"
+        ) from None
+
+
+def _is_kasal_folder(path: Path) -> bool:
+    return any((path / marker).exists() for marker in (LOCK_FILE, KASAL_DATABASE))
 
 
 def _refuse_run_child() -> None:
@@ -501,10 +537,10 @@ async def local_app(
     reserved = sorted(set(extra) & set(OWNED_ENV))
     if reserved:
         raise TransportError(f"extra_env may not set {', '.join(reserved)}")
-    database = data_dir / "kasal.db"
+    database = data_dir / KASAL_DATABASE
     logs = data_dir / "logs"
-    _private_directory(data_dir)
-    _private_directory(logs)
+    _data_directory(data_dir)
+    logs.mkdir(exist_ok=True, mode=_PRIVATE_DIR)  # made by this run, in its folder
     if database.is_file():  # left by an earlier version, or copied in
         try:
             database.chmod(_PRIVATE_FILE)

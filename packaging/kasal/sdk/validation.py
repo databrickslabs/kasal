@@ -29,10 +29,8 @@ once and the value discarded.
 """
 
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
-from urllib.parse import urlsplit
 
 from kasal.sdk.artifacts import ARTIFACT_FILES, ARTIFACT_FOLDERS
 from kasal.sdk.definitions import (
@@ -62,15 +60,20 @@ from kasal.sdk.secrets import (
     output_references,
 )
 from kasal.sdk.settings import (
+    MIN_SECRET_LENGTH,
     ModelSpec,
     RunSpec,
     Settings,
     SettingsError,
+    is_plain_value,
+    is_short_secret,
+    literal_secret_values,
     literal_secrets,
 )
+from kasal.sdk.problems import SETTINGS, Problem, block, warn
+from kasal.sdk.server_checks import server_problems, sign_in_problems
 from kasal.sdk.tool_flags import withheld_note
 
-SETTINGS = "settings"
 DEPLOYER = "Metric View Deployer"
 # The server refuses these as inputs of a saved crew: the engine reads them as
 # settings of the run (how the crew runs, which tools it gets, the run's own
@@ -101,33 +104,8 @@ RESERVED_INPUTS = frozenset(
         "trigger_hops",
     }
 )
-# Hosts on this machine: a server there needs no --allow-host.
-LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-# A Databricks CLI profile yields an OAuth token that lasts about an hour, and
-# an in-process run receives it once. Past this many minutes a run can outlive it.
-PROFILE_TOKEN_MINUTES = 45
 # The ids the scaffold ships: 00000000-0000-0000-0000-0000000000NN.
 _EXAMPLE_ID = re.compile(r"^0{8}-0{4}-0{4}-0{4}-0{10}\d{2}$")
-
-
-@dataclass(frozen=True)
-class Problem:
-    """One finding of ``validate``: which run, what, and whether it blocks the run."""
-
-    run: str
-    message: str
-    blocking: bool
-
-    def __str__(self) -> str:
-        return f"{self.run}: {'' if self.blocking else 'warning: '}{self.message}"
-
-
-def _block(run: str, message: str) -> Problem:
-    return Problem(run, message, True)
-
-
-def _warn(run: str, message: str) -> Problem:
-    return Problem(run, message, False)
 
 
 def select_runs(settings: Settings, names: Sequence[str]) -> list[RunSpec]:
@@ -167,9 +145,16 @@ def validate(
         specs = select_runs(settings, names)
         models = plan(settings).models
     except SettingsError as error:
-        return [_block(SETTINGS, str(error))]
+        return [block(SETTINGS, str(error))]
     resolver = resolver or Resolver(settings, output_dir=settings.output_dir)
     typed_in = literal_secrets(settings)
+    # A typed-in value shorter than MIN_SECRET_LENGTH is refused by a run: it
+    # would not be hidden in the output. Found here, before anything starts.
+    too_short = {
+        where
+        for where, value in literal_secret_values(settings)
+        if is_short_secret(value) and not is_plain_value(value)
+    }
     selected = [spec.name for spec in specs]
     problems: list[Problem] = []
     earlier: list[str] = []
@@ -187,9 +172,19 @@ def validate(
         problems.extend(trust_problems(spec, targets, resolver, trust=trust))
         prefix = f"runs.{spec.name}."
         for where in typed_in:
-            if where.startswith(prefix):
+            if where.startswith(prefix) and where in too_short:
                 problems.append(
-                    _warn(
+                    block(
+                        spec.name,
+                        f"{where[len(prefix):]} holds a credential shorter than "
+                        f"{MIN_SECRET_LENGTH} characters — a value that short is "
+                        "almost always a mistake and could not be hidden in the "
+                        "output; write the whole value, or ${secret:NAME}",
+                    )
+                )
+            elif where.startswith(prefix):
+                problems.append(
+                    warn(
                         spec.name,
                         f"{where[len(prefix):]} holds a typed-in credential — store "
                         "it in the secret scope and write ${secret:NAME} instead",
@@ -197,7 +192,7 @@ def validate(
                 )
         earlier.append(spec.name)
     problems.extend(server_problems(settings, allow_hosts))
-    problems.extend(_sign_in_problems(settings, specs))
+    problems.extend(sign_in_problems(settings, specs))
     problems.extend(
         _per_model(
             settings,
@@ -254,7 +249,7 @@ def _load(
     except (DefinitionError, OSError) as error:
         reason = str(error) if isinstance(error, DefinitionError) else "cannot be read"
         return None, [
-            _block(
+            block(
                 spec.name,
                 f"{what} {path} is not usable ({reason}) — point it at an exported "
                 "crew or flow JSON file",
@@ -271,7 +266,7 @@ def _definition_problems(spec: RunSpec) -> tuple[list[Definition], list[Problem]
         problems.extend(crew_problems)
         if crew is not None and crew.kind != "crew":
             problems.append(
-                _block(
+                block(
                     spec.name,
                     f"{path.name} under crews is a flow — list only crew files",
                 )
@@ -287,7 +282,7 @@ def _definition_problems(spec: RunSpec) -> tuple[list[Definition], list[Problem]
     else:
         if spec.crews:
             problems.append(
-                _warn(
+                warn(
                     spec.name,
                     "crews is only read for a flow — remove it, the definition is "
                     "a crew",
@@ -299,7 +294,7 @@ def _definition_problems(spec: RunSpec) -> tuple[list[Definition], list[Problem]
     for target in targets:
         for where in placeholders(with_tool_configs(target, spec.tool_configs)):
             problems.append(
-                _block(
+                block(
                     spec.name,
                     f"{where} still holds a <YOUR_…> placeholder — set it under "
                     "tool_configs",
@@ -308,7 +303,7 @@ def _definition_problems(spec: RunSpec) -> tuple[list[Definition], list[Problem]
         for name in input_names(target):
             if name not in spec.inputs:
                 problems.append(
-                    _warn(
+                    warn(
                         spec.name,
                         f"the text of {target.name!r} has {{{name}}} and inputs "
                         "gives no value — add it under inputs, or the text is sent "
@@ -330,7 +325,7 @@ def _tool_problems(spec: RunSpec, targets: Sequence[Definition]) -> list[Problem
     problems: list[Problem] = []
     for title in _in_every(targets, unknown_tool_titles, spec):
         problems.append(
-            _block(
+            block(
                 spec.name,
                 f"tool_configs names the tool {title!r}, which no agent or task "
                 "uses — its values would go nowhere; check the crew file",
@@ -338,7 +333,7 @@ def _tool_problems(spec: RunSpec, targets: Sequence[Definition]) -> list[Problem
         )
     for title in _in_every(targets, unverified_tool_titles, spec):
         problems.append(
-            _warn(
+            warn(
                 spec.name,
                 f"tool_configs names {title!r}, which is not a tool title this "
                 "command knows — if it is a custom tool, name it by its id; if "
@@ -347,7 +342,7 @@ def _tool_problems(spec: RunSpec, targets: Sequence[Definition]) -> list[Problem
         )
     for line in _in_every(targets, unknown_options, spec):
         problems.append(
-            _block(
+            block(
                 spec.name,
                 f"{line} — an unknown option is ignored and the tool runs with "
                 "its default",
@@ -380,7 +375,7 @@ def _flow_problems(
     needed = _flow_crews(flow)
     if needed and not spec.crews:
         problems.append(
-            _block(
+            block(
                 spec.name,
                 f"the flow is built from {len(needed)} crew(s) and crews is empty "
                 "— list the crew JSON files the flow uses",
@@ -392,7 +387,7 @@ def _flow_problems(
         for crew_id, crew_name in needed:
             if crew_id not in ids and crew_name not in names:
                 problems.append(
-                    _block(
+                    block(
                         spec.name,
                         f"the flow uses the crew {crew_name or crew_id!r} (id "
                         f"{crew_id!r}) and no file under crews has that id or name "
@@ -402,7 +397,7 @@ def _flow_problems(
     gates = flow_gates(flow)
     if gates and not spec.auto_approve:
         problems.append(
-            _warn(
+            warn(
                 spec.name,
                 f"the flow has {gates} approval gate(s) and auto_approve is false, "
                 "so the run stops at the first one — set auto_approve: true to "
@@ -434,7 +429,7 @@ def _flow_crews(flow: Definition) -> list[tuple[str, str]]:
 
 def _input_problems(spec: RunSpec) -> list[Problem]:
     return [
-        _block(
+        block(
             spec.name,
             f"inputs.{name} is a setting of the run, not a value for the crew's "
             "text, and the server refuses it — remove it; the crew runs with "
@@ -463,7 +458,7 @@ def _reference_problems(
     # The file of an ${output:...} need not exist yet: a run before this one
     # may write it. Those are judged below; everything else is resolved now.
     problems = [
-        _block(spec.name, problem)
+        block(spec.name, problem)
         for problem in resolver.missing(
             value, check_secrets=check_secrets, outputs=False
         )
@@ -505,7 +500,7 @@ def _output_problem(
     """What is wrong with an ``${output:RUN/FILE}`` of a run of this command."""
     if run_name not in settings.runs:
         known = ", ".join(settings.runs) or "none"
-        return _block(
+        return block(
             spec.name,
             f"{reference} names the run {run_name!r}, which the file does not "
             f"have (runs: {known})",
@@ -513,13 +508,13 @@ def _output_problem(
     if run_name in earlier:
         if _can_be_written(file_name):
             return None
-        return _block(
+        return block(
             spec.name,
             f"{reference}: a run writes no file named {file_name!r} — it writes "
             f"{', '.join(sorted(ARTIFACT_FILES))} and one file per metric view "
             f"under {', '.join(ARTIFACT_FOLDERS)}",
         )
-    return _block(
+    return block(
         spec.name,
         f"{reference} is written by the run {run_name!r}, which this command "
         f"starts after {spec.name!r} — name {run_name!r} first",
@@ -536,7 +531,7 @@ def _kept_file_problems(
     problems: list[Problem] = []
     if missing:
         problems.append(
-            _block(
+            block(
                 spec.name,
                 f"{', '.join(missing)} "
                 f"{'does' if len(missing) == 1 else 'do'} not exist yet"
@@ -546,7 +541,7 @@ def _kept_file_problems(
         )
     if present:
         problems.append(
-            _warn(
+            warn(
                 spec.name,
                 f"{', '.join(present)} "
                 f"{'uses the existing file' if len(present) == 1 else 'use the existing files'} "
@@ -566,7 +561,7 @@ def _leak_warnings(spec: RunSpec) -> list[Problem]:
     """A credential put where the model reads it. (Local files and environment
     variables in the wrong place are judged by ``trust_problems``.)"""
     return [
-        _warn(
+        warn(
             spec.name,
             f"inputs holds {reference}: inputs become part of the task text "
             "that is sent to the model — keep credentials out of them",
@@ -645,45 +640,8 @@ def trust_problems(
             )
     unique = list(dict.fromkeys(found))
     if trust:
-        return [_warn(spec.name, f"{line} (allowed by --trust)") for line in unique]
-    return [_block(spec.name, f"{line} — {_TRUST}") for line in unique]
-
-
-def server_problems(settings: Settings, allow_hosts: Sequence[str]) -> list[Problem]:
-    """A deployed server the command line did not name.
-
-    Everything a run sends goes to ``server.url``: the Databricks sign-in and,
-    inside the crew, every credential of the run. The address is read from the
-    settings file or ``KASAL_SERVER_URL``, either of which someone else may
-    have set, so the host has to be confirmed where only the person at the
-    keyboard writes: ``--allow-host``. A server on this machine needs none.
-    """
-    url = settings.server.url
-    if not url:
-        return []
-    try:
-        host = (urlsplit(url).hostname or "").rstrip(".").lower()
-    except ValueError:
-        host = ""
-    if not host:
-        return [
-            _block(
-                SETTINGS,
-                f"server.url {url!r} is not an address — write it as "
-                "https://HOST, or leave it empty to run in-process",
-            )
-        ]
-    allowed = {name.strip().rstrip(".").lower() for name in allow_hosts}
-    if host in LOCAL_HOSTS or host in allowed:
-        return []
-    return [
-        _block(
-            SETTINGS,
-            f"server.url sends this run, its credentials included, to {host} — "
-            f"if that is your Kasal, confirm it on the command line: "
-            f"--allow-host {host}",
-        )
-    ]
+        return [warn(spec.name, f"{line} (allowed by --trust)") for line in unique]
+    return [block(spec.name, f"{line} — {_TRUST}") for line in unique]
 
 
 # --------------------------------------------------------------------------
@@ -719,7 +677,7 @@ def _deploy_problems(
                     and not str(options.get("warehouse_id") or "").strip()
                 ):
                     return [
-                        _block(
+                        block(
                             spec.name,
                             f"{DEPLOYER!r} would create the views (dry_run is not "
                             "true) and warehouse_id is empty — set the SQL "
@@ -727,26 +685,6 @@ def _deploy_problems(
                         )
                     ]
     return []
-
-
-def _sign_in_problems(settings: Settings, specs: Sequence[RunSpec]) -> list[Problem]:
-    """One reminder for the runs that may outlive the sign-in they start with."""
-    if settings.server.url or settings.databricks.auth != "profile":
-        return []
-    long_runs = [
-        spec.name for spec in specs if spec.timeout_minutes > PROFILE_TOKEN_MINUTES
-    ]
-    if not long_runs:
-        return []
-    return [
-        _warn(
-            SETTINGS,
-            f"{', '.join(long_runs)} may run longer than {PROFILE_TOKEN_MINUTES} "
-            "minutes (timeout_minutes) and sign in with a CLI profile, whose token "
-            "lasts about an hour and is not renewed — for a long run use "
-            "databricks.auth: env with a service principal",
-        )
-    ]
 
 
 def _variable_problems(
@@ -771,7 +709,7 @@ def _variable_problems(
         value = settings.variables.get(name)
         if isinstance(value, str) and _EXAMPLE_ID.match(value):
             problems.append(
-                _warn(
+                warn(
                     SETTINGS,
                     f"variables.{name} is still the example id {value} — set the "
                     "real one",
@@ -780,7 +718,7 @@ def _variable_problems(
     for where in typed_in:
         if where.startswith(("variables.", "models.")):
             problems.append(
-                _warn(
+                warn(
                     SETTINGS,
                     f"{where} holds a typed-in credential — store it in the secret "
                     "scope and reference it as ${secret:NAME}",
