@@ -218,8 +218,11 @@ class TestSpec:
         spec = load_reference(MODEL_DIR / "reference_sql.yml")
         inventory = json.loads((MODEL_DIR / "inventory.json").read_text("utf-8"))
         assert set(spec.measures) <= set(inventory["measures"])
-        # The two measures the translation does not emit are not checked.
-        assert "Net Revenue YTD" not in spec.measures
+        # The year-to-date measure is translated, and checked by month only.
+        assert [check.group_by for check in spec.measures["Net Revenue YTD"]] == [
+            ("date_month",)
+        ]
+        # The one measure the translation does not emit is not checked.
         assert "Revenue vs Target %" not in spec.measures
         for checks in spec.measures.values():
             assert all(check.sql and ";" not in check.sql for check in checks)
