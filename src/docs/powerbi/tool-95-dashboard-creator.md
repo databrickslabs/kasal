@@ -209,13 +209,36 @@ Run on 2026-12-07 against a Databricks demo workspace (two metric views on table
 | Every widget query on the metric view datasets, as SQL | All executed, also under the pre-set filter values |
 | Default filter values | Stored and read back unchanged |
 | Run the tool a second time | Updated the same dashboard. Before, the second run failed with `ALREADY_EXISTS`: the tool looked for the dashboard in the first page of the dashboard list. It now asks for the dashboard's workspace file in the target folder |
-| Publish | Done through the REST API without embedded credentials |
+| Publish | Done through the REST API (the 2026-12-07 run published separately, without embedded credentials; see the browser check below) |
 | Power BI Export To File, one page | A PNG came back (about 1.5 MB) |
 | Vision model call with two images | The model endpoint accepted the image blocks and returned a JSON list of differences, which was parsed into the report |
 
-Not verified:
+### Browser check, 2026-12-08
 
-- **How the dashboard renders.** No browser session was available, and there is no API that renders a page. So it was not seen that a pre-set filter shows its default and filters the page, nor that **Drill to** fills the detail page's filter. Both rest on the documentation and on the file shape described above.
-- **The tool's own publish call.** It publishes with embedded credentials; in the test run the dashboard was created unpublished and published separately.
-- **A screenshot comparison of a rebuilt page.** The dashboard-side image in the test was a stand-in drawing, not a rendered dashboard page, so the differences the model returned say nothing about a rebuild.
+The same fixture was published twice to a Databricks demo workspace, once with `bookmark_mode: static_copy` and once with `filter_defaults`, drill-through on in both. The metric views were built from synthetic `sales_flat` / `returns_flat` tables (2022–2025, 3 categories, 12 products, 8 countries in 4 regions, 3 channels). The visuals came from the real mapper with only its LLM call stubbed. The dashboards were opened in the browser, signed in by the user, and every page was looked at.
+
+| Page | Static copy | Filter defaults |
+|---|---|---|
+| Overview | Region and Channel filters, Sales Card 4.15M (SQL: 4.145M), Region Bar, Year Line (2 series), Returns Col: all render, values match SQL | Same |
+| Products | Year filter, Cat Pie (donut, Category legend), Cat Table (4 columns): render | Same |
+| Category detail (drill target) | Category filter, Detail table (5 columns): renders | Same |
+| Home market (bookmark) | Filtered copy, Germany / North: Sales Card 371.03K (SQL: 371,028), Region Bar shows North only | Filter widgets Country = Germany and Region = North preset on load; same values |
+| Recent years (bookmark) | Filtered copy of the year comparison (`>= 2025`): Sales Card 1.27M (SQL: 2025 only), Year Line one point | Same |
+| Hide trend | No page (reported `unsupported`) | No page |
+
+Interactions verified on screen:
+
+- **Filter on Overview**: Region = North changes the Sales Card from 4.15M to 833.43K (SQL: 833,432) and the Region Bar to North only; the URL gains `f_page_Overview~f_Overview_region.s=North`.
+- **URL parameter on the drill-through page**: `f_page_Category_detail~f_Category_detail_category=Dairy` (the form `url_parameter` gives, without `.s`) is normalised by Lakeview to `.s=Dairy`; the page shows only the four Dairy rows. `…=Snacks` (with `.s`) gives the same result.
+- **Chart types** match the fixture: card → counter, clusteredBarChart → bar, lineChart → line, columnChart → bar, pieChart → pie, tableEx → table, slicers → filter widgets (the Chiclet slicer too).
+- **Values**: every checked total matches the warehouse (returned units 4004 / 3996 / 4000 per category; the equal-looking bars are the data).
+- **Console**: no errors from the dashboard; four `net::ERR_FAILED` resource loads per page load, not identified.
+
+Not verified, and open:
+
+- **Drill to.** The browser tool sends no right mouse button, and a synthetic `contextmenu` event (with and without hover, and with Shift+F10) opened only the widget menu, never a "Drill to" entry. So it is not seen that a right-click on the Products pie offers the Category detail page, nor that it fills the Category filter. The documented mechanism is the shared dataset (the source chart needs the field, the target visuals read the same metric view); the filter widget is part of the design and is not the only path.
+- **Titles.** Widget titles are the mapper's `chart_title`, which comes from the visual id (`Region Bar`, `Cat Pie`, `Returns Col`). The creator never reads a Power BI visual's own title from the report definition, so a report with real titles gets the id-based ones too. The fix belongs in the report-definition reader and the mapper, not in the creator's widget code.
+- **Number format.** Table and pie values show Power BI-free defaults (`247770.00`, no thousands separator). The creator does not carry the measure format from the report.
+- **Publish.** The tool publishes with `embed_credentials: true`. The earlier statement in this section, "without embedded credentials", was wrong for the code as it is.
+- **A screenshot comparison of a rebuilt page.** The dashboard-side image in the earlier test was a stand-in drawing, not a rendered dashboard page, so the differences the model returned say nothing about a rebuild. The browser check above did not run the comparison.
 - Date and number defaults of filter widgets, which is why they are not written.
