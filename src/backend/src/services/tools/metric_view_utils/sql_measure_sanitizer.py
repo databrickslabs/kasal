@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import re
 
+from .sql_division import null_safe_divisions
+
 # M8: a UC Metric View measure name must be a valid [a-z0-9_] identifier. PBI
 # names carry dots, parens, `&`, commas, `%`, spaces (e.g.
 # `cycle_time(order intake to settlement)`, `DSD ... & settled ...`,
@@ -244,6 +246,44 @@ def _only_removes_context(dax: str) -> bool:
     return False
 
 
+_ROW_FILTER_CALL = re.compile(r"\bFILTER\s*\(", re.IGNORECASE)
+_SQL_CONDITIONAL = re.compile(
+    r"\bFILTER\s*\(\s*WHERE\b|\bCASE\s+WHEN\b|\bIN\s*\(", re.IGNORECASE
+)
+_ROW_ITERATOR = re.compile(r"\b(SUMX|AVERAGEX|COUNTX|COUNTAX|MINX|MAXX)\s*\(", re.IGNORECASE)
+_BARE_BRACKET_REF = re.compile(r"(?<![\w'\]\)])\[[^\]]+\]")
+_NOT_A_ROW_PREDICATE = re.compile(
+    r"^\s*(ALL|ALLSELECTED|ALLEXCEPT|ALLNOBLANKROW|REMOVEFILTERS|USERELATIONSHIP|"
+    r"CROSSFILTER|TREATAS|VALUES|SAMEPERIODLASTYEAR|DATEADD|PARALLELPERIOD|PREVIOUS\w+|"
+    r"NEXT\w+|\w*YTD|\w*QTD|\w*MTD|DATESINPERIOD|DATESBETWEEN)\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _has_row_predicate(dax: str) -> bool:
+    """Whether the DAX filters rows: a ``FILTER(...)``, or a ``CALCULATE`` argument that is a
+    condition (not a context removal, a relationship modifier or a period function)."""
+    if _ROW_FILTER_CALL.search(dax):
+        return True
+    for call in _CALCULATE_CALL.finditer(dax):
+        for argument in (_call_arguments(dax, call.end() - 1) or [])[1:]:
+            text = argument.strip()
+            if text and not _NOT_A_ROW_PREDICATE.match(text):
+                return True
+    return False
+
+
+def _iterator_over_bare_reference(dax: str) -> bool:
+    """Whether an iterator (``SUMX(T, [X])``) evaluates a bare ``[X]`` per row: a measure, or
+    a column of the row. The SQL aggregate of the rows is not that value, and a bare name
+    cannot be told apart from a column without the model, so the measure is a gap."""
+    for call in _ROW_ITERATOR.finditer(dax):
+        arguments = _call_arguments(dax, call.end() - 1) or []
+        if len(arguments) >= 2 and _BARE_BRACKET_REF.search(arguments[-1]):
+            return True
+    return False
+
+
 def detect_lost_dax_component(
     dax: str, sql: str | None, *, windowed: bool = False
 ) -> str | None:
@@ -290,6 +330,22 @@ def detect_lost_dax_component(
         return (
             "filter-context removal dropped — the DAX ignores a filter (ALL / "
             "REMOVEFILTERS) and the SQL is the measure with that filter still applied"
+        )
+
+    # 1d. A row predicate (FILTER, or a CALCULATE condition) and no condition in the SQL: the
+    #     rows the DAX selects are the rows of the query, the measure is the unfiltered one.
+    if not windowed and _has_row_predicate(dax) and not _SQL_CONDITIONAL.search(sql):
+        return (
+            "filter dropped — the DAX filters rows (FILTER / a CALCULATE condition) and the "
+            "SQL has no condition (the unfiltered measure would be emitted)"
+        )
+
+    # 1e. An iterator over a bare [X]: the measure (or a column) is evaluated per row, and no
+    #     aggregate of the rows is that.
+    if _iterator_over_bare_reference(dax):
+        return (
+            "row iterator over a bare [name] — the value is evaluated per row (a measure "
+            "or a column of the row), not an aggregate of the rows"
         )
 
     # 2. DAX is a DIVIDE/ratio but the SQL has no division at all → the whole
@@ -441,6 +497,10 @@ def sanitize_measure_sql(sql: str, *, is_base: bool) -> tuple[str | None, str | 
 
     # Bug 1: no-op division by NULLIF(1, 0).
     sql = strip_nullif_one(sql)
+
+    # Every bare quotient divides by NULLIF(b, 0): a zero denominator is NULL (DAX BLANK)
+    # instead of DIVIDE_BY_ZERO under ANSI (sql_division.py).
+    sql = null_safe_divisions(sql)
 
     # Bug 3: NULL-safe base aggregates.
     if is_base:

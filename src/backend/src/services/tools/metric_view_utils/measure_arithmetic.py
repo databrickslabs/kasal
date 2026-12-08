@@ -21,6 +21,8 @@ from collections.abc import Callable
 
 from .data_classes import TranslationResult
 from .prior_year_dax import _arguments
+from .sql_division import constant_alternate, divide_sql
+from .sql_division import operand as _operand  # noqa: F401 - imported by name in tests
 from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .utils import to_snake_case
 
@@ -32,6 +34,9 @@ _DAX_ONLY = re.compile(
     r"\b(SELECTEDVALUE|ISFILTERED|HASONEVALUE|FORMAT|CONTAINSSTRING|"
     r"SWITCH|CALCULATE\s*\(|SAMEPERIODLASTYEAR|DATEADD|"
     r"FIRSTDATE|LASTDATE|EARLIER|VALUES|SUMX|SUMMARIZE|"
+    # Table and row functions: left in the text they are DAX, and a filter they carry would
+    # be shipped as SQL without it.
+    r"FILTER|COUNTROWS|ALL|ALLSELECTED|KEEPFILTERS|AVERAGEX|COUNTX|COUNTAX|MINX|MAXX|"
     r"var\s+\w+\s*=|return\s)\b",
     re.IGNORECASE,
 )
@@ -152,8 +157,6 @@ def _if_blank_to_case(expr: str) -> str:
     return _if_blank_to_case(expr[: match.start()] + head + expr[index:])
 
 
-_OPERATOR_OUTSIDE = re.compile(r"[-+*/]")
-_NUMBER = re.compile(r"^\s*-?\d+(?:\.\d+)?\s*$")
 _TERM = r"MEASURE\(\s*\w+\s*\)"
 _CHAIN = rf"{_TERM}(?:\s*[-+]\s*{_TERM})+"
 _SUM_OF_MEASURES = re.compile(
@@ -163,33 +166,19 @@ _SUM_OF_MEASURES = re.compile(
 )
 
 
-def _operand(text: str) -> str:
-    """``text`` as one operand of a division: in parentheses when it is itself a sum,
-    difference, product or quotient (``a + b + c / d`` would divide only ``c``)."""
-    text = text.strip()
-    flat = text
-    while True:  # what is inside parentheses does not decide
-        inner = re.sub(r"\([^()]*\)", "", flat)
-        if inner == flat:
-            break
-        flat = inner
-    return f"({text})" if _OPERATOR_OUTSIDE.search(flat) else text
+def _division(call: str, num: str, den: str) -> str | None:
+    """SQL for ``DIVIDE(num, den[, alternate])``, None when the alternate is not a constant.
 
-
-def _division(call: str, num: str, den: str) -> str:
-    """SQL for ``DIVIDE(num, den[, alternate])``.
-
-    The alternate result applies when the denominator is 0 or blank; a blank numerator
-    still gives blank. Without it ``1 - DIVIDE(a, b, 0)`` is NULL where Power BI shows 1.
-    Only a numeric alternate is reproduced; any other is left as before."""
-    numerator, denominator = _operand(num), _operand(den)
+    DAX requires the alternate result to be a constant, and a DIVIDE whose alternate is
+    something else is not reproduced here (the measure stays open), rather than being
+    translated as if the alternate were absent. A blank numerator still gives blank."""
     arguments = _arguments(call[call.find("(") + 1 : call.rfind(")")])
-    if len(arguments) == 3 and _NUMBER.match(arguments[2]):
-        return (
-            f"CASE WHEN NULLIF({den.strip()}, 0) IS NULL THEN {arguments[2].strip()} "
-            f"ELSE {numerator} / {denominator} END"
-        )
-    return f"{numerator} / NULLIF({den.strip()}, 0)"
+    usable, alternate = constant_alternate(
+        arguments[2] if len(arguments) == 3 else None
+    )
+    if not usable:
+        return None
+    return divide_sql(num, den, alternate)
 
 
 def _blank_as_zero(expr: str) -> str:
@@ -233,7 +222,10 @@ def _to_sql(
         if not div_args:
             break
         d_start, d_end, num, den = div_args
-        expr = expr[:d_start] + _division(expr[d_start:d_end], num, den) + expr[d_end:]
+        replacement = _division(expr[d_start:d_end], num, den)
+        if replacement is None:
+            return None
+        expr = expr[:d_start] + replacement + expr[d_end:]
     expr = re.sub(r"\bBLANK\(\)", "NULL", expr, flags=re.IGNORECASE)
     expr = _ISBLANK_GUARD.sub(r"\1", expr)
     expr = _if_blank_to_case(expr)

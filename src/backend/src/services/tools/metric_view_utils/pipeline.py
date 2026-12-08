@@ -213,6 +213,17 @@ class MetricViewPipeline:
 
         self.translator = DaxTranslator(config=self.config)
         self.translator.set_model_relationships(relationships or [])
+        # The model's tables: the loaded ones and the ends of every relationship. A measure
+        # that reads a column of any other table is not translated (dax_translator).
+        self.translator.set_model_tables(
+            set(mquery_tables)
+            | {
+                str(end)
+                for rel in relationships or []
+                for end in (rel.get("from_table"), rel.get("to_table"))
+                if end
+            }
+        )
         self._model_relationships: list[dict] = relationships or []
         self._rooted: dict[str, str] = {}  # measures on a table with no source
         self._slicer = SlicerReport()  # selector measures' outcome (slicer_parameters)

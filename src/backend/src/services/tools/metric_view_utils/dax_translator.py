@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import re
-from typing import Callable
+from typing import Callable, Iterable
 
-from . import dax_patterns
-from .constants import (
-    RE_AVERAGEX_FILTER,
-    RE_COUNTX_FILTER,
-    RE_SIMPLE_SUM,
-    RE_SIMPLE_SUMX,
-    RE_SUMX_FILTER,
+from . import dax_filtered_aggregates, dax_patterns
+from .constants import RE_SIMPLE_SUM
+from .dax_model_tables import unknown_table_reference
+from .dax_whole_call import (
+    FILTER_CALL,
+    filtered_iterator,
+    sumx_of_column,
 )
 from .data_classes import TranslateFn, TranslationResult
-from .measure_arithmetic import _operand
+from .dax_var_chain import divide_alternate
+from .sql_division import divide_or_reason
 from .dax_condition_sql import (
     DaxConditionMixin,
     _sql_in_list,
@@ -33,6 +34,8 @@ from .filter_reach import (
 from .join_detector import _sanitize_alias
 from .sql_measure_sanitizer import sanitize_measure_name
 from .utils import to_snake_case
+
+
 
 
 def _outer_calculate_filters(text: str) -> tuple[str, str]:
@@ -79,6 +82,11 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         self._view_key: str = ""
         self._patterns: list[tuple[str, Callable, TranslateFn]] = []
         self._register_patterns()
+
+    def set_model_tables(self, tables: Iterable[str]) -> None:
+        """Every table of the model. A ``Table[col]`` of the DAX that names a table outside
+        this set (and not the view) has no column in the view, so the measure is a gap."""
+        self._model_tables = frozenset(t for t in tables if t)
 
     def set_model_relationships(self, relationships: list[dict]) -> None:
         """The model's full relationship list. Without it no predicate is dropped (a list
@@ -151,6 +159,12 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             ("sumx_filter", self._match_sumx_filter, self._translate_sumx_parts),
             ("countx_filter", self._match_countx_filter, self._translate_countx),
             ("averagex_filter", self._match_averagex_filter, self._translate_averagex),
+            (
+                "calculate_filtered_aggregate",
+                self._match_calculate_filtered_aggregate,
+                self._translate_calculate_filtered_aggregate,
+            ),
+            ("countx_rows", self._match_countx_rows, self._translate_countx_rows),
             (
                 "userelationship",
                 self._match_userelationship,
@@ -241,6 +255,8 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             "sumx_filter",
             "countx_filter",
             "averagex_filter",
+            "calculate_filtered_aggregate",
+            "countx_rows",
         }
         # DELIBERATELY NOT in the fast-path (route to the skill-corpus LLM):
         #   calculate_sumx_vars_divide, calculate_sumx_filter_inner/outer.
@@ -317,6 +333,21 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         # to_snake_case already does this; sanitize_measure_name makes the invariant
         # explicit and holds even if an upstream name path changes.
         snake = sanitize_measure_name(to_snake_case(original_name))
+        unknown = self._unknown_table_reference(dax, table_key)
+        if unknown:
+            # A column of a table the model does not have: the SQL would read this view's
+            # rows for it (a term of the measure from another table, never a filter of it).
+            return TranslationResult(
+                measure_name=snake,
+                original_name=original_name,
+                sql_expr=None,
+                is_translatable=False,
+                skip_reason=f"references table {unknown}, which the model does not have",
+                dax_expression=dax,
+                confidence="none",
+                category="unassigned",
+                dropped_filter_tables=dropped,
+            )
 
         for pattern_name, match_fn, translate_fn in self._patterns:
             if trivial_only and pattern_name not in self._TRIVIAL_FAST_PATH:
@@ -382,6 +413,12 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             confidence="none",
             category="unassigned",
             dropped_filter_tables=dropped,
+        )
+
+    def _unknown_table_reference(self, dax: str, table_key: str) -> str | None:
+        """The first table of the DAX that the model does not have (see dax_model_tables)."""
+        return unknown_table_reference(
+            dax, table_key, self._model_tables, self._dim_alias_map, self._fact_join_map_cfg
         )
 
     def translate_expression(self, dax_expr: str, table_key: str) -> str | None:
@@ -461,13 +498,9 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         return None
 
     def _match_simple_sumx(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        if "FILTER(" in cleaned.upper():
-            return None
-        m = RE_SIMPLE_SUMX.search(cleaned)
-        if m:
-            return {"table": m.group(1), "column": m.group(3)}
-        return None
+        # The whole expression must be SUMX(T, T[c]): a search also matched the SUMX inside
+        # a VAR block or beside other terms, and the rest was dropped.
+        return sumx_of_column(self._strip_return(self._strip_var_block(dax)))
 
     # Simple single-column aggregations: AVERAGE / COUNT / MIN / MAX /
     # DISTINCTCOUNT / COUNTA, plus COUNTROWS(table). Deterministic, no LLM.
@@ -518,7 +551,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
     # Single equality filter only; anything more complex falls through to LLM.
     def _match_calculate_equality_filter(self, dax: str, name: str) -> dict | None:
         cleaned = self._strip_return(self._strip_var_block(dax)).strip()
-        if "CALCULATE" not in cleaned.upper() or "FILTER(" in cleaned.upper():
+        if "CALCULATE" not in cleaned.upper() or FILTER_CALL.search(cleaned):
             return None
         m = re.fullmatch(
             r"\s*CALCULATE\s*\(\s*"
@@ -630,46 +663,48 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         return {"parts": parts, "return_expr": ret_expr}
 
     def _match_sumx_filter(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        m = RE_SUMX_FILTER.search(cleaned)
-        if m:
-            return {
-                "parts": [
-                    {
-                        "var": None,
-                        "table": m.group(1),
-                        "column": m.group(4),
-                        "condition": m.group(2),
-                        "filter_table": m.group(1),
-                    }
-                ],
-                "return_expr": None,
-            }
-        return None
+        part = filtered_iterator(self._strip_return(self._strip_var_block(dax)), "SUMX")
+        if part is None:
+            return None
+        return {"parts": [{"var": None, **part}], "return_expr": None}
 
     def _match_countx_filter(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        m = RE_COUNTX_FILTER.search(cleaned)
-        if m:
-            return {
-                "table": m.group(1),
-                "column": m.group(4),
-                "condition": m.group(2),
-                "filter_table": m.group(1),
-            }
-        return None
+        return filtered_iterator(
+            self._strip_return(self._strip_var_block(dax)), "COUNTX|COUNTAX"
+        )
 
     def _match_averagex_filter(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        m = RE_AVERAGEX_FILTER.search(cleaned)
-        if m:
-            return {
-                "table": m.group(1),
-                "column": m.group(4),
-                "condition": m.group(2),
-                "filter_table": m.group(1),
-            }
-        return None
+        return filtered_iterator(
+            self._strip_return(self._strip_var_block(dax)), "AVERAGEX"
+        )
+
+    def _match_calculate_filtered_aggregate(self, dax: str, name: str) -> dict | None:
+        cleaned = self._strip_return(self._strip_var_block(dax))
+        return dax_filtered_aggregates.match_calculate_filtered_aggregate(cleaned)
+
+    def _match_countx_rows(self, dax: str, name: str) -> dict | None:
+        cleaned = self._strip_return(self._strip_var_block(dax))
+        return dax_filtered_aggregates.match_countx_rows(cleaned)
+
+    def _translate_calculate_filtered_aggregate(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        return dax_filtered_aggregates.translate_filtered_aggregate(
+            lambda func, m: self._filtered_agg(
+                {"SUM": "SUM", "AVG": "AVG", "COUNT": "COUNT"}[func], m, table_key
+            ),
+            match,
+            table_key,
+        )
+
+    def _translate_countx_rows(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        return dax_filtered_aggregates.count_rows_sql(
+            lambda condition: self._dax_condition_to_sql(condition, table_key),
+            match,
+            table_key,
+        )
 
     def _match_userelationship(self, dax: str, name: str) -> dict | None:
         if "USERELATIONSHIP" not in dax.upper():
@@ -695,7 +730,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         cleaned = self._strip_var_block(dax)
         cleaned = self._strip_return(cleaned)
         up = cleaned.upper()
-        if "DIVIDE(" in up or "FILTER(" in up or "VAR " in up:
+        if "DIVIDE(" in up or FILTER_CALL.search(up) or "VAR " in up:
             return None
         m = re.fullmatch(
             r"\s*(?:CALCULATE\s*\(\s*)?DISTINCTCOUNTNOBLANK\s*\(\s*(\w+)\[(\w+)\]\s*\)\s*\)?\s*",
@@ -932,10 +967,10 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         if not inner:
             return None, "Could not extract DIVIDE args after resolution"
         num_sql, den_sql = inner
-        num_s = num_sql.strip()
-        num_w = f"({num_s})" if "+" in num_s or "-" in num_s else num_s
-        final = f"{num_w} / NULLIF({den_sql.strip()}, 0)"
-        return self._resolve_remaining_dax(final), ""
+        final, reason = divide_or_reason(
+            num_sql.strip(), den_sql.strip(), divide_alternate(expr)
+        )
+        return (self._resolve_remaining_dax(final), "") if final else (None, reason)
 
     def _translate_sumx_parts(
         self, match: dict, dax: str, table_key: str
@@ -1034,11 +1069,10 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         num_sql = self._substitute_vars(num_expr.strip(), var_map)
         den_sql = self._substitute_vars(den_expr.strip(), var_map)
         if num_sql and den_sql:
-            num_wrapped = (
-                f"({num_sql})" if "+" in num_sql or "-" in num_sql else num_sql
+            final, reason = divide_or_reason(
+                num_sql, den_sql, divide_alternate(divide_text)
             )
-            final = f"{num_wrapped} / NULLIF({den_sql}, 0)"
-            return self._resolve_remaining_dax(final), ""
+            return (self._resolve_remaining_dax(final), "") if final else (None, reason)
         return None, "DIVIDE references variables not found"
 
     def _translate_divide(
@@ -1052,8 +1086,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         num_result = self.translate_expression(num_dax.strip(), table_key)
         den_result = self.translate_expression(den_dax.strip(), table_key)
         if num_result and den_result:
-            # A numerator that is a sum must stay together: a + b / d divides only b.
-            return f"{_operand(num_result)} / NULLIF({den_result}, 0)", ""
+            return divide_or_reason(num_result, den_result, divide_alternate(raw))
         return None, "DIVIDE sub-expression not translatable"
 
     # ── Helpers ──────────────────────────────────────────────────────────
@@ -1185,10 +1218,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         denominator is 0/blank). We must split on BOTH top-level commas and return
         only args 1 and 2 — otherwise the denominator captures ``den, alt_result``
         and downstream produces malformed ``NULLIF(den, alt, 0)`` (invalid SQL, 3
-        args). The alt_result is intentionally dropped: our emitted
-        ``x / NULLIF(y, 0)`` already yields NULL on a zero denominator, matching
-        DAX's blank-on-zero semantics closely enough (a non-NULL alt is a rare
-        edge we do not model).
+        args). The alternate result is read separately by ``divide_alternate``.
         """
         m = re.search(r"DIVIDE\s*\(", text, re.IGNORECASE)
         if not m:
@@ -1303,8 +1333,12 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         conditions = []
         for part in split_top_level_args(filter_text):
             part = part.strip()
-            if not part or part.upper().startswith("ALL("):
+            if not part:
                 continue
+            if part.upper().startswith("ALL("):
+                # Removing filter context is not a row filter: the measure is not the same
+                # measure with the filter left out (see sql_measure_sanitizer, 1c).
+                return None
             fm = re.match(
                 r"FILTER\s*\(\s*(\w+)\s*,\s*(.+)\s*\)\s*$",
                 part,

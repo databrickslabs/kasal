@@ -93,3 +93,28 @@ def extract_divide_args(raw: str) -> tuple[int, int, str, str] | None:
         div_end = pos + 1  # past the closing paren
         return div_start, div_end, num.strip(), den.strip()
     return None
+
+
+def divide_alternate(raw: str) -> str | None:
+    """The alternate result (third argument) of the first DIVIDE(...) in *raw*, stripped;
+    None when the call has no third argument."""
+    m = re.search(r"DIVIDE\s*\(", raw, re.IGNORECASE)
+    if not m:
+        return None
+    depth = 1
+    pos = m.end()
+    commas: list[int] = []
+    while pos < len(raw) and depth > 0:
+        ch = raw[pos]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        elif ch == "," and depth == 1:
+            commas.append(pos)
+        pos += 1
+    if len(commas) < 2:
+        return None
+    return raw[commas[1] + 1 : pos].strip()
