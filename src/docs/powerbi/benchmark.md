@@ -283,6 +283,12 @@ The numbers come from these fields of the tools' answers:
 
 The generator's own totals (`stats` and the summary of its migration report) are not used. They count column sums and leave out measures that were placed on no table, so they can report full coverage for a model with untranslated measures.
 
+### How cells are compared against reference SQL
+
+A cell empty on both sides (NULL, or no row, in the reference and in the view) is neither compared nor matching. A group with a value on one side only is a difference. A measure with no compared cell is "not compared", never "matched". The comparison uses a relative tolerance of 1e-6 and an absolute tolerance of 1e-9; both are written into the answer. Measures that could not be checked (no view holds them, or the view was not deployed) are listed with the reason.
+
+`publish-powerbi` deletes the model it created if a later step fails; if that delete fails, the error names the model id.
+
 ## Gate a result against the previous one
 
 Compare two result folders:
@@ -414,7 +420,7 @@ The root cause of the silently wrong translations was a search, not a list of pa
 Assumptions under which the new translations equal Power BI (none was checked against Power BI):
 
 - `COUNTAX` and `COUNTX` count the non-blank values of the column, the same as the SQL `COUNT` over the rows the filter selects; `COUNTAX(T, TRUE())` counts every row of the view.
-- `Close %` divides the two counts with plain `/`, not `DIVIDE`: when neither count is non-zero the division is a divide-by-zero in SQL, where DAX gives a value. This comes from the existing measure-arithmetic rule and is not changed here.
+- `Close %` divides the two counts with a NULL-guarded denominator, not a plain `/`: the emitted expression is `MEASURE(count_of_won)/NULLIF((MEASURE(count_of_won)+MEASURE(count_of_lost)), 0)`. When both counts are zero the denominator is NULL, so the value is NULL (DAX BLANK) instead of a divide-by-zero error. Every division the generator emits is guarded this way (since 85f171a66). The guard matches DAX's blank result for a zero denominator; it is not checked against Power BI.
 - `AVERAGEX(T, [Measure])` evaluates the measure per row, so the average is over all rows of `T` with the measure's value for each (zero for a row it does not select), not over the selected rows. The rules do not translate it; the guard rejects any answer for it, including an LLM's.
 
 ### 2026-12-07: the first two models

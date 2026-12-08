@@ -193,5 +193,6 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
         pipeline.stats,
         pipeline.config,
         limitations=pipeline._limitations,
+        replacing_rows=pipeline.replacing_rows,
     )
     return results

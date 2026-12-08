@@ -21,6 +21,9 @@ ManualOverrides = dict[str, list[dict[str, object]]]
 _TEXT_KEYS = ("name", "expr", "original_name", "comment")
 _REQUIRED = ("name", "expr")
 _SHAPE = 'expected {"<table key>": [{"name": "...", "expr": "<SQL>"}]}'
+#: The keys of one window spec (see ``window_specs``): ``order`` and ``range`` are required.
+_SPEC_KEYS = ("order", "range", "offset", "semiadditive")
+_SPEC_TEXT = ("order", "range")
 
 
 def _entry(table: str, position: int, raw: object) -> dict[str, object]:
@@ -34,10 +37,46 @@ def _entry(table: str, position: int, raw: object) -> dict[str, object]:
             continue
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{where} needs a non-empty text {key!r}")
-    window = entry.get("window")
-    if window is not None and not isinstance(window, Mapping):
-        raise ValueError(f"{where}: 'window' must be an object")
+    if entry.get("window") is not None:
+        entry["window"] = _window(where, entry["window"])
     return entry
+
+
+def _window(where: str, raw: object) -> object:
+    """A window as the generator writes it: one spec, or the list a to-date measure has."""
+    if isinstance(raw, Mapping):
+        return _spec(where, "", raw)
+    if isinstance(raw, list):
+        if not raw:
+            raise ValueError(f"{where}: 'window' must list at least one spec")
+        return [_spec(where, f" {n}", spec) for n, spec in enumerate(raw, start=1)]
+    raise ValueError(f"{where}: 'window' must be an object, or a list of objects")
+
+
+def _spec(where: str, number: str, raw: object) -> dict[str, object]:
+    """One window spec, its keys checked: an unknown key is refused, not dropped."""
+    here = f"{where}: 'window' spec{number}"
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{here} must be an object")
+    spec = {str(key): value for key, value in raw.items()}
+    unknown = sorted(set(spec) - set(_SPEC_KEYS))
+    if unknown:
+        raise ValueError(
+            f"{here} has unknown key(s) {unknown}; allowed: {', '.join(_SPEC_KEYS)}"
+        )
+    for key in _SPEC_TEXT:
+        value = spec.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{here} needs a non-empty text {key!r}")
+    offset = spec.get("offset")
+    if offset is not None and (
+        isinstance(offset, bool) or not isinstance(offset, (str, int))
+    ):
+        raise ValueError(f"{here}: 'offset' must be text or a whole number")
+    semi = spec.get("semiadditive")
+    if semi is not None and not isinstance(semi, str):
+        raise ValueError(f"{here}: 'semiadditive' must be text")
+    return spec
 
 
 def parse_manual_overrides(raw: object) -> ManualOverrides:

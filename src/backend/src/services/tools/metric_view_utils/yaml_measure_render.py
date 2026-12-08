@@ -15,6 +15,7 @@ from . import window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 from .drift.fingerprint import dax_fingerprint
 from .metadata_generator import MetadataGenerator
+from .replacing_filters import ReplacingFilter, caveat_text, replacing_filter
 from .utils import col_to_readable
 from .yaml_annotations import (
     _categorize_untranslatable,
@@ -183,8 +184,12 @@ def render_dax_measures(
     meta_gen: MetadataGenerator,
     budget_suffix: str,
     percentage_multiplier_patterns: list[str] | None,
+    spec: MetricViewSpec | None = None,
+    findings: list[tuple[str, ReplacingFilter]] | None = None,
 ) -> None:
-    """Append the DAX-translated measure entries (one section header + measures)."""
+    """Append the DAX-translated measure entries (one section header + measures). ``spec`` is
+    the view the measures belong to: a measure whose CALCULATE filter replaces a dimension of
+    it is caveated (``replacing_filters``), and ``findings`` receives each such measure."""
     lines.append(
         f"  # \u2500\u2500\u2500 DAX-Translated Measures ({len(dax_measures)}) "
         + "\u2500" * (50 - len(str(len(dax_measures))))
@@ -233,6 +238,11 @@ def render_dax_measures(
             dax_comment += _provenance_suffix(m)
             dax_comment += _dropped_filter_suffix(m)
             dax_comment += _window_caveat(m.window_spec)
+            found = replacing_filter(spec, m.dax_expression or "") if spec else None
+            if found is not None:
+                dax_comment += caveat_text(found)
+                if findings is not None:
+                    findings.append((m.measure_name, found))
         dax_comment += _usage_suffix(m.referenced_by)
         dax_comment += _visual_usage_suffix(m)
         dax_comment += _indirect_visual_usage_suffix(m)

@@ -5,6 +5,8 @@ best-practice page recommends BLANK for measures. Databricks SQL under ANSI mode
 DIVIDE_BY_ZERO for ``a / 0``, so every emitted quotient divides by ``NULLIF(b, 0)``.
 """
 
+import re
+
 import pytest
 
 from src.services.tools.metric_view_utils.dax_translator import DaxTranslator
@@ -18,6 +20,7 @@ from src.services.tools.metric_view_utils.sql_division import (
     divide_sql,
     null_safe_divisions,
     operand,
+    unguarded_divisions,
 )
 from src.services.tools.metric_view_utils.sql_measure_sanitizer import (
     rejection_reason,
@@ -188,3 +191,236 @@ class TestDaxDivide:
             rejection_reason("DIVIDE(a, b)", "SUM(source.a) / NULLIF(SUM(source.b), 0)")
             is None
         )
+
+
+# ---- guarded denominators: the operand grammar (keywords, casts, comments, strings) ----
+
+_VALID_MEASURE_SQL = [
+    "SUM(source.a) / SUM(source.b)",
+    "SUM(source.a) / CASE WHEN SUM(source.b) = 0 THEN 1 ELSE SUM(source.b) END",
+    "CASE WHEN SUM(source.b) > 0 THEN SUM(source.a) END / SUM(source.b)",
+    "SUM(source.a) / NULLIF(SUM(source.b), 0)",
+    "SUM(source.a) / (SUM(source.b) + SUM(source.c))",
+    "a * b / c",
+    "a / b * c",
+    "a / b / c",
+    "a / (b * c)",
+    "a / -b",
+    "a / - (b + c)",
+    "a / b::int",
+    "a / CAST(b AS DECIMAL(10, 2))",
+    "a / b::DECIMAL(10, 2)",
+    "a / CAST(SUM(source.b) AS DOUBLE)",
+    "a / COUNT(DISTINCT source.id)",
+    "a / COALESCE(SUM(source.b), 0)",
+    "a / IF(b > 0, b, NULL)",
+    "a / f(g(h(b), 1), (2))",
+    "SUM(source.a) / SUM(source.b) * 100",
+    "(SUM(source.a) + 1) / (SUM(source.b) - 1)",
+    "a / `my column`",
+    "a / `my column` / `other col`",
+    "a / source.`my col`",
+    "a / b.c.d",
+    "a / NULL",
+    "a / TRUE",
+    "a / CASE WHEN x THEN 1 ELSE 2 END * 3",
+    "a + b / c - d",
+    "x / 100 + y / z",
+    "x / 2.5",
+    "a / 1e3",
+    "CONCAT('a / b', x / y)",
+    'CONCAT("a / b", x / y)',
+    "CASE WHEN a = 'x/y' THEN b / c ELSE 0 END",
+    "/* ratio: x / y */ a / b",
+    "a / b -- a / c\n",
+    "a /* x / y */ / b",
+    "SUM(source.a) / SUM(source.b) /* keep / as is */",
+    "a / (b / c)",
+    "a / (CASE WHEN c = 0 THEN 1 ELSE c END)",
+    "(a / b) / (c / d)",
+    "a / b[0]",
+    "a / (b)::int",
+]
+
+
+def _balanced(sql: str) -> bool:
+    """Parentheses, brackets and quotes balance outside comments: the sanity check the
+    tests use in place of a SQL parser (sqlglot is not a dependency)."""
+    depth = 0
+    pos = 0
+    while pos < len(sql):
+        ch = sql[pos]
+        if sql.startswith("/*", pos):
+            end = sql.find("*/", pos + 2)
+            if end < 0:
+                return False
+            pos = end + 2
+            continue
+        if sql.startswith("--", pos):
+            end = sql.find("\n", pos)
+            pos = len(sql) if end < 0 else end
+            continue
+        if ch in "'\"`":
+            end = sql.find(ch, pos + 1)
+            if end < 0:
+                return False
+            pos = end + 1
+            continue
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+            if depth < 0:
+                return False
+        pos += 1
+    return depth == 0
+
+
+def _case_balanced(sql: str) -> bool:
+    words = re.findall(r"\b(CASE|END)\b", _code_only(sql), re.IGNORECASE)
+    depth = 0
+    for word in words:
+        depth += 1 if word.upper() == "CASE" else -1
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def _code_only(sql: str) -> str:
+    """``sql`` with comments and string or quoted-name literals blanked."""
+    return re.sub(
+        r"/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|`[^`]*`",
+        " ",
+        sql,
+        flags=re.DOTALL,
+    )
+
+
+def _every_quotient_is_guarded(sql: str) -> bool:
+    """Each ``/`` operator (outside comments and literals) divides by a guarded operand."""
+    code = _code_only(sql)
+    for match in re.finditer(r"/", code):
+        tail = code[match.end() :].lstrip()
+        if not (
+            tail.upper().startswith("NULLIF(") or re.match(r"-?\d+(\.\d+)?\b", tail)
+        ):
+            return False
+        if re.match(r"-?0+(\.0+)?\b", tail):
+            return False
+    return True
+
+
+class TestDenominatorShapes:
+    def test_a_case_denominator_is_guarded_as_one_operand(self):
+        # the defect: this came out as ``a / NULLIF(CASE, 0) WHEN ...`` (invalid SQL)
+        assert null_safe_divisions(
+            "SUM(source.a) / CASE WHEN SUM(source.b) = 0 THEN 1 ELSE SUM(source.b) END"
+        ) == (
+            "SUM(source.a) / NULLIF(CASE WHEN SUM(source.b) = 0 THEN 1 "
+            "ELSE SUM(source.b) END, 0)"
+        )
+
+    def test_a_case_denominator_is_not_reported_unguarded(self):
+        sql = (
+            "SUM(source.a) / CASE WHEN SUM(source.b) = 0 THEN 1 ELSE SUM(source.b) END"
+        )
+        assert unguarded_divisions(sql) == []
+        assert rejection_reason("DIVIDE(a, b)", null_safe_divisions(sql)) is None
+
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            ("a / b::int", "a / NULLIF(b::int, 0)"),
+            ("a / b::DECIMAL(10, 2)", "a / NULLIF(b::DECIMAL(10, 2), 0)"),
+            ("a / CAST(b AS INT)", "a / NULLIF(CAST(b AS INT), 0)"),
+            ("a / -b", "a / NULLIF(-b, 0)"),
+            ("a / (b * c)", "a / NULLIF((b * c), 0)"),
+            ("a / b / c", "a / NULLIF(b, 0) / NULLIF(c, 0)"),
+            ("a / COUNT(DISTINCT x)", "a / NULLIF(COUNT(DISTINCT x), 0)"),
+            ("a / `my col`", "a / NULLIF(`my col`, 0)"),
+            ("a / b[0]", "a / NULLIF(b[0], 0)"),
+            (
+                "a / CASE WHEN c THEN 1 ELSE 2 END * 3",
+                "a / NULLIF(CASE WHEN c THEN 1 ELSE 2 END, 0) * 3",
+            ),
+        ],
+    )
+    def test_denominator_shapes_are_wrapped_whole(self, sql, expected):
+        assert null_safe_divisions(sql) == expected
+
+    def test_a_cast_denominator_that_can_be_zero_after_the_cast_is_guarded(self):
+        # b = 0.5: b::int is 0, so the guard must sit on the cast, not inside it
+        assert null_safe_divisions("a / b::int") != "a / NULLIF(b, 0)::int"
+
+
+class TestCommentsAndLiterals:
+    def test_a_slash_inside_a_block_comment_is_not_touched(self):
+        assert (
+            null_safe_divisions("/* x / y */ a / b") == "/* x / y */ a / NULLIF(b, 0)"
+        )
+
+    def test_a_slash_inside_a_line_comment_is_not_touched(self):
+        assert null_safe_divisions("a / b -- a / c\n") == "a / NULLIF(b, 0) -- a / c\n"
+
+    def test_a_comment_between_operator_and_operand_is_kept(self):
+        assert null_safe_divisions("a / /* d */ b") == "a / /* d */ NULLIF(b, 0)"
+
+    def test_a_slash_inside_a_string_literal_is_not_touched(self):
+        assert (
+            null_safe_divisions("CONCAT('a / b', x / y)")
+            == "CONCAT('a / b', x / NULLIF(y, 0))"
+        )
+
+    def test_a_slash_inside_a_double_quoted_literal_is_not_touched(self):
+        assert (
+            null_safe_divisions('CONCAT("a / b", x / y)')
+            == 'CONCAT("a / b", x / NULLIF(y, 0))'
+        )
+
+    def test_a_slash_inside_a_backticked_name_is_not_touched(self):
+        assert null_safe_divisions("`a / b` / c") == "`a / b` / NULLIF(c, 0)"
+
+
+class TestUnguardableDenominators:
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "a / NOT b",
+            "a / INTERVAL 1 DAY",
+            "a / (b + c",  # unbalanced
+            "a / ",  # nothing after the operator
+            "a / *",
+            "a / 'text'",
+            "a / .5",
+        ],
+    )
+    def test_a_shape_that_cannot_be_guarded_is_left_as_it_is_and_reported(self, sql):
+        assert null_safe_divisions(sql) == sql
+        assert unguarded_divisions(sql) != []
+
+    def test_the_guard_reports_unguarded_through_rejection_reason(self):
+        sql = "a / NOT b"
+        reason = rejection_reason("DIVIDE(a, b)", sql)
+        assert reason is not None and "not NULL-guarded" in reason
+
+
+class TestPropertyOverValidSql:
+    @pytest.mark.parametrize("sql", _VALID_MEASURE_SQL)
+    def test_output_keeps_balanced_parentheses_and_case_blocks(self, sql):
+        out = null_safe_divisions(sql)
+        assert _balanced(sql)
+        assert _balanced(out), out
+        assert _case_balanced(out), out
+
+    @pytest.mark.parametrize("sql", _VALID_MEASURE_SQL)
+    def test_every_quotient_is_guarded_in_the_output(self, sql):
+        assert _every_quotient_is_guarded(null_safe_divisions(sql)), sql
+
+    @pytest.mark.parametrize("sql", _VALID_MEASURE_SQL)
+    def test_no_shape_in_the_list_is_reported_unguarded(self, sql):
+        assert unguarded_divisions(sql) == [], sql
+
+    @pytest.mark.parametrize("sql", _VALID_MEASURE_SQL)
+    def test_is_idempotent(self, sql):
+        once = null_safe_divisions(sql)
+        assert null_safe_divisions(once) == once

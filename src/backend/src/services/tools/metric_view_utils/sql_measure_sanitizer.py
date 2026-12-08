@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 
-from .sql_division import null_safe_divisions
+from .sql_division import null_safe_divisions, unguarded_divisions
 
 # M8: a UC Metric View measure name must be a valid [a-z0-9_] identifier. PBI
 # names carry dots, parens, `&`, commas, `%`, spaces (e.g.
@@ -525,6 +525,14 @@ def rejection_reason(
     if not sql:
         return None
     emitted, _note = sanitize_measure_sql(sql, is_base=False)
+    unguarded = unguarded_divisions(emitted or "")
+    if unguarded:
+        # A division whose denominator is not one operand the guard can read is emitted as it
+        # is: it would divide by zero (an ANSI error) where DAX gives BLANK.
+        return (
+            f"division not NULL-guarded (denominator {unguarded[0]!r} is not one operand "
+            "the guard can read: it would divide by zero)"
+        )
     return detect_silent_wrong(emitted) or detect_lost_dax_component(
         dax or "", emitted, windowed=windowed
     )

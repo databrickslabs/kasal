@@ -28,6 +28,7 @@ from .artifact_cascade import (
 )
 from .calc_column_views import plan_calc_columns, translated_calc_names
 from .data_classes import MetricViewSpec, ScanTableInfo, TableInfo, TranslationResult
+from .replacing_filters import ReplacingFilter
 from .dax_translator import DaxTranslator
 from .emitted_measures import report_unemitted
 from .dax_var_chain import extract_divide_args, resolve_var_chain
@@ -273,6 +274,10 @@ class MetricViewPipeline:
         self.cross_table_measures: list[TranslationResult] = []
         self._filter_warnings: list[str] = []
         self.all_specs: dict[str, MetricViewSpec] = {}
+        # The measures the emitted YAML caveats for a replacing CALCULATE filter, as
+        # (view, measure, finding); set by emit_all_yaml. The report reads these: the view
+        # emitted can differ from the one the report would otherwise see (read mode).
+        self.replacing_rows: list[tuple[str, str, ReplacingFilter]] = []
         # Source-layer views (set by emit_all_yaml) and what read mode did with them.
         self.source_layer_views: dict | None = None
         self.source_layer_binding: SourceLayerBinding | None = None
@@ -1292,12 +1297,15 @@ class MetricViewPipeline:
             self._resolve_placeholders_in_spec(spec, catalog, schema)
             self._qualify_source_catalog(spec, default_src_catalog)
         emit_specs = self._bind_source_layer(catalog, schema)
+        self.replacing_rows = []
         for table_key, spec in self.all_specs.items():
             dim_meta = self._dimension_metadata.get(table_key, {})
             meas_meta = self._measure_metadata.get(table_key, {})
             dim_order = self.metadata_gen.get_dimension_order(table_key)
+            findings: list[tuple[str, ReplacingFilter]] = []
             result[table_key] = emit_yaml(
                 emit_specs.get(table_key, spec),
+                findings=findings,
                 measure_metadata=meas_meta,
                 dimension_metadata=dim_meta,
                 dimension_order=dim_order,
@@ -1309,6 +1317,9 @@ class MetricViewPipeline:
                 ),
                 budget_suffix=self.config.get("budget_suffix"),
                 pbi_format_strings=self.config.get("measure_format_strings"),
+            )
+            self.replacing_rows.extend(
+                (spec.view_name, name, found) for name, found in findings
             )
         return result
 

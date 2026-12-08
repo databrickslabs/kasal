@@ -360,6 +360,7 @@ def emit_yaml(
     percentage_multiplier_patterns: list[str] | None = None,
     budget_suffix: str | None = None,
     pbi_format_strings: dict[str, str] | None = None,
+    findings: list | None = None,
 ) -> str:
     """Emit UC Metric View YAML from a MetricViewSpec."""
     spec = copy.deepcopy(spec)
@@ -689,12 +690,10 @@ def emit_yaml(
         if d.get("name") and d.get("expr") and d["expr"] != "source."
     ]
 
-    # Deduplicate dimensions by name (CORRECTNESS: duplicate dimension names are
-    # invalid UCMV YAML — a metric view rejects repeated dimension names). This
-    # happens when the same calendar/plant table is reached via several join
-    # aliases (e.g. dim_calendar + dim_calendar_dummy + c_dim_calendar all map to
-    # a `date`/`fiscper` dimension). Keep the FIRST occurrence (richest metadata /
-    # earliest join precedence); drop later same-name repeats.
+    # Deduplicate dimensions by name (CORRECTNESS: a metric view rejects repeated dimension
+    # names). Seen when one calendar is reached via several join aliases (dim_calendar,
+    # dim_calendar_dummy, ... all map to `date`). Keep the FIRST occurrence (richest
+    # metadata, earliest join precedence).
     if spec.dimensions:
         _seen_dim_names: set[str] = set()
         _deduped_dims = []
@@ -706,11 +705,10 @@ def emit_yaml(
             _deduped_dims.append(d)
         spec.dimensions = _deduped_dims
 
-    # Drop dimensions that collide by name with an emitted measure (CORRECTNESS:
-    # a UCMV cannot declare a dimension and a measure with the same name — it
-    # fails validation). Seen when a source column (e.g. `kbi_value`, `ebit`) is
-    # both passed through as a dimension and aggregated as a base measure. The
-    # measure is the KPI and wins; the raw column is dropped as a dimension.
+    # Drop dimensions that collide by name with an emitted measure: a UCMV cannot declare
+    # both (validation fails). A source column (`kbi_value`, `ebit`) passed through and
+    # aggregated as well is dropped as the dimension: the measure is the KPI, and it is
+    # the one that stays.
     if spec.dimensions:
         _measure_names = {
             m.measure_name
@@ -742,6 +740,8 @@ def emit_yaml(
             _meta_gen,
             budget_suffix,
             percentage_multiplier_patterns,
+            spec,
+            findings,
         )
     if switch_measures:
         render_switch_measures(lines, switch_measures, _meta_gen)

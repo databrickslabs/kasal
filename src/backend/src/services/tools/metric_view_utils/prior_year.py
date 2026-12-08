@@ -263,11 +263,16 @@ class _Order:
 
     def _find(self, info: Mapping[str, object]) -> dict | list[dict] | None:
         reset = str(info.get("reset") or "")
+        date = _calendar_date(self.spec, info, self.config)
+        # The shift must be on the calendar's date: a column the view joins as the calendar's
+        # date, or one named as a date. Any other column (``DATEADD(Fact[amount], ...)``) is
+        # not a step in time that a window can stand for, whatever period the view has.
+        if not date and not _is_date_column(info):
+            return None
         if _months(info) == -12 and not reset:
             period = self._period_window()
             if period is not None:
                 return period
-        date = _calendar_date(self.spec, info, self.config)
         if not date:
             return None
         base = date.split(".", 1)[1]
@@ -363,9 +368,23 @@ def _demote_dependents(spec: MetricViewSpec, gone: set[str]) -> None:
             )
 
 
+_DATE_COLUMN = re.compile(r"date|^dt$|_dt$|^day$", re.IGNORECASE)
+
+
+def _is_date_column(info: Mapping[str, object]) -> bool:
+    """Whether the shift's column is named as a date (``Date``, ``OrderDate``, ``DateKey``)."""
+    return _DATE_COLUMN.search(str(info.get("column") or "")) is not None
+
+
 def _no_window_reason(measure: TranslationResult, info: Mapping[str, object]) -> str:
     if measure.window_spec:
         return "prior year of a measure that is a window already"
+    if not _is_date_column(info):
+        return (
+            f"time intelligence on {info.get('calendar')}.{info.get('column')}, which is "
+            "not a date column: a window steps back through the calendar's dates, so it "
+            "cannot stand for a shift on any other column"
+        )
     if str(info.get("reset") or ""):
         return (
             "to-date total: the view has no date a window can order by "

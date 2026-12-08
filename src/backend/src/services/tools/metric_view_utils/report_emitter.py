@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .data_classes import MetricViewSpec
+from .replacing_filters import ReplacingFilter, replacing_filter_section
 
 # Class-based fallback proposals, used only when the LLM gave no actionable
 # explanation (deterministic declines / uncategorized). When present, the LLM's
@@ -670,8 +671,12 @@ def emit_migration_report(
     config: dict | None = None,
     limitations: dict | None = None,
     dashboard: dict | None = None,
+    replacing_rows: list[tuple[str, str, ReplacingFilter]] | None = None,
 ) -> str:
     """Generate a markdown migration report.
+
+    ``replacing_rows``: the measures the emitted YAML caveats for a replacing CALCULATE
+    filter (``(view, measure, finding)``), from emission: the section lists those.
 
     Includes:
     - Executive summary (total measures, translation rate, table count)
@@ -698,6 +703,7 @@ def emit_migration_report(
     lines.extend(_untranslatable_lines(all_specs))
     lines.extend(["", *_source_gap_sections(lim)])
     lines.extend(_business_usage_lines(all_specs))
+    lines.extend(replacing_filter_section(replacing_rows or []))
     lines.extend(_limitation_lines(lim))
     lines.extend(_native_feature_lines(lim))
     lines.extend(dashboard_coverage_lines(dashboard))

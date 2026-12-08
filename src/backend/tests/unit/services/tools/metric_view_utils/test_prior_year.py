@@ -306,3 +306,51 @@ def test_a_join_to_another_table_is_not_the_shifts_calendar():
         joins=[{"name": "ship_calendar", "join_on": "source.d = ship_calendar.date"}],
     )
     assert prior_year.add_windows({"Fact": spec}, mapping, {}) == {}
+
+
+def _period_key_view(dax, name="Sales PY"):
+    """A view whose period is a fiscper key on the fact: a year shift would take that key."""
+    mapping = [_entry(name, dax, "Fact")]
+    prior_year.take_out_shifts(mapping, {})
+    spec = _spec(
+        [
+            {"name": "fiscper", "expr": "cal.fiscper"},
+            {"name": "country", "expr": "source.country"},
+        ],
+        [
+            _measure("sales", "SUM(source.amount)", original="Sales"),
+            _measure("sales_py", "MEASURE(sales)", "[Sales]", name),
+        ],
+    )
+    prior_year.add_windows({"Fact": spec}, mapping, {})
+    return spec
+
+
+class TestShiftColumnMustBeADate:
+    """``DATEADD(Fact[amount], -1, YEAR)`` shifts the period by a column that is not a date:
+    no window can stand for that. Only the calendar's date column (by name, or joined) does."""
+
+    def test_a_year_shift_on_a_non_date_column_is_a_gap_with_its_reason(self):
+        spec = _period_key_view("CALCULATE([Sales], DATEADD(Fact[amount], -1, YEAR))")
+        assert [m.measure_name for m in spec.measures] == ["sales"]
+        gap = [m for m in spec.untranslatable if m.measure_name == "sales_py"][0]
+        assert gap.is_translatable is False
+        assert "not a date" in gap.skip_reason
+        assert "Fact.amount" in gap.skip_reason
+
+    def test_a_same_period_shift_on_a_non_date_column_is_a_gap(self):
+        spec = _period_key_view("CALCULATE([Sales], SAMEPERIODLASTYEAR(Fact[amount]))")
+        assert "sales_py" not in [m.measure_name for m in spec.measures]
+
+    def test_a_previous_month_on_a_non_date_column_is_a_gap(self):
+        spec = _period_key_view("CALCULATE([Sales], PREVIOUSMONTH(Fact[amount]))")
+        assert "sales_py" not in [m.measure_name for m in spec.measures]
+
+    def test_a_to_date_total_on_a_non_date_column_is_a_gap(self):
+        spec = _period_key_view("CALCULATE([Sales], DATESYTD(Fact[amount]))")
+        assert "sales_py" not in [m.measure_name for m in spec.measures]
+
+    def test_a_year_shift_on_a_calendar_date_column_keeps_its_window(self):
+        spec = _period_key_view("CALCULATE([Sales], DATEADD(Calendar[Date], -1, YEAR))")
+        assert [m.measure_name for m in spec.measures] == ["sales", "sales_py"]
+        assert spec.measures[1].window_spec["order"] == "fiscper_key"
