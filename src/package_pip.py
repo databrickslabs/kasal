@@ -82,14 +82,6 @@ REQUIRED_PREFIXES = ("kasal/_examples/", "kasal/sdk/templates/")
 # command that reads no secret and opens no server never needs it.)
 HEADLESS_DEPENDENCIES = ("pyyaml", "httpx")
 
-# Imported by the backend and the headless commands but not yet listed in
-# src/backend/pyproject.toml (only its type stubs are): it reaches an install
-# through other dependencies. The smoke test installs it by bare name and says
-# so, instead of failing every build over a gap that predates the headless
-# commands. Declare it (`"pyyaml>=6.0"`, then `uv lock` in src/backend) and
-# empty this set; any OTHER undeclared package still stops the build.
-KNOWN_UNDECLARED = frozenset({"pyyaml"})
-
 # Run inside the smoke environment. Imports EVERY module of kasal.sdk, so an
 # import added to any of them is exercised, not just what `import kasal.sdk`
 # happens to load.
@@ -152,8 +144,7 @@ def headless_requirements(wheel: Path) -> list[str]:
     wheel declares, not whatever is newest. A package the wheel does not
     declare stops the build: `pip install kasal` would get it only while some
     other dependency happens to pull it in, and `kasal init` breaks the day
-    that stops. The one exception is KNOWN_UNDECLARED, installed by bare name
-    with a warning.
+    that stops.
     """
     with zipfile.ZipFile(wheel) as archive:
         metadata = next(
@@ -169,19 +160,13 @@ def headless_requirements(wheel: Path) -> list[str]:
         )
     }
     undeclared = [name for name in HEADLESS_DEPENDENCIES if name not in declared]
-    blocking = [name for name in undeclared if name not in KNOWN_UNDECLARED]
-    if blocking:
+    if undeclared:
         sys.exit(
-            f"the wheel does not declare {', '.join(blocking)}, which the "
+            f"the wheel does not declare {', '.join(undeclared)}, which the "
             "headless commands import. Add it to [project].dependencies in "
             "src/backend/pyproject.toml and run `uv lock` there."
         )
-    for name in undeclared:
-        print(
-            f"WARNING: the wheel does not declare {name} (known gap, see "
-            "KNOWN_UNDECLARED in src/package_pip.py); installing it by name."
-        )
-    return [declared.get(name, name) for name in HEADLESS_DEPENDENCIES]
+    return [declared[name] for name in HEADLESS_DEPENDENCIES]
 
 
 def _run(command: list[str], *, cwd: str, allowed: tuple[int, ...] = (0,)) -> str:

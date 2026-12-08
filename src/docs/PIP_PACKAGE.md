@@ -305,9 +305,6 @@ Site-packages gains exactly one top-level name, `kasal`.
 
 Dependencies are **not** duplicated: `hatch_build.py` (root) reads them from `src/backend/pyproject.toml` at build time.
 
-> [!NOTE]
-> `kasal.sdk` imports PyYAML, which `src/backend/pyproject.toml` does not list as a dependency of its own (it lists only the type stubs). An install gets PyYAML through other dependencies. The smoke test installs it by name and prints a warning (`KNOWN_UNDECLARED` in `src/package_pip.py`); any other undeclared package stops the build. The fix has two steps: add `"pyyaml>=6.0"` to `[project].dependencies` in `src/backend/pyproject.toml`, and run `uv lock` in `src/backend`. `KNOWN_UNDECLARED` can then be emptied.
-
 ## How the package is tested
 
 The package lives in `packaging/kasal`, outside `src/backend`, and is covered at three levels:

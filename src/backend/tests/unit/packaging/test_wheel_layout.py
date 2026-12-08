@@ -263,32 +263,15 @@ class TestSmokeTestHelpers:
         self,
         package_pip: ModuleType,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A package the SDK imports but the wheel does not declare is an error.
 
         Otherwise the smoke test passes on a wheel whose `kasal init` only
         works while another dependency happens to pull the package in.
         """
-        monkeypatch.setattr(package_pip, "KNOWN_UNDECLARED", frozenset())
         wheel = _wheel(tmp_path / "deps.whl", [], "Requires-Dist: httpx>=0.26.0\n")
         with pytest.raises(SystemExit, match="does not declare pyyaml"):
             package_pip.headless_requirements(wheel)
-
-    def test_the_known_undeclared_package_is_installed_by_name_with_a_warning(
-        self,
-        package_pip: ModuleType,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        wheel = _wheel(tmp_path / "deps.whl", [], "Requires-Dist: httpx>=0.26.0\n")
-
-        assert package_pip.headless_requirements(wheel) == ["pyyaml", "httpx>=0.26.0"]
-        assert "does not declare pyyaml" in capsys.readouterr().out
-
-    def test_the_known_gap_is_only_pyyaml(self, package_pip: ModuleType) -> None:
-        """The exception must not grow: a new undeclared package is a defect."""
-        assert package_pip.KNOWN_UNDECLARED == frozenset({"pyyaml"})
 
     @pytest.mark.parametrize(
         ("requirement", "name"),
