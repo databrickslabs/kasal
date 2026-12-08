@@ -96,16 +96,6 @@ The package is tested on Linux (CI, `ubuntu-24.04`) and developed on macOS. Wind
 
 Install into a virtual environment, never into the system Python. The wheel pulls in the backend's full dependency list.
 
-> [!WARNING]
-> **A plain `pip install` of the current wheel does not resolve.** The backend pins `crewai==1.15.28`, which requires `mcp~=1.28.1`, while Kasal requires `mcp>=1.30` for a security fix. In the checkout the conflict is settled by `override-dependencies` under `[tool.uv]` in `src/backend/pyproject.toml`, and that setting does not travel with the wheel. Until the `crewai` pin moves, install with uv and pass the same overrides:
->
-> ```bash
-> printf 'mcp>=1.30.0,<1.31.0\nuv>=0.13.4,<0.14.0\n' > kasal-overrides.txt
-> uv pip install --override kasal-overrides.txt kasal
-> ```
->
-> `pip` has no equivalent switch. The build (`python src/package_pip.py`) prints a warning while this is the case. Moving the pin to `crewai==1.15.30` removes the conflict, but that release stops an agent after five identical tool calls, which five engine tests reject; the move is an engine decision and is not made here.
-
 Install the published package with pip:
 
 ```bash
