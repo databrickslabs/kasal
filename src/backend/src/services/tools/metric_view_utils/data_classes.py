@@ -91,6 +91,8 @@ class TranslationResult:
     # measure whose shifted call it holds. A helper has no Power BI measure of its own, so
     # reconciliation does not compare it.
     helper_of: str | None = None
+    # What-if parameter fixed at a supplied value (what_if_values.py): the note the comment carries.
+    what_if_note: str = ""
 
 
 @dataclass

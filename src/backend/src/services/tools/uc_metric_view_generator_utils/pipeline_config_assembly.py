@@ -11,6 +11,8 @@ import json
 import logging
 from dataclasses import dataclass
 
+from src.services.tools.metric_view_utils.what_if_values import OPTION as WHAT_IF_OPTION
+from src.services.tools.metric_view_utils.what_if_values import parse_option
 from .shared_types import RunAsync, as_list, as_str, parse_json_input
 
 logger = logging.getLogger(__name__)
@@ -98,6 +100,7 @@ def apply_config_overlays(
     implicit_column_measures_raw: object,
     manual_overrides_raw: object,
     pinned_overrides: object = None,
+    what_if_raw: object = None,
 ) -> None:
     """Merge the optional overlays into ``config`` (mutates it in place).
 
@@ -112,6 +115,8 @@ def apply_config_overlays(
     _drop_placeholder_overrides(config)
     _merge_manual_overrides(config, manual_overrides_raw)
     _merge_manual_overrides(config, pinned_overrides)
+    if what_if_raw is not None and what_if_raw != "":
+        config[WHAT_IF_OPTION] = parse_option(what_if_raw)
 
 
 def _drop_placeholder_overrides(config: dict[str, object]) -> None:

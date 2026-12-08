@@ -206,8 +206,8 @@ def parse_removed(text: str) -> list[dict]:
 def _refusal(filter_text: str) -> str:
     if re.search(r"\bALLSELECTED\s*\(", filter_text or "", re.IGNORECASE):
         return (
-            f"{filter_text.strip()}: ALLSELECTED keeps the visual's own selection, which no "
-            "window of the view expresses (not translated)"
+            f"{filter_text.strip()}: keeps the report's selections, which range: all drops too; "
+            "no window of the view expresses it (not translated)"
         )
     return f"Untranslatable CALCULATE filter: {filter_text}"
 

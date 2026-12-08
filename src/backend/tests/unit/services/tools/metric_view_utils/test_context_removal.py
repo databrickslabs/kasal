@@ -94,7 +94,7 @@ def test_refusal_names_allselected():
     sql, reason = cr.translate_ref(Host(), ref, "Sales")
     assert sql is None
     assert reason.startswith("ALLSELECTED('Calendar'[Date])")
-    assert "visual's own selection" in reason
+    assert "keeps the report's selections" in reason
 
 
 # ── one aggregate ──────────────────────────────────────────────────────────────

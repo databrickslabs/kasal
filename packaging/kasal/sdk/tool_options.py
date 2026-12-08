@@ -107,6 +107,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "tenant_id",
             "translation_mode",
             "unflatten_tables",
+            "what_if_values",
             "use_llm_fallback",
             "username",
             "validate_against_pbi",

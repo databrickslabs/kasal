@@ -291,6 +291,9 @@ class UCMetricViewGeneratorSchema(BaseModel):
             "entry of the same measure."
         ),
     )
+    what_if_values: Optional[str] = Field(
+        None, description="JSON {table or table[column]: number}: fixed what-if values"
+    )
     inner_dim_joins: Optional[bool] = Field(
         None, description="Use INNER JOIN for dimensions (default: false)"
     )
@@ -401,6 +404,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "config_json",
             "manual_overrides",
             "naming_config",
+            "what_if_values",
             "source_columns_json",
             "domain_context",
             "refinement_feedback",
@@ -634,7 +638,6 @@ class UCMetricViewGeneratorTool(BaseTool):
         relationships_raw = _get_json("relationships_json")
         scan_raw = _get_json("scan_data_json")
         visual_usage_raw = _get_json("visual_usage_index")
-        implicit_column_measures_raw = _get_json("implicit_column_measures")
         config_raw = _get_json("config_json") or "{}"
         raw = RawInputs(
             measures=measures_raw,
@@ -643,7 +646,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             relationships=relationships_raw,
             scan=scan_raw,
             visual_usage=visual_usage_raw,
-            implicit_column_measures=implicit_column_measures_raw,
+            implicit_column_measures=_get_json("implicit_column_measures"),
         )
         diag = preinject_diagnostics(raw, getattr(self, "trace_context", None))
         catalog = _get("catalog") or "main"
@@ -755,6 +758,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             implicit_column_measures_raw=raw.implicit_column_measures,
             manual_overrides_raw=overrides,
             pinned_overrides=pin_plan.overrides,
+            what_if_raw=_get_json("what_if_values"),
         )
 
         # The whole M per table, captured before the M → SQL recovery rewrites it.

@@ -159,10 +159,10 @@ So a removal is the measure's aggregate plus one `range: all` window per removed
 - the removed column is a dimension of the view: the window orders by it;
 - no dimension of the view reads the removed table or column: a query cannot filter the view on it, so the removal changes nothing and the measure is emitted as its own aggregate, with no window;
 - a month level (`ALL('Calendar'[Date].[Month])`) is a window over the view's month dimension (the `DATE_TRUNC('MONTH', calendar.Date)` a prior-year measure already has); with no such dimension it is not translated;
-- the measure must be one aggregate. It may read another measure of the view (`MEASURE(net_sales)` with the window), which is the same reference a prior-year measure uses. A ratio or a sum of measures is not windowed: a window applies to one aggregate, so `CALCULATE([Return Rate], ALL(...))` is not translated, with that reason;
+- the measure must be one aggregate. It may read another measure of the view (`MEASURE(net_sales)` with the window), which is the same reference a prior-year measure uses. A ratio of aggregates is not windowed as one measure: it is translated as the ratio of its leaves' helpers (see "Ratio under a removed context" below). A sum of measures, or a removal inside a larger expression, is not translated, with the reason;
 - an ALL with a row filter alongside (`CALCULATE([M], ALL(Store[Type]), Sales[status] = "Sold")`) resolves `M` with the row filter (`_resolve_measure_ref`), which the offline run cannot do without the pipeline-config's `measure_resolutions`.
 
-**Not translated:** `ALLSELECTED(...)` keeps the visual's own selection, and no window of the view expresses that (not probed as an equivalent). Its reason names it.
+**Not translated:** `ALLSELECTED(T[c])` removes the visual's grouping on `T[c]` but keeps the report's selections on it. A `range: all` window removes both (the probe below: `WHERE region = 'North'` with `range: all` over region returns the all-region value), so the window is `ALL`, not `ALLSELECTED`. No construct of the view was found that ignores the grouping and keeps the filter (public documentation of the window ranges: `all`, `cumulative`, `current`, `trailing`, `leading`, https://docs.databricks.com/aws/en/metric-views/data-modeling/window-measures; none of them is filter-respecting). The reason says exactly this.
 
 Interactions with the other windows: a removal over a measure that is a window already (a prior-year or to-date measure) is not placed; a removal's `range: all` next to an offset or cumulative window on the same measure was probed and matches the DAX value (see below), but the translator does not build that combination yet.
 
@@ -171,6 +171,24 @@ Interactions with the other windows: a removal over a measure that is a window a
 ### Share of a total
 
 `DIVIDE([M], CALCULATE([M], ALL(Dim[col])))` (`share_of_total.py`) is the ratio of `M` and a helper measure `<m>_all` that is `M` over the removed dimension: `MEASURE(m) / NULLIF(MEASURE(m_all), 0)`. The helper carries the `range: all` window and `helper_of` the ratio, so reconciliation does not compare it on its own. It is placed only when the removed column is a dimension of the view; a removal the view cannot place (no dimension reads the table) is not a share and stays untranslated. Probed live on a scratch view (grouped by the dimension, filtered on it, and ungrouped): the shares agree with the plain-SQL shares of the source table.
+
+### Ratio under a removed context
+
+`CALCULATE(<arithmetic>, ALL(Dim[col]))` (`ratio_under_removal.py`) where the arithmetic is `+ - * /`, `DIVIDE` (two or three arguments), `ROUND` with a literal digit count, numeric literals, and `SUM`/`MIN`/`MAX` of a column, or view measures that are one aggregate or are such arithmetic themselves (expanded from their DAX). DAX evaluates the whole ratio in the modified context, so its value is the same arithmetic over each leaf in that context. Each leaf gets a `range: all` helper (`<leaf>_all`, the share helper's name and window, reused when equal) and the measure is the arithmetic over `MEASURE(<leaf>_all)`. One aggregate under a removal is not a ratio and stays with the window of `context_removal.py`. The removed dimension must be a view dimension, as for a share; otherwise the rules' reason stands.
+
+Emitted for `Total Return Rate` of the Microsoft sample (`CALCULATE([Return Rate], ALL('Calendar'[Date].[Month]))`, with `Return Rate = DIVIDE(ROUND(DIVIDE([Returns], SUM(Sales[Amount]), 0) * 100, 0), 100, 0)`), the helpers `returns_all` (`SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END)`) and `amount_all` (`SUM(source.Amount)`), both `window: - order: Date_month / range: all`, and the measure `total_return_rate`: `CASE WHEN NULLIF(MEASURE(amount_all), 0) IS NULL THEN 0 ELSE MEASURE(returns_all) / NULLIF(MEASURE(amount_all), 0) END`, inside the `ROUND(... * 100, 0) / 100`.
+
+Probed live (scratch schema, synthetic sales: two regions, two months, a `Returned` status; the exact emitted expression, against plain SQL that applies the ROUND per group):
+
+| Query | Value |
+|---|---|
+| grouped by the removed dimension (region) | 0.1 for North and for South: the total ratio |
+| grouped by another dimension (month) | 0.09 Jan, 0.1 Feb: the ratio of all regions in that month |
+| filtered on the removed dimension, no grouping | 0.1 (the filter does not reach the value) |
+| filtered on the removed dimension, grouped by it | 0.1 |
+| no grouping, no filter | 0.1 |
+
+The bare ratio `MEASURE(returns_all) / NULLIF(MEASURE(amount_all), 0)` (without ROUND) agreed with `SUM(CASE ...) / SUM(amount)` on the source in each shape. Reconciliation does not compare a helper on its own (`helper_of`).
 
 **Row expressions in a SUMX.** `SUMX(T, <+ - * over T's columns and numbers>)` of the measure's own fact is the SUM of the row SQL (`dax_sumx_terms.match_sumx_row`). A division or a function in the row is not matched; `SUMX` over another table is refused.
 
@@ -205,6 +223,16 @@ Run on a scratch schema in the workspace of the probe (synthetic tables: a fact 
 | `RANK() OVER` in a measure, filtered | rank | no: ranks the query's rows |
 
 The probes also settled three points that the design depends on: a `range: all` window ignores a filter on its own dimension (rows still come from the other filters), a window over a derived dimension (`DATE_TRUNC`) works as over a column, and a `MEASURE()` reference can carry a `range: all` window.
+
+### What-if parameters with a supplied value
+
+A what-if parameter is a disconnected table of numbers (`GENERATESERIES`), read by a measure with `SELECTEDVALUE('Param'[Param])`. A metric view has no slicer, so without a value the read has no meaning. The option `what_if_values` (the tool's argument, also the config key) maps a parameter table (or `Table[column]`) to a number, and every read of it becomes that number before translation: `SELECTEDVALUE('% Return Rate'[% Return Rate])/100` with `{"% Return Rate": 25}` is `(25)/100`, and the measure is the constant `0.25`. Precedence per read: the supplied value; else the `SELECTEDVALUE` alternate when it is a number (`SELECTEDVALUE(T[c], 3)`, what the DAX returns when nothing is selected); else the read stays and the measure is a gap whose reason names the option. A table with a relationship to the model is a slicer on a dimension and is not rewritten (a value for it is reported as not applied). A text selector (a text literal in the measure) keeps the rules' reason.
+
+Effects, all visible in the output: the measure's comment says `what-if parameter <table> fixed at <value>; not interactive in the metric view`; a measure whose rewritten DAX is a constant is a literal measure (`expr: 0.25`), and a measure that reads it gets the constant inlined, so the dependents translate. The migration report has a "What-if parameters" table (each parameter, its value or source, the measures that read it, and the measures that depend on it), and `limitations.what_if_parameters` carries the same record. The original DAX is kept for the fingerprint, so the drift monitor still compares the Power BI text.
+
+Not interactive. Public documentation: metric views have a `parameters:` block (name, `data_type`, `default`) whose values are passed when the view is queried as a table-valued function, described on the Databricks page "Use parameters with metric views" (linked from https://docs.databricks.com/aws/en/metric-views/; the page itself was not fetched). The `slicer_parameters` option uses that block for text selectors. A numeric what-if value through it would keep the parameter interactive; this option is the constant route and does not use it.
+
+Probed live: `expr: 0.25` (a bare literal) as a measure expression was accepted and queried (`MEASURE(lit)` returned 0.25 by region). The metric-view syntax page says a measure must contain an aggregate function; the engine accepted the literal anyway.
 
 ### Measures that read a slicer or parameter
 
@@ -258,6 +286,7 @@ Limits:
 | `measures_json` | JSON mode | - | Output from Tool 73 |
 | `mquery_json` | JSON mode | - | Output from Tool 74 |
 | `relationships_json` | No | - | Output from Tool 75 (improves join detection) |
+| `what_if_values` | No | - | JSON `{"Table" or "Table[column]": number}`: the value of a what-if parameter, fixed in the measures that read it (see "What-if parameters with a supplied value"). |
 | `config_json` | No | `{}` | Pipeline config (see [Config Guide](../UCMV_PIPELINE_CONFIG_GUIDE.md)). In a flow, the config handed off by Tool 90 fills an empty value. A value that holds switches only (for example `{"read_from_source_layer": true, "slicer_parameters": true}`) is kept on top of the handed-off config; a value that is a pipeline config of its own (`join_key_map`, `enrichment_joins`, `filter_sets` or `measure_resolutions`) is left as it is. |
 | `catalog` | No | `main` | Target Unity Catalog name |
 | `schema_name` | No | `default` | Target schema name |

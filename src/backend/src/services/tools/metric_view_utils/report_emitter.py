@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .data_classes import MetricViewSpec
+from . import what_if_report
 from .replacing_filters import ReplacingFilter, replacing_filter_section
 
 # Class-based fallback proposals, used only when the LLM gave no actionable
@@ -705,6 +706,7 @@ def emit_migration_report(
     lines.extend(_business_usage_lines(all_specs))
     lines.extend(replacing_filter_section(replacing_rows or []))
     lines.extend(_limitation_lines(lim))
+    lines.extend(what_if_report.what_if_lines(lim))
     lines.extend(_native_feature_lines(lim))
     lines.extend(dashboard_coverage_lines(dashboard))
     lines.extend(_recommendation_lines())

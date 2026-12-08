@@ -244,6 +244,7 @@ def render_dax_measures(
             dax_comment += _provenance_suffix(m)
             dax_comment += _dropped_filter_suffix(m)
             dax_comment += _window_caveat(m.window_spec)
+            dax_comment += m.what_if_note
             # A KEEPFILTERS intersects the query's filter: the aggregate's predicate is the measure.
             found = None if m.keep_filters or not spec else replacing_filter(spec, m.dax_expression or "")
             if found is not None and window_specs.covers_all(m.window_spec, found.dimensions):

@@ -19,7 +19,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from . import context_removal, prior_year, prior_year_mixed, share_of_total
+from . import context_removal, helper_measures, prior_year, prior_year_mixed, what_if_values
 from .artifact_cascade import (
     collect_unassigned,
     count_artifacts,
@@ -141,7 +141,7 @@ class MetricViewPipeline:
         relationships: list[dict] | None = None,
         source_columns: dict[str, list[str]] | None = None,
     ):
-        self.mapping = mapping
+        self.mapping = what_if_values.rewrite(mapping, config, relationships)
         for entry in mapping:
             # An older extract names the DAX "expression" and the home "table_name".
             if not entry.get("dax_expression") and entry.get("expression"):
@@ -364,7 +364,7 @@ class MetricViewPipeline:
         for key in context_removal.place_windows(self.all_specs):
             MetricViewPipeline._rebuild_comment(self.all_specs[key])
         # A share of a total: the ratio of a measure and its range-all helper (share_of_total.py).
-        for key in share_of_total.add_share_helpers(self.all_specs):
+        for key in helper_measures.add_helpers(self):
             MetricViewPipeline._rebuild_comment(self.all_specs[key])
         unwritten = report_unemitted(self.all_specs, self._written_yaml)
         if unwritten:
