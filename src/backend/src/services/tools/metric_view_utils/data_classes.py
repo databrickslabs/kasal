@@ -21,9 +21,9 @@ class TranslationResult:
     dax_expression: str
     confidence: str
     category: str  # "single_table" | "cross_table" | "unassigned" | "base"
-    window_spec: dict | None = (
-        None  # UC Metric View window: {order, range, semiadditive}
-    )
+    # UC Metric View window: one spec {order, range, offset?, semiadditive?}, or the list
+    # of specs a to-date total needs (see window_specs.py).
+    window_spec: dict | list[dict] | None = None
     # Translation provenance/quality label from the LLM-first translator's
     # 7-category framework (translatable_direct | composed | filtered |
     # architecture_change | display_layer | unsupported | out_of_scope).

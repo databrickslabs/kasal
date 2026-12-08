@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.services.tools.metric_view_utils.prior_year_dax import unshifted
+from src.services.tools.metric_view_utils.prior_year_dax import refusal, unshifted
 
 
 @pytest.mark.parametrize(
@@ -86,7 +86,6 @@ def test_every_part_shifted_is_a_prior_year_measure():
         "CALCULATE([A], SAMEPERIODLASTYEAR(C[d])) + CALCULATE([A], SAMEPERIODLASTYEAR(D[d]))",
         # not the same period one year back
         "CALCULATE([Sales], PARALLELPERIOD(Calendar[Date], -1, YEAR))",
-        "CALCULATE([Sales], DATEADD(Calendar[Date], -1, MONTH))",
         # the lookup needs the calendar's filter lifted, and a prior-year column
         "CALCULATE([Sales], Calendar[Date] IN VALUES(Calendar[Date_PY]))",
         "CALCULATE([Sales], ALL(Calendar), Calendar[Date] IN VALUES(Calendar[Holiday]))",
@@ -97,3 +96,47 @@ def test_every_part_shifted_is_a_prior_year_measure():
 )
 def test_not_a_prior_year_measure_as_a_whole(dax):
     assert unshifted(dax) is None
+
+
+@pytest.mark.parametrize(
+    "dax, months, reset",
+    [
+        ("CALCULATE([Sales], DATEADD(Calendar[Date], -1, MONTH))", -1, ""),
+        ("CALCULATE([Sales], DATEADD(Calendar[Date], -1, QUARTER))", -3, ""),
+        ("CALCULATE([Sales], PREVIOUSMONTH(Calendar[Date]))", -1, ""),
+        ("CALCULATE([Sales], PARALLELPERIOD(Calendar[Date], -1, MONTH))", -1, ""),
+        ("CALCULATE([Sales], DATESYTD(Calendar[Date]))", 0, "year"),
+        ("CALCULATE([Sales], DATESQTD(Calendar[Date]))", 0, "quarter"),
+        ("CALCULATE([Sales], DATESMTD(Calendar[Date]))", 0, "month"),
+        ("TOTALYTD(SUM(Sales[Amount]), Calendar[Date])", 0, "year"),
+        ("TOTALQTD([Sales], Calendar[Date])", 0, "quarter"),
+        ("TOTALMTD([Sales], Calendar[Date])", 0, "month"),
+        ('CALCULATE(SUM(F[v]), DATESYTD(Calendar[Date]), F[t] = "x")', 0, "year"),
+    ],
+)
+def test_period_shifts_carry_their_step(dax, months, reset):
+    found = unshifted(dax)
+    assert found is not None
+    assert (found.calendar, found.column) == ("Calendar", "Date")
+    assert (found.months, found.reset) == (months, reset)
+
+
+@pytest.mark.parametrize(
+    "dax",
+    [
+        'TOTALYTD([Sales], Calendar[Date], "6/30")',  # fiscal year end
+        "TOTALYTD([Sales], Calendar[Date], ALL(Calendar))",  # a filter argument
+        'CALCULATE([Sales], DATESYTD(Calendar[Date], "6/30"))',
+        "CALCULATE([Sales], PREVIOUSQUARTER(Calendar[Date]))",  # whole previous quarter
+        "CALCULATE([Sales], PREVIOUSYEAR(Calendar[Date]))",
+        "CALCULATE([Sales], PARALLELPERIOD(Calendar[Date], -1, YEAR))",
+    ],
+)
+def test_refused_time_intelligence_has_a_reason(dax):
+    assert unshifted(dax) is None
+    assert refusal(dax).startswith("time intelligence not translated: ")
+
+
+def test_no_refusal_for_a_measure_without_time_intelligence():
+    assert refusal("SUM(Sales[Amount])") == ""
+    assert refusal("CALCULATE([Sales], DATESYTD(Calendar[Date]))") == ""

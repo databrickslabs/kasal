@@ -1,6 +1,6 @@
-"""Prior-year measures in the metric view pipeline.
+"""Prior-year and period measures in the metric view pipeline.
 
-A metric view has the year shift as a window on a measure::
+A metric view has the time shift as a window on a measure. A prior-year measure::
 
     - name: sales_py
       expr: MEASURE(sales)
@@ -20,6 +20,18 @@ Three steps, around the translation the pipeline already does:
 3. ``add_windows`` (after the tables are processed): each translated prior-year measure gets
    the window, the view gets the dimension the window orders by, and the measure gets its
    original DAX back.
+
+A period measure (``prior_year_dax``) is the same kind of window:
+
+- one month, quarter or year back (``DATEADD``, ``PARALLELPERIOD``, ``PREVIOUSMONTH``): an
+  offset on the month (``-1 month``, ``-3 month``; a year on the month uses ``-1 year``);
+- a to-date total (``TOTALYTD`` / ``DATESQTD`` ...): two windows, cumulative over the month
+  (or the day, for a month to date) and ``current`` over the year (quarter, month) it resets
+  in. The reset is a window of its own, not a clause of the cumulative one; without it the
+  total runs on across years.
+
+Offsets are dated on the calendar, so the view gets ``<date>_month`` (and ``_quarter``,
+``_year``, ``_day`` for to-date totals) as ``DATE_TRUNC`` of the calendar date.
 
 The window orders by a number or a date, so the view needs one of:
 
@@ -43,6 +55,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+import copy
+
 from .data_classes import MetricViewSpec, TranslationResult
 from .measure_allocator import (
     extract_column_refs,
@@ -50,9 +64,11 @@ from .measure_allocator import (
     measure_home,
     move_measure_home,
 )
-from .prior_year_dax import unshifted
+from .prior_year_dax import refusal, unshifted
 
 MARK = "_prior_year"
+# Mapping key on an entry whose time intelligence is refused: the reason it is not a window.
+REFUSED = "_time_intel_refused"
 # Mapping key on a helper measure (prior_year_mixed.py): the Power BI measure it shifts.
 HELPER_OF = "_prior_year_helper_of"
 # Year-first period keys, and how many keys one year is.
@@ -71,7 +87,8 @@ def enabled(config: Mapping[str, object]) -> bool:
 
 def take_out_shifts(mapping: list[dict], config: Mapping[str, object]) -> int:
     """Give every prior-year measure the DAX of what it shifts; the original and the calendar
-    stay under ``MARK``. Returns how many measures were changed."""
+    stay under ``MARK``. Time intelligence no window can stand for is marked ``REFUSED``
+    (its measure is reported, not translated). Returns how many measures were changed."""
     if not enabled(config):
         return 0
     changed = 0
@@ -79,11 +96,16 @@ def take_out_shifts(mapping: list[dict], config: Mapping[str, object]) -> int:
         dax = entry.get("dax_expression")
         found = unshifted(dax)
         if found is None:
+            reason = refusal(dax)
+            if reason:
+                entry[REFUSED] = reason
             continue
         entry[MARK] = {
             "dax": dax,
             "calendar": found.calendar,
             "column": found.column,
+            "months": found.months,
+            "reset": found.reset,
             "helper_of": entry.get(HELPER_OF),
         }
         entry["dax_expression"] = found.dax
@@ -189,14 +211,34 @@ def _free_name(spec: MetricViewSpec, wanted: str, expr: str) -> str:
     return name
 
 
+TO_DATE_TEXT = (
+    "Period of the calendar date, for to-date measures (year, quarter or month to date): "
+    "they reset in it. Group by the month (or the day, for a month to date), and by no "
+    "coarser time dimension."
+)
+
+
+def _months(info: Mapping[str, object]) -> int:
+    return int(str(info.get("months", -12)))
+
+
+def _offset(order: str, offset: object) -> dict:
+    return {
+        "order": order,
+        "range": "current",
+        "offset": offset,
+        "semiadditive": "last",
+    }
+
+
 class _Order:
-    """The dimension a view's prior-year windows order by: found once per calendar, and
-    added to the view when the first measure needs it."""
+    """The dimensions a view's period windows order by: found once per calendar and shift,
+    and added to the view when the first measure needs them."""
 
     def __init__(self, spec: MetricViewSpec, config: Mapping[str, object]) -> None:
         self.spec = spec
         self.config = config
-        self._found: dict[str, tuple[str, object] | None] = {}
+        self._found: dict[tuple[str, int, str], dict | list[dict] | None] = {}
 
     def _add(self, after: dict | None, wanted: str, expr: str, text: str) -> str:
         name = _free_name(self.spec, wanted, expr)
@@ -210,41 +252,86 @@ class _Order:
             self.spec.dimensions.insert(at, dimension)
         return name
 
-    def for_shift(self, info: Mapping[str, object]) -> tuple[str, object] | None:
-        """``(dimension, offset)`` for a shift on ``info``'s calendar, None when the view
-        has nothing a window can order by."""
-        calendar = str(info.get("calendar"))
-        if calendar not in self._found:
-            self._found[calendar] = self._find(info)
-        return self._found[calendar]
+    def for_shift(self, info: Mapping[str, object]) -> dict | list[dict] | None:
+        """The window (a spec, or the two of a to-date total) for a shift on ``info``'s
+        calendar, None when the view has nothing a window can order by. A copy: each measure
+        owns its window."""
+        key = (str(info.get("calendar")), _months(info), str(info.get("reset") or ""))
+        if key not in self._found:
+            self._found[key] = self._find(info)
+        return copy.deepcopy(self._found[key])
 
-    def _find(self, info: Mapping[str, object]) -> tuple[str, object] | None:
+    def _find(self, info: Mapping[str, object]) -> dict | list[dict] | None:
+        reset = str(info.get("reset") or "")
+        if _months(info) == -12 and not reset:
+            period = self._period_window()
+            if period is not None:
+                return period
+        date = _calendar_date(self.spec, info, self.config)
+        if not date:
+            return None
+        base = date.split(".", 1)[1]
+        if reset:
+            return self._to_date(date, base, reset)
+        month = self._month(date, base)
+        if _months(info) == -12:
+            return _offset(month, "-1 year")
+        return _offset(month, f"{_months(info)} month")
+
+    def _period_window(self) -> dict | None:
+        """The window on a year-first period key (``fiscper``, ``calmonth``): one year back is
+        one step of the key, so only a year is taken this way."""
         configured = self.config.get("prior_year_period_steps")
         steps = {**PERIOD_STEPS}
         if isinstance(configured, Mapping):
             steps.update({str(k): int(v) for k, v in configured.items()})
         period = _period_dimension(self.spec, steps)
-        if period is not None:
-            dimension, step = period
-            name = self._add(
-                dimension,
-                f"{dimension['name']}_key",
-                f"TRY_CAST({dimension['expr']} AS INT)",
-                f"{dimension['name']} as a number. Prior-year measures are read by it: "
-                f"group by it, and by no other time dimension.",
-            )
-            return name, -step
-        date = _calendar_date(self.spec, info, self.config)
-        if not date:
+        if period is None:
             return None
+        dimension, step = period
         name = self._add(
-            None,
-            f"{date.split('.', 1)[1]}_month",
-            f"DATE_TRUNC('MONTH', TRY_CAST({date} AS DATE))",
-            "Month of the calendar date. Prior-year measures are read by it: group by "
-            "it, and by no other time dimension.",
+            dimension,
+            f"{dimension['name']}_key",
+            f"TRY_CAST({dimension['expr']} AS INT)",
+            f"{dimension['name']} as a number. Prior-year measures are read by it: group by "
+            f"it, and by no other time dimension.",
         )
-        return name, "-1 year"
+        return _offset(name, -step)
+
+    def _month(self, date: str, base: str) -> str:
+        return self._add(
+            None,
+            f"{base}_month",
+            f"DATE_TRUNC('MONTH', TRY_CAST({date} AS DATE))",
+            "Month of the calendar date. Prior-year and previous-period measures are read by "
+            "it: group by it, and by no other time dimension.",
+        )
+
+    def _to_date(self, date: str, base: str, reset: str) -> list[dict]:
+        """Cumulative over the month (the day, for a month to date), and ``current`` over the
+        year, quarter or month it resets in."""
+        month = self._month(date, base)
+        if reset == "month":
+            day = self._add(
+                None,
+                f"{base}_day",
+                f"DATE_TRUNC('DAY', TRY_CAST({date} AS DATE))",
+                TO_DATE_TEXT,
+            )
+            return [
+                {"order": day, "range": "cumulative"},
+                {"order": month, "range": "current"},
+            ]
+        within = self._add(
+            None,
+            f"{base}_{reset}",
+            f"DATE_TRUNC('{reset.upper()}', TRY_CAST({date} AS DATE))",
+            TO_DATE_TEXT,
+        )
+        return [
+            {"order": month, "range": "cumulative"},
+            {"order": within, "range": "current"},
+        ]
 
 
 def _demote(spec: MetricViewSpec, measure: TranslationResult, reason: str) -> None:
@@ -276,15 +363,35 @@ def _demote_dependents(spec: MetricViewSpec, gone: set[str]) -> None:
             )
 
 
+def _no_window_reason(measure: TranslationResult, info: Mapping[str, object]) -> str:
+    if measure.window_spec:
+        return "prior year of a measure that is a window already"
+    if str(info.get("reset") or ""):
+        return (
+            "to-date total: the view has no date a window can order by "
+            "(the date's calendar must be joined to the view)"
+        )
+    return (
+        "prior year: the view has no period a window can order by "
+        "(a fiscper / calmonth column, or the measure's calendar joined)"
+    )
+
+
 def _window_one_view(
     spec: MetricViewSpec,
     marked: Mapping[str, Mapping[str, object]],
+    refused: Mapping[str, str],
     config: Mapping[str, object],
 ) -> list[str]:
     order = _Order(spec, config)
     windowed: list[str] = []
     gone: set[str] = set()
     for measure in list(spec.measures):
+        reason = refused.get(measure.original_name) or refused.get(measure.measure_name)
+        if reason:
+            gone.add(measure.measure_name.lower())
+            _demote(spec, measure, reason)
+            continue
         info = marked.get(measure.original_name)
         if info is None:
             continue
@@ -292,27 +399,16 @@ def _window_one_view(
         found = None if measure.window_spec else order.for_shift(info)
         if found is None:
             gone.add(measure.measure_name.lower())
-            _demote(
-                spec,
-                measure,
-                (
-                    "prior year of a measure that is a window already"
-                    if measure.window_spec
-                    else "prior year: the view has no period a window can order by "
-                    "(a fiscper / calmonth column, or the measure's calendar joined)"
-                ),
-            )
+            _demote(spec, measure, _no_window_reason(measure, info))
             continue
-        dimension, offset = found
-        measure.window_spec = {
-            "order": dimension,
-            "range": "current",
-            "offset": offset,
-            "semiadditive": "last",
-        }
+        measure.window_spec = found
         helper_of = info.get("helper_of")
         measure.helper_of = str(helper_of) if helper_of else None
         windowed.append(measure.measure_name)
+    for measure in spec.untranslatable:
+        reason = refused.get(measure.original_name) or refused.get(measure.measure_name)
+        if reason:
+            measure.skip_reason = reason
     _demote_dependents(spec, gone)
     for measure in spec.untranslatable:
         info = marked.get(measure.original_name)
@@ -336,13 +432,21 @@ def add_windows(
         for field in ("original_name", "measure_name")
         if entry.get(field)
     }
+    refused = {
+        str(entry.get(field)): str(entry[REFUSED])
+        for entry in mapping
+        if REFUSED in entry
+        for field in ("original_name", "measure_name")
+        if entry.get(field)
+    }
     done: dict[str, list[str]] = {}
-    if marked:
+    if marked or refused:
         for key, spec in specs.items():
-            windowed = _window_one_view(spec, marked, config)
+            windowed = _window_one_view(spec, marked, refused, config)
             if windowed:
                 done[key] = windowed
     for entry in mapping:
+        entry.pop(REFUSED, None)
         info = entry.pop(MARK, None)
         if info is not None:
             entry["dax_expression"] = info["dax"]

@@ -18,6 +18,7 @@ from collections.abc import Callable
 
 import yaml
 
+from . import window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 
 NOT_WRITTEN = (
@@ -26,11 +27,13 @@ NOT_WRITTEN = (
 
 
 def _reason(measure: TranslationResult, dimensions: set[str]) -> str:
-    window = measure.window_spec or {}
-    order = str(window.get("order") or "")
-    if order and order not in dimensions:
-        kind = "prior year: " if window.get("offset") is not None else ""
-        return f"{kind}the view has no dimension {order} for the window to order by"
+    window = measure.window_spec
+    missing = [o for o in window_specs.orders(window) if o not in dimensions]
+    if missing:
+        kind = "prior year: " if window_specs.is_offset(window) else ""
+        return (
+            f"{kind}the view has no dimension {missing[0]} for the window to order by"
+        )
     return NOT_WRITTEN
 
 

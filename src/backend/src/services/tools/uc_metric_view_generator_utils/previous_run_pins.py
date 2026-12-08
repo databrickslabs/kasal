@@ -40,6 +40,7 @@ from src.services.tools.metric_view_utils.raw_fields import (
     as_map,
     opt_float,
 )
+from src.services.tools.metric_view_utils import window_specs
 from src.services.tools.metric_view_utils.translation_source import REUSED_PIN_COMMENT
 
 if TYPE_CHECKING:
@@ -337,11 +338,10 @@ def _missing_reads(spec: MetricViewSpec, sql: str) -> list[str]:
 
 def _window_missing(spec: MetricViewSpec, window: object) -> str | None:
     """A window whose ordering dimension the view does not have."""
-    if not isinstance(window, Mapping):
-        return None
-    order = str(window.get("order") or "")
-    if order and order not in {str(d.get("name")) for d in spec.dimensions}:
-        return f"window dimension {order}"
+    known = {str(d.get("name")) for d in spec.dimensions}
+    for order in window_specs.orders(window):
+        if order not in known:
+            return f"window dimension {order}"
     return None
 
 

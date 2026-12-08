@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from . import window_specs
 from .data_classes import MetricViewSpec
 from .measure_order import order_by_dependencies
 
@@ -140,13 +141,14 @@ def _drop_orphan_windows(spec: MetricViewSpec, measure_lists: list[list]) -> Non
         changed = False
         for measures in measure_lists:
             for measure in list(measures):
-                window = getattr(measure, "window_spec", None) or {}
+                window = window_specs.orders(getattr(measure, "window_spec", None))
                 reads = {
                     n.lower() for n in _MEASURE_REF.findall(str(measure.sql_expr or ""))
                 }
-                if window.get("order") and str(window["order"]) not in dimensions:
+                missing = [o for o in window if o not in dimensions]
+                if missing:
                     reason = (
-                        f"the view has no dimension {window.get('order')} "
+                        f"the view has no dimension {missing[0]} "
                         "for the measure's window to order by"
                     )
                 elif reads & set(gone):

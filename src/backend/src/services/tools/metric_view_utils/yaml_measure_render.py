@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 
+from . import window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 from .drift.fingerprint import dax_fingerprint
 from .metadata_generator import MetadataGenerator
@@ -113,39 +114,64 @@ def render_base_measures(
         lines.append("")
 
 
-def _window_lines(window: dict | None) -> list[str]:
-    """The ``window:`` block of a measure (nothing when it has none). ``offset`` is the
-    shift of a prior-year measure (``prior_year.py``)."""
-    if not window:
+def _window_lines(window: object) -> list[str]:
+    """The ``window:`` block of a measure (nothing when it has none). ``offset`` is the shift of
+    a prior-year or previous-period measure (``prior_year.py``); a to-date total is cumulative
+    and takes no ``semiadditive``."""
+    found = window_specs.specs(window)
+    if not found:
         return []
-    lines = [
-        "    window:",
-        f"      - order: {window['order']}",
-        f"        range: {window['range']}",
-    ]
-    if window.get("offset") is not None:
-        lines.append(f"        offset: {window['offset']}")
-    lines.append(f"        semiadditive: {window.get('semiadditive', 'last')}")
+    to_date = window_specs.is_cumulative(found)
+    lines = ["    window:"]
+    for spec in found:
+        lines += [
+            f"      - order: {spec['order']}",
+            f"        range: {spec['range']}",
+        ]
+        if spec.get("offset") is not None:
+            lines.append(f"        offset: {spec['offset']}")
+        # A to-date total is additive over its periods: no semi-additive rule on either spec.
+        if not to_date and spec["range"] != "cumulative":
+            lines.append(f"        semiadditive: {spec.get('semiadditive', 'last')}")
     return lines
 
 
-def _window_caveat(window: dict | None) -> str:
-    """What a reader has to know about a window measure, for its comment."""
-    if not window or not window.get("semiadditive"):
+def _window_caveat(window: object) -> str:
+    """What a reader has to know about a window measure, for its comment: the query-time
+    requirement of each kind of window (the grain it must be grouped at)."""
+    found = window_specs.specs(window)
+    if not found:
         return ""
-    if window.get("offset") is not None:
-        # A prior-year measure: the window moves along its order dimension only.
+    if window_specs.is_cumulative(window):
+        order, reset = window_specs.orders(window)[0], window_specs.reset_order(window)
         return (
-            f" · prior year: the value one year before each "
-            f"{window.get('order', 'period')}. Group by {window.get('order', 'period')} "
-            f"and by no other time dimension"
+            f" · to date: the running total of {order} from the start of each {reset}. "
+            f"Group by {order}; grouped by a coarser period it is not the to-date value"
         )
+    if window_specs.is_offset(window):
+        spec = found[0]
+        order, offset = spec.get("order", "period"), str(spec.get("offset"))
+        if offset in {"-1 year", "-1000", "-100"}:
+            return (
+                f" · prior year: the value one year before each {order}. Group by "
+                f"{order} and by no other time dimension"
+            )
+        count, unit = offset.lstrip("-").split(" ", 1)
+        unit = unit if count == "1" else f"{unit}s"
+        return (
+            f" · previous period: the value {count} {unit} before each {order}. "
+            f"Group by {order} and by no other time dimension; grouped by a coarser "
+            "period it is not the previous period"
+        )
+    if not found[0].get("semiadditive"):
+        return ""
     # M11: a semi-additive (latest-period) measure is NOT additive over its order
     # column — flag it so a reviewer/Genie doesn't sum it across periods.
+    order = found[0].get("order", "period")
     return (
         f" · CAVEAT: non-additive — value taken at the "
-        f"{window.get('semiadditive', 'last')} "
-        f"{window.get('order', 'period')} of the selected "
+        f"{found[0].get('semiadditive', 'last')} "
+        f"{order} of the selected "
         f"period (semi-additive snapshot; do not sum across periods)"
     )
 

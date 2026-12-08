@@ -12,6 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import window_specs
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .dependency_graph import build_dependency_graph
 from .filtered_measure_refs import plain_aggregate, resolve_filtered_references
@@ -558,12 +559,11 @@ def process_table(
         "date_key",
     )
     for m in translated:
-        if (
-            m.window_spec
-            and m.window_spec.get("order") == "date_key"
-            and period_dim != "date_key"
-        ):
-            m.window_spec["order"] = period_dim
+        if period_dim == "date_key":
+            continue
+        for spec in window_specs.specs(m.window_spec):
+            if spec.get("order") == "date_key":
+                spec["order"] = period_dim
 
     # 5a-fix2. Drop window measures on INT period columns (configurable).
     _INT_PERIOD_DIMS = set(

@@ -265,6 +265,21 @@ def test_prior_year_pin_whose_window_changed_is_stale():
     assert stale and "window the previous run had" in stale[("fact_a", "m")]
 
 
+def test_to_date_pin_whose_reset_dimension_the_view_lost_is_stale():
+    """A to-date window is a list of specs; each one's dimension has to exist."""
+    window = [
+        {"order": "date_month", "range": "cumulative"},
+        {"order": "date_year", "range": "current"},
+    ]
+    spec = _spec(
+        ["amount"],
+        measures=[_translated("m", "SUM(source.amount)", window=window)],
+        dimensions=[{"name": "date_month", "expr": "source.d"}],
+    )
+    stale = stale_pins({"fact_a": spec}, _plan_for("SUM(source.amount)", window))
+    assert stale == {("fact_a", "m"): "the view has no window dimension date_year"}
+
+
 def test_a_pin_the_rules_replaced_is_not_in_effect_so_not_stale():
     spec = _spec([], measures=[_translated("m", "SUM(source.other)")])
     assert stale_pins({"fact_a": spec}, _plan_for("SUM(source.amount)")) == {}

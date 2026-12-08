@@ -70,7 +70,7 @@ Not done yet: the publish below was attempted on 2026-12-08 and the workspace re
         --warehouse-id <warehouse id> --profile DEFAULT --out out/published.json
     ```
 
-    It reads `KASAL_SECRET_TENANT_ID`, `KASAL_SECRET_CLIENT_ID` and `KASAL_SECRET_CLIENT_SECRET` from the environment, refuses a name without the `kasal_benchmark_` prefix, never overwrites a model of that name, and checks that the model answers a query. `drop-powerbi` deletes it again.
+    It reads the service principal's tenant, client id and secret from the `KASAL_SECRET_*` environment variables the migration walkthrough uses, refuses a name without the `kasal_benchmark_` prefix, never overwrites a model of that name, and checks that the model answers a query. `drop-powerbi` deletes it again.
 3. In `kasal.yml`: `${var:workspace_id}` and `${var:dataset_id}` of that model, `${var:catalog}`, `${var:schema_name}` (a scratch schema) and `${var:warehouse_id}`.
 
 The first attempt, on 2026-12-08, stopped at step 2: the Fabric create call answered `Dataset_Import_FailedToImportDataset: Dataset Workload failed to import the dataset ... Model (or item) count exceed the maximum limit` (the same answer after a retry). Nothing was created. Until that limit is cleared, the comparison with Power BI has no result.

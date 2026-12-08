@@ -111,6 +111,27 @@ Limits:
 
 Pipeline config: `prior_year_period_steps` (for example `{"fy_period": 100}`) names further period columns and how many keys one year is. `prior_year_measures: false` turns the handling off.
 
+### To-date and previous-period measures
+
+The same windows carry the other time intelligence, when the whole result is that calculation:
+
+| DAX | Window |
+|-----|--------|
+| `TOTALYTD`, `TOTALQTD`, `TOTALMTD` with two arguments, or `CALCULATE([x], DATESYTD(Calendar[Date]))` (also `DATESQTD`, `DATESMTD`) | To date: `cumulative` over `<date>_month` (over `<date>_day` for a month to date), then `current` over `<date>_year`, `<date>_quarter` or `<date>_month`, the period it resets in. Both dimensions are added to the view |
+| `PREVIOUSMONTH`, `DATEADD` or `PARALLELPERIOD` by `-n` MONTH, QUARTER or YEAR (`PARALLELPERIOD` by MONTH only) | An offset of `-n month` on `<date>_month` (a quarter is `-3 month`, a year keeps `-1 year`) |
+
+Refused: `PREVIOUSQUARTER` and `PREVIOUSYEAR` (the whole previous period, which at a month is not one step back), `PARALLELPERIOD` by quarter or year, and `TOTALYTD` / `DATESYTD` with a fiscal year end or a filter argument. The measure stays untranslated, and the review list gives the reason. The date must be a joined calendar, as for prior-year measures.
+
+Query-time requirements, checked live on a daily fact with a joined calendar (the view's values against the DAX set semantics in SQL):
+
+- To-date measures: group by the month (a month to date: by the day). Year, quarter and month to date match DAX grouped by month and by year; quarter to date also by quarter, and month to date by day. Year to date grouped by quarter is not the DAX value: it returns the quarter, not the year to date.
+- Previous month, quarter and year: group by the month and by no coarser time dimension. Grouped by quarter or year, they return a value that is not the previous period.
+- A filter on the year (`WHERE year = 2024`) removes the earlier year's rows, so the first months of that year are empty. A filter on the month does not.
+- Two time dimensions in one query (month and year, month and quarter) are fine.
+- Without any date dimension the value is taken at the latest period. It was not checked against DAX; do not use it without a date dimension.
+- A measure built on one of these (`[Sales] - [Sales PM]`) carries the same requirement, which its own comment does not repeat.
+- The first period of the data is empty for a previous-period measure, as DAX is blank there.
+
 With `enable_reconciliation`, prior-year measures are compared in a second pass: the metric view grouped by the window's dimension, Power BI by the period column of the measure's calendar (`shifted_time_dimension` in the mapping, `time_shifted: true` on the measure). Power BI returns the earlier value only when grouped by that calendar. If the second pass fails, the other measures are still compared and these are listed as not compared.
 
 Periods the metric view has and Power BI returns no row for (history before the model's calendar starts, rows the refresh does not load) are not compared: there is nothing to compare them with. Each view's report counts them under `periods_not_in_power_bi` (`periods`, `first`, `last`), and `review_summary` carries the same. When the two sides share no period at all, nothing is left out, so a period format that does not match stays visible.

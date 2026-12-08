@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from ..metric_view_utils import window_specs
 from ..metric_view_utils.prior_year_dax import unshifted
 from .constants import STATUS_INVALID, STATUS_REVIEW, STATUS_VALID
 
@@ -97,17 +98,25 @@ def judge_prior_year(
             f"prior year lost: the DAX reads {prior.calendar}.{prior.column} one year "
             "back, but the measure has no window",
         )
-    if not window_shifts_back(window):
+    if prior.reset:
+        if not window_specs.is_cumulative(window):
+            return PriorYearJudgement(
+                STATUS_INVALID,
+                f"to-date total: the DAX accumulates from the start of each {prior.reset}, "
+                "but the window is not cumulative",
+            )
+    elif not _steps_back_as_dax(window, prior.months):
         return PriorYearJudgement(
             STATUS_INVALID,
-            "window does not shift one year back, but the DAX reads the prior year",
+            f"window does not shift {_step_text(prior.months)} back, but the DAX reads it",
         )
     expr = str(yaml_measure.get("expr") or "")
     ref = _MEASURE_REF.match(expr)
+    kind = _kind(prior)
     if ref is None:
         return PriorYearJudgement(
             None,
-            "prior year: window shifts one year back, as the DAX does; base compared",
+            f"{kind}: the window is as the DAX states it; base compared",
             prior.dax,
         )
     base = _DAX_MEASURE_REF.match(prior.dax)
@@ -125,7 +134,30 @@ def judge_prior_year(
         )
     return PriorYearJudgement(
         STATUS_VALID,
-        f"prior year: window shifts MEASURE({ref.group(1)}) one year back, as the DAX does",
+        f"{kind}: window states MEASURE({ref.group(1)}) as the DAX does",
+    )
+
+
+def _kind(prior: object) -> str:
+    """How a reader names the period a measure reads: to date, a year back, or a step."""
+    if getattr(prior, "reset", ""):
+        return "to-date"
+    return "prior year" if getattr(prior, "months", -12) == -12 else "previous period"
+
+
+def _step_text(months: int) -> str:
+    """The step as the DAX and the window spell it: a year, or a number of months."""
+    return "one year" if months == -12 else f"{-months} months"
+
+
+def _steps_back_as_dax(window: object, months: int) -> bool:
+    """Whether a window steps back the DAX's own step: a year is ``-1 year`` (or a
+    period key, see ``window_shifts_back``), any other step the same number of months."""
+    if months == -12:
+        return window_shifts_back(window)
+    return any(
+        str(spec.get("offset")) == f"{months} month"
+        for spec in window_specs.specs(window)
     )
 
 
