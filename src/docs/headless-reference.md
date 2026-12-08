@@ -40,7 +40,7 @@ It writes `kasal.yml`, every `crew_*.json` example into `crews/` and every `flow
 |---|---|---|
 | `RUN...` | All runs, in the file's order | The runs to check, in the order they would execute |
 | `-f`, `--file` | `kasal.yml` in the current folder | The settings file |
-| `--var NAME=VALUE` | None | Set or override a variable; repeatable. `true` and `false` become booleans and plain numbers (`12`, `-3`, `0.5`) become numbers. Everything else stays text, including `00123`, `2024_01`, `on`, `null` and ids |
+| `--var NAME=VALUE` | None | Set or override a variable; repeatable. `true` and `false`, in any letter case, become booleans and plain numbers (`12`, `-3`, `0.5`) become numbers. Everything else stays text, including `00123`, `2024_01`, `on`, `null` and ids |
 | `--models FILE` | `models` of the file | Check with this [model list](#model-lists) instead of the one in the settings file |
 | `--check-secrets` | Off | Also read each referenced secret once; signs in to Databricks |
 | `--allow-host HOST` | None | Confirm the host of `server.url`; repeatable. Required for a server that is not on this machine |
@@ -68,7 +68,7 @@ Findings are printed to standard error, one per line, as `<run>: <message>`; adv
 | `--results DIR` | `<output_dir>/benchmark_results` with `--compare-to`, else nothing is recorded | With a run named `benchmark`: write the benchmark result to `DIR/<date>_<commit>/`, one `<model>.json` per model and `summary.md`. Relative to the current folder. See [benchmark flags](#benchmark-flags) |
 | `--compare-to DIR` | None | With a run named `benchmark`: a result folder of an earlier command to gate against. Each regression is printed to standard error and the command exits with code 1 |
 | `--margin N` | `2` | With `--compare-to`: points the share of measures at the 90 % bar may fall before the gate fails |
-| `--replace` | Off | On a deployed server: overwrite a crew or flow already saved there under the same name. Without it the run is refused and nothing is changed. In-process runs always replace |
+| `--replace` | Off | On a deployed server: overwrite a crew or flow already saved there under the same name. Without it the run is refused and nothing is changed. A crew or flow this command itself saved is replaced by a later run of it in the same command without the flag. In-process runs always replace |
 | `--enable-tools` | Off | On a deployed server: switch on, for the whole workspace, the tools the run's crews use and that are not enabled there; needs an admin. Without it the run is refused and names them. In-process runs always enable them |
 | `--allow-host HOST` | None | Confirm the host of `server.url`; repeatable. Required for a server that is not on this machine (`localhost`, `127.0.0.1` and `::1` need none) |
 | `--trust` | Off | Allow what only a file you wrote or reviewed should do. Without it such a run is refused |
@@ -159,13 +159,13 @@ The headless commands end with one of these codes:
 | Code | Meaning | Returned by |
 |---|---|---|
 | `0` | Done: for `run`, every named run succeeded | `init`, `validate`, `run` |
-| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED` and the other statuses that are not `COMPLETED` or `REFUSED`); the runs after it were not started. A run whose tool read its input only in part is `FAILED`; a warning alone does not change the code. Also: the benchmark gate of `--compare-to` failed | `run` |
-| `2` | The configuration cannot be used, or a run was refused; nothing was started or changed. This covers a blocking finding, an unknown command, a data directory in use, a sign-in that failed, and a run with the status `REFUSED` | `init`, `validate`, `run` |
+| `1` | A run was attempted and did not succeed (`FAILED`, `ERROR`, `NOT_STARTED` and the other statuses that are not `COMPLETED` or `REFUSED`); the runs after it were not started. `NOT_STARTED` is a run that could not start: a reference that cannot be resolved, a `${secret:…}` whose key cannot be read (the Databricks profile itself loaded), a credential shorter than four characters, a sign-in that fails while a remote run starts, or a server that refuses the import. A run whose tool read its input only in part is `FAILED`; a warning alone does not change the code. Also: the benchmark gate of `--compare-to` failed | `run` |
+| `2` | The configuration cannot be used, or a run was refused. A problem found before any run is attempted starts nothing: a blocking finding, an unknown command, a data directory in use or not Kasal's, a server address that is refused, or a Databricks profile that cannot be loaded or signed in to. A run with the status `REFUSED` changes nothing for itself. The line is whether a run was attempted: a problem before it is exit 2, a problem with an attempted run (`NOT_STARTED` included) is exit 1. So a secret that cannot be read is exit 2 under `validate --check-secrets`, which attempts no run, and exit 1 under `run`, where the run is `NOT_STARTED` | `init`, `validate`, `run` |
 | `130` | Interrupted with Ctrl-C or SIGTERM. The server is asked to stop the run in flight first | `validate`, `run` |
 
 ## Settings file
 
-`kasal.yml` is YAML, at most 1 MB. Loading is strict: a key that is not listed here is an error that names the file and the key, so a typo cannot be dropped silently. Paths in the file are relative to the folder of the file. A crew or flow file can be at most 5 MB.
+`kasal.yml` is YAML, at most 1 MB. Loading is strict: a key that is not listed here is an error that names the file and the key, so a typo cannot be dropped silently. Paths in the file are relative to the folder of the file. A crew or flow file can be at most 5 MB and nested at most 100 levels deep.
 
 This example shows every key:
 
@@ -218,7 +218,7 @@ The top-level keys are:
 |---|---|---|---|
 | `version` | Number | Required | Must be `1` |
 | `server.url` | Text | Empty | Empty runs Kasal in-process. Otherwise the base URL of a deployed Kasal. Overridden by `KASAL_SERVER_URL` |
-| `server.data_dir` | Path | `.kasal` | In-process only: the folder of the SQLite database (`kasal.db`), the logs (`logs/`) and the lock file |
+| `server.data_dir` | Path | `.kasal` | In-process only: the folder of the SQLite database (`kasal.db`), the logs (`logs/`) and the lock file. Created private; an existing folder must be empty or already a Kasal data folder (see [the rules of a run](#what-a-run-does)) |
 | `databricks.profile` | Text | `DEFAULT` | Databricks CLI profile, used with `auth: profile`. Overridden by `DATABRICKS_CONFIG_PROFILE` |
 | `databricks.auth` | `profile` or `env` | `profile` | `profile` signs in with the CLI profile. `env` names no profile anywhere and uses the credentials in the environment, for example a service principal in `DATABRICKS_*` variables |
 | `secrets.scope` | Text | Empty | Databricks secret scope. Overridden by `KASAL_SECRET_SCOPE` |
@@ -311,8 +311,8 @@ A text value under `tool_configs` or `inputs` can contain references. They are r
 | Reference | Resolves to | Fails when |
 |---|---|---|
 | `${var:NAME}` | The value of `variables.NAME` | No such variable |
-| `${secret:NAME}` | The environment variable `KASAL_SECRET_<NAME>` when set and not empty; otherwise the key `secrets.keys.NAME` of the scope `secrets.scope` | The name is under neither; the scope is empty; the key cannot be read or is empty |
-| `${env:NAME}` | The environment variable `NAME` | It is not set |
+| `${secret:NAME}` | The environment variable `KASAL_SECRET_<NAME>` when set and not empty; otherwise the key `secrets.keys.NAME` of the scope `secrets.scope` | The name is under neither; the scope is empty; the key cannot be read or is empty; the value is shorter than four characters (refused, and the value is not shown) |
+| `${env:NAME}` | The environment variable `NAME` | It is not set; or `NAME` reads as a credential (`token`, `secret`, `password` and the like) and its value is shorter than four characters |
 | `${file:PATH}` | The text of a file you keep, UTF-8, at most 5 MB. A relative path starts at the folder of `kasal.yml` | It is not a readable file, or it is too large |
 | `${output:RUN/FILE}` | The text of `<output folder>/RUN/FILE`, a file the run `RUN` wrote, at most 5 MB. The output folder is the one in use, so it follows `--out` | `RUN` is not a run of the file; `FILE` is not a relative path inside the run's folder; the file does not exist or is too large |
 
@@ -327,7 +327,7 @@ The rules are:
 - The scope is read with the CLI profile when `databricks.auth` is `profile`, and with the credentials in the environment when it is `env`.
 - The value of a variable is used as it is: a reference inside a variable's value is not resolved.
 - A reference with an unknown kind, no name, or no closing `}` is an error. The message does not quote the text around it.
-- No error message, progress line or output file contains a resolved secret.
+- A resolved secret is replaced in the error messages and progress lines the command prints, and in the records it writes (`result.json`, `traces.jsonl`, the report files and the summary files), in the forms described under [credentials in output](#credentials-in-output) and [output files](#output-files). Not covered: a value the tool encodes together with other text, and `--verbose` output and the logs under `<data_dir>/logs`, which are not masked.
 
 ## Environment variables
 
@@ -351,7 +351,7 @@ An in-process run sets four variables regardless of your environment, and restor
 | Finding | Detail |
 |---|---|
 | Unknown run | The name is not in the file |
-| Unusable file | The definition, or a file under `crews`, is missing, larger than 5 MB or not a crew or flow export; or an agent or task has no name, or two of one crew share a name |
+| Unusable file | The definition, or a file under `crews`, is missing, larger than 5 MB, nested more than 100 levels deep, or not a crew or flow export; or two agents, or two tasks, of one crew have the same name. An agent is named by its `name` (else its `label`) and a task by its `label` (else its `name`); two without a name collide. One agent or task without a name is accepted: the server keeps the agent as `Unnamed Agent` and the task with an empty name |
 | Flow listed as crew | A file under `crews` is a flow |
 | Missing crews of a flow | The flow has crew nodes and `crews` is empty, or a crew node matches no listed file by id or by name |
 | Tool nobody uses | `tool_configs` names a known tool that no agent or task of the crew lists |
@@ -363,6 +363,8 @@ An in-process run sets four variables regardless of your environment, and restor
 | Engine setting as input | `inputs` holds one of the 17 keys the engine reads as settings of the run. The server refuses the same names; they are listed under [run a saved crew by id](./api_endpoints.md#run-a-saved-crew-by-id) |
 | Deploy without warehouse | The Metric View Deployer would create views (`dry_run` is not true) and `warehouse_id` is empty |
 | Server host not confirmed | `server.url` names a host that is not on this machine and was not passed with `--allow-host` |
+| Server address | `server.url` is `http://` to a host other than `localhost`, is not an `http` or `https` address, or carries a user name or password. The run refuses it too |
+| Credential too short | A typed-in credential in a run's `tool_configs` is shorter than four characters. A `${env:…}` whose name reads as a credential, and a `${secret:…}` read with `--check-secrets`, are blocking too |
 
 These block a run unless you pass `--trust`; with it they are warnings marked `(allowed by --trust)`:
 
@@ -378,7 +380,7 @@ These are warnings; the run starts:
 | Finding | Detail |
 |---|---|
 | Example id | A variable a run uses is still an all-zero example id of the scaffold (`00000000-0000-0000-0000-0000000000NN`) |
-| Typed-in credential | A credential-named entry of `variables` or `tool_configs` holds a value instead of a reference |
+| Typed-in credential | A credential-named entry of `variables` or `tool_configs` holds a value instead of a reference. Blocking instead when the value is shorter than four characters (see above) |
 | Long run on a profile token | In-process with `auth: profile`, a run's `timeout_minutes` is above 45. The profile's token lasts about an hour and is not renewed |
 | Approval gates | A flow has approval gates and `auto_approve` is `false`, so the run stops at the first one |
 | Existing output reused | An `${output:RUN/FILE}` reads a file of an earlier command because `RUN` is not part of this one |
@@ -393,19 +395,19 @@ Secrets are not read unless you pass `--check-secrets`; without it a secret pass
 
 For each named run, in order:
 
-1. **Resolve.** The crew and flow files are loaded and checked, and the references under `tool_configs` and `inputs` are resolved.
+1. **Resolve.** The crew and flow files are loaded and checked, and the references under `tool_configs` and `inputs` are resolved. A credential shorter than four characters ends the run as `NOT_STARTED`, and the message names where it came from, never the value.
 2. **Merge.** The resolved `tool_configs` are merged into the agent and task nodes of the crew file, or of every crew file listed for a flow.
-3. **Refuse what must not happen unasked.** Before anything is written anywhere, the run is refused when it needs `--trust`, when a crew or flow of the same name is already saved on a deployed server and `--replace` was not given, or when a tool it needs is not enabled there and `--enable-tools` was not given. A refused run has the status `REFUSED`, and nothing was changed.
+3. **Refuse what must not happen unasked.** Before anything is written anywhere, the run is refused when it needs `--trust`, when a crew or flow of the same name is already saved on a deployed server and `--replace` was not given, or when a tool it needs is not enabled there and `--enable-tools` was not given. A crew or flow that this command itself saved earlier in the same command does not count as already saved: a later run of it replaces it. A refused run has the status `REFUSED`, and nothing was changed.
 4. **Enable tools.** In-process, and on a deployed server with `--enable-tools`, the tools the definition lists and that are not enabled for the workspace are switched on.
 5. **Import.** Each crew file becomes a crew with its own agent and task rows. A flow file is saved pointed at the imported crews.
 6. **Start.** A crew starts with [`POST /crews/{crew_id}/run`](./api_endpoints.md#run-a-saved-crew-by-id); a flow with `POST /executions` and its `flow_id`. The server builds the run from what is saved.
-7. **Remove the previous output.** Only now are the files the last run of that name wrote removed. A run that could not start, for example because the sign-in failed, leaves the last result where it was.
-8. **Wait.** The status is polled every two seconds until it is final, the timeout passes, or an approval gate is reached. Up to five consecutive failed status requests are tolerated before the run is reported as lost.
+7. **Remove the previous output.** Only now are the files the last run of that name wrote removed. A run that could not start (`NOT_STARTED`), for example because a secret cannot be read or the server refused the import, leaves the last result where it was.
+8. **Wait.** The status is polled every two seconds until it is final, the timeout passes, or an approval gate is reached. Four consecutive failed status requests are tolerated; the fifth ends the wait, and the run is reported as lost.
 9. **Write.** The run record, its conversion history and its traces are read back and written to the output folder. A run that failed still gets its `result.json` and traces. When the record, the history or the traces cannot be read back, the run ends as `ERROR`.
 
 The import follows these rules:
 
-- **The file is checked before the first call.** A value of the wrong type, an agent or task without a name, and two agents or two tasks of one crew with the same name are refused before anything is sent.
+- **The file is checked before the first call.** A value of the wrong type, and two agents or two tasks of one crew with the same name (two without a name count as one name) are refused before anything is sent. A single agent or task without a name is accepted, as the server accepts it.
 - **Nothing existing is touched until the crew is saved.** New agent and task rows are created first; a failure up to and including the save of the crew deletes exactly what was created and leaves the installation as it was. Only then are existing rows updated, and last the rows the file no longer has are deleted.
 - **A crew or flow of the same name is updated in place.** The crew keeps its id; its agent and task rows are matched by name and updated, so their ids do not change and saved flows keep pointing at them. Rows the file no longer has are deleted unless another crew lists them, a flow mentions them, or a task that stays is still assigned to the agent.
 - **A re-import leaves nothing behind.** A setting the file no longer sets is taken back to "not set" on the row. A few settings cannot be cleared through the API and keep the value the row had: on an agent `llm`, `function_calling_llm`, `max_execution_time`, `embedder_config` and `date_format`; on a task `agent_id`, `converter_cls` and `callback_config`.
@@ -462,7 +464,7 @@ A warning passes through the same replacement of credentials as every other text
 | `FAILED` | The server reported a failure, a tool reported an error, a tool read its input only in part, or a file was held back |
 | `CANCELLED`, `STOPPED`, `REJECTED` | The server's final status for a run that was stopped or whose approval was refused. `STOPPED` is also written by this command for a run it asked to stop on Ctrl-C or SIGTERM |
 | `REFUSED` | The run needs `--trust`, `--replace` or `--enable-tools` and the flag was not given. Nothing was started and nothing was changed on the server; the command exits with code 2 |
-| `NOT_STARTED` | A reference could not be resolved, a file could not be used, or the server refused the import or the start |
+| `NOT_STARTED` | A reference could not be resolved (a secret that cannot be read, or one shorter than four characters, included), a file could not be used, or the server refused the import or the start. The command exits with code 1: the run was attempted |
 | `WAITING_FOR_APPROVAL` | A flow reached an approval gate and `auto_approve` is `false` |
 | `TIMED_OUT` | `timeout_minutes` passed; the message says whether the server stopped the run |
 | `ERROR` | Contact with the run was lost while waiting; or the run completed and its record, history or traces could not be read back, or its output could not be written |
@@ -511,14 +513,14 @@ The three files of one view share a file name: every run of characters other tha
 
 The six hand-off files (`measures.json` to `report_scope.json`) are what a flow hands from the config crew to the generator crew. Run as two commands, the `generate` run reads them with `${output:config/<file>}`; without them the generator reads the model again through the Power BI API, where many measures come back as a bare column name instead of their DAX. They exist only in the config generator's live answer: the history row holds the measures in another shape. They are taken from the run's result, or from the trace of the tool call when the result is the agent's summary or another crew's answer. Set `result_as_answer: true` for the Pipeline Config Generator, as the scaffold does, so that the result is the tool's answer. A file is written whenever the answer has its key, also when the value is empty. When the run stored a pipeline configuration and neither place holds the answer whole, the six are listed under `unavailable`.
 
-On Linux and macOS the data directory, the output folders and the files in them are readable by their owner only (`0700` and `0600`).
+On Linux and macOS the data directory, the output folders and the files in them are readable by their owner only (`0700` and `0600`). A data directory that does not exist is created for its owner only. An existing folder is made private only when it is empty or already holds a Kasal database or lock file (`kasal.db`, `.kasal.lock`). Any other folder with files in it, such as a home folder given as `data_dir: ~`, is refused and its permissions are left as they are.
 
 ## Credentials in output
 
 Credentials are kept out of the files in these ways:
 
 - **Inputs are never written.** They hold the tool configurations the run started with.
-- **By value, in the records.** In `result.json`, `traces.jsonl` and the three report files, every credential of the run is replaced wherever it occurs, also in its JSON-escaped, URL-quoted and base64 forms. This covers every value from `${secret:…}` and `${env:…}`, every value under a credential-named key however it got there, the sign-in token of the run, and the values of `DATABRICKS_TOKEN`, `DATABRICKS_CLIENT_SECRET` and `DATABRICKS_API_KEY` when they are in the environment. Values shorter than four characters are not searched for.
+- **By value, in the records.** In `result.json`, `traces.jsonl` and the three report files, every credential of the run is replaced wherever it occurs, also in its JSON-escaped, URL-quoted and base64 forms. This covers every value from `${secret:…}` and from `${env:…}`, every value under a credential-named key however it got there, the sign-in token of the run, and the values of `DATABRICKS_TOKEN`, `DATABRICKS_CLIENT_SECRET` and `DATABRICKS_API_KEY` when they are in the environment. A credential shorter than four characters is refused before the run starts, so none reaches this step.
 - **By key, in the records.** In `result.json` and `traces.jsonl`, a value under a key that names a credential is also replaced by `***REDACTED***`, also where the key and value appear inside text.
 - **Data for the next step is never rewritten.** Metric view definitions, their SQL, the mappings, `metric_views.json`, `pipeline_config.json` and the six hand-off files are consumed by the next step, so they are not changed and not judged by key names; a measure called `Token Count` is not a credential. One that contains a credential of the run is not written. It is named under `skipped`, and the run fails.
 - **Logs and `--verbose` are not masked.** The files under `<data_dir>/logs` are the backend's own logs, and `--verbose` prints them and the full error. Both can show credentials.
@@ -652,7 +654,7 @@ The transports take these arguments:
 | Function | Arguments | Notes |
 |---|---|---|
 | `local_app(data_dir, extra_env=None, quiet=True)` | The data directory; variables to set while the app runs | One process serves one data directory. Raises `TransportError` when the directory is in use, the backend is not installed, or the caller is the child process of a run |
-| `remote_app(url, profile, allow_hosts=())` | The server address; a CLI profile, or `None` for the credentials in the environment; the hosts the server may be on | Raises `TransportError` for a host that is not on this machine and not in `allow_hosts`. Redirects are not followed |
+| `remote_app(url, *, profile, allow_hosts=())` | The server address; `profile` is a CLI profile name, or `None` for the credentials in the environment (keyword only, required); the hosts the server may be on | Raises `TransportError` for a host that is not on this machine and not in `allow_hosts`. Redirects are not followed |
 | `databricks_env(profile)` | A CLI profile | Returns `DATABRICKS_HOST` and a short-lived `DATABRICKS_TOKEN` to pass to `local_app` as `extra_env` |
 
 `write_run_outputs(out_dir, execution=, history=, traces=, secrets=())` returns `WrittenOutputs` with `files`, `skipped`, `tool_errors`, `tool_warnings`, `degraded` and `withheld`. A `RunOutcome` has `warnings` and `degraded`. It removes nothing; `run` calls `remove_previous_outputs` from the same module once a run has started.

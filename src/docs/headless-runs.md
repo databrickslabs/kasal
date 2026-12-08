@@ -104,6 +104,8 @@ A value written `${secret:NAME}` in `kasal.yml` is read when a run starts. It is
 1. The environment variable `KASAL_SECRET_<NAME>` (name upper-cased, any character that is not a letter or digit replaced by `_`), when it is set and not empty.
 2. The key `secrets.keys.<NAME>` of the Databricks secret scope `secrets.scope`.
 
+A value shorter than four characters is refused, because it is almost always a mistake and could not be hidden in the output. The run is `NOT_STARTED`; the message names the variable or the key, never the value.
+
 Create the scope and store each value from your own terminal, one command at a time:
 
 ```bash
@@ -125,7 +127,7 @@ kasal validate --check-secrets
 
 `server.url` decides it.
 
-**In-process (`server.url` empty).** `kasal run` loads the backend into its own process. Nothing listens on a port and no UI is served. The database (SQLite) and the logs live in `server.data_dir`, `.kasal` next to `kasal.yml` by default.
+**In-process (`server.url` empty).** `kasal run` loads the backend into its own process. Nothing listens on a port and no UI is served. The database (SQLite) and the logs live in `server.data_dir`, `.kasal` next to `kasal.yml` by default. That folder must be new, empty, or one Kasal used before (it holds `kasal.db` or `.kasal.lock`); another folder with files in it is refused, and its permissions are not changed.
 
 - One command at a time uses a data directory. The app's startup cancels every run its database lists as running, so a second `kasal run` on the same directory is refused with `another kasal run is using …`.
 - Requests run as the local development user (`dev@localhost`). That identity is confined to the in-process app and withdrawn when the run ends.
@@ -187,7 +189,7 @@ kasal run config --var catalog=dev --out /tmp/try   # override a variable and th
 kasal run config --json > result.json               # the result as JSON
 ```
 
-`kasal run` validates first and starts nothing when a finding blocks. Runs execute in the order you name them and stop at the first that does not succeed; the remaining runs are reported as `SKIPPED`. A `--var` value of `true` or `false` becomes a boolean and a plain number (`12`, `-3`, `0.5`) a number; everything else stays text, including `00123`, `2024_01`, `on`, `null` and ids.
+`kasal run` validates first and starts nothing when a finding blocks. Runs execute in the order you name them and stop at the first that does not succeed; the remaining runs are reported as `SKIPPED`. A `--var` value of `true` or `false` (in any letter case) becomes a boolean and a plain number (`12`, `-3`, `0.5`) a number; everything else stays text, including `00123`, `2024_01`, `on`, `null` and ids.
 
 Progress is printed to standard error one line at a time, and the result to standard output, so the result can be piped. The ids and counts in this example are illustrative:
 
@@ -209,8 +211,8 @@ The command ends with one of four exit codes:
 | Exit code | Meaning |
 |---|---|
 | `0` | Every named run succeeded |
-| `1` | A run did not succeed (`FAILED`, `ERROR`, `NOT_STARTED`, `TIMED_OUT` and similar) |
-| `2` | The configuration cannot be used, or a run was `REFUSED`; nothing was started or changed. With `--json`, standard output holds `{"error": …, "problems": […]}` |
+| `1` | A run was attempted and did not succeed (`FAILED`, `ERROR`, `NOT_STARTED`, `TIMED_OUT` and similar). `NOT_STARTED` is a run that could not start: an unreadable secret, a credential too short to use, a sign-in that fails while a remote run starts, or a refused import |
+| `2` | The configuration cannot be used, or a run was `REFUSED`. A problem found before any run is attempted (a blocking finding, a Databricks profile that cannot be loaded or signed in to, a data folder that is not usable) starts nothing. With `--json`, standard output holds `{"error": …, "problems": […]}` |
 | `130` | You interrupted the command (Ctrl-C, or SIGTERM from a cancelled CI job). The server is asked to stop the run first |
 
 A run succeeds only when it completed, no tool reported an error, and every output file was written. The tools answer a failure as text and the run still ends `COMPLETED`; `kasal run` reads those answers, in the result and for a flow in the traces, and reports the run as `FAILED`. A deploy in which every view was skipped and a generate that produced no real view count as failures too. For the answers it recognises, see [when a run counts as successful](./headless-reference.md#when-a-run-counts-as-successful).
@@ -237,7 +239,7 @@ For the keys of a list, the summary fields and the resume rule, see [model lists
 
 ## Read the output
 
-Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files the last run of that name wrote are removed, so what is there is the result of this run. A run that could not start, for example because the sign-in failed, leaves the last result where it was. Only files this command writes are removed; anything else you put in the folder stays. Only the files a run produced exist:
+Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files the last run of that name wrote are removed, so what is there is the result of this run. A run that could not start (`NOT_STARTED`), for example because a secret cannot be read or the server refused the import, leaves the last result where it was. Only files this command writes are removed; anything else you put in the folder stays. Only the files a run produced exist:
 
 | File | Content |
 |---|---|
@@ -331,13 +333,35 @@ Add `--verbose` to see the full error and, for an in-process run, the app's own 
 | `another kasal run is using <dir>` | A second command on the same data directory | Wait for the first, or give this project another `server.data_dir` |
 | `<dir> is a symbolic link — output is only written into a real folder` | The run's output folder is a link | Remove the link or choose another `output_dir` |
 | `ERROR — … could not read back …` | The run completed and its record, stored results or traces could not be read | Check the connection and run again; do not use the output as complete |
-| A sign-in error naming the profile | The CLI profile has no valid login | `databricks auth login --profile <name>` |
+| A sign-in error naming the profile | The CLI profile has no valid login. Before the first run it is exit 2; a remote run that fails to sign in while it starts is `NOT_STARTED`, exit 1 | `databricks auth login --profile <name>` |
+| `<name> (…): the credential is shorter than 4 characters` | A `${secret:…}` of a run is shorter than four characters: exit 1 under `run` (`NOT_STARTED`). A `${env:…}` whose name reads as a credential, or a credential typed into `tool_configs`, is found by `validate`: exit 2 | Write the whole value, or a `${secret:NAME}` reference |
 | `cannot read key '<key>' of secret scope '<scope>'` | The key or scope does not exist, or you may not read it | `databricks secrets list-secrets <scope>`; check `secrets.keys` |
 | `Kasal answered 401` (remote) | The token was not accepted | Sign in again; check that the credentials belong to the workspace that hosts the app |
 | `Kasal answered 403` (remote) | Your role on that server may not create or run crews | Ask for the editor or admin role in that workspace |
 | `WAITING_FOR_APPROVAL` | The flow reached an approval gate | Set `auto_approve: true` for the run, or approve it in the UI of the remote server |
 | `TIMED_OUT` | The run passed `timeout_minutes`; the message says whether the server stopped it | Raise `timeout_minutes` for the run |
 | Model calls fail about an hour into an in-process run | The profile's token expired; it is read once at start | Use `databricks.auth: env` with a service principal, or run on a remote server |
+
+The table below is keyed by the text the command prints. Exit code 2 means nothing was started; exit code 1 means a run was started or attempted and did not succeed. The rows come from the commands' own messages; a line shown as `…` holds a name of your project.
+
+| Printed text | Exit | Cause | Fix |
+|---|---|---|---|
+| `kasal: unknown command 'runn' — the commands are serve, init, validate, run (see kasal --help)` | 2 | The first word is a typo | Use one of the four commands; `kasal --help` lists them |
+| `kasal run: error: the following arguments are required: RUN` | 2 | `kasal run` with no run name | Name the run: `kasal run config` |
+| `settings: …/kasal.yml: no run named 'X' (runs in the file: …)` | 2 | The name is not a run of `kasal.yml` | Use one of the names the message lists |
+| `kasal: …/kasal.yml: srever is not a known setting` | 2 | A key that is not in the [reference](./headless-reference.md#settings-file), here a typo of `server` | Correct the key; the file is read strictly |
+| `kasal: …/kasal.yml: cannot be read (FileNotFoundError)` | 2 | The settings file is not where the command looks | Run from the project folder, or pass `-f FILE` |
+| `kasal: N problem(s) in …/kasal.yml; nothing was started` | 2 | One or more blocking findings; each is printed above it as `<run>: …` | Fix each finding. The findings are listed under [what validate checks](./headless-reference.md#what-validate-checks) |
+| `<run>: <file>, … do not exist yet — run 'config' first: kasal run config generate` | 2 | `generate` or `deploy` on its own, before the files of `config` or `generate` were written | Run the earlier step first, or name both in one command |
+| `<run>: 'Metric View Deployer' would create the views (dry_run is not true) and warehouse_id is empty` | 2 | A real deploy without a warehouse | Set `warehouse_id` under `variables`, or keep `dry_run: true` |
+| `kasal: Databricks profile 'DEFAULT' could not be loaded (ValueError)` | 2 | The CLI profile named in `databricks.profile` (default `DEFAULT`) does not exist on this machine, or `DATABRICKS_CONFIG_FILE` points elsewhere | `databricks auth login --host https://<workspace-host> --profile <name>`, then set `databricks.profile` to that name |
+| `config: not started — cannot read key 'tenant-id' of secret scope 'powerbi' with profile 'DEFAULT' (ValueError)` | 1 | The profile loads, but the key cannot be read; `--json` shows it as `NOT_STARTED`. `kasal validate --check-secrets` reports the same key with exit 2 | Check `databricks secrets list-secrets powerbi --profile <name>`, store the missing key, or set `KASAL_SECRET_<NAME>` |
+| `--parallel 2 needs a deployed Kasal (server.url): …` | 2 | `--parallel` above 1 without `server.url` | Leave `--parallel` out, or name a deployed server |
+| `--parallel 9 is more than the 8 models that may run at once` | 2 | The cap is 8 | Use 8 or fewer |
+| `server.url sends this run, its credentials included, to <host> — … --allow-host <host>` | 2 | A server that is not on this machine was not confirmed | Pass `--allow-host <host>` if it is your Kasal |
+| `the server address must use https (http is for localhost only)` | 2 | `http://` to a host other than `localhost`. `kasal validate` and `kasal run` refuse it before anything starts | Use `https://` |
+| `settings: warning: variables.workspace_id is still the example id 00000000-…` | 0 | The scaffold's placeholder ids are still in `kasal.yml` (a warning, not a block) | Replace each `00000000-…` value with the real id |
+| `warning: <run>: …` | 0 (or 1 with `degraded`) | A tool flagged something; see [warnings and a partial read](./headless-reference.md#warnings-and-a-partial-read) | Read the warning in `result.json` (`tool_warnings`) |
 
 ## Limits
 

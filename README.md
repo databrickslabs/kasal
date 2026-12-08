@@ -56,7 +56,7 @@ pip install kasal
 |----------|-----|---------|
 | The visual designer on your machine | `LOCAL_DEV_AUTH=true kasal` | UI and API on `http://127.0.0.1:8000` |
 | Runs without the UI (terminal, scripts, CI) | `kasal init` → `kasal validate` → `kasal run <run>` | Output files in `out/<run>/`; exit code 0 only when every run succeeded |
-| The same against a deployed Kasal | `kasal run <run> --allow-host <host>` | The run in that server's history; nothing there is replaced without `--replace` |
+| The same against a deployed Kasal | Set `server.url` in `kasal.yml`, then `kasal run <run> --allow-host <host>` | The run in that server's history; nothing there is replaced without `--replace` |
 
 ```text
  kasal.yml + crews/*.json + flows/*.json ──▶ kasal run ──▶ out/<run>/result.json, metric_views/, sql/, …

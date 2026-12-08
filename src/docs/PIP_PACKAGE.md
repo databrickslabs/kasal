@@ -3,6 +3,7 @@
 How to install the `kasal` package, what it puts on your machine, and how the wheel is built, tested and released. For platform operators, CI authors and anyone who runs Kasal outside Databricks Apps.
 
 - [At a glance](#at-a-glance)
+- [First run in 10 minutes](#first-run-in-10-minutes)
 - [Before you begin](#before-you-begin)
 - [Install](#install)
 - [Verify the install](#verify-the-install)
@@ -39,6 +40,47 @@ Use this table to pick a mode:
 | Run exported crews or flows from a terminal, a script or CI | `kasal init`, `kasal validate`, `kasal run` | [Run Kasal without the UI](./headless-runs.md) |
 | Start runs from your own Python code | `kasal.sdk` | [Python API](./headless-reference.md#python-api) |
 | Migrate a Power BI model to metric views from a terminal | `kasal run config generate deploy` | [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md) |
+
+## First run in 10 minutes
+
+The shortest path from an empty folder to a Power BI migration run. Each step names the section with the detail.
+
+1. Install into a Python 3.11 virtual environment ([Install](#install)):
+
+   ```bash
+   python3.11 -m venv .venv
+   source .venv/bin/activate
+   pip install kasal
+   kasal --version
+   ```
+
+2. Scaffold the project and check it. Nothing is sent anywhere yet ([Verify the install](#verify-the-install)):
+
+   ```bash
+   kasal init pbi-migration
+   cd pbi-migration
+   kasal validate
+   ```
+
+   Warnings about the example ids are expected at this point. The last line is `OK: …` when nothing blocks.
+
+3. Sign in to Databricks once, create the secret scope and store the Power BI credentials. The commands are in [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md#store-the-power-bi-credentials), and the prerequisites before them are in [before you begin](./powerbi/03-migration-without-the-ui.md#before-you-begin).
+
+4. Replace the example ids under `variables` in `kasal.yml`, then check that every secret can be read:
+
+   ```bash
+   kasal validate --check-secrets
+   ```
+
+5. Propose the pipeline config, then generate and deploy the metric views. The deploy step is a dry run until you set a warehouse:
+
+   ```bash
+   kasal run config
+   kasal run generate
+   kasal run deploy
+   ```
+
+Each command exits with `0` on success, `1` when a run did not succeed and `2` when nothing was started (see [the exit codes](#command-reference)). When a command fails, the message names the fix; the common ones are in the [troubleshooting table](./headless-runs.md#troubleshoot-a-run).
 
 ## Before you begin
 

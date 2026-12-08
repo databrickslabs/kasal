@@ -43,13 +43,20 @@ The runs of the scaffold are:
 
 ## Before you begin
 
-You need:
+Set these up before the first run. Each one is needed by a step below.
 
-- The `kasal` package and a Databricks sign-in. For more information, see [run Kasal without the UI](../headless-runs.md#before-you-begin).
-- Two Power BI service principals: one that is a member of the report's workspace and reads the semantic model, and one that may call the Power BI admin scanner. For how to create them, see [authentication and service principal setup](./01-authentication-setup.md).
-- The ids of the Power BI workspace, the semantic model (dataset) and the report. They are in the report's URL: `/groups/<workspace-id>/reports/<report-id>`; the dataset is under the report's settings.
-- A target catalog and schema in Unity Catalog, and the id of a SQL warehouse for the deploy step.
-- A Databricks secret scope you can read, or the credentials as `KASAL_SECRET_<NAME>` environment variables.
+1. **Python 3.11 with the `kasal` package** in a virtual environment. See [installing Kasal with pip](../PIP_PACKAGE.md#install).
+2. **A Databricks CLI profile on this machine**, signed in to the workspace that will run the crews and create the metric views. Create it once:
+
+   ```bash
+   databricks auth login --host https://<workspace-host> --profile <profile>
+   ```
+
+   The profile name is `databricks.profile` in `kasal.yml`. The scaffold sets it to `DEFAULT`; if you use another name, set it there. Without a profile that loads, every run exits with code 2 and the message `Databricks profile '<name>' could not be loaded`.
+3. **Two Power BI service principals.** One is a member of the report's workspace and reads the semantic model. The other may call the Power BI admin scanner. Both must be granted before the first `kasal run config`; the grants and the tenant settings they depend on are in [authentication and service principal setup](./01-authentication-setup.md).
+4. **The ids** of the Power BI workspace, the semantic model (dataset) and the report. They are in the report's URL, `/groups/<workspace-id>/reports/<report-id>`; the dataset id is under the report's settings.
+5. **A target catalog and schema** in Unity Catalog, and the id of a SQL warehouse. The warehouse is needed only for the real deploy (see [deploy the metric views](#deploy-the-metric-views)).
+6. **A place for the five secrets** (see [store the Power BI credentials](#store-the-power-bi-credentials)): a Databricks secret scope you can write to and read from, or the same values as `KASAL_SECRET_<NAME>` environment variables. The environment variable for a name is the name upper-cased, with each character that is not a letter or digit replaced by `_`: `client_secret` is `KASAL_SECRET_CLIENT_SECRET`, `admin_client_id` is `KASAL_SECRET_ADMIN_CLIENT_ID`.
 
 ## Create the project
 
@@ -86,17 +93,24 @@ The scaffold names five secrets under `secrets.keys` and expects them in the sco
 | `admin_client_id` | `admin-client-id` | Application id of the service principal for the admin scanner |
 | `admin_client_secret` | `admin-client-secret` | Its client secret |
 
-Store each one, then check that all of them can be read:
+The scope is `powerbi`, the name `secrets.scope` in `kasal.yml`. Run these from your terminal, with `<profile>` replaced by the profile of step 2 above. The two secrets whose values you must not type into a command are prompted for; the ids are passed with `--string-value`:
 
 ```bash
 databricks secrets create-scope powerbi --profile <profile>
 databricks secrets put-secret powerbi client-secret --profile <profile>         # prompts for the value
-databricks secrets put-secret powerbi admin-client-secret --profile <profile>
+databricks secrets put-secret powerbi admin-client-secret --profile <profile>   # prompts for the value
 databricks secrets put-secret powerbi tenant-id --string-value <tenant-id> --profile <profile>
 databricks secrets put-secret powerbi client-id --string-value <client-id> --profile <profile>
 databricks secrets put-secret powerbi admin-client-id --string-value <admin-client-id> --profile <profile>
+```
+
+Then check that every key of the table above can be read:
+
+```bash
 kasal validate --check-secrets
 ```
+
+A key that cannot be read is named in the output with its scope, and the command exits with code 2. Successful output ends with `OK:` and exit code 0. `--check-secrets` signs in to Databricks, so run it where the profile of step 2 works.
 
 ## Propose the pipeline config
 
@@ -129,6 +143,21 @@ In the first two cases `kasal run config generate` stops before `generate`, and 
 
 The scaffold sets `result_as_answer: true` for this run, so the run's result is the tool's answer as it is, and the six files are written from it. That is also what lets the command read the tool's warnings. A file is written also when its content is empty (a model without a report has no visual usage), so the `generate` run always finds it. The scaffold gives the run 30 minutes. For what the tool reads and which service principal each call uses, see [tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md).
 
+### What the exit code means
+
+Every `kasal run` ends with one code. Check it in a script with `echo $?` or `|| exit 1`:
+
+| Exit | Meaning | What happened | What to do |
+|---|---|---|---|
+| `0` | Every named run succeeded | Files are in `out/<run>/` | Read `result.json` for the numbers and any `warning:` lines |
+| `1` | A run was started (or tried to start) and did not succeed | The status is `FAILED`, `NOT_STARTED` (for example a secret key that cannot be read), `TIMED_OUT` or similar. The runs after it were not started | Read the message and `out/<run>/result.json`; the table in [troubleshooting](../headless-runs.md#troubleshoot-a-run) maps the common texts. Run again after the fix |
+| `2` | Nothing was started or changed | The file is invalid, a finding blocks the run, the Databricks profile does not load, or the run is `REFUSED` | Read the `<run>: …` lines printed above the `kasal: N problem(s)` line. Nothing was written, so fix the finding and run again |
+| `130` | Interrupted (Ctrl-C) | The run was asked to stop on the server first | Check the server's run history before you run again |
+
+Two runs that look alike can differ in code. `kasal validate --check-secrets` reports an unreadable secret with exit 2; `kasal run config` reports the same key as `NOT_STARTED` with exit 1, because the run did start resolving it. Both mean the same fix: store the key, or set `KASAL_SECRET_<NAME>`.
+
+To see every message, add `--verbose`. Its output can contain credentials, so do not paste it into a shared log.
+
 ## Review the pipeline config
 
 Most keys of the proposed config are extracted; a few depend on knowledge that is not in Power BI, and those decide how many measures translate. For which keys to check and in what order, see the [UCMV pipeline config guide](../UCMV_PIPELINE_CONFIG_GUIDE.md) and [phase 3 of the migration guide](./ucmv-migration-guide.md#phase-3-human-review).
@@ -139,11 +168,14 @@ Do not edit the file inside `out/config/`. `pipeline_config.json` is written aga
 cp out/config/pipeline_config.json pipeline_config.reviewed.json
 ```
 
+In `kasal.yml`, under `runs:`, replace the existing `config_json` line of the `generate` run. Do not add a second `config_json` key: `kasal validate` does not report a duplicate key, and the last one in the file is the one used.
+
 ```yaml
+runs:
   generate:
     tool_configs:
       UC Metric View Generator:
-        config_json: ${file:pipeline_config.reviewed.json}
+        config_json: ${file:pipeline_config.reviewed.json}   # was ${output:config/pipeline_config.json}
 ```
 
 Commit the reviewed file: it is the input the metric views were generated from. To skip the review, leave `config_json: ${output:config/pipeline_config.json}` as the scaffold has it.
@@ -156,9 +188,10 @@ Run the second step:
 kasal run generate
 ```
 
-The run hands the pipeline config to the UC Metric View Generator as `config_json`: the output of the `config` run, or your reviewed file. It also hands over the six files the `config` run wrote beside it, so the generator works on the model as the `config` run read it:
+The run hands the pipeline config to the UC Metric View Generator as `config_json`: the output of the `config` run, or your reviewed file. It also hands over the six files the `config` run wrote beside it, so the generator works on the model as the `config` run read it. The scaffold already sets these lines under `runs.generate`; this is what they look like:
 
 ```yaml
+runs:
   generate:
     tool_configs:
       UC Metric View Generator:
@@ -189,7 +222,7 @@ To change the result, edit your reviewed config and run `generate` again. Once t
 
 The generator can also write `metric_views/none_allocated_measures.yml`: its worklist of measures it could not place on any table. It is left out of `metric_views.json`, because it is not a view to deploy. A `generate` that produces nothing but that worklist counts as failed.
 
-`kasal run generate` on its own reads the files that an earlier command left in `out/config/`, and `kasal validate` prints a warning that it does. When a file does not exist, the run is refused and the message names the missing files: run `kasal run config generate`. An `out/config/` written by an older version of the package has the pipeline config only; run `config` again to get the six other files.
+`kasal run generate` on its own reads the files that an earlier command left in `out/config/`. When one of them does not exist, `kasal validate` and `kasal run` stop with exit code 2 before anything starts, and the message names the missing files: `generate: … do not exist yet — run 'config' first: kasal run config generate`. Run `kasal run config generate` in one command to create them first. An `out/config/` written by an older version of the package has the pipeline config only; run `config` again to get the six other files.
 
 ## Deploy the metric views
 
@@ -199,9 +232,10 @@ Run the third step. The scaffold's `deploy` run sets `dry_run: true` explicitly,
 kasal run deploy
 ```
 
-Read `out/deploy/result.json` for the outcome. To create the views, set `warehouse_id` under `variables`, change `dry_run` to `false` for the `Metric View Deployer`, and run `deploy` again. `kasal validate` refuses a real deploy with an empty `warehouse_id`.
+Read `out/deploy/result.json` for the outcome. To create the views, set `warehouse_id` under `variables`, change the existing `dry_run: true` line of the `deploy` run to `dry_run: false`, and run `deploy` again. `kasal validate` refuses a real deploy with an empty `warehouse_id`, and reports it as `'Metric View Deployer' would create the views (dry_run is not true) and warehouse_id is empty`.
 
 ```yaml
+runs:
   deploy:
     definition: crews/crew_metric_view_deployer.json
     tool_configs:
@@ -308,11 +342,12 @@ The scaffold uses service principals. The Power BI tools accept three sign-ins, 
 | Service account | `tenant_id`, `client_id`, `username`, `password` | A user with a password; often blocked by multi-factor authentication |
 | User token | `access_token` | A token you obtained yourself; it expires |
 
-Set `auth_method` to force one when the keys of more than one are present. The Pipeline Config Generator needs the admin service principal (`admin_client_id`, `admin_client_secret`) in addition, for the admin scanner. To use a service account, add the two secrets and reference them:
+Set `auth_method` to force one when the keys of more than one are present. The Pipeline Config Generator needs the admin service principal (`admin_client_id`, `admin_client_secret`) in addition, for the admin scanner. To use a service account, add two entries to the existing `secrets.keys` mapping, store their values in the scope under those key names, and reference them from the run. Do not add a second `secrets:` or `runs:` block:
 
 ```yaml
 secrets:
   keys:
+    # ...the five entries of the scaffold stay as they are, and these are added:
     username: service-account-user
     password: service-account-password
 
