@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "model": "regional_sales_sample",
+  "date": "2026-12-08",
+  "kasal_commit": "fbaa51bdb",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "measures_in_scope": 15,
+  "translated": 6,
+  "untranslated": 9,
+  "untranslated_by_reason": {
+    "No matching pattern": 5,
+    "references table Opportunity Forecast Adjustment, which the model does not have": 4
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "run_time_seconds": 0.02,
+  "measures": [
+    {
+      "name": "Revenue Won",
+      "class": "iterator",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Revenue In Pipeline",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table Opportunity Forecast Adjustment, which the model does not have"
+    },
+    {
+      "name": "Forecast %",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Forecast",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Opportunity Count In Pipeline",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Opportunity Count",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Count of Won",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Count of Lost",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Close %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Revenue Open",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table Opportunity Forecast Adjustment, which the model does not have"
+    },
+    {
+      "name": "Rev Goal",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Forecast Adjustment Value",
+      "class": "selected_value",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table Opportunity Forecast Adjustment, which the model does not have"
+    },
+    {
+      "name": "Revenue Won Average Deal Size",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Forecast by Win/Loss Ratio",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Fcst adj slicer alt text",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table Opportunity Forecast Adjustment, which the model does not have"
+    }
+  ]
+}

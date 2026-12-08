@@ -308,7 +308,7 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ### 2026-12-08: all four models
 
-The deterministic run is `results/2026-12-08_08f8e05c2/`, the LLM run is `results_llm/2026-12-08_08f8e05c2-dirty/`. Both name Kasal commit `08f8e05c2`. The LLM folder carries `-dirty` because the in-process run of `kasal run` names the commit that way; the offline command, run in the same checkout, does not. Nothing is compared with Power BI in either folder, so the "Compared" column is `n/a` throughout.
+The LLM run is `results_llm/2026-12-08_08f8e05c2-dirty/`, made at Kasal commit `08f8e05c2`. The deterministic run of that commit is not kept, because one folder is kept per day and `results/2026-12-08_fbaa51bdb/` (after the translator fixes, below) replaces it; its numbers are in this table. The LLM folder carries `-dirty` because the in-process run of `kasal run` names the commit that way; the offline command, run in the same checkout, does not. Nothing is compared with Power BI in either folder, so the "Compared" column is `n/a` throughout.
 
 | Model | Measures in scope | Deterministic: translated | Deterministic: untranslated | LLM on: translated | LLM on: untranslated | Run time, LLM on |
 |---|---|---|---|---|---|---|
@@ -379,7 +379,7 @@ The `sales_returns_sample` shows the same kind of gap from the other side: `CALC
 
 ### 2026-12-08: after the translator fixes (deterministic only)
 
-The deterministic run of the same definitions after the changes that remove the silently wrong translations and cover the filtered aggregates: `results/2026-12-08_08f8e05c2-dirty/` (the offline command in the checkout with uncommitted changes). Nothing was run with the LLM and nothing is compared with Power BI, so the "Compared" column is `n/a`. The LLM run of this change has not been made.
+The deterministic run of the same definitions after the changes that remove the silently wrong translations and cover the filtered aggregates: `results/2026-12-08_fbaa51bdb/`. Nothing was run with the LLM and nothing is compared with Power BI, so the "Compared" column is `n/a`. The LLM run of this change has not been made.
 
 | Model | Measures in scope | Deterministic, before | Deterministic, after | Translated, after |
 |---|---|---|---|---|

@@ -1,0 +1,437 @@
+{
+  "schema_version": 1,
+  "model": "sales_returns_sample",
+  "date": "2026-12-08",
+  "kasal_commit": "fbaa51bdb",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "measures_in_scope": 58,
+  "translated": 6,
+  "untranslated": 52,
+  "untranslated_by_reason": {
+    "DIVIDE sub-expression not translatable": 7,
+    "FORMAT function (display-only)": 7,
+    "No matching pattern": 24,
+    "Untranslatable CALCULATE filter: ALL('Calendar'[Date].[Month])": 4,
+    "Untranslatable CALCULATE filter: ALL(Store[Type]),ALL(Store[Store])": 1,
+    "Untranslatable CALCULATE filter: ALLSELECTED('Calendar'[Date])": 2,
+    "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])": 4,
+    "references table % Return Rate, which the model does not have": 3
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "run_time_seconds": 0.03,
+  "measures": [
+    {
+      "name": "Net Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Product Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Product Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Product Sales Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Net Sales PM",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+    },
+    {
+      "name": "Last 2 Months Net Sales",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Store Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Store Sales Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Store Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Net Sales Variance",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Net Sales Variance %",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "Net Sales Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Units Sold",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Units Sold PM",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+    },
+    {
+      "name": "Units Sold Variance %",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "Units Sold Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Returns",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Returns PM",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+    },
+    {
+      "name": "Last 2 Months Returns",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Returns Variance",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Returns Variance %",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "Units Returned",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Units Returned PM",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+    },
+    {
+      "name": "Units Returned Variance %",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "Returns Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "ProductR Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Product Returns Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Product Returns Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "StoreR Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Store Returns Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Returns Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Units Returned Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Return Rate",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "% Return Rate Value",
+      "class": "selected_value",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table % Return Rate, which the model does not have"
+    },
+    {
+      "name": "WIF Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "WIF Units Returned Average",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "WIF Units Returned Difference",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "WIF Units Returned_1",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALLSELECTED('Calendar'[Date])"
+    },
+    {
+      "name": "WIF Units Returned_2",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALLSELECTED('Calendar'[Date])"
+    },
+    {
+      "name": "WIF Adjusted Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table % Return Rate, which the model does not have"
+    },
+    {
+      "name": "WIF Adjusted Net Sales",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "references table % Return Rate, which the model does not have"
+    },
+    {
+      "name": "WIF Price per Unit",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "WIF Profit",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "WIF Adjusted Sales",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "WIF Sales",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALL('Calendar'[Date].[Month])"
+    },
+    {
+      "name": "WIF Same",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALL(Store[Type]),ALL(Store[Store])"
+    },
+    {
+      "name": "WIF Forecast",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "WIF Total Forecast",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALL('Calendar'[Date].[Month])"
+    },
+    {
+      "name": "WIF Total Profit",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALL('Calendar'[Date].[Month])"
+    },
+    {
+      "name": "Net Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "WIF Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable"
+    },
+    {
+      "name": "Profit Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Total Return Rate",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "Untranslatable CALCULATE filter: ALL('Calendar'[Date].[Month])"
+    },
+    {
+      "name": "Association",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Info Tooltip",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Lift Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Info Tooltip 2",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    }
+  ]
+}
