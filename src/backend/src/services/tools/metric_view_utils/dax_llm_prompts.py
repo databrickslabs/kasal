@@ -127,6 +127,17 @@ CRITICAL SQL rules for every "sql_expr" (see skill corpus §0 for detail):
    reconciliation is validating; when that directive says NOT validated, decline
    it (success=false, architecture_change)."""
 
+# What the pipeline does with the filters of a measure, so the model writes the aggregate and
+# not a decline. The window is placed by the pipeline from the DAX (context_removal.py): the SQL
+# never carries it, and a predicate the SQL keeps on a removed column is refused.
+WINDOW_INSTRUCTIONS = """- Filter-context removal is NOT a reason to decline. ALL(Dim[col]), REMOVEFILTERS(...) and a
+  CALCULATE filter that replaces the query's filter on a column: write the aggregate of the
+  measure WITHOUT the removed filter and WITH the filters it keeps (FILTER (WHERE ...) for a
+  kept predicate). The pipeline adds a range-all window over the view dimension of the removed
+  column; if the view has no such dimension, the removal changes nothing and the plain aggregate is correct.
+- Never keep a predicate on a column the DAX removes: that is refused.
+"""
+
 # The JSON output contract (shared by corpus + fallback prompts). Adds the
 # 7-category `dax_class` provenance label alongside the existing fields.
 _OUTPUT_CONTRACT = """
@@ -134,7 +145,7 @@ Classify each measure into exactly one `dax_class`:
 - "translatable_direct": a direct aggregation / simple expression
 - "composed": references other measures via MEASURE()
 - "filtered": CALCULATE/FILTER context that maps to a FILTER (WHERE ...) clause
-- "architecture_change": needs a window/LOD/join restructure (still emittable)
+- "architecture_change": needs a join or source-view change this pipeline cannot make (windows are NOT this: see the window rules below)
 - "display_layer": a formatting/UI artifact (FORMAT, color, label) — not a real metric
 - "unsupported": PBI-specific semantics with no UCMV equivalent (ALLSELECTED, USERELATIONSHIP on inactive rels, visual-level filters, recursive iteration)
 - "out_of_scope": not a measure translation task

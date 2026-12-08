@@ -285,7 +285,11 @@ def _iterator_over_bare_reference(dax: str) -> bool:
 
 
 def detect_lost_dax_component(
-    dax: str, sql: str | None, *, windowed: bool = False
+    dax: str,
+    sql: str | None,
+    *,
+    windowed: bool = False,
+    removal_windowed: bool = False,
 ) -> str | None:
     """Compare the ORIGINAL DAX against the GENERATED SQL and return a reason when
     the SQL silently DROPPED a component the DAX clearly had — producing valid
@@ -326,7 +330,11 @@ def detect_lost_dax_component(
     # 1c. A CALCULATE whose only filter arguments remove filter context (ALL,
     #     REMOVEFILTERS, ...). An aggregate cannot ignore the query's filters: only a
     #     window measure can, so SQL without one is the measure with its filters kept.
-    if not windowed and _only_removes_context(dax) and not _LOD_SIGNAL.search(sql):
+    if (
+        not (windowed or removal_windowed)
+        and _only_removes_context(dax)
+        and not _LOD_SIGNAL.search(sql)
+    ):
         return (
             "filter-context removal dropped — the DAX ignores a filter (ALL / "
             "REMOVEFILTERS) and the SQL is the measure with that filter still applied"
@@ -513,7 +521,11 @@ NOT_EMITTED_PREFIX = "TODO — not emitted (would be silently wrong/invalid: "
 
 
 def rejection_reason(
-    dax: str | None, sql: str | None, *, windowed: bool = False
+    dax: str | None,
+    sql: str | None,
+    *,
+    windowed: bool = False,
+    removal_windowed: bool = False,
 ) -> str | None:
     """Why a translated (non-base) measure must not be emitted, None when it may be.
 
@@ -534,7 +546,10 @@ def rejection_reason(
             "the guard can read: it would divide by zero)"
         )
     return detect_silent_wrong(emitted) or detect_lost_dax_component(
-        dax or "", emitted, windowed=windowed
+        dax or "",
+        emitted,
+        windowed=windowed,
+        removal_windowed=removal_windowed,
     )
 
 

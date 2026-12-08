@@ -166,6 +166,14 @@ So a removal is the measure's aggregate plus one `range: all` window per removed
 
 Interactions with the other windows: a removal over a measure that is a window already (a prior-year or to-date measure) is not placed; a removal's `range: all` next to an offset or cumulative window on the same measure was probed and matches the DAX value (see below), but the translator does not build that combination yet.
 
+**The same treatment for a model's answer.** Under the LLM translation the rules run only their fast path, so a removal reaches the model. Its answer is judged from the DAX, as a rule's SQL is: a whole measure `CALCULATE(<aggregate or measure>, <filters>)` whose filters remove context gets the removed targets from the DAX (`context_removal.whole_dax_removal`), so the window is placed over the view's dimension as for a rule. A predicate the answer keeps on a removed column is refused (`answer_keeps_removed`). A removal inside a larger expression is not derived, and its answer keeps the sanitizer's refusal. The prompt says a removal is not a reason to decline (`WINDOW_INSTRUCTIONS`).
+
+### Share of a total
+
+`DIVIDE([M], CALCULATE([M], ALL(Dim[col])))` (`share_of_total.py`) is the ratio of `M` and a helper measure `<m>_all` that is `M` over the removed dimension: `MEASURE(m) / NULLIF(MEASURE(m_all), 0)`. The helper carries the `range: all` window and `helper_of` the ratio, so reconciliation does not compare it on its own. It is placed only when the removed column is a dimension of the view; a removal the view cannot place (no dimension reads the table) is not a share and stays untranslated. Probed live on a scratch view (grouped by the dimension, filtered on it, and ungrouped): the shares agree with the plain-SQL shares of the source table.
+
+**Row expressions in a SUMX.** `SUMX(T, <+ - * over T's columns and numbers>)` of the measure's own fact is the SUM of the row SQL (`dax_sumx_terms.match_sumx_row`). A division or a function in the row is not matched; `SUMX` over another table is refused.
+
 **Ranking (`RANKX`) is not translated.** The engine accepts `RANK() OVER (ORDER BY SUM(...))` in a measure, but it ranks the rows of the query, not the members of the dimension: filtered to one region, the ranks change, and grouped by two dimensions the ranked set is the cells. `RANKX(ALL(Product[Product]), [M])` ranks the members, so there is no faithful view form. The reason in the migration report says so.
 
 ### Live probes

@@ -127,6 +127,57 @@ def split_removals(filter_text: str) -> tuple[list[str], list[dict]] | None:
     return kept, removed
 
 
+_CALCULATE_HEAD = re.compile(r"CALCULATE\s*\(", re.IGNORECASE)
+
+
+def whole_dax_removal(dax: str | None) -> list[dict]:
+    """The targets a whole measure removes with ``ALL`` / ``REMOVEFILTERS``, when the measure is
+    one ``CALCULATE(<aggregate or measure>, <filters>)`` whose filters include a removal; else [].
+
+    The rules take the same removal from their own match (``translate_ref``). An answer the LLM
+    wrote from the DAX is judged by this one, so its SQL gets the same windows (``_apply_one``).
+    A removal inside a larger expression is not derived here: that answer keeps the refusal of
+    the sanitizer."""
+    text = (dax or "").strip()
+    head = _CALCULATE_HEAD.match(text)
+    if head is None:
+        return []
+    close = _close_index(text, head.end() - 1)
+    if close is None or text[close + 1 :].strip():
+        return []
+    arguments = split_top_level_args(text[head.end() : close])
+    if len(arguments) < 2:
+        return []
+    split = split_removals(", ".join(arguments[1:]))
+    return split[1] if split is not None else []
+
+
+_PREDICATE_IN_SQL = re.compile(r"\b(FILTER\s*\(\s*WHERE|CASE\b|WHERE\b)", re.IGNORECASE)
+
+
+def answer_keeps_removed(targets: list[dict], sql: str | None) -> str | None:
+    """Why an answer's SQL still applies a filter the DAX removes, None when it does not.
+
+    A removed column must not be read by the answer's predicates: the window removes the query's
+    filter on it, but a predicate the SQL keeps would still filter the rows. A removed table (no
+    column) is removed whole, so its answer has no predicate at all."""
+    text = sql or ""
+    for target in targets:
+        if target.get("level") is not None:
+            continue
+        column = target.get("column")
+        if column is None:
+            if _PREDICATE_IN_SQL.search(text):
+                return (
+                    f"the answer keeps a predicate, but the DAX removes every filter of "
+                    f"{target.get('table')}"
+                )
+            continue
+        if re.search(rf"\b{re.escape(str(column))}\b", text, re.IGNORECASE) and _PREDICATE_IN_SQL.search(text):
+            return f"the answer keeps a filter on {column}, which the DAX removes"
+    return None
+
+
 def has_removal(filter_text: str) -> bool:
     """Whether a CALCULATE's filter arguments remove context (``ALL``, ``REMOVEFILTERS``,
     ``ALLSELECTED``)."""

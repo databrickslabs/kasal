@@ -852,7 +852,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
     def _translate_sumx_terms(
         self, match: dict, dax: str, table_key: str
     ) -> tuple[str | None, str]:
-        return translate_sumx_terms(match["terms"])
+        return translate_sumx_terms(match, table_key)
 
     def _translate_simple_sumx(
         self, match: dict, dax: str, table_key: str

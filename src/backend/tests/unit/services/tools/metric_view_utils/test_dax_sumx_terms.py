@@ -41,8 +41,15 @@ class TestSumxTerms:
 
     def test_single_term_and_non_column_rows_are_not_claimed(self):
         assert match_sumx_terms("SUMX(Fact, Fact[a])") is None
-        assert match_sumx_terms("SUMX(Fact, Fact[a] * Fact[b])") is None
-        assert match_sumx_terms("SUMX(Fact, Fact[a] + Fact[b] * 2)") is None
+        # A product of columns, or a column times a constant, is a row expression (see
+        # match_sumx_row): it is translated, as SUM of the row SQL.
+        assert match_sumx_terms("SUMX(Fact, Fact[a] * Fact[b])") == {
+            "table": "Fact",
+            "sql": "SUM(source.a * source.b)",
+        }
+        assert match_sumx_terms("SUMX(Fact, Fact[a] + Fact[b] * 2)")["sql"] == (
+            "SUM(source.a + source.b * 2)"
+        )
 
     def test_inside_a_divide_numerator(self):
         r = _translate("DIVIDE(CALCULATE(SUMX(Fact, Fact[a] + Fact[b])), SUM(Fact[c]))")

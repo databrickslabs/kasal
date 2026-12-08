@@ -19,7 +19,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from . import context_removal, prior_year, prior_year_mixed
+from . import context_removal, prior_year, prior_year_mixed, share_of_total
 from .artifact_cascade import (
     collect_unassigned,
     count_artifacts,
@@ -362,6 +362,9 @@ class MetricViewPipeline:
         # Context removal (ALL / REMOVEFILTERS) and replacing filters become range: all windows
         # once the views have their dimensions (context_removal.py).
         for key in context_removal.place_windows(self.all_specs):
+            MetricViewPipeline._rebuild_comment(self.all_specs[key])
+        # A share of a total: the ratio of a measure and its range-all helper (share_of_total.py).
+        for key in share_of_total.add_share_helpers(self.all_specs):
             MetricViewPipeline._rebuild_comment(self.all_specs[key])
         unwritten = report_unemitted(self.all_specs, self._written_yaml)
         if unwritten:

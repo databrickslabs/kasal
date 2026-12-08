@@ -117,12 +117,16 @@ def test_an_llm_answer_with_dax_left_in_it_is_rejected():
     assert open_["Big Orders"].sql_expr is None
 
 
-def test_an_llm_answer_that_keeps_a_filter_the_dax_removes_is_rejected():
-    # ALL(Sales[channel]) ignores the channel filter; a plain SUM does not.
+def test_an_llm_answer_for_a_removal_is_the_measure_with_the_window_the_dax_asks_for():
+    # ALL(Sales[channel]) ignores the channel filter: the answer is the plain SUM, and the
+    # view places the range-all window over channel (as for a rule). Before, the plain SUM was
+    # refused because the LLM could not express a window; the refusal of a kept filter on the
+    # removed column is in test_llm_answers_same_treatment.py.
     answer = _ok("SUM(source.sales_amount)")
-    translated, open_ = _run([_SALES, _ALL], _FakeLlm({"Sales All Channels": answer}))
-    assert "Sales All Channels" not in translated
-    assert "filter-context removal dropped" in open_["Sales All Channels"].skip_reason
+    translated, _ = _run([_SALES, _ALL], _FakeLlm({"Sales All Channels": answer}))
+    measure = translated["Sales All Channels"]
+    assert measure.sql_expr == "SUM(source.sales_amount)"
+    assert measure.window_spec == [{"order": "channel", "range": "all"}]
 
 
 def test_without_the_llm_the_measure_is_a_gap_with_the_guards_reason():
