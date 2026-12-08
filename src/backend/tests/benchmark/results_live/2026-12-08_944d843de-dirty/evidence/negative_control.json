@@ -1,0 +1,55 @@
+{
+  "controls": [
+    {
+      "change_to_reference_sql": [
+        "Order Count, total: the reference value multiplied by 1.01",
+        "Net Revenue YTD, by month, March 1995: the reference value multiplied by 1.01"
+      ],
+      "detected": true,
+      "differences": [
+        {
+          "check": "by month",
+          "group": [
+            "1995-03-01 00:00:00"
+          ],
+          "measure": "net_revenue_ytd",
+          "reference": 41191848401.683784,
+          "view": 40784008318.4988
+        },
+        {
+          "check": "total",
+          "group": [],
+          "measure": "order_count",
+          "reference": 7575000.0,
+          "view": 7500000.0
+        }
+      ],
+      "name": "wrong values, must be detected",
+      "overall": {
+        "cells_aligned": 632,
+        "cells_total": 634,
+        "empty_on_both": 12,
+        "pct_aligned": 99.6845425867508
+      }
+    },
+    {
+      "change_to_reference_sql": [
+        "Order Count, total: the reference value plus 1"
+      ],
+      "detected": false,
+      "differences": [],
+      "name": "boundary probe: one order more in the total, must be within the tolerance",
+      "overall": {
+        "cells_aligned": 634,
+        "cells_total": 634,
+        "empty_on_both": 12,
+        "pct_aligned": 100.0
+      },
+      "tolerance": {
+        "absolute": 1e-09,
+        "relative": 1e-06
+      }
+    }
+  ],
+  "reference_model": "example_sales"
+}

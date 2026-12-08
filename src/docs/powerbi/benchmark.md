@@ -362,9 +362,13 @@ Why the untranslated measures of `regional_sales_sample` are untranslated (deter
 
 ### 2026-12-08: `example_sales` live, against reference SQL
 
-`example_sales` was deployed to a scratch schema, checked, and compared with reference SQL on `samples.tpch`, not with Power BI. Seven of nine measures are translated and deployed; all seven agree with the reference: 566 of 566 cells (total and by month). Net Revenue YTD is not translated (`TOTALYTD` is not emitted); Revenue vs Target % is cross-fact and is in no view. A negative control with a deliberately wrong total was detected.
+A live run of `example_sales` against reference SQL on the source tables (`samples.tpch`), not against Power BI. The views are deployed to a scratch schema and checked, and every cell of the eight translated measures is compared with a plain-SQL reference written from the DAX meaning. Result: `results_live/2026-12-08_944d843de-dirty/`.
 
-The reference values are in `models/example_sales/reference_sql.yml`; the result is in `results_live/2026-12-08_08f8e05c2-dirty/`. This shows that the views compute what the reference SQL computes on the source data. It does not show that they agree with Power BI, and the total of Net Revenue PY is not compared. Run it with `compare-reference` and `record --reconciliation` (see the model README).
+| Measures in scope | Translated | Compared | Cells compared | Cells matching | Empty on both sides | At or above 90 % |
+|---|---|---|---|---|---|---|
+| 9 | 8 | 8 | 634 | 634 | 12 | 8 of 9 (88.9 %) |
+
+Revenue vs Target % is untranslated (cross-fact) and not compared. Net Revenue YTD and Net Revenue PY are compared by month only. Their other grains are limitations, not matches: Net Revenue YTD agrees in value at the total and year grains for this data; Net Revenue PY does not give the prior-year value at the total grain (it returns the prior year of the last month) and is NULL at the year grain. The expected values at those grains are derived by hand from the source data, not run in Power BI. A negative control shows that wrong reference values are detected. A one-order difference in the total count is within the relative tolerance (1e-6), so differences of up to about 7 orders pass at that size.
 
 ### What the regional sample exposed
 
@@ -479,7 +483,7 @@ The result files, with the reason for every untranslated measure, are in `src/ba
 
 - **Verified:** the offline run of both models, the result files above, the record builder, the gate and the command line, `kasal run --results --compare-to --margin` included. They are covered by unit tests that need no network.
 - **Measured on one workspace:** the translation with the LLM fallback on, through `kasal run` in-process on the model definition files, with the endpoint `databricks-claude-sonnet-4-5` (two runs before and two after the changes of 2026-12-07, same counts within each pair). The steps under [Run it with the LLM translation on](#run-it-with-the-llm-translation-on) are the ones that were executed.
-- **Verified:** a live run of `example_sales` against reference SQL on the source tables (deploy, check, comparison), with a negative control.
+- **Verified:** a live run of `example_sales` against reference SQL on the source tables (deploy, check, comparison), with a negative control: 8 of 9 measures translated and compared, 634 of 634 compared cells match, 12 are empty on both sides. Result: `results_live/2026-12-08_944d843de-dirty/`.
 
 - **Verified:** the Databricks side of `example_sales` on a sample of the source rows: generate, deploy and check of the views passed, and 240 of 240 cells of three measures agree with plain SQL on the same rows. This is not a Power BI comparison.
 

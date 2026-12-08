@@ -2,24 +2,23 @@
   "schema_version": 1,
   "model": "example_sales",
   "date": "2026-12-08",
-  "kasal_commit": "08f8e05c2-dirty",
+  "kasal_commit": "944d843de-dirty",
   "llm_endpoint": null,
   "run_kind": "reference",
   "label": "live: deployed, checked and compared with reference SQL on the source tables, not with Power BI",
   "bar_pct": 90.0,
   "measures_in_scope": 9,
-  "translated": 7,
-  "untranslated": 2,
+  "translated": 8,
+  "untranslated": 1,
   "untranslated_by_reason": {
-    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation.": 1,
     "cross-fact: its columns span the tables Fact_Sales, Sales_Targets": 1
   },
-  "compared": 7,
-  "cells_compared": 566,
-  "cells_matching": 566,
-  "measures_at_or_above_bar": 7,
-  "share_at_bar": 77.8,
-  "run_time_seconds": 73.3,
+  "compared": 8,
+  "cells_compared": 634,
+  "cells_matching": 634,
+  "measures_at_or_above_bar": 8,
+  "share_at_bar": 88.9,
+  "run_time_seconds": 74.1,
   "measures": [
     {
       "name": "Order Count",
@@ -59,9 +58,9 @@
     {
       "name": "Net Revenue YTD",
       "class": "time_intelligence",
-      "verdict": "not_translated",
-      "match_share": null,
-      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation."
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
     },
     {
       "name": "Net Revenue PY",

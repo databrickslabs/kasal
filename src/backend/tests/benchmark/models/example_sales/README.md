@@ -38,7 +38,7 @@ Nine measures, one RLS role, no calculation group.
 
 ## Live run without Power BI
 
-`reference_sql.yml` holds reference values for the seven translated measures: plain SQL on `samples.tpch`, written from the meaning of each DAX measure (a total and a monthly group-by each). `kasal.yml` deploys the views, checks them, and compares every cell with the reference:
+`reference_sql.yml` holds reference values for the eight translated measures: plain SQL on `samples.tpch`, written from the meaning of each DAX measure (a total and a monthly group-by each; Net Revenue YTD and Net Revenue PY by month only, because their window measures are read by month). `kasal.yml` deploys the views, checks them, and compares every cell with the reference. A cell empty on both sides is neither compared nor matching; a measure with no compared cell is reported as not compared:
 
 1. Create the source tables in a scratch schema. Run `source_tables.sql` with `main.kasal_benchmark_example_sales` replaced by your scratch schema, **and give the four tables names that differ from the view names**. The generator names the fact view `fact_sales` and the targets view `sales_targets`, the same as the tables in `source_tables.sql`; in one schema the deploy fails, because a view cannot replace a table. Prefix the tables (for example `src_fact_sales`) and change the `mquery.json` SQL to match, in a copy, not in this folder.
 2. Generate, deploy and check the views with the runs `benchmark`, `benchmark_deploy` and `benchmark_check` of a `kasal` project (`inputs` = this folder's JSON files, with `use_llm_fallback: false` and `enable_reconciliation: false`).

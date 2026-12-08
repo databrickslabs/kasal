@@ -1,13 +1,13 @@
 version: '1.1'
 
-source: main.kasal_bench_live.src_sales_targets
+source: main.kasal_bench_live2.src_sales_targets
 
 comment: |-
   SALES_TARGETS — UC Metric View (Sales_Targets)
   Auto-generated from MQuery Conversion Report + DAX translation.
   
   Source: src_sales_targets
-  Target catalog/schema: main.kasal_bench_live
+  Target catalog/schema: main.kasal_bench_live2
   
   1 base measures (from MQuery SUM columns)
   0 DAX-translated measures

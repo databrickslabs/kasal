@@ -1,29 +1,26 @@
 version: '1.1'
 
-source: main.kasal_bench_live.src_fact_sales
+source: main.kasal_bench_live2.src_fact_sales
 
 comment: |-
   SALES — UC Metric View (Fact_Sales)
   Auto-generated from MQuery Conversion Report + DAX translation.
   
   Source: src_fact_sales
-  Target catalog/schema: main.kasal_bench_live
+  Target catalog/schema: main.kasal_bench_live2
   
   3 base measures (from MQuery SUM columns)
-  5 DAX-translated measures
-  1 untranslatable DAX measures (documented below)
-  
-  Untranslatable:
-    Net Revenue YTD — TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation.
+  6 DAX-translated measures
+  0 untranslatable DAX measures (documented below)
 
 # ─── Joins ────────────────────────────────────────────────────────────────────
 
 joins:
   - name: dim_customer
-    source: main.kasal_bench_live.src_dim_customer
+    source: main.kasal_bench_live2.src_dim_customer
     "on": source.customer_key = dim_customer.customer_key
   - name: dim_calendar
-    source: main.kasal_bench_live.src_dim_calendar
+    source: main.kasal_bench_live2.src_dim_calendar
     "on": source.order_date = dim_calendar.date
 
 # ─── Dimensions ───────────────────────────────────────────────────────────────
@@ -31,8 +28,12 @@ joins:
 dimensions:
   - name: date_month
     expr: "DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))"
-    comment: "Month of the calendar date. Prior-year measures are read by it: group by it, and by no other time dimension."
+    comment: "Month of the calendar date. Prior-year and previous-period measures are read by it: group by it, and by no other time dimension."
     display_name: Date Month
+  - name: date_year
+    expr: "DATE_TRUNC('YEAR', TRY_CAST(dim_calendar.date AS DATE))"
+    comment: "Period of the calendar date, for to-date measures (year, quarter or month to date): they reset in it. Group by the month (or the day, for a month to date), and by no coarser time dimension."
+    display_name: Date Year
 
 # ─── Base Measures (3) ─────────────────────────────────────────────────────────
 
@@ -67,7 +68,7 @@ measures:
         type: max
         places: 2
 
-  # ─── DAX-Translated Measures (5) ─────────────────────────────────────────────────
+  # ─── DAX-Translated Measures (6) ─────────────────────────────────────────────────
 
   - name: order_count
     expr: COUNT(*)
@@ -94,6 +95,16 @@ measures:
         type: exact
         places: 2
 
+  - name: net_revenue_ytd
+    expr: (MEASURE(net_revenue))
+    window:
+      - order: date_month
+        range: cumulative
+      - order: date_year
+        range: current
+    comment: "PBI: Net Revenue YTD · dax#ccbd2187 · to date: the running total of date_month from the start of each date_year. Group by date_month; grouped by a coarser period it is not the to-date value"
+    display_name: Net Revenue Ytd
+
   - name: net_revenue_py
     expr: MEASURE(net_revenue)
     window:
@@ -114,9 +125,3 @@ measures:
         type: exact
         places: 2
 
-  # ─── Not emitted as measures (1) — grouped by reason ───
-  #
-  # [complex DAX — needs manual translation] (1) — TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation.
-  #   - Net Revenue YTD
-  #       DAX:
-  #         TOTALYTD([Net Revenue], Dim_Calendar[date])
