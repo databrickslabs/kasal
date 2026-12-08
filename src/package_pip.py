@@ -208,6 +208,27 @@ def smoke_test(wheel: Path, version: str) -> None:
         subprocess.run(
             ["uv", "venv", "--python", "3.11", str(env_dir)], check=True, cwd=tmp
         )
+        # Resolve the wheel's full requirements without installing them. The
+        # backend's [tool.uv] settings do not reach the wheel, so a conflict
+        # they hide (one dependency pinning another below what Kasal needs)
+        # shows up only here. It is reported, not fatal: such a wheel still
+        # installs with the overrides given explicitly (src/docs/PIP_PACKAGE.md,
+        # "Install"), and the build must not hide that it needs them.
+        resolved = subprocess.run(
+            ["uv", "pip", "install", "--python", python, "--dry-run", str(wheel)],
+            capture_output=True,
+            text=True,
+            cwd=tmp,
+        )
+        if resolved.returncode == 0:
+            print("Wheel requirements resolve")
+        else:
+            print(
+                "WARNING: the wheel's requirements do not resolve, so a plain "
+                "`pip install` of it fails. It needs the override-dependencies "
+                "of src/backend/pyproject.toml passed at install time:\n"
+                f"{resolved.stdout}{resolved.stderr}"
+            )
         subprocess.run(
             ["uv", "pip", "install", "--python", python, "--no-deps", str(wheel)],
             check=True,
