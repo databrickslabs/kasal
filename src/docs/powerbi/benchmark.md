@@ -46,8 +46,10 @@ The models are in `src/backend/tests/benchmark/models/`, one folder each, in the
 |---|---|---|---|
 | `example_sales` | Synthetic sales model on the Databricks sample data `samples.tpch`, ported from a migration kit's example model | Repository license | 9 |
 | `synthetic_retail` | Synthetic, designed for this benchmark to cover DAX variety: time intelligence, `CALCULATE` filters, `SWITCH`, iterators, two facts, a calculation group, RLS roles | Repository license | 34 |
+| `sales_returns_sample` | Microsoft's public sample "Sales & Returns Sample v201912" (Power BI), definition only: measures, relationships, table and column names. Commit `5b70f421`, retrieved 2026-12-08 | MIT (`LICENSE` of `microsoft/powerbi-desktop-samples`, copyright kept in the README) | 58 |
+| `regional_sales_sample` | Microsoft's public sample "Regional Sales Sample" (Power BI, a CRM pipeline), definition only. Same commit and licence | MIT, as above | 15 |
 
-No Microsoft sample report is included yet. Microsoft publishes its samples as binary `.pbix` files, and the tools to read one were not available when the benchmark was set up. The README of `synthetic_retail` says how to add one.
+The two Microsoft samples are the first public Microsoft models of the benchmark. Their `.pbix` files were read with `pbixray` (in a scratch environment outside the repository), and only the measures, relationships and names were kept; the sample data, the Power Query sources and the report pages are not in the repository. Each folder's README gives the source, the licence and what was changed. Neither sample has a Power BI model built from it, so neither has a live run or a comparison with Power BI (see [Verification status](#verification-status)).
 
 ## Run it offline
 
@@ -93,7 +95,7 @@ This is the generator as the pipeline normally runs it: the rules translate what
 
     ```bash
     MODELS=<repo>/src/backend/tests/benchmark/models
-    for model in example_sales synthetic_retail; do
+    for model in example_sales synthetic_retail sales_returns_sample regional_sales_sample; do
       mkdir -p out/config/$model models/$model
       cp $MODELS/$model/{measures,mquery,relationships}.json out/config/$model/
       cp $MODELS/$model/config.json out/config/$model/pipeline_config.json
@@ -124,6 +126,12 @@ This is the generator as the pipeline normally runs it: the rules translate what
       - name: synthetic_retail
         variables:
           benchmark_inventory: models/synthetic_retail/inventory.json
+      - name: sales_returns_sample
+        variables:
+          benchmark_inventory: models/sales_returns_sample/inventory.json
+      - name: regional_sales_sample
+        variables:
+          benchmark_inventory: models/regional_sales_sample/inventory.json
     output_dir: out
     runs:
       # Never run here. It is named so that `benchmark` can read out/config/<model>/.
@@ -298,6 +306,106 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ## Current numbers
 
+### 2026-12-08: all four models
+
+The deterministic run is `results/2026-12-08_08f8e05c2/`, the LLM run is `results_llm/2026-12-08_08f8e05c2-dirty/`. Both name Kasal commit `08f8e05c2`. The LLM folder carries `-dirty` because the in-process run of `kasal run` names the commit that way; the offline command, run in the same checkout, does not. Nothing is compared with Power BI in either folder, so the "Compared" column is `n/a` throughout.
+
+| Model | Measures in scope | Deterministic: translated | Deterministic: untranslated | LLM on: translated | LLM on: untranslated | Run time, LLM on |
+|---|---|---|---|---|---|---|
+| `example_sales` | 9 | 7 | 2 | 7 | 2 | 19.2 s |
+| `synthetic_retail` | 34 | 17 | 17 | 22 | 12 | 46.7 s |
+| `sales_returns_sample` | 58 | 6 | 52 | 6 | 52 | 94.8 s |
+| `regional_sales_sample` | 15 | 3 | 12 | 12 | 3 | 36 s |
+
+**Translated is not correct.** The translated column counts measures whose translation is wrong. For the regional sample, all three rule translations and six of its twelve LLM translations are wrong or unverified (see [What the regional sample exposed](#what-the-regional-sample-exposed)). The six deterministic translations of `sales_returns_sample` read as correct against its DAX, but no run has checked them against Power BI.
+
+By class, translated of in scope:
+
+| Class | `sales_returns_sample`, deterministic | `sales_returns_sample`, LLM on | `regional_sales_sample`, deterministic | `regional_sales_sample`, LLM on |
+|---|---|---|---|---|
+| `aggregate` | - | - | 0 of 1 | 1 of 1 |
+| `arithmetic` | 2 of 20 | 2 of 20 | 1 of 5 | 4 of 5 |
+| `calculate_filter` | 4 of 4 | 4 of 4 | 0 of 3 | 3 of 3 |
+| `context_removal` | 0 of 4 | 0 of 4 | - | - |
+| `display` | 0 of 10 (expected) | 0 of 10 | 0 of 1 (expected) | 0 of 1 |
+| `iterator` | - | - | 2 of 4 | 4 of 4 |
+| `rank` | 0 of 4 | 0 of 4 | - | - |
+| `selected_value` | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
+| `time_intelligence` | 0 of 4 | 0 of 4 | - | - |
+| `what_if` | 0 of 11 | 0 of 11 | - | - |
+
+The six deterministic translations of `sales_returns_sample` are `Net Sales`, `Units Sold`, `Returns`, `Units Returned` (each a `CALCULATE` filter on `Sales[Status]`), `Return Rate` and `WIF Price per Unit`. The LLM added nothing to them. Its time-intelligence declines say that the prior-period logic is off in this run, which is the same rule as above: a time-intelligence measure is translated only in a run that compares it with Power BI.
+
+Why the untranslated measures of `sales_returns_sample` are untranslated (deterministic run, 52 measures):
+
+| Pattern in the DAX | Count | Measures |
+|---|---|---|
+| `CALCULATE` with `PREVIOUSMONTH('Calendar'[Date])` | 4 | Net Sales PM, Units Sold PM, Returns PM, Units Returned PM |
+| `CALCULATE` with `ALLSELECTED('Calendar'[Date])` | 2 | WIF Units Returned_1, WIF Units Returned_2 |
+| `SELECTEDVALUE` on a table the sample has and this model does not (`% Return Rate`, a disconnected parameter table) | 1 | % Return Rate Value |
+| `CALCULATE([measure], ALL(dimension))` on a measure that is translated | 3 | WIF Sales, Total Return Rate, WIF Same ("Cannot resolve", the reference resolver does not apply `ALL` to a translated measure) |
+| The same on a measure that is untranslated | 2 | WIF Total Forecast, WIF Total Profit |
+| `DIVIDE` or `IF` over measures, one of them untranslated | 9 | the `Variance %` and `Profit Difference` measures, WIF Units Returned Average, WIF Adjusted Units Returned, WIF Adjusted Net Sales, WIF Profit Difference |
+| Arithmetic or `IF` over measures, `RANKX` in `SWITCH(TRUE())` | 4 | Product Top N, Store Top N, ProductR Top N, StoreR Top N |
+| Arithmetic or `IF` over measures, no pattern | 20 | the `Top 3` and `Other` splits, Last 2 Months, Returns Variance, WIF Units Returned, WIF Units Returned Difference, WIF Profit, WIF Adjusted Sales, WIF Forecast, and the three `Association`/tooltip display measures |
+| `FORMAT` (display-only) | 7 | the seven `Indicator`, `Label` and `Lift Label` measures |
+
+Most of the arithmetic rows read a measure that is itself untranslated, so one missing pattern (prior month, the what-if chain) takes down the measures built on it. The counts are by the first reason the run gives for each measure.
+
+Why the untranslated measures of `regional_sales_sample` are untranslated (deterministic run, 12 measures): 6 iterator or count patterns with no match (`Revenue Won`, `Revenue Won Average Deal Size` with `AVERAGEX`, `Count of Won`, `Count of Lost` with `COUNTAX(FILTER(KEEPFILTERS(...)))`, `Opportunity Count` with `COUNTAX(table, TRUE())`, `Opportunity Count In Pipeline` with `CALCULATE(COUNT, FILTER)`); 4 arithmetic over measures with no match (`Forecast`, `Forecast %`, `Close %`, `Forecast by Win/Loss Ratio`); 1 `SELECTEDVALUE` on the disconnected `Opportunity Forecast Adjustment` table; 1 display (`Fcst adj slicer alt text`). The LLM translated 9 of these 12 and declined `Forecast %`, `Forecast Adjustment Value` and `Fcst adj slicer alt text`.
+
+### 2026-12-08: `example_sales` live, against reference SQL
+
+`example_sales` was deployed to a scratch schema, checked, and compared with reference SQL on `samples.tpch`, not with Power BI. Seven of nine measures are translated and deployed; all seven agree with the reference: 566 of 566 cells (total and by month). Net Revenue YTD is not translated (`TOTALYTD` is not emitted); Revenue vs Target % is cross-fact and is in no view. A negative control with a deliberately wrong total was detected.
+
+The reference values are in `models/example_sales/reference_sql.yml`; the result is in `results_live/2026-12-08_08f8e05c2-dirty/`. This shows that the views compute what the reference SQL computes on the source data. It does not show that they agree with Power BI, and the total of Net Revenue PY is not compared. Run it with `compare-reference` and `record --reconciliation` (see the model README).
+
+### What the regional sample exposed
+
+These are defects of the translator that the new model shows. They are reported here and not fixed by the benchmark; the translator is another piece of work.
+
+1. **Silently wrong, deterministic: 3 measures.** `Revenue In Pipeline`, `Revenue Open` and `Rev Goal` are translated to `SUM(source.Value)`. The DAX of the first two is `VAR Revenue = CALCULATE(SUMX(Opportunities, Opportunities[Value]), FILTER(Opportunities, Opportunities[Status] = "Open" ...)) RETURN Revenue + (Revenue * ('Opportunity Forecast Adjustment'[Forecast Adjustment Value] / 100))`. `Rev Goal` (on `Owners`) has the same `VAR` and `CALCULATE(SUMX, FILTER)` shape. The filter and the forecast adjustment are dropped, and the adjustment table is not in the model, so the reference is not reported. The record counts all three as translated. The same shape without the `VAR` (`Revenue Won`) is not translated at all, so the outcome depends on how the DAX is written.
+2. **Wrong by the LLM's own answer, LLM on: 5 more.** The `Forecast` and `Forecast by Win/Loss Ratio` measures inherit the wrong values of `Revenue In Pipeline` and `Revenue Open`. The LLM returned `Forecast` as `MEASURE(revenue_won) + MEASURE(revenue_in_pipeline)` with a comment saying that `Revenue Won` was "not in the available list", although it is in the view.
+3. **Likely wrong, LLM on: 1 more.** `Revenue Won Average Deal Size` is `AVERAGEX(Opportunities, [Revenue Won])`. The LLM returned `AVG(value) FILTER (WHERE status = 'Won')`, an average over the won rows. By our reading of the DAX, the iterator visits every opportunity and `[Revenue Won]` is the row's value when the row is won and zero otherwise, so the DAX averages over all rows. This is a reading of the semantics, not a check against Power BI.
+4. The six LLM translations that read as correct against the DAX: `Revenue Won`, `Count of Won`, `Count of Lost`, `Opportunity Count`, `Opportunity Count In Pipeline` and `Close %`. This is a reading of the DAX, not a check against Power BI.
+
+The `sales_returns_sample` shows the same kind of gap from the other side: `CALCULATE([measure], ALL(...))` over a translated measure reports "Cannot resolve" (3 measures), so these are untranslated even though their parts are translated.
+
+### What is and is not measured for the two Microsoft samples
+
+- **Measured:** the measures in scope, translated or untranslated and why, for each model, with the rule-based translator and with the LLM on, from the definitions alone.
+- **Not measured:** whether any translated expression returns the numbers Power BI returns. There is no Power BI model built from either definition, and no source tables for either (the sample data is not in the repository). The `Compared`, `Cells` and `At or above 90 %` columns are `n/a` and must stay so until a live run is made.
+- **Not in these samples:** calculation groups and RLS roles. The `roles.json` files are empty.
+
+### 2026-12-08: after the translator fixes (deterministic only)
+
+The deterministic run of the same definitions after the changes that remove the silently wrong translations and cover the filtered aggregates: `results/2026-12-08_08f8e05c2-dirty/` (the offline command in the checkout with uncommitted changes). Nothing was run with the LLM and nothing is compared with Power BI, so the "Compared" column is `n/a`. The LLM run of this change has not been made.
+
+| Model | Measures in scope | Deterministic, before | Deterministic, after | Translated, after |
+|---|---|---|---|---|
+| `example_sales` | 9 | 7 translated, 2 untranslated | 7 translated, 2 untranslated | unchanged |
+| `synthetic_retail` | 34 | 17 translated, 17 untranslated | 17 translated, 17 untranslated | unchanged |
+| `sales_returns_sample` | 58 | 6 translated, 52 untranslated | 6 translated, 52 untranslated | unchanged; some reasons changed (below) |
+| `regional_sales_sample` | 15 | 3 translated, 12 untranslated | 6 translated, 9 untranslated | `Revenue Won`, `Opportunity Count In Pipeline`, `Opportunity Count`, `Count of Won`, `Count of Lost`, `Close %` |
+
+What changed in the regional sample:
+
+- **The three silently wrong translations are withdrawn.** `Revenue In Pipeline` and `Revenue Open` read a table the model does not have (`Opportunity Forecast Adjustment`), and `Rev Goal` was `SUM(source.Value)`. Each is now a gap: the first two with the reason "references table Opportunity Forecast Adjustment, which the model does not have", `Rev Goal` with "No matching pattern".
+- **`Revenue Won`, `Count of Won`, `Count of Lost`, `Opportunity Count In Pipeline`** are `CALCULATE(<aggregate>, FILTER(...))` and `COUNTAX(FILTER(KEEPFILTERS(...)), ...)` over the view's own table: `SUM(source.Value) FILTER (WHERE Status = 'Won')` and so on. **`Opportunity Count`** (`COUNTAX(T, TRUE())`) is `COUNT(*)`. **`Close %`** is measure arithmetic over the two counts.
+- Still untranslated, and why: `Forecast`, `Forecast %`, `Forecast by Win/Loss Ratio` (they read `Revenue In Pipeline` or `Revenue Open`, which are gaps now); `Forecast Adjustment Value` (`SELECTEDVALUE`, and the foreign table); `Fcst adj slicer alt text` (display, foreign table); `Revenue Won Average Deal Size` (`AVERAGEX` over a measure: see the guard below, not translated by the rules).
+
+What changed in `sales_returns_sample` without a change in its count: the `% Return Rate` measures read a disconnected table and now report it as the reason; the `CALCULATE([measure], ALL(...))` measures report "Untranslatable CALCULATE filter: ALL(...)" in place of "Cannot resolve [...]". `ALL` is still a gap: removing filter context over a dimension is not a row filter of the view, and a metric view measure cannot ignore the query's grouping without a window over that dimension.
+
+The root cause of the silently wrong translations was a search, not a list of patterns: the SUMX matchers looked for `SUMX(T, T[c])` anywhere in the expression. A `VAR` block with `CALCULATE(SUMX(...), FILTER(...))` matched with its filter unread (the filter guard checked for `FILTER(` without the space Power BI writes), and the rest of the expression was dropped.
+
+Assumptions under which the new translations equal Power BI (none was checked against Power BI):
+
+- `COUNTAX` and `COUNTX` count the non-blank values of the column, the same as the SQL `COUNT` over the rows the filter selects; `COUNTAX(T, TRUE())` counts every row of the view.
+- `Close %` divides the two counts with plain `/`, not `DIVIDE`: when neither count is non-zero the division is a divide-by-zero in SQL, where DAX gives a value. This comes from the existing measure-arithmetic rule and is not changed here.
+- `AVERAGEX(T, [Measure])` evaluates the measure per row, so the average is over all rows of `T` with the measure's value for each (zero for a row it does not select), not over the selected rows. The rules do not translate it; the guard rejects any answer for it, including an LLM's.
+
+### 2026-12-07: the first two models
+
 Results of 2026-12-07 from the model definition files. None says that an expression is correct: no view was created and nothing was compared with Power BI.
 
 - **Deterministic:** the rule-based translator alone, no LLM endpoint. Label: "offline, deterministic translation only, not reconciled".
@@ -352,8 +460,12 @@ The result files, with the reason for every untranslated measure, are in `src/ba
 
 - **Verified:** the offline run of both models, the result files above, the record builder, the gate and the command line, `kasal run --results --compare-to --margin` included. They are covered by unit tests that need no network.
 - **Measured on one workspace:** the translation with the LLM fallback on, through `kasal run` in-process on the model definition files, with the endpoint `databricks-claude-sonnet-4-5` (two runs before and two after the changes of 2026-12-07, same counts within each pair). The steps under [Run it with the LLM translation on](#run-it-with-the-llm-translation-on) are the ones that were executed.
-- **Not verified:** a live run. No benchmark model was deployed to a workspace, checked or compared with Power BI, and no Power BI model was built from the definitions. The `benchmark` and `benchmark_check` runs of the template pass `kasal validate`; with the comparison switched on they, the `source_tables.sql` files and the live job of the CI workflow have not been executed.
-- **Not measured yet:** Microsoft's sample reports, RLS roles (they are in each model's `roles.json` and no run reads them), and whether any translated expression returns the numbers Power BI returns.
+- **Verified:** a live run of `example_sales` against reference SQL on the source tables (deploy, check, comparison), with a negative control.
+
+- **Not verified:** any comparison with Power BI. No Power BI model was built from the definitions. The template's `benchmark` run still expects Power BI for its comparison; with the comparison switched on, it and the live job of the CI workflow have not been executed.
+
+- **Not verified:** the two Microsoft samples were not deployed, were not published as Power BI models and were not compared with Power BI. No `source_tables.sql` exists for them.
+- **Not measured yet:** whether any translated expression returns the numbers Power BI returns, for any model. The RLS roles of the first two models (`roles.json`) are not read by any run, and the two Microsoft samples have none.
 
 ## Related
 
