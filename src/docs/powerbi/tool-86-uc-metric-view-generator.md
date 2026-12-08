@@ -224,13 +224,38 @@ Run on a scratch schema in the workspace of the probe (synthetic tables: a fact 
 
 The probes also settled three points that the design depends on: a `range: all` window ignores a filter on its own dimension (rows still come from the other filters), a window over a derived dimension (`DATE_TRUNC`) works as over a column, and a `MEASURE()` reference can carry a `range: all` window.
 
-### What-if parameters with a supplied value
+### What-if parameters (parameter route, default)
 
-A what-if parameter is a disconnected table of numbers (`GENERATESERIES`), read by a measure with `SELECTEDVALUE('Param'[Param])`. A metric view has no slicer, so without a value the read has no meaning. The option `what_if_values` (the tool's argument, also the config key) maps a parameter table (or `Table[column]`) to a number, and every read of it becomes that number before translation: `SELECTEDVALUE('% Return Rate'[% Return Rate])/100` with `{"% Return Rate": 25}` is `(25)/100`, and the measure is the constant `0.25`. Precedence per read: the supplied value; else the `SELECTEDVALUE` alternate when it is a number (`SELECTEDVALUE(T[c], 3)`, what the DAX returns when nothing is selected); else the read stays and the measure is a gap whose reason names the option. A table with a relationship to the model is a slicer on a dimension and is not rewritten (a value for it is reported as not applied). A text selector (a text literal in the measure) keeps the rules' reason.
+A what-if parameter is a disconnected table of numbers (`GENERATESERIES`), read by a measure with `SELECTEDVALUE('Param'[Param])`. A metric view has no slicer. The option `what_if_values` (also the config key) maps a parameter table (or `Table[column]`) to a number. Precedence for the default: the supplied value; else the `SELECTEDVALUE` alternate when it is a number (`SELECTEDVALUE(T[c], 3)`, what the DAX returns when nothing is selected); else the read stays and the measure is a gap whose reason names the option. A table with a relationship to the model is a slicer on a dimension and is not rewritten. A text selector keeps the rules' reason (see `slicer_parameters`).
 
-Effects, all visible in the output: the measure's comment says `what-if parameter <table> fixed at <value>; not interactive in the metric view`; a measure whose rewritten DAX is a constant is a literal measure (`expr: 0.25`), and a measure that reads it gets the constant inlined, so the dependents translate. The migration report has a "What-if parameters" table (each parameter, its value or source, the measures that read it, and the measures that depend on it), and `limitations.what_if_parameters` carries the same record. The original DAX is kept for the fingerprint, so the drift monitor still compares the Power BI text.
+Under `what_if_mode` = `parameter` (the default), the value becomes a metric view parameter. Public documentation: "Use parameters with metric views" (https://docs.databricks.com/aws/en/uc-semantics/metric-views/use-parameters, read 2026-12-08): a top-level `parameters:` block with `name` and `data_type` (`default` optional); a view with a parameter cannot be materialized; parameters need Databricks Runtime 18.2 or above; a query passes a value as a named or positional argument, `FROM <catalog>.<schema>.<view>(<name> => <value>)`, and a plain `FROM <view>` uses the defaults. A parameter with no default makes a plain query fail (`METRIC_VIEW_REQUIRED_PARAMETER_NOT_FOUND`), which is why a what-if with no value stays a gap.
 
-Not interactive. Public documentation: metric views have a `parameters:` block (name, `data_type`, `default`) whose values are passed when the view is queried as a table-valued function, described on the Databricks page "Use parameters with metric views" (linked from https://docs.databricks.com/aws/en/metric-views/; the page itself was not fetched). The `slicer_parameters` option uses that block for text selectors. A numeric what-if value through it would keep the parameter interactive; this option is the constant route and does not use it.
+Emitted for `{"% Return Rate": 25}` on `sales_returns_sample` (the parameter is the default; the measure reads it by name):
+
+```yaml
+parameters:
+  # % Return Rate[% Return Rate]: what-if value, default 25; passed at query time
+  - name: what_if_return_rate
+    data_type: double
+    default: 25
+...
+  - name: wif_adjusted_net_sales
+    expr: (SUM(source.Unit)*MEASURE(wif_price_per_unit))-CASE WHEN NULLIF(1, 0) IS NULL THEN 0 ELSE (SUM(source.Unit)*((what_if_return_rate)/100)) END*MEASURE(wif_price_per_unit)
+```
+
+The parameter name is `what_if_` and the column's words (a second parameter of the same name gets a numeric suffix); at most nine parameters per model. Each measure's comment carries the name, the default and the query form. Query with a value (live, workspace DBR 18.2 or above, probe schema not kept):
+
+```sql
+SELECT store, MEASURE(wif_adj_units) AS a
+FROM main.sales.v_emitted_whatif(what_if_return_rate => 30)
+GROUP BY store;
+```
+
+The probe (`sales_rr`: store s1 Unit 10 and 30, s2 Unit 60): the default gave 25 for the total (hand SQL `SUM(Unit)*0.25` = 25), `=> 30` gave 30, grouped by store at 30 gave s1 12 and s2 18 (hand SQL 12 and 18), `WHERE store = 's1'` at 10 gave 4 (hand SQL 4). A window measure in the same parameterised view works, with or without the argument. A parameter-only measure (`SELECTEDVALUE(T[c])/100`) is a view measure `(what_if_return_rate)/100`, and its dependents read it inline.
+
+Constant route: `what_if_mode` = `constant` fixes the value in the measures (`expr: 0.25`), not interactive, the measure's comment says `fixed at <value>`. Use it when the workspace runtime is below 18.2.
+
+The migration report has a "What-if parameters" table (each parameter, its default and source, the query form, the measures that read it, and the measures that depend on it), and `limitations.what_if_parameters` carries the same record. The original DAX is kept for the fingerprint, and the answer's DAX fields show the original text, not the rewritten one.
 
 Probed live: `expr: 0.25` (a bare literal) as a measure expression was accepted and queried (`MEASURE(lit)` returned 0.25 by region). The metric-view syntax page says a measure must contain an aggregate function; the engine accepted the literal anyway.
 
@@ -287,6 +312,7 @@ Limits:
 | `mquery_json` | JSON mode | - | Output from Tool 74 |
 | `relationships_json` | No | - | Output from Tool 75 (improves join detection) |
 | `what_if_values` | No | - | JSON `{"Table" or "Table[column]": number}`: the value of a what-if parameter, fixed in the measures that read it (see "What-if parameters with a supplied value"). |
+| `what_if_mode` | No | `parameter` | `parameter` (a metric view parameter, interactive) or `constant` (the value fixed in the measures). See "What-if parameters". |
 | `config_json` | No | `{}` | Pipeline config (see [Config Guide](../UCMV_PIPELINE_CONFIG_GUIDE.md)). In a flow, the config handed off by Tool 90 fills an empty value. A value that holds switches only (for example `{"read_from_source_layer": true, "slicer_parameters": true}`) is kept on top of the handed-off config; a value that is a pipeline config of its own (`join_key_map`, `enrichment_joins`, `filter_sets` or `measure_resolutions`) is left as it is. |
 | `catalog` | No | `main` | Target Unity Catalog name |
 | `schema_name` | No | `default` | Target schema name |

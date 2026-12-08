@@ -113,7 +113,9 @@ def test_the_option_refuses_what_is_not_a_number_per_table(raw):
 
 def test_a_supplied_value_replaces_the_read_and_keeps_the_original_dax():
     mapping = [dict(_UPLIFT)]
-    what_if_values.rewrite(mapping, {"what_if_values": {"Uplift": 25}}, [])
+    what_if_values.rewrite(
+        mapping, {"what_if_values": {"Uplift": 25}, "what_if_mode": "constant"}, []
+    )
     assert mapping[0]["dax_expression"] == "(25)/100"
     assert mapping[0]["what_if"]["original_dax"] == _UPLIFT["dax_expression"]
     assert mapping[0]["what_if"]["reads"][0]["source"] == "supplied"
@@ -121,7 +123,7 @@ def test_a_supplied_value_replaces_the_read_and_keeps_the_original_dax():
 
 def test_the_dax_alternate_is_used_when_nothing_is_supplied():
     mapping = [dict(_ALTERNATE)]
-    what_if_values.rewrite(mapping, {}, [])
+    what_if_values.rewrite(mapping, {"what_if_mode": "constant"}, [])
     assert mapping[0]["dax_expression"] == "(3)"
     assert mapping[0]["what_if"]["reads"][0]["source"] == "dax_alternate"
 
@@ -146,7 +148,8 @@ def test_a_connected_table_is_a_slicer_on_a_dimension_not_a_parameter():
 
 def test_a_supplied_value_makes_the_measure_a_constant_with_its_note_and_the_readers_translate():
     measures, _ = _run(
-        [_AMOUNT, _UPLIFT, _DEPENDENT], {"what_if_values": {"Uplift": 25}}
+        [_AMOUNT, _UPLIFT, _DEPENDENT],
+        {"what_if_values": {"Uplift": 25}, "what_if_mode": "constant"},
     )
     constant = measures["Uplift Value"]
     assert constant.is_translatable and constant.sql_expr == "0.25"
@@ -159,7 +162,7 @@ def test_a_supplied_value_makes_the_measure_a_constant_with_its_note_and_the_rea
 
 
 def test_a_numeric_alternate_without_a_value_is_the_alternate():
-    measures, _ = _run([_AMOUNT, _ALTERNATE], {})
+    measures, _ = _run([_AMOUNT, _ALTERNATE], {"what_if_mode": "constant"})
     level = measures["Level Value"]
     assert level.is_translatable and level.sql_expr == "3"
 
@@ -188,7 +191,8 @@ def test_an_option_that_names_no_parameter_of_the_model_is_reported_not_applied(
 
 def test_the_report_section_lists_each_parameter_its_value_and_its_dependents():
     _, limitations = _run(
-        [_AMOUNT, _UPLIFT, _DEPENDENT], {"what_if_values": {"Uplift": 25}}
+        [_AMOUNT, _UPLIFT, _DEPENDENT],
+        {"what_if_values": {"Uplift": 25}, "what_if_mode": "constant"},
     )
     lines = what_if_report.what_if_lines(limitations)
     text = "\n".join(lines)

@@ -20,9 +20,12 @@ def what_if_lines(limitations: Mapping[str, object]) -> list[str]:
         return []
     lines = ["", "## What-if parameters", ""]
     lines.append(
-        "A what-if parameter has no value in a metric view. A supplied value (the "
-        "`what_if_values` option) is fixed in the measures that read it: the view shows that "
-        "number, not the choice of a person. Not interactive."
+        "A what-if parameter has no slicer in a metric view. Under the default `what_if_mode` "
+        "`parameter`, each value (the `what_if_values` option, else the DAX alternate) is the default "
+        "of a metric view parameter: the measures read it by name, and a query passes another value "
+        "(`FROM <catalog>.<schema>.<view>(<name> => <value>)`; a plain `FROM <view>` uses the default). "
+        "Under `what_if_mode` `constant` the value is fixed in the measures and not interactive. "
+        "A metric view with parameters cannot be materialized."
     )
     lines.append("")
     lines.append(
@@ -47,7 +50,14 @@ def _row(item: Mapping[str, object]) -> str:
         value, source = "no value", "set the what_if_values option"
     else:
         value = _number(item["value"])
-        source = "supplied" if item.get("source") == "supplied" else "DAX alternate"
+        origin = "supplied" if item.get("source") == "supplied" else "DAX alternate"
+        if item.get("variable"):
+            source = (
+                f"{origin}; parameter `{item['variable']}`, passed at query time "
+                f"as FROM <view>({item['variable']} => <value>)"
+            )
+        else:
+            source = origin
     readers = _names(item.get("measures")) or "none"
     dependents = _names(item.get("dependents")) or "none"
     return (

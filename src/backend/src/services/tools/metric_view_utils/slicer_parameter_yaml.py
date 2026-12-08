@@ -35,6 +35,18 @@ def insert_parameter_block(
     )
 
 
+def _what_if_lines(param: dict) -> list[str]:
+    """A numeric what-if parameter: a bare number default (the view's ``data_type`` is ``double``)."""
+    number = float(param["default"])
+    text = str(int(number)) if number.is_integer() else repr(number)
+    return [
+        f"  # {param['selector']}: what-if value, default {text}; passed at query time",
+        f"  - name: {param['name']}",
+        f"    data_type: {param['data_type']}",
+        f"    default: {text}",
+    ]
+
+
 def parameter_block_lines(
     parameters: list[dict], written_sql: Iterable[str]
 ) -> list[str]:
@@ -49,6 +61,9 @@ def parameter_block_lines(
         return []
     lines = ["parameters:"]
     for param in read:
+        if param.get("kind") == "what_if":
+            lines.extend(_what_if_lines(param))
+            continue
         options = ", ".join(_quote(v) for v in param["allowed_values"])
         lines.append(
             f"  # {param['selector']}: allowed values {options}; "

@@ -439,6 +439,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "admin_client_secret",
             "allow_best_effort",
             "fact_source_map",
+            "what_if_mode",
         )
         default_config = {}
         for key in config_keys:
@@ -759,8 +760,8 @@ class UCMetricViewGeneratorTool(BaseTool):
             manual_overrides_raw=overrides,
             pinned_overrides=pin_plan.overrides,
             what_if_raw=_get_json("what_if_values"),
+            what_if_mode_raw=_get("what_if_mode"),
         )
-
         # The whole M per table, captured before the M → SQL recovery rewrites it.
         mquery_entries = restore_full_mquery(mquery_entries, config)
         raw_source_by_name = capture_raw_sources(mquery_entries)

@@ -30,8 +30,17 @@ from dataclasses import dataclass
 from .data_classes import MetricViewSpec, TranslationResult
 from .dax_condition_sql import split_top_level_args
 from .ratio_under_removal import constant_value
+from .what_if_parameter_route import (
+    Registry,
+    finish_parameters,
+    has_sentinel,
+    inline_parameter_measures,
+    sentinel,
+)
 
 OPTION = "what_if_values"
+MODE_OPTION = "what_if_mode"
+MODES = ("parameter", "constant")
 NOTE = "what-if parameter {table} fixed at {value}; not interactive in the metric view"
 _HEAD = re.compile(r"\bSELECTEDVALUE\s*\(", re.IGNORECASE)
 _COLUMN = re.compile(r"^\s*(?:'([^']+)'|([A-Za-z_]\w*))\s*\[\s*([^\]]+?)\s*\]\s*$")
@@ -164,17 +173,33 @@ def rewrite(
     original DAX and the reads under ``what_if``. Returns the mapping."""
     values = parse_option((config or {}).get(OPTION))
     connected = _connected(relationships)
+    registry = Registry() if parameter_mode(config) else None
     for entry in mapping:
-        _rewrite_reads(entry, values, connected)
-    constants = _constants(mapping)
-    if constants:
-        for entry in mapping:
-            _inline(entry, constants)
+        _rewrite_reads(entry, values, connected, registry)
+    if registry is None:
+        constants = _constants(mapping)
+        if constants:
+            for entry in mapping:
+                _inline(entry, constants)
+    else:
+        inline_parameter_measures(mapping, registry.names)
     return mapping
 
 
+def parameter_mode(config: Mapping[str, object] | None) -> bool:
+    """Whether a numeric what-if is a metric view parameter (option ``what_if_mode``, default
+    ``parameter``); ``constant`` fixes it at its value. Any other value is refused."""
+    raw = str((config or {}).get(MODE_OPTION) or "parameter").strip().lower()
+    if raw not in MODES:
+        raise ValueError(f"{MODE_OPTION} must be one of: {', '.join(MODES)}")
+    return raw == "parameter"
+
+
 def _rewrite_reads(
-    entry: dict, values: Mapping[str, float], connected: set[str]
+    entry: dict,
+    values: Mapping[str, float],
+    connected: set[str],
+    registry: Registry | None,
 ) -> None:
     dax = str(entry.get("dax_expression") or entry.get("expression") or "")
     if "SELECTEDVALUE" not in dax.upper():
@@ -197,8 +222,18 @@ def _rewrite_reads(
         else:
             records.append(_record(read, None, None, False))
             continue
-        text = text[: read.start] + f"({literal})" + text[read.end :]
-        records.append(_record(read, value, source, False))
+        if registry is None:
+            text = text[: read.start] + f"({literal})" + text[read.end :]
+            records.append(_record(read, value, source, False))
+            continue
+        index = registry.take(read.table, read.column, value, source)
+        if index is None:
+            records.append(_record(read, None, None, False))
+            continue
+        text = text[: read.start] + f"({sentinel(index)})" + text[read.end :]
+        record = _record(read, registry.values[index], registry.sources[index], False)
+        record.update(variable=registry.names[index], index=index)
+        records.append(record)
     entry["what_if"] = {"original_dax": dax, "reads": records}
     entry["dax_expression"] = text
 
@@ -297,6 +332,20 @@ def _translate_constant(
     spec.measures.append(measure)
 
 
+def _restore_entries(mapping: list[dict]) -> None:
+    """The mapping's DAX is the original again (the answer reports it); the rewritten text was for
+    the translation only, and its sentinels or constants must not reach the report."""
+    for entry in mapping:
+        record = entry.get("what_if")
+        if isinstance(record, dict) and "original_dax" in record:
+            entry["dax_expression"] = record["original_dax"]
+
+
+def _reads_of(entry: dict) -> list[dict]:
+    record = entry.get("what_if")
+    return list(record.get("reads", [])) if isinstance(record, dict) else []
+
+
 def _note_reads(
     found: dict,
     name: str,
@@ -316,9 +365,10 @@ def _note_reads(
         direct.setdefault(key, set()).add(name)
         for measure_view, measure in by_name.get(name, []):
             if read["value"] is not None:
-                measure.what_if_note = " · " + NOTE.format(
-                    table=read["table"], value=_literal(read["value"])
-                )
+                if read.get("variable") is None:
+                    measure.what_if_note = " · " + NOTE.format(
+                        table=read["table"], value=_literal(read["value"])
+                    )
             elif not measure.is_translatable and _numeric(found["original_dax"]):
                 measure.skip_reason = _unfixed_reason(read)
                 changed.add(measure_view)
@@ -337,6 +387,7 @@ def finish(
     values = parse_option((config or {}).get(OPTION))
     by_name = _measures(specs)
     changed: set[str] = set()
+    rewritten: dict[str, str] = {}
     params: dict[tuple[str, str], dict] = {}
     direct: dict[tuple[str, str], set[str]] = {}
     for entry in mapping:
@@ -344,13 +395,18 @@ def finish(
         if not isinstance(found, dict):
             continue
         name = str(entry.get("original_name") or "").lower()
-        value = constant_value(str(entry.get("dax_expression") or ""))
+        text = str(entry.get("dax_expression") or "")
+        value = None if has_sentinel(text) else constant_value(text)
+        rewritten[name] = text
         for measure_view, measure in by_name.get(name, []):
             measure.dax_expression = found["original_dax"]
             if value is not None and not measure.is_translatable:
                 _translate_constant(specs[measure_view], measure, value)
                 changed.add(measure_view)
         _note_reads(found, name, by_name, specs, params, direct, changed)
+    reads = [r for entry in mapping for r in _reads_of(entry)]
+    changed.update(finish_parameters(specs, rewritten, reads))
+    _restore_entries(mapping)
     if not params and not values:
         return sorted(changed)
     report = []
@@ -360,6 +416,7 @@ def finish(
         report.append(
             {
                 "parameter": param["parameter"],
+                "variable": param.get("variable"),
                 "value": param["value"],
                 "source": param["source"],
                 "connected": param["connected"],
