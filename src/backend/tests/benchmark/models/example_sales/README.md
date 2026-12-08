@@ -58,10 +58,21 @@ This is a comparison with the **source data**, not with Power BI: a matching res
 
 ## Live run with Power BI
 
-Not done yet. It needs:
+Not done yet: the publish below was attempted on 2026-12-08 and the workspace refused the model (see the last paragraph of this section). It needs:
 
-1. The source tables: run `source_tables.sql` on a SQL warehouse (it writes to `main.kasal_benchmark_example_sales`; change the catalog there and in `mquery.json` together, and the table names if the views go to the same schema, see above).
-2. A Power BI semantic model with the tables and measures of this folder, reading those source tables, published to a Power BI workspace.
+1. The source tables in a scratch schema, with names that differ from the view names. Build them with `source_tables.sql` (its schema and its table names changed in a copy), or prefix them as `src_` as the publish command expects.
+2. A Power BI semantic model built from this folder's JSON files and the rows of those tables, published with a service principal. The command builds the model (TMSL, `model.bim`) and its rows inline, so a refresh needs no data-source credential:
+
+    ```bash
+    python -m kasal.sdk.benchmark publish-powerbi src/backend/tests/benchmark/models/example_sales \
+        --name kasal_benchmark_example_sales --workspace-id <workspace id> \
+        --source-schema <catalog.scratch_schema> --table-prefix src_ \
+        --warehouse-id <warehouse id> --profile DEFAULT --out out/published.json
+    ```
+
+    It reads `KASAL_SECRET_TENANT_ID`, `KASAL_SECRET_CLIENT_ID` and `KASAL_SECRET_CLIENT_SECRET` from the environment, refuses a name without the `kasal_benchmark_` prefix, never overwrites a model of that name, and checks that the model answers a query. `drop-powerbi` deletes it again.
 3. In `kasal.yml`: `${var:workspace_id}` and `${var:dataset_id}` of that model, `${var:catalog}`, `${var:schema_name}` (a scratch schema) and `${var:warehouse_id}`.
+
+The first attempt, on 2026-12-08, stopped at step 2: the Fabric create call answered `Dataset_Import_FailedToImportDataset: Dataset Workload failed to import the dataset ... Model (or item) count exceed the maximum limit` (the same answer after a retry). Nothing was created. Until that limit is cleared, the comparison with Power BI has no result.
 
 See [the benchmark page](../../../../../docs/powerbi/benchmark.md).

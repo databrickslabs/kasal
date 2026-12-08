@@ -14,17 +14,23 @@
 exits 1 when the new result is worse than the previous one.
 ``compare-reference`` runs a model's reference SQL on its deployed views and
 writes the comparison that ``record --reconciliation`` reads.
+``publish-powerbi`` and ``drop-powerbi`` create and delete a benchmark semantic
+model (names prefixed ``kasal_benchmark_``) with the service principal in
+``KASAL_SECRET_TENANT_ID``, ``KASAL_SECRET_CLIENT_ID`` and ``KASAL_SECRET_CLIENT_SECRET``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Sequence
 
 from kasal.sdk.benchmark.gate import DEFAULT_MARGIN_POINTS, compare_runs
+from kasal.sdk.benchmark.powerbi_api import ApiError, PowerBiApi
+from kasal.sdk.benchmark.powerbi_publish import PublishError, drop_model, publish_model
 from kasal.sdk.benchmark.record import DEFAULT_BAR_PCT, RecordError
 from kasal.sdk.benchmark.recording import (
     current_commit,
@@ -138,7 +144,87 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_MARGIN_POINTS,
         help="points the share at the bar may fall",
     )
+
+    publish = commands.add_parser(
+        "publish-powerbi",
+        help="publish a benchmark model's definition and rows as a Power BI semantic model",
+    )
+    publish.add_argument("model_dir", type=Path, help="the model's folder (JSON files)")
+    publish.add_argument(
+        "--name", required=True, help="display name, starts with kasal_benchmark_"
+    )
+    publish.add_argument("--workspace-id", required=True, help="the Power BI workspace")
+    publish.add_argument(
+        "--source-schema", required=True, help="catalog.schema of the source tables"
+    )
+    publish.add_argument(
+        "--table-prefix", default="src_", help="prefix of the source table names"
+    )
+    publish.add_argument(
+        "--warehouse-id", required=True, help="the SQL warehouse that reads the rows"
+    )
+    publish.add_argument(
+        "--profile", help="Databricks CLI profile (default: the SDK's)"
+    )
+    publish.add_argument(
+        "--out", type=Path, required=True, help="where the published ids are written"
+    )
+
+    drop = commands.add_parser(
+        "drop-powerbi", help="delete a benchmark model published by publish-powerbi"
+    )
+    drop.add_argument(
+        "--name", required=True, help="display name, starts with kasal_benchmark_"
+    )
+    drop.add_argument("--workspace-id", required=True, help="the Power BI workspace")
     return parser
+
+
+def _powerbi_api() -> PowerBiApi:
+    """The service principal, from KASAL_SECRET_TENANT_ID, _CLIENT_ID and _CLIENT_SECRET."""
+    names = ("TENANT_ID", "CLIENT_ID", "CLIENT_SECRET")
+    missing = [n for n in names if not os.environ.get(f"KASAL_SECRET_{n}")]
+    if missing:
+        raise ValueError(
+            "set "
+            + ", ".join(f"KASAL_SECRET_{n}" for n in missing)
+            + " in the environment"
+        )
+    return PowerBiApi(
+        tenant_id=os.environ["KASAL_SECRET_TENANT_ID"],
+        client_id=os.environ["KASAL_SECRET_CLIENT_ID"],
+        client_secret=os.environ["KASAL_SECRET_CLIENT_SECRET"],
+    )
+
+
+def _publish_powerbi(args: argparse.Namespace) -> int:
+    published = publish_model(
+        args.model_dir,
+        api=_powerbi_api(),
+        executor=WarehouseSql(warehouse_id=args.warehouse_id, profile=args.profile),
+        workspace_id=args.workspace_id,
+        model_name=args.name,
+        source_schema=args.source_schema,
+        table_prefix=args.table_prefix,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(
+        json.dumps(published.as_json(), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(f"published {published.name}: refresh {published.refresh_status}")
+    for table, count in published.rows_per_table.items():
+        print(f"  {table}: {count} rows")
+    print(f"  {args.out}")
+    return EXIT_OK
+
+
+def _drop_powerbi(args: argparse.Namespace) -> int:
+    dropped = drop_model(
+        _powerbi_api(), workspace_id=args.workspace_id, model_name=args.name
+    )
+    print(f"{args.name}: {'deleted' if dropped else 'not in the workspace'}")
+    return EXIT_OK
 
 
 def _record(args: argparse.Namespace) -> int:
@@ -151,9 +237,9 @@ def _record(args: argparse.Namespace) -> int:
         deploy=folder(args.deploy_run),
         check=folder(args.check_run),
         reconcile=folder(args.reconcile_run),
-        reconciliation=load_answer(args.reconciliation)
-        if args.reconciliation
-        else None,
+        reconciliation=(
+            load_answer(args.reconciliation) if args.reconciliation else None
+        ),
         inventory=load_inventory(args.inventory),
         date=args.date,
         kasal_commit=args.commit or current_commit(),
@@ -237,10 +323,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _record(args)
         if args.command == "compare-reference":
             return _compare_reference(args)
+        if args.command == "publish-powerbi":
+            return _publish_powerbi(args)
+        if args.command == "drop-powerbi":
+            return _drop_powerbi(args)
         return _compare(args)
     except (SourceError, RecordError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
     except SqlError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILED
+    except (PublishError, ApiError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_FAILED
