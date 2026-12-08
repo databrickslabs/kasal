@@ -11,7 +11,11 @@ from typing import Any, Mapping, Sequence
 
 from kasal.sdk.benchmark.builder import build_record
 from kasal.sdk.benchmark.gate import DEFAULT_MARGIN_POINTS, GateResult, compare_runs
-from kasal.sdk.benchmark.record import DEFAULT_BAR_PCT, BenchmarkRecord
+from kasal.sdk.benchmark.record import (
+    COMPARED_WITH_POWER_BI,
+    DEFAULT_BAR_PCT,
+    BenchmarkRecord,
+)
 from kasal.sdk.benchmark.report import load_run, write_record, write_summary
 from kasal.sdk.benchmark.sources import (
     SourceError,
@@ -26,6 +30,7 @@ from kasal.sdk.benchmark.sources import (
 __all__ = [
     "BenchmarkRun",
     "current_commit",
+    "load_answer",
     "load_inventory",
     "record_from_folders",
     "record_runs",
@@ -88,6 +93,28 @@ def load_inventory(path: Path | None) -> Mapping[str, Any] | None:
     return data
 
 
+def load_answer(path: Path) -> dict[str, Any]:
+    """A comparison answer read from a JSON file: the reconciliation tool's answer
+    or the one ``compare-reference`` writes.
+
+    Raises:
+        SourceError: the file cannot be read or is not a comparison answer.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise SourceError(f"{path} cannot be read ({type(error).__name__})") from None
+    if not isinstance(data, dict):
+        raise SourceError(f"{path} is not a JSON object")
+    _check_answer(data, is_reconciliation_answer, f"comparison answer in {path}")
+    return data
+
+
+def _check_answer(value: Mapping[str, Any], shape: Any, what: str) -> None:
+    if not shape(value):
+        raise SourceError(f"{what}: the answer does not have the shape of one")
+
+
 def run_folder(out_dir: Path, run: str, model: str) -> Path:
     """Where one run wrote: ``<out_dir>/<run>/<model>/`` when the run was made per
     model, else ``<out_dir>/<run>/``."""
@@ -102,6 +129,7 @@ def record_from_folders(
     deploy: Path | None = None,
     check: Path | None = None,
     reconcile: Path | None = None,
+    reconciliation: Mapping[str, Any] | None = None,
     inventory: Mapping[str, Any] | None = None,
     date: str | None = None,
     kasal_commit: str | None = None,
@@ -118,6 +146,9 @@ def record_from_folders(
             ``check``, when there was one.
         reconcile: Output folder of the reconciliation run, when there was
             one. Without it the record is ``offline``.
+        reconciliation: A comparison answer read from a file (see
+            ``load_answer``), instead of ``reconcile``. Its ``comparison`` key
+            says what the views were compared with.
         inventory: The model's ``inventory.json``, read.
         date: The day of the run; today (UTC) when ``None``.
         kasal_commit: The commit that ran; ``None`` when unknown.
@@ -126,7 +157,10 @@ def record_from_folders(
 
     Raises:
         SourceError: a folder that was named does not hold its tool's answer.
+        ValueError: both ``reconcile`` and ``reconciliation`` were given.
     """
+    if reconcile is not None and reconciliation is not None:
+        raise ValueError("give the comparison as one folder or one answer, not both")
     folders = [read_run_folder(generate)]
     generator = folders[0].required(is_generator_answer, "metric view generator answer")
     answers: dict[str, dict[str, Any] | None] = {}
@@ -149,6 +183,10 @@ def record_from_folders(
             folder = read_run_folder(path)
             folders.append(folder)
         answers[name] = folder.required(shape, what)
+    comparison_answer = answers["reconciliation"]
+    if reconciliation is not None:
+        _check_answer(reconciliation, is_reconciliation_answer, "reconciliation answer")
+        comparison_answer = dict(reconciliation)
     return build_record(
         model=model,
         date=date or today(),
@@ -157,7 +195,10 @@ def record_from_folders(
         llm_endpoint=llm_endpoint,
         deploy=answers["deploy"],
         check=answers["check"],
-        reconciliation=answers["reconciliation"],
+        reconciliation=comparison_answer,
+        comparison=str(
+            (comparison_answer or {}).get("comparison") or COMPARED_WITH_POWER_BI
+        ),
         inventory=inventory,
         run_time_seconds=total_run_time(folders),
         bar_pct=bar_pct,

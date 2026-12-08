@@ -153,6 +153,16 @@ def compare(
         return found
     if previous.share_at_bar is None or new.share_at_bar is None:
         return found
+    if previous.run_kind != new.run_kind:
+        found.append(
+            Regression(
+                model,
+                "not_comparable",
+                f"{model}: the previous result is labelled {previous.label!r} and "
+                f"the new one {new.label!r}; their shares measure different things",
+            )
+        )
+        return found
     if new.bar_pct != previous.bar_pct:
         found.append(
             Regression(

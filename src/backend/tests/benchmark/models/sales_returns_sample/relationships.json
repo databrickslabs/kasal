@@ -1,0 +1,38 @@
+[
+  {
+    "from_table": "Sales",
+    "from_column": "ProductID",
+    "to_table": "Product",
+    "to_column": "ProductID",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Sales",
+    "from_column": "StoreID",
+    "to_table": "Store",
+    "to_column": "StoreID",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Sales",
+    "from_column": "Date",
+    "to_table": "Calendar",
+    "to_column": "Date",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Association",
+    "from_column": "LeftItemSetId",
+    "to_table": "Product",
+    "to_column": "ProductID",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  }
+]

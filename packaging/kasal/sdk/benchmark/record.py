@@ -15,6 +15,9 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 __all__ = [
+    "COMPARED_WITH_POWER_BI",
+    "COMPARED_WITH_REFERENCE",
+    "COMPARISONS",
     "DEFAULT_BAR_PCT",
     "FAILING_VERDICTS",
     "LABELS",
@@ -51,11 +54,23 @@ FAILING_VERDICTS = frozenset({BELOW_BAR, CHECK_FAILED, NOT_DEPLOYED, NOT_TRANSLA
 
 OFFLINE = "offline"
 LIVE = "live"
-RUN_KINDS = (OFFLINE, LIVE)
+#: Deployed and checked like a live run, compared with reference SQL on the
+#: source tables instead of Power BI.
+REFERENCE = "reference"
+RUN_KINDS = (OFFLINE, LIVE, REFERENCE)
+#: What the cells of a comparison were compared with. An answer that names none
+#: was compared with Power BI.
+COMPARED_WITH_POWER_BI = "power_bi"
+COMPARED_WITH_REFERENCE = "reference_sql"
+COMPARISONS = (COMPARED_WITH_POWER_BI, COMPARED_WITH_REFERENCE)
 #: What a reader must know before reading the numbers of a run of each kind.
 LABELS = {
     OFFLINE: "offline, deterministic translation only, not reconciled",
     LIVE: "live: deployed, checked and compared with Power BI",
+    REFERENCE: (
+        "live: deployed, checked and compared with reference SQL on the source "
+        "tables, not with Power BI"
+    ),
 }
 #: An offline run whose generator had its LLM fallback on. ``{endpoint}`` is the
 #: model endpoint that was asked; the rules still translate what they can first.

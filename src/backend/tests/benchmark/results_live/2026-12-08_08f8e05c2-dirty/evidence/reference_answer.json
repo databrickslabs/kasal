@@ -1,0 +1,67 @@
+{
+  "comparison": "reference_sql",
+  "not_in_model": [],
+  "overall": {
+    "cells_aligned": 566,
+    "cells_total": 566,
+    "pct_aligned": 100.0
+  },
+  "reference_model": "example_sales",
+  "reference_source": "samples.tpch",
+  "views": {
+    "Fact_Sales": {
+      "measures": {
+        "avg_order_value": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        },
+        "discount_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        },
+        "gross_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        },
+        "net_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        },
+        "net_revenue_py": {
+          "cells_aligned": 80,
+          "cells_total": 80,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        },
+        "old_margin_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        },
+        "order_count": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "pct_aligned": 100.0
+        }
+      },
+      "view": "main.kasal_bench_live.fact_sales"
+    }
+  }
+}

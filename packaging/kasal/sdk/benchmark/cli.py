@@ -5,36 +5,52 @@
     python -m kasal.sdk.benchmark record out --model example_sales \\
         --results benchmarks/results
     python -m kasal.sdk.benchmark compare <new run folder> <previous run folder>
+    python -m kasal.sdk.benchmark compare-reference out/benchmark \\
+        --deploy-dir out/benchmark_deploy --spec reference_sql.yml \\
+        --warehouse-id ID --profile DEFAULT --out comparison.json
 
 ``record`` reads what ``kasal run`` wrote under ``out`` and writes
 ``<results>/<date>_<commit>/<model>.json`` and ``summary.md``. ``compare``
 exits 1 when the new result is worse than the previous one.
+``compare-reference`` runs a model's reference SQL on its deployed views and
+writes the comparison that ``record --reconciliation`` reads.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from kasal.sdk.benchmark.gate import DEFAULT_MARGIN_POINTS, compare_runs
 from kasal.sdk.benchmark.record import DEFAULT_BAR_PCT, RecordError
 from kasal.sdk.benchmark.recording import (
     current_commit,
+    load_answer,
     load_inventory,
     record_from_folders,
     run_folder,
     write_run_record,
 )
+from kasal.sdk.benchmark.reference import SqlError, load_reference
+from kasal.sdk.benchmark.reference_compare import reference_answer
 from kasal.sdk.benchmark.report import load_run
-from kasal.sdk.benchmark.sources import SourceError
+from kasal.sdk.benchmark.sources import (
+    SourceError,
+    is_deploy_answer,
+    is_generator_answer,
+    read_run_folder,
+)
+from kasal.sdk.benchmark.warehouse import WarehouseSql
 
 __all__ = ["main"]
 
 EXIT_OK = 0
 EXIT_REGRESSION = 1
 EXIT_USAGE = 2
+EXIT_FAILED = 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -60,7 +76,14 @@ def _parser() -> argparse.ArgumentParser:
     record.add_argument(
         "--check-run", help="run that called the deployer in mode check"
     )
-    record.add_argument("--reconcile-run", help="run that compared with Power BI")
+    comparison = record.add_mutually_exclusive_group()
+    comparison.add_argument("--reconcile-run", help="run that compared with Power BI")
+    comparison.add_argument(
+        "--reconciliation",
+        type=Path,
+        metavar="FILE",
+        help="a comparison answer file: from compare-reference, or a reconciliation",
+    )
     record.add_argument("--inventory", type=Path, help="the model's inventory.json")
     record.add_argument(
         "--date", help="day of the run, YYYY-MM-DD (default: today, UTC)"
@@ -71,6 +94,35 @@ def _parser() -> argparse.ArgumentParser:
     )
     record.add_argument(
         "--bar", type=float, default=DEFAULT_BAR_PCT, help="the bar in percent"
+    )
+
+    reference = commands.add_parser(
+        "compare-reference",
+        help="compare the deployed views with the model's reference SQL",
+    )
+    reference.add_argument(
+        "generate_dir",
+        type=Path,
+        help="output folder of the run that generated the views",
+    )
+    reference.add_argument(
+        "--deploy-dir",
+        type=Path,
+        required=True,
+        help="output folder of the run that deployed them (mode deploy)",
+    )
+    reference.add_argument(
+        "--spec", type=Path, required=True, help="the model's reference_sql.yml"
+    )
+    reference.add_argument(
+        "--warehouse-id", required=True, help="the SQL warehouse of the views"
+    )
+    reference.add_argument(
+        "--profile",
+        help="Databricks CLI profile to sign in with (default: the SDK's sign-in)",
+    )
+    reference.add_argument(
+        "--out", type=Path, required=True, help="where the comparison is written"
     )
 
     compare = commands.add_parser(
@@ -99,6 +151,9 @@ def _record(args: argparse.Namespace) -> int:
         deploy=folder(args.deploy_run),
         check=folder(args.check_run),
         reconcile=folder(args.reconcile_run),
+        reconciliation=load_answer(args.reconciliation)
+        if args.reconciliation
+        else None,
         inventory=load_inventory(args.inventory),
         date=args.date,
         kasal_commit=args.commit or current_commit(),
@@ -113,6 +168,47 @@ def _record(args: argparse.Namespace) -> int:
     )
     print(f"  {path}")
     print(f"  {summary}")
+    return EXIT_OK
+
+
+def _print_reference(answer: dict[str, Any], path: Path) -> None:
+    for table, body in answer["views"].items():
+        for measure, entry in body["measures"].items():
+            if "error" in entry:
+                print(f"{table}.{measure}: not compared: {entry['error']}")
+                continue
+            print(
+                f"{table}.{measure}: {entry['cells_aligned']} of "
+                f"{entry['cells_total']} cells agree with the reference "
+                f"({entry['pct_aligned']:.1f} %)"
+            )
+    overall = answer["overall"]
+    print(
+        f"reference: {overall['cells_aligned']} of {overall['cells_total']} cells agree"
+    )
+    print(f"  {path}")
+
+
+def _compare_reference(args: argparse.Namespace) -> int:
+    spec = load_reference(args.spec)
+    generator = read_run_folder(args.generate_dir).required(
+        is_generator_answer, "metric view generator answer"
+    )
+    deploy = read_run_folder(args.deploy_dir).required(
+        is_deploy_answer, "deployer answer (mode deploy)"
+    )
+    answer = reference_answer(
+        generator=generator,
+        deploy=deploy,
+        spec=spec,
+        executor=WarehouseSql(warehouse_id=args.warehouse_id, profile=args.profile),
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(
+        json.dumps(answer, indent=2, sort_keys=True, default=str) + "\n",
+        encoding="utf-8",
+    )
+    _print_reference(answer, args.out)
     return EXIT_OK
 
 
@@ -137,7 +233,14 @@ def _compare(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        return _record(args) if args.command == "record" else _compare(args)
+        if args.command == "record":
+            return _record(args)
+        if args.command == "compare-reference":
+            return _compare_reference(args)
+        return _compare(args)
     except (SourceError, RecordError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
+    except SqlError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return EXIT_FAILED

@@ -36,11 +36,31 @@ Nine measures, one RLS role, no calculation group.
 
 `tests/unit/services/tools/test_ucmv_benchmark_offline.py` fails when `inventory.json` and `measures.json` disagree.
 
-## Live run
+## Live run without Power BI
+
+`reference_sql.yml` holds reference values for the seven translated measures: plain SQL on `samples.tpch`, written from the meaning of each DAX measure (a total and a monthly group-by each). `kasal.yml` deploys the views, checks them, and compares every cell with the reference:
+
+1. Create the source tables in a scratch schema. Run `source_tables.sql` with `main.kasal_benchmark_example_sales` replaced by your scratch schema, **and give the four tables names that differ from the view names**. The generator names the fact view `fact_sales` and the targets view `sales_targets`, the same as the tables in `source_tables.sql`; in one schema the deploy fails, because a view cannot replace a table. Prefix the tables (for example `src_fact_sales`) and change the `mquery.json` SQL to match, in a copy, not in this folder.
+2. Generate, deploy and check the views with the runs `benchmark`, `benchmark_deploy` and `benchmark_check` of a `kasal` project (`inputs` = this folder's JSON files, with `use_llm_fallback: false` and `enable_reconciliation: false`).
+3. Compare with the reference and record the result:
+
+    ```bash
+    python -m kasal.sdk.benchmark compare-reference out/benchmark --deploy-dir out/benchmark_deploy \
+        --spec src/backend/tests/benchmark/models/example_sales/reference_sql.yml \
+        --warehouse-id <id> --profile DEFAULT --out out/reference.json
+    python -m kasal.sdk.benchmark record out --model example_sales --generate-run benchmark \
+        --deploy-run benchmark_deploy --check-run benchmark_check \
+        --reconciliation out/reference.json --inventory src/backend/tests/benchmark/models/example_sales/inventory.json \
+        --results src/backend/tests/benchmark/results_live
+    ```
+
+This is a comparison with the **source data**, not with Power BI: a matching result says the views compute what the reference SQL computes. The record is labelled `reference`, and the gate does not compare it with a result that was compared with Power BI.
+
+## Live run with Power BI
 
 Not done yet. It needs:
 
-1. The source tables: run `source_tables.sql` on a SQL warehouse (it writes to `main.kasal_benchmark_example_sales`; change the catalog there and in `mquery.json` together).
+1. The source tables: run `source_tables.sql` on a SQL warehouse (it writes to `main.kasal_benchmark_example_sales`; change the catalog there and in `mquery.json` together, and the table names if the views go to the same schema, see above).
 2. A Power BI semantic model with the tables and measures of this folder, reading those source tables, published to a Power BI workspace.
 3. In `kasal.yml`: `${var:workspace_id}` and `${var:dataset_id}` of that model, `${var:catalog}`, `${var:schema_name}` (a scratch schema) and `${var:warehouse_id}`.
 

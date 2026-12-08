@@ -50,6 +50,9 @@ import yaml
 from kasal.sdk.benchmark.record import (
     BELOW_BAR,
     CHECK_FAILED,
+    COMPARED_WITH_POWER_BI,
+    COMPARED_WITH_REFERENCE,
+    COMPARISONS,
     DEFAULT_BAR_PCT,
     FAILING_VERDICTS,
     LIVE,
@@ -58,11 +61,18 @@ from kasal.sdk.benchmark.record import (
     NOT_DEPLOYED,
     NOT_TRANSLATED,
     OFFLINE,
+    REFERENCE,
     BenchmarkRecord,
     MeasureOutcome,
 )
 
-__all__ = ["BuildError", "build_record"]
+__all__ = [
+    "BuildError",
+    "Placement",
+    "build_record",
+    "measures_in_scope",
+    "placements_of",
+]
 
 _REASON_CHARS = 200
 _NOT_DEPLOYED_STATUSES = frozenset({"error", "failed", "fail", "skipped"})
@@ -75,7 +85,7 @@ class BuildError(ValueError):
 
 
 @dataclass(frozen=True)
-class _Placement:
+class Placement:
     """Where one Power BI measure sits: a table's view and its name there."""
 
     table: str
@@ -115,7 +125,7 @@ def _view_measure_names(definition: Any) -> set[str]:
     }
 
 
-def _measures_in_scope(generator: Mapping[str, Any]) -> list[tuple[str, str]]:
+def measures_in_scope(generator: Mapping[str, Any]) -> list[tuple[str, str]]:
     """``(Power BI name, name the generator was given for the view)``, once per measure."""
     found: dict[str, str] = {}
     for item in _items(generator.get("measures_with_dax")):
@@ -126,10 +136,10 @@ def _measures_in_scope(generator: Mapping[str, Any]) -> list[tuple[str, str]]:
     return list(found.items())
 
 
-def _placements(generator: Mapping[str, Any]) -> dict[str, list[_Placement]]:
+def placements_of(generator: Mapping[str, Any]) -> dict[str, list[Placement]]:
     """Per name (a Power BI name or a view measure name): where it is in a view."""
     definitions = _mapping(generator.get("yaml"))
-    placed: dict[str, list[_Placement]] = {}
+    placed: dict[str, list[Placement]] = {}
     resolved = _mapping(generator.get("resolved_measures_by_table"))
     for table, rows in resolved.items():
         written = _view_measure_names(definitions.get(table))
@@ -140,7 +150,7 @@ def _placements(generator: Mapping[str, Any]) -> dict[str, list[_Placement]]:
             # not a Power BI measure.
             if not measure or measure not in written or entry.get("helper_of"):
                 continue
-            place = _Placement(str(table), measure)
+            place = Placement(str(table), measure)
             for key in {str(entry.get("original_name") or ""), measure} - {""}:
                 placed.setdefault(key, []).append(place)
     return placed
@@ -266,7 +276,7 @@ class _Judge:
         self._views = _mapping(_mapping(reconciliation).get("views"))
         self._bar = bar_pct
 
-    def judge(self, name: str, label: str | None, place: _Placement) -> _Judged:
+    def judge(self, name: str, label: str | None, place: Placement) -> _Judged:
         def outcome(
             verdict: str, reason: str = "", share: float | None = None
         ) -> MeasureOutcome:
@@ -297,7 +307,9 @@ class _Judge:
         )
         share = _match_share(entry)
         if share is None:
-            if place.measure in _items(report.get("timed_out_measures")):
+            if entry.get("error"):
+                reason = f"the comparison of this measure failed: {entry['error']}"
+            elif place.measure in _items(report.get("timed_out_measures")):
                 reason = "the Power BI query timed out"
             elif report.get("error"):
                 reason = f"the comparison of its view failed: {report['error']}"
@@ -326,6 +338,13 @@ def _worst(judged: list[_Judged]) -> _Judged:
     return (matched or judged)[0]
 
 
+def _run_kind(live: bool, comparison: str) -> str:
+    """``offline`` without a comparison; else what the views were compared with."""
+    if not live:
+        return OFFLINE
+    return REFERENCE if comparison == COMPARED_WITH_REFERENCE else LIVE
+
+
 def build_record(
     *,
     model: str,
@@ -336,6 +355,7 @@ def build_record(
     deploy: Mapping[str, Any] | None = None,
     check: Mapping[str, Any] | None = None,
     reconciliation: Mapping[str, Any] | None = None,
+    comparison: str = COMPARED_WITH_POWER_BI,
     inventory: Mapping[str, Any] | None = None,
     run_time_seconds: float | None = None,
     bar_pct: float = DEFAULT_BAR_PCT,
@@ -350,9 +370,11 @@ def build_record(
         llm_endpoint: The endpoint that translated DAX, when one was used.
         deploy: The deployer's answer in mode ``deploy``, when the run deployed.
         check: The deployer's answer in mode ``check``, when the run checked.
-        reconciliation: The reconciliation tool's answer (``views`` and
-            ``overall``). Without it the run is ``offline`` and every
-            comparison number is ``None``.
+        reconciliation: The comparison's answer (``views`` and ``overall``).
+            Without it the run is ``offline`` and every comparison number is
+            ``None``.
+        comparison: What ``reconciliation`` compared the views with:
+            ``COMPARED_WITH_POWER_BI`` or ``COMPARED_WITH_REFERENCE``.
         inventory: The model's ``inventory.json``; its ``measures`` give each
             measure its class.
         run_time_seconds: How long the run took, when known.
@@ -361,12 +383,12 @@ def build_record(
     Raises:
         BuildError: the generator's answer names no Power BI measure.
     """
-    in_scope = _measures_in_scope(generator)
+    in_scope = measures_in_scope(generator)
     if not in_scope:
         raise BuildError(
             "the generator's answer holds no Power BI measure in `measures_with_dax`"
         )
-    placements = _placements(generator)
+    placements = placements_of(generator)
     reasons = _untranslated_reasons(generator)
     removed = _removed_on_deploy(generator)
     classes = _mapping(_mapping(inventory).get("measures"))
@@ -395,6 +417,8 @@ def build_record(
         cells_matching += judged.cells_matching
 
     live = reconciliation is not None
+    if live and comparison not in COMPARISONS:
+        raise BuildError(f"comparison {comparison!r} is not one of {COMPARISONS}")
     verdicts = Counter(outcome.verdict for outcome in outcomes)
     untranslated = verdicts[NOT_TRANSLATED]
     return BenchmarkRecord(
@@ -402,7 +426,7 @@ def build_record(
         date=date,
         kasal_commit=kasal_commit,
         llm_endpoint=llm_endpoint,
-        run_kind=LIVE if live else OFFLINE,
+        run_kind=_run_kind(live, comparison),
         measures_in_scope=len(outcomes),
         translated=len(outcomes) - untranslated,
         untranslated=untranslated,

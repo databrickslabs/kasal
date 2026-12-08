@@ -1,0 +1,27 @@
+[
+  {
+    "table_name": "Sales",
+    "transpiled_sql": "SELECT ID, Date, ProductID, StoreID, Status, Unit, Amount FROM main.kasal_benchmark_sales_returns.sales",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Product",
+    "transpiled_sql": "SELECT ProductID, Product, CategoryID, Category, SegmentID, Segment, Price FROM main.kasal_benchmark_sales_returns.product",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Store",
+    "transpiled_sql": "SELECT StoreID, Store, Type, Longitude, Latitude FROM main.kasal_benchmark_sales_returns.store",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Calendar",
+    "transpiled_sql": "SELECT Date, Month, MonthSort, Week FROM main.kasal_benchmark_sales_returns.calendar",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Association",
+    "transpiled_sql": "SELECT RuleID, LeftItemSetId, RightItemSetId, Probability, Importance, Support FROM main.kasal_benchmark_sales_returns.association",
+    "validation_passed": "Yes"
+  }
+]
