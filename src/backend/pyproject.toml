@@ -104,6 +104,7 @@ dependencies = [
     "openpyxl>=3.1.0", # PowerBI MQuery conversion report parsing (was transitive via crewai)
     "croniter",
     "psutil",
+    "pyyaml>=6.0",
     "redis>=5.0.0", # no direct import: backs LITELLM_CACHE_TYPE=redis (litellm) and redis:// rate-limit storage (limits)
     "aiofiles>=23.0.0",
     "rapidfuzz>=3.0.0", # Power BI metadata fuzzy matching (optional; falls back to difflib)
