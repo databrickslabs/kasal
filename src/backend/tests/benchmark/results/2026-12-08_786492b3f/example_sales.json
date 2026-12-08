@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "example_sales",
   "date": "2026-12-08",
-  "kasal_commit": "e3b0dae22",
+  "kasal_commit": "786492b3f",
   "llm_endpoint": null,
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",
@@ -18,7 +18,7 @@
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
-  "run_time_seconds": 0.78,
+  "run_time_seconds": 1.01,
   "measures": [
     {
       "name": "Order Count",

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "regional_sales_sample",
   "date": "2026-12-08",
-  "kasal_commit": "e3b0dae22",
+  "kasal_commit": "786492b3f",
   "llm_endpoint": null,
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",
@@ -11,7 +11,10 @@
   "translated": 6,
   "untranslated": 9,
   "untranslated_by_reason": {
-    "No matching pattern": 5,
+    "No matching pattern": 1,
+    "a row iterator over a measure (AVERAGEX / SUMX of [Measure]): a view aggregate cannot iterate a measure": 1,
+    "depends on [Revenue In Pipeline], which is not translated": 2,
+    "depends on [Revenue Open], which is not translated": 1,
     "references table Opportunity Forecast Adjustment, which the model does not have": 4
   },
   "compared": null,
@@ -40,14 +43,14 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "depends on [Revenue In Pipeline], which is not translated"
     },
     {
       "name": "Forecast",
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "depends on [Revenue In Pipeline], which is not translated"
     },
     {
       "name": "Opportunity Count In Pipeline",
@@ -110,14 +113,14 @@
       "class": "iterator",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "a row iterator over a measure (AVERAGEX / SUMX of [Measure]): a view aggregate cannot iterate a measure"
     },
     {
       "name": "Forecast by Win/Loss Ratio",
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "depends on [Revenue Open], which is not translated"
     },
     {
       "name": "Fcst adj slicer alt text",

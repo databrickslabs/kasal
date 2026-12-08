@@ -314,7 +314,7 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ### 2026-12-08: all four models
 
-The numbers in this section were measured in the morning of 2026-12-08 at Kasal commit `08f8e05c2`, before the translator changes of that day. Neither folder is kept (one folder per day): the deterministic run is replaced by `results/2026-12-08_e3b0dae22/` and the LLM run by `results_llm/2026-12-08_c9833a06c/`, both below. Nothing is compared with Power BI in either, so the "Compared" column is `n/a` throughout.
+The numbers in this section were measured in the morning of 2026-12-08 at Kasal commit `08f8e05c2`, before the translator changes of that day. Neither folder is kept (one folder per day): the deterministic run is replaced by `results/2026-12-08_786492b3f/` and the LLM run by `results_llm/2026-12-08_c9833a06c/`, both below. Nothing is compared with Power BI in either, so the "Compared" column is `n/a` throughout.
 
 | Model | Measures in scope | Deterministic: translated | Deterministic: untranslated | LLM on: translated | LLM on: untranslated | Run time, LLM on |
 |---|---|---|---|---|---|---|
@@ -387,6 +387,21 @@ The `sales_returns_sample` shows the same kind of gap from the other side: `CALC
 - **Not measured:** whether any translated expression returns the numbers Power BI returns. There is no Power BI model built from either definition, and no source tables for either (the sample data is not in the repository). The `Compared`, `Cells` and `At or above 90 %` columns are `n/a` and must stay so until a live run is made.
 - **Not in these samples:** calculation groups and RLS roles. The `roles.json` files are empty.
 
+### 2026-12-08: with removed filter context (deterministic only)
+
+The deterministic run at Kasal commit `786492b3f`: `results/2026-12-08_786492b3f/`. `ALL` and `REMOVEFILTERS` over a dimension of the view, and CALCULATE filters that replace the query's filter on a view dimension, are translated to a window with `range: all` over that dimension. Not compared with Power BI.
+
+| Model | Measures in scope | Before | After | Newly translated |
+|---|---|---|---|---|
+| `example_sales` | 9 | 8 | 8 | none |
+| `synthetic_retail` | 34 | 19 | 20 | `Sales All Channels` |
+| `sales_returns_sample` | 58 | 18 | 19 | `WIF Sales` |
+| `regional_sales_sample` | 15 | 6 | 6 | none |
+
+The window was compared live with hand-written SQL on a small synthetic dataset: grouped by the removed dimension, grouped by another, filtered on the removed dimension, filtered on another, two removed dimensions, a removed dimension on a joined table, and replacing filters (one, two, an IN list) all agree. A ratio over such a measure (share of total), `ALLSELECTED`, and a removal on a measure that already has a window are not translated. A rank over a dimension (`RANKX`) is not expressible: a rank in a measure ranks the rows of the query, not the members of the dimension.
+
+What is left untranslated in `sales_returns_sample` (39), by the reason in the record: depends on an untranslated measure 19, FORMAT text 7, `RANKX` over a dimension 4, `ALLSELECTED` 2, a ratio that is not one aggregate under a removed context 2, a text literal 2, reads a what-if measure that is not translated 2, `SELECTEDVALUE` on the what-if parameter table 1. The parameter table stores no default value, so the what-if measures and what depends on them cannot be fixed at one. Each dependent measure names the measure it stops at.
+
 ### 2026-12-08: with the LLM translation on, after the translator changes
 
 Run at Kasal commit `c9833a06c`, endpoint `databricks-claude-sonnet-4-5`, about 3.5 minutes, nothing deployed, not compared with Power BI. Folder `results_llm/2026-12-08_c9833a06c/`.
@@ -403,7 +418,7 @@ The model adds five translations, all in `synthetic_retail`. Three read as corre
 
 ### 2026-12-08: with to-date and previous-period measures (deterministic only)
 
-The deterministic run at Kasal commit `e3b0dae22`: `results/2026-12-08_e3b0dae22/`. Year-, quarter- and month-to-date measures and previous-period measures by months are now translated to metric view windows. Nothing was run with the LLM, and nothing in this run is compared with Power BI.
+The deterministic run at Kasal commit `e3b0dae22`; its folder is not kept (one folder per day), the numbers are in this table. Year-, quarter- and month-to-date measures and previous-period measures by months are now translated to metric view windows. Nothing was run with the LLM, and nothing in this run is compared with Power BI.
 
 | Model | Measures in scope | Before | After | Newly translated |
 |---|---|---|---|---|

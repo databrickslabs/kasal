@@ -2,19 +2,19 @@
   "schema_version": 1,
   "model": "synthetic_retail",
   "date": "2026-12-08",
-  "kasal_commit": "e3b0dae22",
+  "kasal_commit": "786492b3f",
   "llm_endpoint": null,
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 34,
-  "translated": 19,
-  "untranslated": 15,
+  "translated": 20,
+  "untranslated": 14,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 1,
-    "No matching pattern": 5,
+    "No matching pattern": 3,
     "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.": 4,
-    "Untranslatable CALCULATE filter: ALL(Sales[channel])": 1,
+    "a conditional text result (display only, not a number)": 2,
     "cross-fact: its columns span the tables Returns, Sales": 2,
     "reads columns that are in no table of the input: netvalue": 1,
     "references table Metric_Selector, which the model does not have": 1
@@ -155,9 +155,9 @@
     {
       "name": "Sales All Channels",
       "class": "context_removal",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "Untranslatable CALCULATE filter: ALL(Sales[channel])"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Share of All Products",
@@ -206,7 +206,7 @@
       "class": "switch",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "a conditional text result (display only, not a number)"
     },
     {
       "name": "Selected Metric",
@@ -262,7 +262,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "a conditional text result (display only, not a number)"
     }
   ]
 }
