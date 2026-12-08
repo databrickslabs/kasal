@@ -2,16 +2,15 @@
   "schema_version": 1,
   "model": "example_sales",
   "date": "2026-12-08",
-  "kasal_commit": "08f8e05c2-dirty",
+  "kasal_commit": "c9833a06c",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 9,
-  "translated": 7,
-  "untranslated": 2,
+  "translated": 8,
+  "untranslated": 1,
   "untranslated_by_reason": {
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence function TOTALYTD requires validation of fiscal calendar grain and period columns before tra": 1,
     "cross-fact: its columns span the tables Fact_Sales, Sales_Targets": 1
   },
   "compared": null,
@@ -19,7 +18,7 @@
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
-  "run_time_seconds": 19.2,
+  "run_time_seconds": 14.1,
   "measures": [
     {
       "name": "Order Count",
@@ -59,9 +58,9 @@
     {
       "name": "Net Revenue YTD",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence function TOTALYTD requires validation of fiscal calendar grain and period columns before tra"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Net Revenue PY",

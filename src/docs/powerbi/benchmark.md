@@ -314,7 +314,7 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ### 2026-12-08: all four models
 
-The LLM run is `results_llm/2026-12-08_08f8e05c2-dirty/`, made at Kasal commit `08f8e05c2`. The deterministic run of that commit is not kept, because one folder is kept per day and `results/2026-12-08_e3b0dae22/` (after the translator changes, below) replaces it; its numbers are in this table. The LLM folder carries `-dirty` because the in-process run of `kasal run` names the commit that way; the offline command, run in the same checkout, does not. Nothing is compared with Power BI in either folder, so the "Compared" column is `n/a` throughout.
+The numbers in this section were measured in the morning of 2026-12-08 at Kasal commit `08f8e05c2`, before the translator changes of that day. Neither folder is kept (one folder per day): the deterministic run is replaced by `results/2026-12-08_e3b0dae22/` and the LLM run by `results_llm/2026-12-08_c9833a06c/`, both below. Nothing is compared with Power BI in either, so the "Compared" column is `n/a` throughout.
 
 | Model | Measures in scope | Deterministic: translated | Deterministic: untranslated | LLM on: translated | LLM on: untranslated | Run time, LLM on |
 |---|---|---|---|---|---|---|
@@ -386,6 +386,20 @@ The `sales_returns_sample` shows the same kind of gap from the other side: `CALC
 - **Measured:** the measures in scope, translated or untranslated and why, for each model, with the rule-based translator and with the LLM on, from the definitions alone.
 - **Not measured:** whether any translated expression returns the numbers Power BI returns. There is no Power BI model built from either definition, and no source tables for either (the sample data is not in the repository). The `Compared`, `Cells` and `At or above 90 %` columns are `n/a` and must stay so until a live run is made.
 - **Not in these samples:** calculation groups and RLS roles. The `roles.json` files are empty.
+
+### 2026-12-08: with the LLM translation on, after the translator changes
+
+Run at Kasal commit `c9833a06c`, endpoint `databricks-claude-sonnet-4-5`, about 3.5 minutes, nothing deployed, not compared with Power BI. Folder `results_llm/2026-12-08_c9833a06c/`.
+
+| Model | Measures in scope | Translated, rules only | Translated, LLM on |
+|---|---|---|---|
+| `example_sales` | 9 | 8 | 8 |
+| `synthetic_retail` | 34 | 19 | 24 |
+| `sales_returns_sample` | 58 | 18 | 18 |
+| `regional_sales_sample` | 15 | 6 | 6 |
+| Total | 116 | 51 | 56 |
+
+The model adds five translations, all in `synthetic_retail`. Three read as correct against the DAX (`Sales per Customer`, `Discounted Sales`, `Channel Weighted Sales`). Two read as wrong where the view is grouped or sliced by the column their CALCULATE filter sits on (`Bike Sales`, `Large Order Sales`), since Power BI keeps the filtered value on every row; `Bike Sales` does not carry the caveat the rules give the same shape. This is a reading of the DAX, not a check against Power BI. The model declined 47 measures; one translation was rejected by the guards (`Revenue Won Average Deal Size`, an aggregate inside an aggregate). Eight FORMAT measures are never offered to the model. Of the 103 business measures (scope without the display class), 51 are translated by the rules and 56 with the LLM on (54 %).
 
 ### 2026-12-08: with to-date and previous-period measures (deterministic only)
 

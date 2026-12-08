@@ -2,24 +2,22 @@
   "schema_version": 1,
   "model": "synthetic_retail",
   "date": "2026-12-08",
-  "kasal_commit": "08f8e05c2-dirty",
+  "kasal_commit": "c9833a06c",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 34,
-  "translated": 22,
-  "untranslated": 12,
+  "translated": 24,
+  "untranslated": 10,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); ALL(dimension) coarser-LOD pattern requires window measure with range: all. Define a separate window measure: ": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); REMOVEFILTERS(Product) coarser-LOD pattern requires window measure with range: all over product dimension. Def": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run. DATESINPERIOD trailing window requires period-aware window measure t": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run. PREVIOUSMONTH requires period-shift logic (LAG or calendar join) tha": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run. TOTALYTD requires period-aware window function or calendar self-join": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Conditional banding on an aggregated measure is display-layer logic. Apply the CASE WHEN logic in the dashboard/visual laye": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer logic (conditional color formatting) has no metric view equivalent. Use the underlying measure MEASURE(gross_": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; SELECTEDVALUE slicer dispatch is display-layer logic. Define each option as a separate measure (sales_amount, gross_margin,": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over channel dimension (coarser LOD). Source view must declare channel": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over product dimension (share-of-total pattern). Must define sales_all": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence (trailing 3-month window) not validated this run per directive. Requires window measure with": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (color codes). Not a metric view measure; handle in dashboard/visual layer": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (text labels based on measure thresholds). Not a metric view measure; handle in dashbo": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer slicer dispatch (SWITCH/SELECTEDVALUE). Define each option as a separate measure; let the dashboard handle th": 1,
     "cross-fact: its columns span the tables Returns, Sales": 2,
     "reads columns that are in no table of the input: netvalue": 1
   },
@@ -28,7 +26,7 @@
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
-  "run_time_seconds": 46.7,
+  "run_time_seconds": 40.9,
   "measures": [
     {
       "name": "Sales Amount",
@@ -161,21 +159,21 @@
       "class": "context_removal",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); ALL(dimension) coarser-LOD pattern requires window measure with range: all. Define a separate window measure: "
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over channel dimension (coarser LOD). Source view must declare channel"
     },
     {
       "name": "Share of All Products",
       "class": "context_removal",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); REMOVEFILTERS(Product) coarser-LOD pattern requires window measure with range: all over product dimension. Def"
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over product dimension (share-of-total pattern). Must define sales_all"
     },
     {
       "name": "Sales YTD",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run. TOTALYTD requires period-aware window function or calendar self-join"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Sales PY",
@@ -194,30 +192,30 @@
     {
       "name": "Sales Previous Month",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run. PREVIOUSMONTH requires period-shift logic (LAG or calendar join) tha"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Sales Rolling 3 Months",
       "class": "time_intelligence",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run. DATESINPERIOD trailing window requires period-aware window measure t"
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence (trailing 3-month window) not validated this run per directive. Requires window measure with"
     },
     {
       "name": "Margin Band",
       "class": "switch",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Conditional banding on an aggregated measure is display-layer logic. Apply the CASE WHEN logic in the dashboard/visual laye"
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (text labels based on measure thresholds). Not a metric view measure; handle in dashbo"
     },
     {
       "name": "Selected Metric",
       "class": "switch",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; SELECTEDVALUE slicer dispatch is display-layer logic. Define each option as a separate measure (sales_amount, gross_margin,"
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer slicer dispatch (SWITCH/SELECTEDVALUE). Define each option as a separate measure; let the dashboard handle th"
     },
     {
       "name": "Channel Weighted Sales",
@@ -266,7 +264,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer logic (conditional color formatting) has no metric view equivalent. Use the underlying measure MEASURE(gross_"
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (color codes). Not a metric view measure; handle in dashboard/visual layer"
     }
   ]
 }
