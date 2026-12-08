@@ -2,19 +2,18 @@
   "schema_version": 1,
   "model": "synthetic_retail",
   "date": "2026-12-08",
-  "kasal_commit": "fbaa51bdb",
+  "kasal_commit": "e3b0dae22",
   "llm_endpoint": null,
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 34,
-  "translated": 17,
-  "untranslated": 17,
+  "translated": 19,
+  "untranslated": 15,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 1,
     "No matching pattern": 5,
-    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.": 5,
-    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation.": 1,
+    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.": 4,
     "Untranslatable CALCULATE filter: ALL(Sales[channel])": 1,
     "cross-fact: its columns span the tables Returns, Sales": 2,
     "reads columns that are in no table of the input: netvalue": 1,
@@ -170,9 +169,9 @@
     {
       "name": "Sales YTD",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation."
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Sales PY",
@@ -191,9 +190,9 @@
     {
       "name": "Sales Previous Month",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Sales Rolling 3 Months",

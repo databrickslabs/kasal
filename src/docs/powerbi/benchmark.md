@@ -308,7 +308,7 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ### 2026-12-08: all four models
 
-The LLM run is `results_llm/2026-12-08_08f8e05c2-dirty/`, made at Kasal commit `08f8e05c2`. The deterministic run of that commit is not kept, because one folder is kept per day and `results/2026-12-08_fbaa51bdb/` (after the translator fixes, below) replaces it; its numbers are in this table. The LLM folder carries `-dirty` because the in-process run of `kasal run` names the commit that way; the offline command, run in the same checkout, does not. Nothing is compared with Power BI in either folder, so the "Compared" column is `n/a` throughout.
+The LLM run is `results_llm/2026-12-08_08f8e05c2-dirty/`, made at Kasal commit `08f8e05c2`. The deterministic run of that commit is not kept, because one folder is kept per day and `results/2026-12-08_e3b0dae22/` (after the translator changes, below) replaces it; its numbers are in this table. The LLM folder carries `-dirty` because the in-process run of `kasal run` names the commit that way; the offline command, run in the same checkout, does not. Nothing is compared with Power BI in either folder, so the "Compared" column is `n/a` throughout.
 
 | Model | Measures in scope | Deterministic: translated | Deterministic: untranslated | LLM on: translated | LLM on: untranslated | Run time, LLM on |
 |---|---|---|---|---|---|---|
@@ -377,9 +377,22 @@ The `sales_returns_sample` shows the same kind of gap from the other side: `CALC
 - **Not measured:** whether any translated expression returns the numbers Power BI returns. There is no Power BI model built from either definition, and no source tables for either (the sample data is not in the repository). The `Compared`, `Cells` and `At or above 90 %` columns are `n/a` and must stay so until a live run is made.
 - **Not in these samples:** calculation groups and RLS roles. The `roles.json` files are empty.
 
+### 2026-12-08: with to-date and previous-period measures (deterministic only)
+
+The deterministic run at Kasal commit `e3b0dae22`: `results/2026-12-08_e3b0dae22/`. Year-, quarter- and month-to-date measures and previous-period measures by months are now translated to metric view windows. Nothing was run with the LLM, and nothing in this run is compared with Power BI.
+
+| Model | Measures in scope | Before | After | Newly translated |
+|---|---|---|---|---|
+| `example_sales` | 9 | 7 translated, 2 untranslated | 8 translated, 1 untranslated | `Net Revenue YTD` |
+| `synthetic_retail` | 34 | 17 translated, 17 untranslated | 19 translated, 15 untranslated | `Sales YTD`, `Sales Previous Month` |
+| `sales_returns_sample` | 58 | 6 translated, 52 untranslated | 18 translated, 40 untranslated | four `PREVIOUSMONTH` measures and the eight variances and ratios built on them |
+| `regional_sales_sample` | 15 | 6 translated, 9 untranslated | 6 translated, 9 untranslated | none |
+
+**What was verified, and what a query must do.** The emitted windows were deployed to a scratch schema and compared with hand-written SQL on a daily fact with gaps. Grouped by month (and by month and a category), year-, quarter- and month-to-date, previous month, previous quarter and prior year all agree; month-to-date also agrees by day. Grouped by quarter or year, a previous-period measure returns a value that is not the DAX value, and a year-to-date grouped by quarter returns the quarter. A filter on the year removes the earlier year, so the first month has no previous value. Each measure's comment states these requirements; a measure that builds on one (a variance) inherits them without repeating them. The expected values at coarse grains are a reading of DAX semantics, not Power BI output.
+
 ### 2026-12-08: after the translator fixes (deterministic only)
 
-The deterministic run of the same definitions after the changes that remove the silently wrong translations and cover the filtered aggregates: `results/2026-12-08_fbaa51bdb/`. Nothing was run with the LLM and nothing is compared with Power BI, so the "Compared" column is `n/a`. The LLM run of this change has not been made.
+The deterministic run of the same definitions after the changes that remove the silently wrong translations and cover the filtered aggregates. Its result folder is not kept either (one folder per day); the numbers are in this table. Nothing was run with the LLM and nothing is compared with Power BI, so the "Compared" column is `n/a`. The LLM run of this change has not been made.
 
 | Model | Measures in scope | Deterministic, before | Deterministic, after | Translated, after |
 |---|---|---|---|---|

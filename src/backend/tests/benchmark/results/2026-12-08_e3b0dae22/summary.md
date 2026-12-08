@@ -1,7 +1,7 @@
 # Benchmark results
 
 - Date: 2026-12-08
-- Kasal commit: fbaa51bdb
+- Kasal commit: e3b0dae22
 - LLM endpoint: none (deterministic translation)
 - Kind of run: offline, deterministic translation only, not reconciled
 
@@ -9,16 +9,15 @@
 
 | Model | Measures in scope | Translated | Untranslated | Compared | Cells compared | Cells matching | At or above 90 % | Share at the bar | Run time |
 |---|---|---|---|---|---|---|---|---|---|
-| example_sales | 9 | 7 | 2 | n/a | n/a | n/a | n/a | n/a | 0.66 s |
+| example_sales | 9 | 8 | 1 | n/a | n/a | n/a | n/a | n/a | 0.78 s |
 | regional_sales_sample | 15 | 6 | 9 | n/a | n/a | n/a | n/a | n/a | 0.02 s |
-| sales_returns_sample | 58 | 6 | 52 | n/a | n/a | n/a | n/a | n/a | 0.03 s |
-| synthetic_retail | 34 | 17 | 17 | n/a | n/a | n/a | n/a | n/a | 0.04 s |
+| sales_returns_sample | 58 | 18 | 40 | n/a | n/a | n/a | n/a | n/a | 0.04 s |
+| synthetic_retail | 34 | 19 | 15 | n/a | n/a | n/a | n/a | n/a | 0.04 s |
 
 ## example_sales: untranslated measures
 
 | Measure | Class | Reason |
 |---|---|---|
-| Net Revenue YTD | time_intelligence | TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation. |
 | Revenue vs Target % | cross_fact | cross-fact: its columns span the tables Fact_Sales, Sales_Targets |
 
 ## regional_sales_sample: untranslated measures
@@ -42,23 +41,11 @@
 | Product Top N | rank | No matching pattern |
 | Product Sales Top 3 | arithmetic | No matching pattern |
 | Product Sales Other | arithmetic | No matching pattern |
-| Net Sales PM | time_intelligence | Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date]) |
-| Last 2 Months Net Sales | arithmetic | No matching pattern |
 | Store Top N | rank | No matching pattern |
 | Store Sales Other | arithmetic | No matching pattern |
 | Store Sales Top 3 | arithmetic | No matching pattern |
-| Net Sales Variance | arithmetic | No matching pattern |
-| Net Sales Variance % | arithmetic | DIVIDE sub-expression not translatable |
 | Net Sales Indicator | display | FORMAT function (display-only) |
-| Units Sold PM | time_intelligence | Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date]) |
-| Units Sold Variance % | arithmetic | DIVIDE sub-expression not translatable |
 | Units Sold Indicator | display | FORMAT function (display-only) |
-| Returns PM | time_intelligence | Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date]) |
-| Last 2 Months Returns | arithmetic | No matching pattern |
-| Returns Variance | arithmetic | No matching pattern |
-| Returns Variance % | arithmetic | DIVIDE sub-expression not translatable |
-| Units Returned PM | time_intelligence | Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date]) |
-| Units Returned Variance % | arithmetic | DIVIDE sub-expression not translatable |
 | Returns Indicator | display | FORMAT function (display-only) |
 | ProductR Top N | rank | No matching pattern |
 | Product Returns Other | arithmetic | No matching pattern |
@@ -102,8 +89,6 @@
 | Large Order Sales | calculate_filter | TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation. |
 | Sales All Channels | context_removal | Untranslatable CALCULATE filter: ALL(Sales[channel]) |
 | Share of All Products | context_removal | TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation. |
-| Sales YTD | time_intelligence | TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation. |
-| Sales Previous Month | time_intelligence | TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation. |
 | Sales Rolling 3 Months | time_intelligence | TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation. |
 | Margin Band | switch | No matching pattern |
 | Selected Metric | switch | references table Metric_Selector, which the model does not have |

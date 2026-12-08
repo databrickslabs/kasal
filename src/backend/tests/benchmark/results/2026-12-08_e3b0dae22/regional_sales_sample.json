@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "regional_sales_sample",
   "date": "2026-12-08",
-  "kasal_commit": "fbaa51bdb",
+  "kasal_commit": "e3b0dae22",
   "llm_endpoint": null,
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",

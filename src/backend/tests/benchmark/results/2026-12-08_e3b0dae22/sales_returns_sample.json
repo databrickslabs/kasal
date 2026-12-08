@@ -2,22 +2,21 @@
   "schema_version": 1,
   "model": "sales_returns_sample",
   "date": "2026-12-08",
-  "kasal_commit": "fbaa51bdb",
+  "kasal_commit": "e3b0dae22",
   "llm_endpoint": null,
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",
   "bar_pct": 90.0,
   "measures_in_scope": 58,
-  "translated": 6,
-  "untranslated": 52,
+  "translated": 18,
+  "untranslated": 40,
   "untranslated_by_reason": {
-    "DIVIDE sub-expression not translatable": 7,
+    "DIVIDE sub-expression not translatable": 3,
     "FORMAT function (display-only)": 7,
-    "No matching pattern": 24,
+    "No matching pattern": 20,
     "Untranslatable CALCULATE filter: ALL('Calendar'[Date].[Month])": 4,
     "Untranslatable CALCULATE filter: ALL(Store[Type]),ALL(Store[Store])": 1,
     "Untranslatable CALCULATE filter: ALLSELECTED('Calendar'[Date])": 2,
-    "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])": 4,
     "references table % Return Rate, which the model does not have": 3
   },
   "compared": null,
@@ -25,7 +24,7 @@
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
-  "run_time_seconds": 0.03,
+  "run_time_seconds": 0.04,
   "measures": [
     {
       "name": "Net Sales",
@@ -58,16 +57,16 @@
     {
       "name": "Net Sales PM",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Last 2 Months Net Sales",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Store Top N",
@@ -93,16 +92,16 @@
     {
       "name": "Net Sales Variance",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Net Sales Variance %",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "DIVIDE sub-expression not translatable"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Net Sales Indicator",
@@ -121,16 +120,16 @@
     {
       "name": "Units Sold PM",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Units Sold Variance %",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "DIVIDE sub-expression not translatable"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Units Sold Indicator",
@@ -149,30 +148,30 @@
     {
       "name": "Returns PM",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Last 2 Months Returns",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Returns Variance",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "No matching pattern"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Returns Variance %",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "DIVIDE sub-expression not translatable"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Units Returned",
@@ -184,16 +183,16 @@
     {
       "name": "Units Returned PM",
       "class": "time_intelligence",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "Untranslatable CALCULATE filter: PREVIOUSMONTH('Calendar'[Date])"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Units Returned Variance %",
       "class": "arithmetic",
-      "verdict": "not_translated",
+      "verdict": "not_compared",
       "match_share": null,
-      "reason": "DIVIDE sub-expression not translatable"
+      "reason": "not compared with Power BI"
     },
     {
       "name": "Returns Indicator",
