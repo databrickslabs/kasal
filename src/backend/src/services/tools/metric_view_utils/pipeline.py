@@ -61,6 +61,7 @@ from .source_layer_binding import (
 )
 from .slicer_parameters import (
     SlicerReport,
+    ViewSlicerPlan,
     connected_tables,
     finish_view,
     plan_view,
@@ -662,7 +663,9 @@ class MetricViewPipeline:
 
     # ── _process_table() — delegates to table_processor module ────────
 
-    def _slicer_plan(self, table_key: str, dax_measures: list[dict]):
+    def _slicer_plan(
+        self, table_key: str, dax_measures: list[dict]
+    ) -> ViewSlicerPlan | None:
         """The selector plan of one view (config ``slicer_parameters``); None when it is off
         or the model has no relationships (then no selector can be told from a column)."""
         if not slicer_parameters_enabled(self.config):

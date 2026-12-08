@@ -14,6 +14,7 @@ selectors):
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.services.powerbi.switch_decomposition import (
@@ -76,7 +77,7 @@ def reads_query_grouping(dax: str) -> bool:
     return bool(_GROUPING_FUNCTION.search(dax or ""))
 
 
-def rewrite_selectors(dax: str, register) -> str:
+def rewrite_selectors(dax: str, register: Callable[[SelectorRef], str]) -> str:
     """``dax`` with each ``SELECTEDVALUE(T[c] [, alt])`` replaced by its parameter's token.
 
     ``register(ref)`` returns the parameter name for a selector (and records its alternate).
@@ -145,14 +146,14 @@ def _switch_case(args: list[str]) -> CaseShape:
                 "the conditions read more than one selector parameter"
             )
         return CaseShape(params.pop(), tuple(options), otherwise, "SWITCH")
-    name = _token_name(first)
-    if name is None:
+    param = _token_name(first)
+    if param is None:
         raise DispatchDecline("SWITCH is not on a selector parameter")
-    options = tuple(
+    choices = tuple(
         (_text_literal(pairs[i], "a SWITCH option value"), pairs[i + 1])
         for i in range(0, len(pairs), 2)
     )
-    return CaseShape(name, options, otherwise, "SWITCH")
+    return CaseShape(param, choices, otherwise, "SWITCH")
 
 
 def _if_case(args: list[str]) -> CaseShape:

@@ -244,7 +244,7 @@ def _selects_disconnected(dax: str, connected: set[str]) -> bool:
 
 
 def _hard_decline(
-    dax: str, connected: set[str], dax_by_name: Mapping[str, dict[str, str]]
+    dax: str, connected: set[str], dax_by_name: dict[str, dict[str, str]]
 ) -> str:
     """The reason a candidate is never translated as a parameter ("" when it may be)."""
     if reads_query_grouping(dax):
@@ -328,8 +328,8 @@ def plan_view(
         )
 
     candidates = [cand for _, cand in dispositions if cand is not None]
-    for cand in candidates:
-        _collect_values(plan, cand)
+    for candidate in candidates:
+        _collect_values(plan, candidate)
     for row, cand in dispositions:
         if cand is None:
             plan.process_rows.append(row)

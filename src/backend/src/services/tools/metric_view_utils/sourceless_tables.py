@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
+from .data_classes import MetricViewSpec
 from .mquery_parser import _is_pbi_only, looks_like_raw_mquery
 
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
@@ -121,7 +122,7 @@ def reason(table: str) -> str:
     )
 
 
-def demote_rooted(spec: object, rooted: Mapping[str, str]) -> list[str]:
+def demote_rooted(spec: MetricViewSpec, rooted: Mapping[str, str]) -> list[str]:
     """Move a view's translated measures that are rooted in a sourceless table to its
     untranslated list, with the reason. Returns the Power BI names moved. The options of a
     decomposed SWITCH are left alone: each is one branch, judged by its own translation."""

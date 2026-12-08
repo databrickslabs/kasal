@@ -140,6 +140,7 @@ class DaxConditionMixin:
     _dim_alias_map: dict[str, str]
     _fact_join_map_cfg: dict[str, dict]
     _fact_joins: list[dict]
+    _model_tables: frozenset[str]
 
     def _dim_table_to_alias(self, dim_table: str) -> str:
         """Map a PBI dimension table name to its SQL join alias."""

@@ -514,7 +514,9 @@ def _judge(
         # Not a two-fact measure (whatever dimension or unknown names it also reads).
         return None, None
 
-    def defer(reason: str, facts: list[str] | None = None):
+    def defer(
+        reason: str, facts: list[str] | None = None
+    ) -> tuple[None, dict[str, object]]:
         return None, {"facts": facts or [], "measures": [name], "reason": reason}
 
     if len(facts) > 2:
@@ -557,7 +559,7 @@ def _judge(
 def _rewrite_renamed(index: _Index, pair: _Pair, dax: str) -> str:
     """The DAX with each reference to a renamed fact column pointing at the union's name."""
 
-    def sub(m: re.Match) -> str:
+    def sub(m: re.Match[str]) -> str:
         table = m.group(1) or m.group(2)
         kind, key = index.owners.own(_norm(table))
         if kind != _FACT or key is None:
@@ -637,7 +639,7 @@ def _plan_bucket(
         is_fact=True,
         full_sql="",
     )
-    members: dict[int, Mapping[str, object]] = {}
+    members: dict[int, dict[str, object]] = {}
     for cand in bucket.candidates:
         for member in cand.members:
             if id(member) not in members:

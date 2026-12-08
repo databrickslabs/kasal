@@ -14,7 +14,7 @@ Pure functions: no I/O.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 
 #: Power BI column data types the translator can use, as DAX kinds. Others are left unknown.
 _DAX_KIND_BY_DATA_TYPE = {
@@ -28,16 +28,21 @@ _DAX_KIND_BY_DATA_TYPE = {
 }
 
 
+def _json_items(value: object) -> Iterable[object]:
+    """The elements of a JSON array; any other value (absent, null, a scalar) has none."""
+    return value if isinstance(value, list) else ()
+
+
 def _dataset_tables(
     scan_result: Mapping[str, object] | None, dataset_id: str | None
-) -> Iterator[dict]:
+) -> Iterator[Mapping[str, object]]:
     """Every table dict of the scanned datasets (``dataset_id`` filters, case-insensitive)."""
     if not isinstance(scan_result, Mapping):
         return
-    for workspace in scan_result.get("workspaces") or []:
+    for workspace in _json_items(scan_result.get("workspaces")):
         if not isinstance(workspace, Mapping):
             continue
-        for dataset in workspace.get("datasets") or []:
+        for dataset in _json_items(workspace.get("datasets")):
             if not isinstance(dataset, Mapping):
                 continue
             if (
@@ -45,7 +50,7 @@ def _dataset_tables(
                 and str(dataset.get("id") or "").lower() != dataset_id.lower()
             ):
                 continue
-            for table in dataset.get("tables") or []:
+            for table in _json_items(dataset.get("tables")):
                 if isinstance(table, Mapping) and table.get("name"):
                     yield table
 
@@ -64,7 +69,7 @@ def scan_calculated_columns(
     out: dict[str, list[dict]] = {}
     for table in _dataset_tables(scan_result, dataset_id):
         found: list[dict] = []
-        for column in table.get("columns") or []:
+        for column in _json_items(table.get("columns")):
             if not isinstance(column, Mapping):
                 continue
             expression = str(column.get("expression") or "").strip()
@@ -100,7 +105,7 @@ def scan_column_kinds(
         if name not in wanted:
             continue
         kinds: dict[str, str] = {}
-        for column in table.get("columns") or []:
+        for column in _json_items(table.get("columns")):
             if (
                 not isinstance(column, Mapping)
                 or column.get("columnType") == "Calculated"

@@ -115,7 +115,8 @@ class _Parser:
             denominator = self._expr()
             if self._peek() == ("op", ","):
                 self.pos += 1
-                if self._peek() is None or self._peek()[0] != "blank":
+                alternate = self._peek()
+                if alternate is None or alternate[0] != "blank":
                     raise DispatchDecline(
                         "DIVIDE with an alternate other than BLANK() is not translated"
                     )
@@ -130,7 +131,7 @@ def _render(node: tuple, resolve_ref: Callable[[str], str]) -> str:
     if kind == "ref":
         return resolve_ref(node[1])
     if kind == "num":
-        return node[1]
+        return str(node[1])
     if kind == "bin":
         return f"({_render(node[2], resolve_ref)}) {node[1]} ({_render(node[3], resolve_ref)})"
     return f"({_render(node[1], resolve_ref)}) / NULLIF(({_render(node[2], resolve_ref)}), 0)"
@@ -156,5 +157,5 @@ def branch_sql(
     if node[0] == "ref":
         return resolve_ref(node[1])
     if node[0] == "num":
-        return node[1]
+        return str(node[1])
     return _render(node, resolve_ref)
