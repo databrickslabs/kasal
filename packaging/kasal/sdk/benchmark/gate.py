@@ -11,6 +11,11 @@ A new result fails the gate when, for the same model:
 The last two need both results to be compared with Power BI. A previous
 result that was compared and a new one that was not cannot be told apart from
 a regression, so that fails too, with one message that says so.
+
+A measure that changed class between the two results is not a regression: the
+gate does not judge the class. It is named in the notes, because it moves the
+measure in or out of the business figures, which count the measures of the
+two results differently.
 """
 
 from __future__ import annotations
@@ -18,12 +23,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from kasal.sdk.benchmark.record import MATCHED, NOT_TRANSLATED, BenchmarkRecord
+from kasal.sdk.benchmark.record import (
+    MATCHED,
+    NOT_TRANSLATED,
+    UNCLASSIFIED,
+    BenchmarkRecord,
+    MeasureOutcome,
+)
 
 __all__ = [
     "DEFAULT_MARGIN_POINTS",
     "GateResult",
     "Regression",
+    "class_changes",
     "compare",
     "compare_runs",
 ]
@@ -71,6 +83,41 @@ def _listed(names: list[str]) -> str:
     shown = ", ".join(names[:_NAMES_SHOWN])
     more = len(names) - _NAMES_SHOWN
     return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _scope_phrase(before: MeasureOutcome, after: MeasureOutcome) -> str:
+    if before.business and not after.business:
+        return "it leaves the business scope"
+    if after.business and not before.business:
+        return "it enters the business scope"
+    if after.business:
+        return "it stays in the business scope"
+    return "it stays out of the business scope"
+
+
+def class_changes(new: BenchmarkRecord, previous: BenchmarkRecord) -> list[str]:
+    """One note per measure, in both results of one model, whose class differs.
+
+    Raises:
+        ValueError: the two records are of different models.
+    """
+    if new.model != previous.model:
+        raise ValueError(
+            f"cannot compare the model {new.model!r} with {previous.model!r}"
+        )
+    before = {measure.name: measure for measure in previous.measures}
+    notes: list[str] = []
+    for measure in new.measures:
+        old = before.get(measure.name)
+        if old is None or old.measure_class == measure.measure_class:
+            continue
+        notes.append(
+            f"{new.model}: the measure {measure.name!r} changed class from "
+            f"{old.measure_class or UNCLASSIFIED} to "
+            f"{measure.measure_class or UNCLASSIFIED}; "
+            f"{_scope_phrase(old, measure)}"
+        )
+    return notes
 
 
 def compare(
@@ -220,7 +267,8 @@ def compare_runs(
     regression. A model that is new has nothing to be compared with: it is
     named in ``notes`` and does not fail the gate. So is a model whose two
     results were not translated by the same thing (the rules alone, or a model
-    endpoint): the rules are applied all the same, and the reader is told.
+    endpoint): the rules are applied all the same, and the reader is told. A
+    measure that changed class is named in ``notes`` too.
     """
     regressions: list[Regression] = []
     notes: list[str] = []
@@ -244,5 +292,6 @@ def compare_runs(
                 f"{new[model].translator}; a difference between the two can come "
                 "from the translation model and not from a change of the code"
             )
+        notes += class_changes(new[model], previous[model])
         regressions += compare(new[model], previous[model], margin_points=margin_points)
     return GateResult(tuple(regressions), tuple(notes))

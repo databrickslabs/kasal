@@ -32,10 +32,11 @@
 | `calculate_filter` | 6 | Online Sales, Store Sales, Online Sales %, Bike Sales, Large Order Sales, Returned Online Units |
 | `context_removal` | 2 | Sales All Channels, Share of All Products |
 | `cross_fact` | 2 | Return Rate, Net Sales After Returns |
-| `display` | 2 | Sales Label, Margin Colour |
+| `display` | 3 | Sales Label, Margin Colour, Margin Band |
 | `iterator` | 1 | Discounted Sales |
 | `renamed_column` | 1 | Net Value (renamed columns) |
-| `switch` | 3 | Margin Band, Selected Metric, Channel Weighted Sales |
+| `selected_value` | 1 | Selected Metric |
+| `switch` | 1 | Channel Weighted Sales |
 | `time_intelligence` | 5 | Sales YTD, Sales PY, Sales YoY %, Sales Previous Month, Sales Rolling 3 Months |
 
 What the classes stand for:
@@ -45,11 +46,12 @@ What the classes stand for:
 - `calculate_filter`: `CALCULATE` with one or more filters, on the fact or on a dimension.
 - `context_removal`: `ALL` or `REMOVEFILTERS` (a share of a total).
 - `time_intelligence`: year to date, prior year, prior month, rolling window.
-- `switch`: `SWITCH(TRUE())`, `SWITCH(SELECTEDVALUE())` and `SWITCH` inside an iterator.
+- `switch`: `SWITCH` inside an iterator, with a numeric result.
+- `selected_value`: reads which value a slicer has selected (`SWITCH(SELECTEDVALUE())`). Not a business measure.
 - `iterator`: `SUMX` over a row expression.
 - `cross_fact`: reads columns of both facts.
 - `renamed_column`: reads a column whose Power BI name differs from the source column (`Net Value` for `net_value`).
-- `display`: formatting or colour logic, not a number. A correct migration leaves these out, so "untranslated" is the expected outcome for this class.
+- `display`: formatting, colour logic or a text result (`SWITCH(TRUE())` returning a band name), not a number. A correct migration leaves these out, so "untranslated" is the expected outcome for this class.
 
 The calculation group and the RLS roles are part of the model and are not measures: a benchmark record counts the 34 measures only. The generator expands the calculation group into extra measures of its own, which are not counted either.
 

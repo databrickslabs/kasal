@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from kasal.sdk.benchmark import BenchmarkRecord, MeasureOutcome, compare, compare_runs
+from kasal.sdk.benchmark.gate import class_changes
 
 
 def record(*measures: MeasureOutcome, model: str = "demo", live: bool = True, **over):
@@ -214,3 +215,48 @@ class TestCompareRuns:
         result = compare_runs({"a": record(matched("x"), model="a")}, {})
         assert result.passed
         assert result.notes == ("a: no previous result, nothing to compare with",)
+
+
+def classed(name: str, klass: str, verdict: str = "matched") -> MeasureOutcome:
+    share = 100.0 if verdict == "matched" else None
+    return MeasureOutcome(name, klass, verdict, share, "")
+
+
+class TestClassChanges:
+    def test_a_class_change_is_noted_and_does_not_fail_the_gate(self):
+        previous = record(classed("Label", "display", "not_compared"), matched("x"))
+        new = record(classed("Label", "aggregate", "not_compared"), matched("x"))
+        result = compare_runs({"demo": new}, {"demo": previous})
+        assert result.passed
+        assert len(result.notes) == 1
+        assert "'Label' changed class from display to aggregate" in result.notes[0]
+        assert "it enters the business scope" in result.notes[0]
+
+    def test_a_measure_that_leaves_the_business_scope_is_said_so(self):
+        previous = record(classed("Slicer", "aggregate", "not_compared"), matched("x"))
+        new = record(classed("Slicer", "selected_value", "not_compared"), matched("x"))
+        notes = class_changes(new, previous)
+        assert notes == [
+            "demo: the measure 'Slicer' changed class from aggregate to "
+            "selected_value; it leaves the business scope"
+        ]
+
+    def test_a_class_change_inside_the_business_scope_says_it_stays(self):
+        previous = record(classed("Rev", "aggregate"), matched("x"))
+        new = record(classed("Rev", "iterator"), matched("x"))
+        assert class_changes(new, previous)[0].endswith(
+            "it stays in the business scope"
+        )
+
+    def test_an_unchanged_class_is_not_noted(self):
+        previous = record(classed("Rev", "aggregate"))
+        assert class_changes(record(classed("Rev", "aggregate")), previous) == []
+
+    def test_a_new_or_dropped_measure_is_not_a_class_change(self):
+        previous = record(classed("Old", "aggregate"))
+        new = record(classed("New", "display"))
+        assert class_changes(new, previous) == []
+
+    def test_a_model_is_compared_only_with_its_own_result(self):
+        with pytest.raises(ValueError):
+            class_changes(record(model="a"), record(model="b"))

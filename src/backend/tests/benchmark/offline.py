@@ -49,6 +49,7 @@ from kasal.sdk.benchmark.recording import (  # noqa: E402 - needs the path set a
     current_commit,
     today,
 )
+from kasal.sdk.benchmark.report import count_line  # noqa: E402
 
 #: The files of a model definition, by the generator argument each one fills.
 DEFINITION_FILES = {
@@ -226,10 +227,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         record = offline_record(model, date=args.date, kasal_commit=commit)
         path = write_record(args.results, record)
         folder = path.parent
-        print(
-            f"{model}: {record.measures_in_scope} in scope, {record.translated} "
-            f"translated, {record.untranslated} untranslated -> {path}"
-        )
+        print(f"{model}: {count_line(record)} -> {path}")
     if folder is not None:
         print(write_summary(folder))
     return 0

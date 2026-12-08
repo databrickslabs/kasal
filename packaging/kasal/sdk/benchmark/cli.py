@@ -42,7 +42,7 @@ from kasal.sdk.benchmark.recording import (
 )
 from kasal.sdk.benchmark.reference import SqlError, load_reference
 from kasal.sdk.benchmark.reference_compare import reference_answer
-from kasal.sdk.benchmark.report import load_run
+from kasal.sdk.benchmark.report import count_line, load_run
 from kasal.sdk.benchmark.sources import (
     SourceError,
     is_deploy_answer,
@@ -248,10 +248,7 @@ def _record(args: argparse.Namespace) -> int:
     )
     path, summary = write_run_record(args.results, record)
     print(f"{record.model}: {record.label}")
-    print(
-        f"  {record.measures_in_scope} measures in scope, {record.translated} "
-        f"translated, {record.untranslated} untranslated"
-    )
+    print(f"  {count_line(record)}")
     print(f"  {path}")
     print(f"  {summary}")
     return EXIT_OK

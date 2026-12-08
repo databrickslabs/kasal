@@ -365,13 +365,25 @@ class TestSummary:
         text = summary_markdown({"demo": a_record()})
         assert "offline, deterministic translation only, not reconciled" in text
         assert "none (deterministic translation)" in text
-        assert "| demo | 2 | 1 | 1 | n/a | n/a | n/a | n/a | n/a | n/a |" in text
+        assert (
+            "| demo | 2 | 1 | 50 % | n/a | n/a | 2 | 1 | n/a | n/a | n/a | n/a | n/a | n/a |"
+            in text
+        )
         assert "`n/a` means the run did not produce the number. It is not zero." in text
 
     def test_a_live_run_shows_the_comparison(self):
         record = a_record(reconciliation=RECONCILIATION, run_time_seconds=61.0)
         text = summary_markdown({"demo": record})
-        assert "| demo | 2 | 1 | 1 | 1 | 20 | 19 | 1 | 50 % | 61 s |" in text
+        assert (
+            "| demo | 2 | 1 | 50 % | 1 | 50 % | 2 | 1 | 1 | 1 | 50 % | 20 | 19 | 61 s |"
+            in text
+        )
+
+    def test_the_business_figures_come_first_and_each_class_is_listed(self):
+        text = summary_markdown({"demo": a_record()})
+        assert text.index("Business measures") < text.index("All measures")
+        assert "## demo: measures by class" in text
+        assert "| Class | Business | In scope | Translated | At or above 90 % |" in text
 
     def test_untranslated_measures_are_listed_with_their_reason(self):
         text = summary_markdown({"demo": a_record()})
@@ -449,8 +461,8 @@ class TestCommandLine:
         assert record.measures[0].measure_class == "aggregate"
         assert (folder / "summary.md").is_file()
         assert (
-            "2 measures in scope, 1 translated, 1 untranslated"
-            in capsys.readouterr().out
+            "business measures: 2 in scope, 1 translated (50 %); all measures: "
+            "2 in scope, 1 translated, 1 untranslated" in capsys.readouterr().out
         )
 
     def test_record_reads_the_live_runs_it_is_given(self, tmp_path):

@@ -22,19 +22,25 @@ How to measure what Kasal translates from Power BI to metric views, on public mo
 
 ## What is measured
 
-One record per model per run. It counts Power BI measures, never column sums or helper measures the generator adds:
+One record per model per run. It counts Power BI measures, never column sums or helper measures the generator adds. Every number comes in two scopes: **business measures** (the headline, read first) and **all measures**.
+
+A business measure is a measure whose class is not `display` or `selected_value`. A `display` measure builds text for the page (`FORMAT`, `CONCATENATE`, a text literal, a colour name, a dynamic title), and a `selected_value` measure reads a slicer (`SELECTEDVALUE`). Neither is a number a metric view can hold, so they cannot be translated as a number and would make the comparable figure look worse than the model is. A measure of unknown class counts as a business measure. The list is one constant, `NON_BUSINESS_CLASSES`, in `packaging/kasal/sdk/benchmark/record.py`.
 
 | Number | Meaning | Offline |
 |---|---|---|
-| Measures in scope | The Power BI measures of the model | Yes |
-| Translated | Measures that are in a generated metric view | Yes |
+| Business measures in scope | The business measures of the model | Yes |
+| Business translated, business share | Business measures that are in a generated metric view, and that count as a share of the business measures in scope | Yes |
+| Measures in scope | All Power BI measures of the model, display and slicer readers included | Yes |
+| Translated | All measures that are in a generated metric view | Yes |
 | Untranslated, by reason | Measures that are in no view, with the generator's reason | Yes |
 | Compared | Translated measures that were compared with Power BI, cell by cell | Not available |
 | Cells compared, cells matching | The cells of those measures (one cell is one measure in one period for one dimension value) | Not available |
-| At or above the 90 % bar | Compared measures of which at least 90 % of the cells agree with Power BI | Not available |
+| At or above the 90 % bar | Compared measures of which at least 90 % of the cells agree with Power BI. Both scopes | Not available |
+| Share at the bar | Measures at or above the bar, as a share of the measures in scope. Both scopes | Not available |
+| Measures by class | Per class: whether it is a business class, and how many measures of it are in scope, translated and at the bar, so a reader can apply a cut of their own | Yes |
 | Run time | How long the run took | Yes |
 
-A number the run did not produce is `null` in the file and `n/a` in the summary. It is never zero and never an estimate.
+A number the run did not produce is `null` in the file and `n/a` in the summary. It is never zero and never an estimate. The business figures are computed from the measures of the record each time it is read, so a result written before they existed shows the same figures as one written now.
 
 **Translated is not correct.** An offline run says that a measure has a metric-view expression. Only a live run says whether its numbers agree with Power BI.
 
@@ -222,6 +228,11 @@ One record, shortened:
   "run_kind": "offline",
   "label": "offline, deterministic translation only, not reconciled",
   "bar_pct": 90.0,
+  "business_measures_in_scope": 9,
+  "business_translated": 6,
+  "business_share_translated": 66.7,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
   "measures_in_scope": 9,
   "translated": 6,
   "untranslated": 3,
@@ -233,6 +244,12 @@ One record, shortened:
   "cells_matching": null,
   "measures_at_or_above_bar": null,
   "share_at_bar": null,
+  "by_class": {
+    "aggregate": {"business": true, "in_scope": 3, "translated": 3, "at_or_above_bar": null},
+    "arithmetic": {"business": true, "in_scope": 3, "translated": 2, "at_or_above_bar": null},
+    "cross_fact": {"business": true, "in_scope": 1, "translated": 0, "at_or_above_bar": null},
+    "time_intelligence": {"business": true, "in_scope": 2, "translated": 1, "at_or_above_bar": null}
+  },
   "run_time_seconds": 0.66,
   "measures": [
     {
@@ -258,6 +275,8 @@ Each measure has one verdict:
 | `not_translated` | In no metric view; `reason` says why | Untranslated |
 
 `share_at_bar` is the measures at or above the bar divided by the measures in scope, in percent. It is taken over the measures in scope, not over the compared ones, so that a run that compares fewer measures does not look better.
+
+**Reading the two scopes.** Read the business figures first: `business_measures_in_scope`, `business_translated` and `business_share_translated` (and `business_share_at_bar` once a comparison ran). They leave out the `display` and `selected_value` measures, which a metric view cannot hold as a number, so they are the figure to compare between models and between runs of different models. Quote the all-measures figures (`measures_in_scope`, `translated`, `share_at_bar`) next to them, because the gate judges those and a reader who wants the whole model needs them. `by_class` lists every class with its `business` flag, so a reader can apply a different cut; a measure of unknown class is counted as business. A business figure is never a substitute for the verdicts: a measure leaves the business scope only by its class, and the gate names any measure whose class changed between two results.
 
 `class` comes from the model's `inventory.json`. `llm_endpoint` is `null` when the generator's LLM fallback was off. `label` says what kind of run it was:
 

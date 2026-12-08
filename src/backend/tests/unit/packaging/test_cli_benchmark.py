@@ -337,7 +337,7 @@ def test_a_model_list_gives_one_record_per_model_from_its_own_folder(
     assert sorted(records) == ["a", "b"]
     assert (records["a"].translated, records["b"].translated) == (1, 2)
     summary = (results / FOLDER / "summary.md").read_text("utf-8")
-    assert "| a | 2 | 1 | 1 |" in summary and "| b | 2 | 2 | 0 |" in summary
+    assert "| a | 2 | 1 | 50 %" in summary and "| b | 2 | 2 | 100 %" in summary
     assert captured.out.count("benchmark: ") == 2
 
 

@@ -11,6 +11,7 @@ from kasal.sdk.benchmark import (
     RecordError,
     build_record,
 )
+from kasal.sdk.benchmark.record import NON_BUSINESS_CLASSES, UNCLASSIFIED
 
 SALES_VIEW = """
 version: '1.1'
@@ -356,6 +357,11 @@ class TestRecordOnDisk:
             "run_kind",
             "label",
             "bar_pct",
+            "business_measures_in_scope",
+            "business_translated",
+            "business_share_translated",
+            "business_measures_at_or_above_bar",
+            "business_share_at_bar",
             "measures_in_scope",
             "translated",
             "untranslated",
@@ -365,6 +371,7 @@ class TestRecordOnDisk:
             "cells_matching",
             "measures_at_or_above_bar",
             "share_at_bar",
+            "by_class",
             "run_time_seconds",
             "measures",
         }
@@ -397,3 +404,108 @@ class TestRecordOnDisk:
     def test_something_that_is_not_an_object_is_refused(self):
         with pytest.raises(RecordError, match="JSON object"):
             BenchmarkRecord.from_dict([])  # type: ignore[arg-type]
+
+
+def measure(name: str, klass: str | None, verdict: str) -> MeasureOutcome:
+    share = 95.0 if verdict == "matched" else None
+    return MeasureOutcome(name, klass, verdict, share, "")
+
+
+def record_of(*measures: MeasureOutcome, compared: bool = False) -> BenchmarkRecord:
+    """A consistent record from its measures, offline or with the comparison."""
+    untranslated = sum(m.verdict == "not_translated" for m in measures)
+    at_bar = sum(m.verdict == "matched" for m in measures)
+    return BenchmarkRecord(
+        model="demo",
+        date="2026-12-08",
+        kasal_commit=None,
+        llm_endpoint=None,
+        run_kind="live" if compared else "offline",
+        measures_in_scope=len(measures),
+        translated=len(measures) - untranslated,
+        untranslated=untranslated,
+        untranslated_by_reason={},
+        compared=None,
+        cells_compared=None,
+        cells_matching=None,
+        measures_at_or_above_bar=at_bar if compared else None,
+        run_time_seconds=None,
+        measures=tuple(measures),
+    )
+
+
+class TestBusinessFigures:
+    def test_the_non_business_classes_are_display_and_selected_value(self):
+        assert NON_BUSINESS_CLASSES == frozenset({"display", "selected_value"})
+
+    def test_the_business_scope_leaves_out_the_non_business_classes(self):
+        record = record_of(
+            measure("Revenue", "aggregate", "not_compared"),
+            measure("Margin %", "arithmetic", "not_translated"),
+            measure("Label", "display", "not_translated"),
+            measure("Slicer Value", "selected_value", "not_compared"),
+        )
+        assert record.measures_in_scope == 4
+        assert record.business_measures_in_scope == 2
+        assert record.business_translated == 1
+        assert record.business_share_translated == 50.0
+        assert record.translated == 2
+
+    def test_a_measure_of_unknown_class_is_a_business_measure(self):
+        record = record_of(measure("Mystery", None, "not_compared"))
+        assert record.business_measures_in_scope == 1
+        assert record.by_class[UNCLASSIFIED]["business"] is True
+
+    def test_the_by_class_table_keeps_the_non_business_classes(self):
+        record = record_of(
+            measure("Revenue", "aggregate", "not_compared"),
+            measure("Label", "display", "not_translated"),
+        )
+        assert list(record.by_class) == ["aggregate", "display"]
+        assert record.by_class["display"] == {
+            "business": False,
+            "in_scope": 1,
+            "translated": 0,
+            "at_or_above_bar": None,
+        }
+
+    def test_offline_nothing_is_at_the_bar(self):
+        record = record_of(measure("Revenue", "aggregate", "not_compared"))
+        assert record.business_measures_at_or_above_bar is None
+        assert record.business_share_at_bar is None
+
+    def test_compared_only_business_measures_count_at_the_bar(self):
+        record = record_of(
+            measure("Revenue", "aggregate", "matched"),
+            measure("Cost", "aggregate", "below_bar"),
+            measure("Label", "display", "matched"),
+            compared=True,
+        )
+        assert record.business_measures_at_or_above_bar == 1
+        assert record.business_share_at_bar == 50.0
+        assert record.share_at_bar == 66.7
+
+    def test_no_business_measure_gives_no_share(self):
+        record = record_of(measure("Label", "display", "not_translated"))
+        assert record.business_share_translated is None
+
+    def test_a_record_without_the_business_fields_gives_the_same_figures(self):
+        record = record_of(
+            measure("Revenue", "aggregate", "matched"),
+            measure("Label", "display", "not_translated"),
+            compared=True,
+        )
+        old = record.to_dict()
+        for key in (
+            "business_measures_in_scope",
+            "business_translated",
+            "business_share_translated",
+            "business_measures_at_or_above_bar",
+            "business_share_at_bar",
+            "by_class",
+        ):
+            del old[key]
+        loaded = BenchmarkRecord.from_dict(old)
+        assert loaded.business_measures_in_scope == 1
+        assert loaded.business_share_at_bar == 100.0
+        assert loaded.by_class == record.by_class

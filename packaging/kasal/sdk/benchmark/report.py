@@ -18,6 +18,7 @@ __all__ = [
     "load_record",
     "load_run",
     "run_folder_name",
+    "count_line",
     "summary_markdown",
     "write_record",
     "write_summary",
@@ -96,14 +97,29 @@ def _distinct(values: Iterable[str | None], none: str) -> str:
     return ", ".join(found)
 
 
-def summary_markdown(records: Mapping[str, BenchmarkRecord]) -> str:
-    """The table of one run, and under it what each model could not translate."""
-    ordered = [records[name] for name in sorted(records)]
-    if not ordered:
-        return "# Benchmark results\n\nNo result.\n"
-    bars = sorted({record.bar_pct for record in ordered})
-    bar = f"{bars[0]:g}" if len(bars) == 1 else "/".join(f"{b:g}" for b in bars)
-    lines = [
+#: Under the header of every summary: what the business figures leave out.
+_BUSINESS_NOTE = (
+    "Business measures leave out the classes `display` (text built for the page) "
+    "and `selected_value` (a slicer reader): a metric view cannot hold them as a "
+    "number. The business figures come first; the gate judges the all-measures "
+    "figures."
+)
+
+
+def count_line(record: BenchmarkRecord) -> str:
+    """The counts of one record for a console: business measures first, then all."""
+    share = record.business_share_translated
+    share_text = "n/a" if share is None else f"{share:g} %"
+    return (
+        f"business measures: {record.business_measures_in_scope} in scope, "
+        f"{record.business_translated} translated ({share_text}); "
+        f"all measures: {record.measures_in_scope} in scope, {record.translated} "
+        f"translated, {record.untranslated} untranslated"
+    )
+
+
+def _header(ordered: list[BenchmarkRecord]) -> list[str]:
+    return [
         "# Benchmark results",
         "",
         f"- Date: {_distinct((r.date for r in ordered), _UNKNOWN)}",
@@ -116,21 +132,60 @@ def summary_markdown(records: Mapping[str, BenchmarkRecord]) -> str:
         "",
         f"`{_UNKNOWN}` means the run did not produce the number. It is not zero.",
         "",
-        "| Model | Measures in scope | Translated | Untranslated | Compared "
-        f"| Cells compared | Cells matching | At or above {bar} % "
-        "| Share at the bar | Run time |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        _BUSINESS_NOTE,
+        "",
+    ]
+
+
+def _overall_table(ordered: list[BenchmarkRecord], bar: str) -> list[str]:
+    lines = [
+        "| Model | Business measures | Translated | Share "
+        f"| At or above {bar} % | Share at the bar "
+        "| All measures | Translated | Compared "
+        f"| At or above {bar} % | Share at the bar | Cells compared "
+        "| Cells matching | Run time |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for record in ordered:
         lines.append(
-            f"| {_cell(record.model)} | {record.measures_in_scope} "
-            f"| {record.translated} | {record.untranslated} "
-            f"| {_shown(record.compared)} | {_shown(record.cells_compared)} "
-            f"| {_shown(record.cells_matching)} "
+            f"| {_cell(record.model)} "
+            f"| {record.business_measures_in_scope} "
+            f"| {record.business_translated} "
+            f"| {_shown(record.business_share_translated, ' %')} "
+            f"| {_shown(record.business_measures_at_or_above_bar)} "
+            f"| {_shown(record.business_share_at_bar, ' %')} "
+            f"| {record.measures_in_scope} | {record.translated} "
+            f"| {_shown(record.compared)} "
             f"| {_shown(record.measures_at_or_above_bar)} "
             f"| {_shown(record.share_at_bar, ' %')} "
+            f"| {_shown(record.cells_compared)} "
+            f"| {_shown(record.cells_matching)} "
             f"| {_shown(record.run_time_seconds, ' s')} |"
         )
+    return lines
+
+
+def _class_tables(ordered: list[BenchmarkRecord], bar: str) -> list[str]:
+    lines: list[str] = []
+    for record in ordered:
+        lines += [
+            "",
+            f"## {record.model}: measures by class",
+            "",
+            f"| Class | Business | In scope | Translated | At or above {bar} % |",
+            "|---|---|---|---|---|",
+        ]
+        for label, counts in record.by_class.items():
+            lines.append(
+                f"| {_cell(label)} | {'yes' if counts['business'] else 'no'} "
+                f"| {counts['in_scope']} | {counts['translated']} "
+                f"| {_shown(counts['at_or_above_bar'])} |"
+            )
+    return lines
+
+
+def _untranslated_tables(ordered: list[BenchmarkRecord]) -> list[str]:
+    lines: list[str] = []
     for record in ordered:
         missing = [m for m in record.measures if m.verdict == NOT_TRANSLATED]
         if not missing:
@@ -147,6 +202,18 @@ def summary_markdown(records: Mapping[str, BenchmarkRecord]) -> str:
             f"| {_cell(m.reason)} |"
             for m in missing
         ]
+    return lines
+
+
+def summary_markdown(records: Mapping[str, BenchmarkRecord]) -> str:
+    """The table of one run, the classes of each model, and what each could not translate."""
+    ordered = [records[name] for name in sorted(records)]
+    if not ordered:
+        return "# Benchmark results\n\nNo result.\n"
+    bars = sorted({record.bar_pct for record in ordered})
+    bar = f"{bars[0]:g}" if len(bars) == 1 else "/".join(f"{b:g}" for b in bars)
+    lines = _header(ordered) + _overall_table(ordered, bar)
+    lines += _class_tables(ordered, bar) + _untranslated_tables(ordered)
     return "\n".join(lines) + "\n"
 
 
