@@ -245,9 +245,10 @@ def _route_dax_measures(
                 continue
             # A rule's window measure is judged on the finished view, as before: steps
             # 5a-fix and 5a-fix2 below still change or drop its window.
+            # A removed-context measure is judged once its windows are placed (context_removal).
             bad = (
                 None
-                if result.window_spec
+                if result.window_spec or result.removed_context
                 else rejection_reason(result.dax_expression, result.sql_expr)
             )
             if bad:
@@ -259,7 +260,11 @@ def _route_dax_measures(
                 continue
             translated.append(result)
             base_names.add(result.measure_name)
-            if not result.window_spec and plain_aggregate(result.sql_expr):
+            if (
+                not result.window_spec
+                and not result.removed_context
+                and plain_aggregate(result.sql_expr)
+            ):
                 aggregates[result.original_name] = result.sql_expr
             if result.category == "cross_table_translated":
                 cross_table_translated += 1

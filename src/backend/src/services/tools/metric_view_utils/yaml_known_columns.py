@@ -103,9 +103,22 @@ def drop_phantom_dimensions(
         for d in spec.dimensions
         if not re.search(r"\bsource\.", str(d.get("expr") or ""))
     }
+    # A dimension a range: all window orders by is named by the DAX the window stands for (a
+    # removed filter, a replacing filter): a real column of the fact, not a phantom whatever the
+    # measures above happen to read. Other windows are not exempt.
+    ordered_by = {
+        str(spec_["order"])
+        for lst in (base_measures, implicit_measures, dax_measures, switch_measures)
+        for m in lst
+        for spec_ in window_specs.specs(getattr(m, "window_spec", None))
+        if spec_.get("range") == "all" and spec_.get("order")
+    }
     if _base_only_cols_early and spec.dimensions:
         valid_dims = []
         for d in spec.dimensions:
+            if d.get("name") in ordered_by:
+                valid_dims.append(d)
+                continue
             src_refs = set(re.findall(r"\bsource\.(\w+)", d["expr"]))
             if src_refs:
                 unknown_dim_cols = src_refs - _base_only_cols_early

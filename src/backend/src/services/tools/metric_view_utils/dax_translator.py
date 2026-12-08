@@ -13,7 +13,9 @@ from .dax_whole_call import (
     filtered_iterator,
     sumx_of_column,
 )
+from .context_removal import translate_ref
 from .data_classes import TranslateFn, TranslationResult
+from .translation_sentinels import is_sentinel, split_sentinel
 from .dax_var_chain import divide_alternate
 from .sql_division import divide_or_reason
 from .dax_condition_sql import (
@@ -286,6 +288,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         name = measure.get("measure_name", "")
         self._view_key = table_key
         dax = self._preclean_dax(measure.get("dax_expression", ""))
+        keep_filters = re.search(r"\bKEEPFILTERS\s*\(", dax, re.IGNORECASE) is not None
         dax = unwrap_keepfilters(
             dax, lambda p: self._keepfilters_accepted(p, table_key)
         )
@@ -377,19 +380,8 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
                             category="unassigned",
                             dropped_filter_tables=dropped,
                         )
-                window_spec = None
-                if skip_reason == "__SAMEPERIODLASTYEAR__":
-                    skip_reason = ""
-                    window_spec = {
-                        "order": "fiscper",
-                        "range": "trailing 12 month",
-                        "semiadditive": "last",
-                    }
-                elif skip_reason.startswith("__WINDOW__:"):
-                    # M11: a latest-period semi-additive measure — the matcher emits
-                    # `__WINDOW__:order=<col>;range=<r>;semiadditive=<s>`.
-                    window_spec = dax_patterns.parse_window_sentinel(skip_reason)
-                    skip_reason = ""
+                sentinel = split_sentinel(skip_reason)
+                skip_reason = sentinel.skip_reason
                 return TranslationResult(
                     measure_name=snake,
                     original_name=original_name,
@@ -399,7 +391,9 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
                     dax_expression=dax,
                     confidence="high" if sql else "none",
                     category="single_table" if sql else "unassigned",
-                    window_spec=window_spec,
+                    window_spec=sentinel.window_spec,
+                    removed_context=sentinel.removed_context,
+                    keep_filters=keep_filters,
                     dropped_filter_tables=dropped,
                 )
 
@@ -428,8 +422,8 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
                 continue
             match = match_fn(dax_expr, "")
             if match is not None:
-                sql, _ = translate_fn(match, dax_expr, table_key)
-                return sql
+                sql, reason = translate_fn(match, dax_expr, table_key)
+                return None if is_sentinel(reason) else sql
         # Simple table[col] reference
         m = re.match(r"\s*(\w+)\[(\w+)\]\s*$", dax_expr)
         if m:
@@ -906,7 +900,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             r = refs[0]
             extra = self._parse_calculate_filters(r["filter_text"], table_key)
             if extra is None:
-                return None, f'Untranslatable CALCULATE filter: {r["filter_text"]}'
+                return translate_ref(self, r, table_key)
             sql = self._resolve_measure_ref(r["ref_name"], extra)
             return (sql, "") if sql else (None, f'Cannot resolve [{r["ref_name"]}]')
         result = match["cleaned"]

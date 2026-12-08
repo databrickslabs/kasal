@@ -1,1 +1,10 @@
-{}
+{
+  "model_tables": [
+    "% Return Rate",
+    "Association",
+    "Calendar",
+    "Product",
+    "Sales",
+    "Store"
+  ]
+}

@@ -132,7 +132,7 @@ def _window_lines(window: object) -> list[str]:
         if spec.get("offset") is not None:
             lines.append(f"        offset: {spec['offset']}")
         # A to-date total is additive over its periods: no semi-additive rule on either spec.
-        if not to_date and spec["range"] != "cumulative":
+        if not to_date and spec["range"] not in ("cumulative", "all"):
             lines.append(f"        semiadditive: {spec.get('semiadditive', 'last')}")
     return lines
 
@@ -143,6 +143,12 @@ def _window_caveat(window: object) -> str:
     found = window_specs.specs(window)
     if not found:
         return ""
+    if window_specs.only_all(window):
+        orders = ", ".join(window_specs.orders(window))
+        return (
+            f" · context removed on {orders}: the value ignores the query's grouping and "
+            "filter on them, as the filter of the measure does"
+        )
     if window_specs.is_cumulative(window):
         order, reset = window_specs.orders(window)[0], window_specs.reset_order(window)
         return (
@@ -238,7 +244,10 @@ def render_dax_measures(
             dax_comment += _provenance_suffix(m)
             dax_comment += _dropped_filter_suffix(m)
             dax_comment += _window_caveat(m.window_spec)
-            found = replacing_filter(spec, m.dax_expression or "") if spec else None
+            # A KEEPFILTERS intersects the query's filter: the aggregate's predicate is the measure.
+            found = None if m.keep_filters or not spec else replacing_filter(spec, m.dax_expression or "")
+            if found is not None and window_specs.covers_all(m.window_spec, found.dimensions):
+                found = None  # placed by a window over the dimension (context_removal)
             if found is not None:
                 dax_comment += caveat_text(found)
                 if findings is not None:

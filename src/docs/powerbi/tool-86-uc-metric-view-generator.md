@@ -138,17 +138,65 @@ Periods the metric view has and Power BI returns no row for (history before the 
 
 ### CALCULATE filters that replace a dimension
 
-A boolean or `IN` filter argument of `CALCULATE` replaces the query's filter on that column. `CALCULATE(SUM(Fact[a]), Fact[b] = 1)` and `CALCULATE(SUM(Fact[a]), Fact[b] IN {1, 2})` show the same value on every row, whatever the query groups or slices by `b`. The translated SQL, `SUM(source.a) FILTER (WHERE source.b = 1)`, is ANDED with the query's grouping and slicers, so the view shows the value only on the rows where `b` is 1. `FILTER(Fact, ...)` and `KEEPFILTERS(...)` intersect with the query, as the SQL does, and are not caveated. A filter on a column of another table is caveated the same way when the view joins that table.
+A boolean or `IN` filter argument of `CALCULATE` replaces the query's filter on that column. `CALCULATE(SUM(Fact[a]), Fact[b] = 1)` and `CALCULATE(SUM(Fact[a]), Fact[b] IN {1, 2})` show the same value on every row, whatever the query groups or slices by `b`. `FILTER(Fact, ...)` and `KEEPFILTERS(...)` intersect with the query, as the SQL does, and are not replacing filters.
 
-The rule, per measure (`replacing_filters.py`):
+The rule, per measure (`replacing_filters.py`, placed by `context_removal.replacing_windows`):
 
-- The measure is caveated when a replacing filter is on a column the view exposes as a dimension, directly or as the expression of a dimension (`source.b`, or a joined table's `calendar.year`). The comment of the emitted measure says so: `replacing filter: Power BI's filter on b replaces the query's filter on it. Grouped or filtered by b, Power BI shows this value on every row; this view shows it only where b matches.` A measure with a manual comment (`manual_overrides`) keeps that comment, as with the window caveats.
+- A replacing filter on a column the view exposes as a dimension (directly, or as the expression of a dimension such as `source.b` or a joined `calendar.year`) is emitted as the filtered aggregate plus `window: - order: <dimension>` / `range: all`. The window ignores the query's grouping and filter on that dimension, which is what the replaced filter does. The measure gets no caveat.
+- The measure must be one aggregate (`SUM`, `COUNT`, ... with an optional `FILTER (WHERE ...)`), and carry no other window. A ratio that divides two replacing filters, or a measure with a prior-year or to-date window, keeps the caveat: `replacing filter: Power BI's filter on b replaces the query's filter on it. Grouped or filtered by b, Power BI shows this value on every row; this view shows it only where b matches.`
+- A measure whose DAX has `KEEPFILTERS` is not a replacing filter (`keep_filters`): its aggregate already intersects with the query, so it gets neither the window nor the caveat.
 - A replacing filter on a column that is not a dimension of the view has no caveat: the view has no grouping on it, and the one value is the one the view shows.
-- The migration report lists the caveated measures under "CALCULATE Filters That Replace the Query's Filter", with their view, filtered column and dimension, and the count.
+- A replacing filter whose dimension emission drops (read mode) is still windowed: `yaml_known_columns` keeps a dimension that a `range: all` window orders by, since the DAX names it.
 
-Where the caveat applies, the view's value on a row is the total of the rows where the filter holds, not the value Power BI shows on every row. Grouped by dimensions other than the filtered one, the view matches DAX. The migration report's section is built from the views as emitted, so a dimension that emission drops (read mode) takes its caveat with it.
+Probed (scratch schema, synthetic rows, the Databricks SQL engine; see "Live probes" below): a single replacing filter on a fact dimension and on a joined dimension, grouped by that dimension, filtered on it, grouped by another dimension, filtered on another, with two replacing filters on two dimensions, and with an `IN` list. All matched the hand-written DAX result. **Not probed:** a replacing filter combined with a prior-year or to-date window on the same measure, and a measure with two replacing filters where one is joined and the other is not.
 
-Live check (Databricks metric view, a scratch schema, 12 synthetic rows): a window measure with the same expression and `window: - order: b` / `range: all` returned the b=1 total on every row, both grouped by `b` and under `WHERE b = 2`, which is DAX's result. Grouping by `region` stayed per region, and `WHERE region = 'north'` gave the north-only b=1 total. The plain measure returned NULL for b=2. **This construct is not emitted yet.** It would fix the grouping and the `WHERE` on `b` case for a single filter on a dimension. Not checked: a measure with two replacing filters, a measure that divides two of them (both sides would take the window), a filter on a column that is not a dimension, and the window's interaction with the prior-year and deployer compares. Until it is implemented the caveat stays.
+### CALCULATE filters that remove the context
+
+`CALCULATE([M], ALL(Dim[col]))`, `ALL(Dim)`, `REMOVEFILTERS(...)` ask for the value of `M` over every member of the removed dimension (`context_removal.py`). A metric view has no such filter. A window does: `range: all` is the entire partition, and it ignores the query's grouping and filter on the dimension it orders by. The Databricks documentation says it for the `all` range ("entire partition") and for date-like fields: "The range: all spec makes those fields ignored during window construction, as intended, when a query groups or filters on them" (https://docs.databricks.com/aws/en/metric-views/data-modeling/window-measures).
+
+So a removal is the measure's aggregate plus one `range: all` window per removed dimension:
+
+- the removed column is a dimension of the view: the window orders by it;
+- no dimension of the view reads the removed table or column: a query cannot filter the view on it, so the removal changes nothing and the measure is emitted as its own aggregate, with no window;
+- a month level (`ALL('Calendar'[Date].[Month])`) is a window over the view's month dimension (the `DATE_TRUNC('MONTH', calendar.Date)` a prior-year measure already has); with no such dimension it is not translated;
+- the measure must be one aggregate. It may read another measure of the view (`MEASURE(net_sales)` with the window), which is the same reference a prior-year measure uses. A ratio or a sum of measures is not windowed: a window applies to one aggregate, so `CALCULATE([Return Rate], ALL(...))` is not translated, with that reason;
+- an ALL with a row filter alongside (`CALCULATE([M], ALL(Store[Type]), Sales[status] = "Sold")`) resolves `M` with the row filter (`_resolve_measure_ref`), which the offline run cannot do without the pipeline-config's `measure_resolutions`.
+
+**Not translated:** `ALLSELECTED(...)` keeps the visual's own selection, and no window of the view expresses that (not probed as an equivalent). Its reason names it.
+
+Interactions with the other windows: a removal over a measure that is a window already (a prior-year or to-date measure) is not placed; a removal's `range: all` next to an offset or cumulative window on the same measure was probed and matches the DAX value (see below), but the translator does not build that combination yet.
+
+**Ranking (`RANKX`) is not translated.** The engine accepts `RANK() OVER (ORDER BY SUM(...))` in a measure, but it ranks the rows of the query, not the members of the dimension: filtered to one region, the ranks change, and grouped by two dimensions the ranked set is the cells. `RANKX(ALL(Product[Product]), [M])` ranks the members, so there is no faithful view form. The reason in the migration report says so.
+
+### Live probes
+
+Run on a scratch schema in the workspace of the probe (synthetic tables: a fact with region, product, amount and a joined segment, and a dimension table), then dropped. Each query was compared with hand-written SQL on the same rows. Match means the same rows and values (a NULL row is the same as an absent row where the DAX filter removes the group).
+
+| Query shape | Measure | Match |
+|---|---|---|
+| group by the removed dimension | `range: all` on region | yes |
+| group by another dimension | `range: all` on region | yes |
+| filter on the removed dimension, no grouping | `range: all` on region | yes (the filter does not reach the value) |
+| filter on another dimension, no grouping | `range: all` on region | yes |
+| no grouping, no filter | `range: all` on region | yes |
+| two removed dimensions, grouped by one of them, filtered on the other | two `range: all` windows | yes |
+| removed joined dimension, grouped by another dimension | `range: all` on the joined segment | yes |
+| removed joined dimension, filtered on it, grouped by another | `range: all` on segment | yes (groups come from the filtered rows, values do not) |
+| group by a joined dimension | `range: all` on segment | yes |
+| grouped by two dimensions, removed one | `range: all` on region | yes |
+| share of total `MEASURE(total) / MEASURE(all_region)`, grouped | ratio of a measure and its windowed copy | yes |
+| share of total, filtered on another dimension | ratio, as above | yes |
+| `range: all` + `current` with `offset: -1` on a month index | two windows | yes |
+| `range: all` + `cumulative` on a month index | two windows | yes |
+| replacing filter on a dimension, grouped by it | `SUM(... FILTER (WHERE region = 'North'))`, `range: all` on region | yes |
+| replacing filter, filtered on the same dimension | as above | yes |
+| replacing filter on a joined dimension, grouped by it | `range: all` on segment | yes |
+| two replacing filters, no grouping | two `range: all` windows | yes |
+| replacing filter with `IN` list | `range: all` on region | yes |
+| `range: all` over `MEASURE(x)` | a reference to a view measure | yes |
+| `RANK() OVER` in a measure, filtered | rank | no: ranks the query's rows |
+
+The probes also settled three points that the design depends on: a `range: all` window ignores a filter on its own dimension (rows still come from the other filters), a window over a derived dimension (`DATE_TRUNC`) works as over a column, and a `MEASURE()` reference can carry a `range: all` window.
 
 ### Measures that read a slicer or parameter
 

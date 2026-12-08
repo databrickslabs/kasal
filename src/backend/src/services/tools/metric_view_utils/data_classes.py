@@ -24,6 +24,12 @@ class TranslationResult:
     # UC Metric View window: one spec {order, range, offset?, semiadditive?}, or the list
     # of specs a to-date total needs (see window_specs.py).
     window_spec: dict | list[dict] | None = None
+    # CALCULATE filters that remove the query's context (ALL / REMOVEFILTERS): one
+    # {table, column?, level?} per removed target. Placed as windows by context_removal.
+    removed_context: list = field(default_factory=list)
+    # The DAX had a KEEPFILTERS (unwrapped above): its filter intersects the query's, which the
+    # aggregate's own predicate already does, so it is not a replacing filter (no window, no caveat).
+    keep_filters: bool = False
     # Translation provenance/quality label from the LLM-first translator's
     # 7-category framework (translatable_direct | composed | filtered |
     # architecture_change | display_layer | unsupported | out_of_scope).

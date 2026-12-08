@@ -80,7 +80,8 @@ def judge_prior_year(
     window = yaml_measure.get("window")
     prior = unshifted(dax_expr)
     if prior is None:
-        if not window:
+        if not window or window_specs.only_all(window):
+            # No window, or a context removal (range: all): not a prior-year measure.
             return None
         if not window_shifts_back(window):
             return PriorYearJudgement(

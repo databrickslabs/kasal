@@ -113,7 +113,7 @@ def replacing_columns(dax: str, table: str) -> list[str]:
     return columns
 
 
-def _alias(spec: MetricViewSpec, table: str) -> str:
+def table_alias(spec: MetricViewSpec, table: str) -> str:
     """The name the view's expressions use for ``table``: ``source`` for the fact, the join's
     name for a joined table, "" when the view does not have the table."""
     if table.lower() == spec.fact_table_key.lower():
@@ -127,7 +127,7 @@ def _alias(spec: MetricViewSpec, table: str) -> str:
 
 def _exposed_as(spec: MetricViewSpec, table: str, columns: list[str]) -> list[str]:
     """The dimensions of the view whose expression is one of ``columns`` of ``table``."""
-    alias = _alias(spec, table)
+    alias = table_alias(spec, table)
     if not alias or not columns:
         return []
     wanted = {f"{alias}.{column}".lower() for column in columns}

@@ -19,7 +19,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from . import prior_year, prior_year_mixed
+from . import context_removal, prior_year, prior_year_mixed
 from .artifact_cascade import (
     collect_unassigned,
     count_artifacts,
@@ -219,6 +219,7 @@ class MetricViewPipeline:
         # that reads a column of any other table is not translated (dax_translator).
         self.translator.set_model_tables(
             set(mquery_tables)
+            | {str(t) for t in self.config.get("model_tables") or [] if t}
             | {
                 str(end)
                 for rel in relationships or []
@@ -358,6 +359,10 @@ class MetricViewPipeline:
         windowed = prior_year.add_windows(self.all_specs, self.mapping, self.config)
         if windowed:
             self._limitations["prior_year_windows"] = windowed
+        # Context removal (ALL / REMOVEFILTERS) and replacing filters become range: all windows
+        # once the views have their dimensions (context_removal.py).
+        for key in context_removal.place_windows(self.all_specs):
+            MetricViewPipeline._rebuild_comment(self.all_specs[key])
         unwritten = report_unemitted(self.all_specs, self._written_yaml)
         if unwritten:
             self._limitations["measures_not_written"] = unwritten
@@ -860,7 +865,7 @@ class MetricViewPipeline:
                 bad = rejection_reason(
                     getattr(m, "dax_expression", ""),
                     new_sql,
-                    windowed=bool(getattr(m, "window_spec", None)),
+                    windowed=context_removal.is_windowed(m),
                 )
             if bad:
                 m.is_translatable = False

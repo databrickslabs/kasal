@@ -18,13 +18,17 @@ The Power BI sample "Sales & Returns Sample v201912" from Microsoft: a sales fac
 | `measures.json` | `measures_json` | The 58 measures with their DAX and the table each is allocated to |
 | `mquery.json` | `mquery_json` | One query per kept table, as SQL on `main.kasal_benchmark_sales_returns` |
 | `relationships.json` | `relationships_json` | `Sales` to `Product`, `Store` and `Calendar`; `Association` to `Product` |
-| `config.json` | `config_json` | Empty: the generator's defaults |
+| `config.json` | `config_json` | `model_tables`: the tables of the model, the disconnected what-if table `% Return Rate` included (see below) |
 | `inventory.json` | none | The expected inventory: each measure's class and the counts below |
 | `roles.json` | none | Empty: the sample has no row-level security roles |
 
 Not in this folder: `source_tables.sql`. The sample's data is not redistributed, and no live run of this model has been made.
 
-Two relationships of the sample are left out: `Customer` to `Sales` (the `Customer` table is not read by any measure) and `Association` to `Associated Product` (the table is not read either). The measures that read `% Return Rate` (a disconnected table of the sample, not in this model) are kept and are not translated.
+Two relationships of the sample are left out: `Customer` to `Sales` (the `Customer` table is not read by any measure) and `Association` to `Associated Product` (the table is not read either).
+
+**The what-if table `% Return Rate`.** The sample has a disconnected what-if parameter table, `'% Return Rate'`, a calculated table `GENERATESERIES(0, 60, 1)` with the `ParameterMetadata` annotation. Its measure `% Return Rate Value` is `SELECTEDVALUE('% Return Rate'[% Return Rate])/100`, and the what-if measures read that measure. The table is in the Power BI model (checked with `pbixray` on the published sample, `DataModel` tables and `dax_tables`), but it is not in the `measures.json`, `mquery.json` or `relationships.json` of this folder, because a calculated table has no Power Query and no relationship. The live pipeline-config step records every table of the model in `model_tables`, so this folder's `config.json` now does the same, with the table listed. Before, the translator read the table as missing and reported three measures as "references table % Return Rate, which the model does not have".
+
+**Not fixed: the default of the what-if parameter.** The model does not store one. The report's numeric input starts at 25 and its action buttons set 23 and 25, so no single default can be taken from the file. Without a default the measure has no value, and the what-if measures that read it stay untranslated. The `slicer_parameters` feature does not cover a numeric parameter (its defaults are text options, and a `SELECTEDVALUE` with no alternate has none).
 
 ## Expected inventory
 

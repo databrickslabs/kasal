@@ -11,7 +11,7 @@ Pure functions: no I/O.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 
 def specs(window: object) -> list[dict]:
@@ -43,3 +43,18 @@ def reset_order(window: object) -> str:
     """The dimension a to-date total resets in: the last of its specs (``current``)."""
     names = orders(window)
     return names[-1] if names else ""
+
+
+def only_all(window: object) -> bool:
+    """Whether every spec is ``range: all``: a window that removes the query's context over its
+    dimensions (``context_removal``), with no shift and no accumulation."""
+    found = specs(window)
+    return bool(found) and all(str(s.get("range")) == "all" for s in found)
+
+
+def covers_all(window: object, orders_needed: Iterable[str]) -> bool:
+    """Whether the window has a ``range: all`` spec over each of the dimensions (a replacing filter
+    on them is then placed by a window, not left to a caveat)."""
+    wanted = set(orders_needed)
+    ranged = {str(s.get("order")) for s in specs(window) if str(s.get("range")) == "all"}
+    return bool(wanted) and wanted <= ranged
