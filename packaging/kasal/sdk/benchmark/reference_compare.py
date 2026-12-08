@@ -5,9 +5,11 @@ reconciliation gives (``views`` and ``overall``), so ``build_record`` reads it
 the same way. It adds ``"comparison": "reference_sql"``, and the record is
 labelled as compared with the reference, never with Power BI.
 
-A measure that is in no deployed view is left out: the record already says why
-it is not translated or not deployed. A measure whose statement fails carries
-``error`` instead of its numbers, and its verdict says so.
+A measure that is in no deployed view is not compared, and the answer names it
+under ``not_checked`` with the reason. A measure whose statement fails carries
+``error`` instead of its numbers, and its verdict says so. A measure with no
+compared cell (every cell empty on both sides) carries ``not_compared`` with the
+reason: it is never reported as matched.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from typing import Any, Mapping
 from kasal.sdk.benchmark.builder import Placement, measures_in_scope, placements_of
 from kasal.sdk.benchmark.record import COMPARED_WITH_REFERENCE
 from kasal.sdk.benchmark.reference import (
+    ABS_TOL,
+    REL_TOL,
     Cell,
     ReferenceCheck,
     ReferenceSpec,
@@ -62,7 +66,7 @@ def _measure_entry(
     executor: SqlRows, view: str, measure: str, checks: tuple[ReferenceCheck, ...]
 ) -> dict[str, Any]:
     """One measure's numbers, cell by cell over all its checks."""
-    total = matching = 0
+    total = matching = empty = 0
     differences: list[dict[str, Any]] = []
     for check in checks:
         reference = cells_of(executor.rows(reference_query(check)), check.group_by)
@@ -72,6 +76,7 @@ def _measure_entry(
         alignment = align_cells(reference, seen)
         total += alignment.cells
         matching += alignment.matching
+        empty += alignment.empty_on_both
         for group, expected, actual in alignment.differences:
             differences.append(
                 {
@@ -82,7 +87,21 @@ def _measure_entry(
                 }
             )
     if total == 0:
-        raise SqlError("the reference and the view return no cell")
+        # Nothing to compare: says so, and is not a match.
+        return {
+            "cells_total": 0,
+            "cells_aligned": 0,
+            "empty_on_both": empty,
+            "pct_aligned": None,
+            "classification": "",
+            "differences": [],
+            "not_compared": (
+                f"no cell is compared: all {empty} cells are empty on both sides "
+                "(NULL in the reference and in the view, or no row in either)"
+                if empty
+                else "the reference and the view return no cell"
+            ),
+        }
     first = differences[0] if differences else None
     classification = ""
     if first is not None:
@@ -95,6 +114,7 @@ def _measure_entry(
         "pct_aligned": 100.0 * matching / total,
         "cells_total": total,
         "cells_aligned": matching,
+        "empty_on_both": empty,
         "classification": classification,
         "differences": differences[:MAX_DIFFERENCES_KEPT],
     }
@@ -130,12 +150,21 @@ def reference_answer(
     views = deployed_views(deploy)
     report: dict[str, Any] = {}
     not_in_model: list[str] = []
+    not_checked: list[dict[str, str]] = []
     for power_bi, checks in spec.measures.items():
         if power_bi not in given:
             not_in_model.append(power_bi)
             continue
         place = _placement_of(placed, power_bi, given[power_bi])
-        if place is None or place.table not in views:
+        if place is None:
+            not_checked.append(
+                {"measure": power_bi, "reason": "it is in no table of the metric views"}
+            )
+            continue
+        if place.table not in views:
+            not_checked.append(
+                {"measure": power_bi, "reason": "its view is not deployed"}
+            )
             continue
         body = report.setdefault(
             place.table, {"view": views[place.table], "measures": {}}
@@ -155,15 +184,23 @@ def reference_answer(
         for body in report.values()
         for measure in body["measures"].values()
     )
+    empty_on_both = sum(
+        measure.get("empty_on_both", 0)
+        for body in report.values()
+        for measure in body["measures"].values()
+    )
     return {
         "comparison": COMPARED_WITH_REFERENCE,
         "reference_model": spec.model,
         "reference_source": spec.source,
         "not_in_model": sorted(not_in_model),
+        "not_checked": not_checked,
+        "tolerance": {"relative": REL_TOL, "absolute": ABS_TOL},
         "views": report,
         "overall": {
             "cells_total": cells_total,
             "cells_aligned": cells_aligned,
+            "empty_on_both": empty_on_both,
             "pct_aligned": (
                 100.0 * cells_aligned / cells_total if cells_total else None
             ),

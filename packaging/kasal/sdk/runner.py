@@ -54,7 +54,6 @@ from kasal.sdk.artifacts import (
     remove_previous_outputs,
     write_run_outputs,
 )
-from kasal.sdk.redaction import CREDENTIAL_VARIABLES, environment_secrets, scrub
 from kasal.sdk.client import (
     ApprovalRequired,
     ExistsError,
@@ -91,8 +90,14 @@ from kasal.sdk.outcomes import (
     RunOutcome,
     run_metrics,
 )
-from kasal.sdk.secrets import ResolutionError, Resolver
 from kasal.sdk.readback import log_hint, read_run, why_not_done
+from kasal.sdk.redaction import CREDENTIAL_VARIABLES, environment_secrets, scrub
+from kasal.sdk.secrets import (
+    ResolutionError,
+    Resolver,
+    over_redaction_note,
+    warns_over_redaction,
+)
 from kasal.sdk.session import open_client, terminate_cancels
 from kasal.sdk.settings import (
     MIN_SECRET_LENGTH,
@@ -159,10 +164,12 @@ class _Context:
     # files of the last command are gone, so its row of the summary must not
     # keep saying what they were.
     interrupted: Callable[[RunOutcome], Awaitable[None]] | None = None
-    # The names of the crews and flows this command saved itself, in the order
-    # it saved them. A later run of the command may reuse or replace them on a
-    # deployed server; one saved before the command still needs --replace.
-    saved_here: set[str] = field(default_factory=set)
+    # The crews and flows this command saved itself, as (kind, name): a crew and a
+    # flow may share a name, and each is a different row on the server. Recorded
+    # only after an import that succeeded, and only when the existence check ran
+    # (not with --replace, which replaces everything anyway). A later run of the
+    # command may reuse or replace them; one saved before the command needs --replace.
+    saved_here: set[tuple[str, str]] = field(default_factory=set)
 
     @property
     def remote(self) -> bool:
@@ -357,6 +364,8 @@ async def _attempt(context: _Context, spec: RunSpec) -> RunOutcome:
         overlays, inputs, own = await asyncio.to_thread(
             _resolved, spec, context.resolver
         )
+        for note in _short_notes(context.resolver, overlays, inputs):
+            emit(f"warning: {name}: {note}")
         secrets = own
         crews = [with_tool_configs(crew, overlays) for crew in crews]
         async with context.preparing:
@@ -489,6 +498,18 @@ def _resolved(
     return overlays, inputs, _needles(values)
 
 
+def _short_notes(resolver: Resolver, overlays: Any, inputs: Any) -> list[str]:
+    """Warnings for the credentials of 4 to 7 characters this run uses (see ``validate``)."""
+    known = resolver.sensitive_values()
+    typed = [
+        where
+        for where, text in _credentials({"tool_configs": overlays, "inputs": inputs})
+        if warns_over_redaction(text) and not is_plain_value(text) and text not in known
+    ]
+    labels = [*resolver.short_secrets(), *(f"{where} (typed in)" for where in typed)]
+    return [over_redaction_note(label) for label in labels]
+
+
 def _credentials(value: Any, where: str = "") -> Iterator[tuple[str, str]]:
     """Each text stored under a key that names a credential, with where it sits,
     however it got there (typed in, a variable, a file)."""
@@ -516,11 +537,18 @@ async def _refuse_unasked_changes(
     client = context.client
     if not context.replace:
         # What this command saved itself is not "already there": a later run may replace it.
-        flow = definition.name if definition.kind == "flow" else None
-        if flow in context.saved_here:
-            flow = None
+        flow = None
+        if (
+            definition.kind == "flow"
+            and ("flow", definition.name) not in context.saved_here
+        ):
+            flow = definition.name
         existing = await client.find_existing(
-            crews=[crew.name for crew in crews if crew.name not in context.saved_here],
+            crews=[
+                crew.name
+                for crew in crews
+                if ("crew", crew.name) not in context.saved_here
+            ],
             flow=flow,
         )
         if existing:
@@ -570,9 +598,10 @@ async def _start(
             emit(f"{name}: enabled tool(s) {', '.join(enabled)} for this workspace")
     imported_crews: list[ImportedCrew] = []
     for crew in crews:
-        replace = context.replace or crew.name in context.saved_here
+        replace = context.replace or ("crew", crew.name) in context.saved_here
         imported_crews.append(await client.import_crew(crew, replace=replace))
-        context.saved_here.add(crew.name)
+        if not context.replace:
+            context.saved_here.add(("crew", crew.name))
         emit(f"{name}: imported crew {imported_crews[-1].name!r}")
     if definition.kind == "crew":
         return await client.run_crew(
@@ -580,11 +609,12 @@ async def _start(
         )
     # The flow file names its crews without the model.
     links = flow_links(imported_crews, context.model) if context.model else None
-    replace = context.replace or definition.name in context.saved_here
+    replace = context.replace or ("flow", definition.name) in context.saved_here
     flow_id = await client.import_flow(
         definition, links or imported_crews, replace=replace
     )
-    context.saved_here.add(definition.name)
+    if not context.replace:
+        context.saved_here.add(("flow", definition.name))
     emit(f"{name}: imported flow {definition.name!r}")
     return await client.run_flow(flow_id, inputs=inputs, model=model)
 

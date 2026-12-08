@@ -104,7 +104,7 @@ A value written `${secret:NAME}` in `kasal.yml` is read when a run starts. It is
 1. The environment variable `KASAL_SECRET_<NAME>` (name upper-cased, any character that is not a letter or digit replaced by `_`), when it is set and not empty.
 2. The key `secrets.keys.<NAME>` of the Databricks secret scope `secrets.scope`.
 
-A value shorter than four characters is refused, because it is almost always a mistake and could not be hidden in the output. The run is `NOT_STARTED`; the message names the variable or the key, never the value.
+A value shorter than four characters is refused, because it is almost always a mistake and could not be hidden in the output. The run is `NOT_STARTED`; the message names the variable or the key, never the value. A value of four to seven characters is used, with a warning that names its key (see [credentials in output](./headless-reference.md#credentials-in-output)).
 
 Create the scope and store each value from your own terminal, one command at a time:
 

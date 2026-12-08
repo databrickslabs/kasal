@@ -252,20 +252,21 @@ class TestStatements:
 
 
 class TestCells:
-    def test_numbers_and_nulls_agree_within_the_tolerance(self):
+    def test_numbers_agree_within_the_tolerance(self):
         assert agree(100.0, 100.0 + 1e-9)
-        assert agree(None, None)
+        assert not agree(None, None)  # NULL is decided by align_cells, not here
         assert not agree(None, 0.0)
         assert not agree(1.0, 1.01)
 
-    def test_a_missing_group_is_null_on_its_side(self):
+    def test_a_group_empty_on_both_sides_is_neither_compared_nor_matching(self):
         reference = cells_of(
             [{"d": "a", "value": "1"}, {"d": "b", "value": None}], ["d"]
         )
         view = cells_of([{"d": "a", "value": "1"}], ["d"])
         alignment = align_cells(reference, view)
-        assert alignment.cells == 2
-        assert alignment.matching == 2
+        assert alignment.cells == 1
+        assert alignment.matching == 1
+        assert alignment.empty_on_both == 1
         assert alignment.differences == ()
 
     def test_a_differing_group_is_listed(self):
@@ -298,6 +299,7 @@ class TestAnswer:
         assert answer["overall"] == {
             "cells_total": 4,
             "cells_aligned": 4,
+            "empty_on_both": 0,
             "pct_aligned": 100.0,
         }
         # YTD is in no view: it is not compared and no statement is run for it.
@@ -656,8 +658,8 @@ class TestCommandLine:
         written = json.loads(out.read_text(encoding="utf-8"))
         assert written["comparison"] == COMPARED_WITH_REFERENCE
         shown = capsys.readouterr().out
-        assert "Fact_Sales.order_count: 1 of 1 cells agree" in shown
-        assert "reference: 1 of 1 cells agree" in shown
+        assert "Fact_Sales.order_count: 1 of 1 compared cells agree" in shown
+        assert "reference: 1 of 1 compared cells agree" in shown
 
     def test_a_warehouse_that_fails_is_exit_code_one(
         self, tmp_path, monkeypatch, capsys

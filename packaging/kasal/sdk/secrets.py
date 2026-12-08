@@ -42,6 +42,10 @@ from kasal.sdk.settings import (
 )
 from kasal.sdk.tool_flags import withheld_note
 
+#: A credential shorter than this is used, but a run and ``validate`` warn about
+#: it: any text equal to it is replaced, so ordinary words can be over-redacted.
+WARN_SECRET_LENGTH = 8
+
 #: The content of a ``${file:…}`` or ``${output:…}`` reference becomes a tool
 #: setting and is sent to the server; a file larger than this is refused.
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -239,6 +243,20 @@ def databricks_secret_reader(profile: str | None, scope: str) -> SecretReader:
     return read
 
 
+def warns_over_redaction(value: str) -> bool:
+    """Whether a credential is short enough to be over-redacted (see ``WARN_SECRET_LENGTH``)."""
+    return MIN_SECRET_LENGTH <= len(value.strip()) < WARN_SECRET_LENGTH
+
+
+def over_redaction_note(where: str) -> str:
+    """The one-line warning about a short credential. It names where the credential
+    comes from, never its value."""
+    return (
+        f"{where} is shorter than {WARN_SECRET_LENGTH} characters: every text equal "
+        "to it is shown as REDACTED, so outputs may be over-redacted"
+    )
+
+
 class Resolver:
     """Resolves the references of one settings file.
 
@@ -261,6 +279,9 @@ class Resolver:
         self._output_dir = Path(output_dir) if output_dir else settings.output_dir
         self._secrets: dict[str, str] = {}
         self._sensitive: set[str] = set()
+        self._labels: dict[str, str] = (
+            {}
+        )  # value -> where it came from (no value shown)
 
     def __repr__(self) -> str:
         return f"Resolver({str(self._settings.path)!r})"
@@ -269,6 +290,17 @@ class Resolver:
     def output_dir(self) -> Path:
         """The folder ``${output:RUN/FILE}`` references are read from."""
         return self._output_dir
+
+    def short_secrets(self) -> list[str]:
+        """Where each resolved credential shorter than ``WARN_SECRET_LENGTH`` came from.
+
+        The labels name the reference and its key or variable, never the value.
+        """
+        return sorted(
+            label
+            for value, label in self._labels.items()
+            if warns_over_redaction(value)
+        )
 
     def sensitive_values(self) -> frozenset[str]:
         """The values resolved so far from ``${secret:…}`` and ``${env:…}``.
@@ -298,6 +330,7 @@ class Resolver:
             raise ResolutionError(_too_short(f"${{env:{name}}}", f"variable {name}"))
         if value:
             self._sensitive.add(value)
+            self._labels.setdefault(value, f"${{env:{name}}}")
         return value
 
     def _file_path(self, name: str) -> Path:
@@ -393,6 +426,9 @@ class Resolver:
                 )
             self._secrets[name] = value
         self._sensitive.add(value)
+        self._labels.setdefault(
+            value, f"${{secret:{name}}} ({self._secret_source(name)})"
+        )
         return value
 
     def _lookup(self, reference: Reference) -> Any:

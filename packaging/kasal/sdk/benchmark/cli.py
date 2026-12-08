@@ -262,15 +262,21 @@ def _print_reference(answer: dict[str, Any], path: Path) -> None:
         for measure, entry in body["measures"].items():
             if "error" in entry:
                 print(f"{table}.{measure}: not compared: {entry['error']}")
-                continue
-            print(
-                f"{table}.{measure}: {entry['cells_aligned']} of "
-                f"{entry['cells_total']} cells agree with the reference "
-                f"({entry['pct_aligned']:.1f} %)"
-            )
+            elif "not_compared" in entry:
+                print(f"{table}.{measure}: not compared: {entry['not_compared']}")
+            else:
+                print(
+                    f"{table}.{measure}: {entry['cells_aligned']} of "
+                    f"{entry['cells_total']} compared cells agree with the reference "
+                    f"({entry['pct_aligned']:.1f} %), "
+                    f"{entry['empty_on_both']} empty on both sides"
+                )
+    for skipped in answer.get("not_checked", []):
+        print(f"{skipped['measure']}: not checked: {skipped['reason']}")
     overall = answer["overall"]
     print(
-        f"reference: {overall['cells_aligned']} of {overall['cells_total']} cells agree"
+        f"reference: {overall['cells_aligned']} of {overall['cells_total']} compared "
+        f"cells agree, {overall['empty_on_both']} empty on both sides"
     )
     print(f"  {path}")
 

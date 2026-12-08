@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from kasal.sdk.benchmark.powerbi_api import PowerBiApi
+from kasal.sdk.benchmark.powerbi_api import ApiError, PowerBiApi
 from kasal.sdk.benchmark.powerbi_model import (
     ModelColumn,
     ModelTable,
@@ -152,6 +152,51 @@ def build_definition(
     return model, tables
 
 
+def _recheck_name(
+    api: PowerBiApi, workspace_id: str, model_name: str, created: str
+) -> None:
+    """Refuse when, after the create, another model holds the name.
+
+    The name was free before the create; another publisher may have taken it in
+    the meantime. Two models of one name cannot be told apart, so the model this
+    run created is removed by the caller. Nothing found is not refused: the
+    lookup then shows no duplicate.
+    """
+    try:
+        found = api.dataset_id(workspace_id, model_name)
+    except ApiError as error:
+        raise PublishError(
+            f"the name {model_name!r} is now held by more than one model ({error})"
+        ) from error
+    if found is not None and found != created:
+        raise PublishError(
+            f"another model named {model_name!r} appeared while this run was publishing"
+        )
+
+
+def _undo_create(
+    api: PowerBiApi,
+    workspace_id: str,
+    dataset_id: str,
+    model_name: str,
+    failure: Exception,
+) -> PublishError:
+    """The error to raise after a failed step: the model this run created is deleted.
+
+    A model left behind would hold the name, so the next run would refuse to
+    publish. When the delete also fails, its id is named so it can be removed
+    by hand; the exit is an error either way.
+    """
+    try:
+        api.delete_model(workspace_id, dataset_id)
+    except (ApiError, PublishError) as error:
+        return PublishError(
+            f"{failure} — and the model {model_name!r} (id {dataset_id}) could not "
+            f"be deleted ({error}); remove it by hand before the next run"
+        )
+    return PublishError(f"{failure} — the model this run created was deleted again")
+
+
 def publish_model(
     model_dir: Path,
     *,
@@ -164,9 +209,15 @@ def publish_model(
 ) -> Published:
     """Build the model from its folder and rows, publish it, refresh it and check it.
 
+    The name is checked before the create and again after it. When a later step
+    fails, the model this call created is deleted again, so that the next run can
+    publish under the same name; if that delete fails too, the id is named in the
+    error.
+
     Raises:
-        PublishError: a name outside the prefix, a model already there, a refresh
-            that did not complete, or a check that returned no value.
+        PublishError: a name outside the prefix, a model already there (or one
+            that appears during the publish), a refresh that did not complete, or
+            a check that returned no value.
     """
     _check_name(model_name)
     if api.dataset_id(workspace_id, model_name) is not None:
@@ -181,11 +232,17 @@ def publish_model(
         table_prefix=table_prefix,
     )
     dataset_id = api.create_model(workspace_id, model_name, bim_parts(model))
-    refresh = api.refresh(workspace_id, dataset_id)
-    if refresh != "Completed":
-        raise PublishError(f"the refresh of {model_name!r} ended as {refresh}")
-    rows = {table.name: len(table.rows) for table in tables}
-    check = _smoke_check(api, workspace_id, dataset_id, tables[0].name)
+    try:
+        _recheck_name(api, workspace_id, model_name, dataset_id)
+        refresh = api.refresh(workspace_id, dataset_id)
+        if refresh != "Completed":
+            raise PublishError(f"the refresh of {model_name!r} ended as {refresh}")
+        rows = {table.name: len(table.rows) for table in tables}
+        check = _smoke_check(api, workspace_id, dataset_id, tables[0].name)
+    except (PublishError, ApiError) as failure:
+        raise _undo_create(
+            api, workspace_id, dataset_id, model_name, failure
+        ) from failure
     return Published(
         name=model_name,
         workspace_id=workspace_id,
@@ -196,6 +253,11 @@ def publish_model(
     )
 
 
+def _dax_table(name: str) -> str:
+    """A table name as a DAX reference: quoted, with an apostrophe doubled."""
+    return "'" + name.replace("'", "''") + "'"
+
+
 def _smoke_check(
     api: PowerBiApi, workspace_id: str, dataset_id: str, table: str
 ) -> str:
@@ -203,7 +265,7 @@ def _smoke_check(
     rows = api.execute(
         workspace_id,
         dataset_id,
-        f"EVALUATE ROW(\"check\", COUNTROWS('{table}'))",
+        f'EVALUATE ROW("check", COUNTROWS({_dax_table(table)}))',
     )
     if not rows:
         raise PublishError("the check query returned no row")

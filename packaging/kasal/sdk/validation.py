@@ -52,13 +52,17 @@ from kasal.sdk.definitions import (
     with_tool_configs,
 )
 from kasal.sdk.models import ModelResolver, model_settings, plan
+from kasal.sdk.problems import SETTINGS, Problem, block, warn
 from kasal.sdk.secrets import (
     Reference,
     ResolutionError,
     Resolver,
     find_references,
     output_references,
+    over_redaction_note,
+    warns_over_redaction,
 )
+from kasal.sdk.server_checks import server_problems, sign_in_problems
 from kasal.sdk.settings import (
     MIN_SECRET_LENGTH,
     ModelSpec,
@@ -70,8 +74,6 @@ from kasal.sdk.settings import (
     literal_secret_values,
     literal_secrets,
 )
-from kasal.sdk.problems import SETTINGS, Problem, block, warn
-from kasal.sdk.server_checks import server_problems, sign_in_problems
 from kasal.sdk.tool_flags import withheld_note
 
 DEPLOYER = "Metric View Deployer"
@@ -201,7 +203,24 @@ def validate(
             lambda own, _reads: _variable_problems(own, specs, typed_in),
         )
     )
+    problems.extend(_short_secret_warnings(settings, resolver))
     return problems
+
+
+def _short_secret_warnings(settings: Settings, resolver: Resolver) -> list[Problem]:
+    """A credential of 4 to 7 characters is used, with a warning that names its key.
+
+    Its value is never shown. A resolved secret is named by its reference and
+    where it is read from; a typed-in one by its place in the settings file.
+    """
+    known = resolver.sensitive_values()
+    notes = [over_redaction_note(label) for label in resolver.short_secrets()]
+    notes += [
+        over_redaction_note(f"{where} (typed in)")
+        for where, value in literal_secret_values(settings)
+        if warns_over_redaction(value) and value not in known
+    ]
+    return [warn(SETTINGS, note) for note in notes]
 
 
 def _per_model(

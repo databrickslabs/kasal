@@ -9,9 +9,11 @@ comparison says whether a metric view agrees with the source data, not whether
 it agrees with Power BI.
 
 The comparison is cell by cell. A cell is one check's group of one measure.
-Two cells agree when both are NULL, or both are numbers equal to a relative
-tolerance of ``REL_TOL``. A group that one side does not return is NULL on
-that side.
+A group that one side does not return is empty on that side, as is a group
+whose value is NULL. A cell empty on both sides is neither compared nor
+matching; it is counted apart. Any other cell is compared: it agrees when both
+sides are numbers equal to a relative tolerance ``REL_TOL``, or within the
+absolute tolerance ``ABS_TOL`` near zero. A value on one side only disagrees.
 """
 
 from __future__ import annotations
@@ -224,9 +226,13 @@ def cells_of(
 
 
 def agree(reference: float | None, view: float | None) -> bool:
-    """Whether two cell values agree: both NULL, or equal to ``REL_TOL``."""
+    """Whether two values agree: both numbers, equal within ``REL_TOL`` or ``ABS_TOL``.
+
+    A NULL on either side never agrees here; ``align_cells`` decides what an
+    empty cell means.
+    """
     if reference is None or view is None:
-        return reference is None and view is None
+        return False
     return math.isclose(reference, view, rel_tol=REL_TOL, abs_tol=ABS_TOL)
 
 
@@ -235,27 +241,42 @@ class Alignment:
     """The result of comparing the cells of two statements.
 
     Attributes:
-        cells: Groups in either statement.
-        matching: Groups whose values agree.
+        cells: Groups compared: those not empty on both sides.
+        matching: Compared groups whose values agree.
         differences: ``(group, reference value, view value)`` of the others.
+        empty_on_both: Groups empty on both sides (NULL, or not returned), which
+            are neither compared nor matching.
     """
 
     cells: int
     matching: int
     differences: tuple[tuple[Cell, float | None, float | None], ...]
+    empty_on_both: int = 0
 
 
 def align_cells(
     reference: Mapping[Cell, float | None], view: Mapping[Cell, float | None]
 ) -> Alignment:
-    """Compare two sets of cells group by group; a missing group is NULL."""
-    groups = sorted(set(reference) | set(view), key=repr)
-    differences = tuple(
-        (group, reference.get(group), view.get(group))
-        for group in groups
-        if not agree(reference.get(group), view.get(group))
-    )
-    return Alignment(len(groups), len(groups) - len(differences), differences)
+    """Compare two sets of cells group by group.
+
+    A group that one side does not return is empty on that side. A group empty
+    on both sides is counted in ``empty_on_both`` and is neither compared nor
+    matching. Every other group is compared: a group present with a value on one
+    side only, or with NULL on one side and a value on the other, is a difference.
+    """
+    compared = matching = empty = 0
+    differences: list[tuple[Cell, float | None, float | None]] = []
+    for group in sorted(set(reference) | set(view), key=repr):
+        expected, actual = reference.get(group), view.get(group)
+        if expected is None and actual is None:
+            empty += 1
+            continue
+        compared += 1
+        if agree(expected, actual):
+            matching += 1
+        else:
+            differences.append((group, expected, actual))
+    return Alignment(compared, matching, tuple(differences), empty)
 
 
 def _text_or_none(value: Any) -> str | None:

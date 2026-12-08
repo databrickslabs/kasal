@@ -368,14 +368,28 @@ def _private_files() -> Iterator[None]:
         os.umask(before)
 
 
-def _data_directory(path: Path) -> None:
+def _data_directory(path: Path) -> Path:
     """Create the data directory for its owner only, or accept one that is Kasal's.
 
     A folder that does not exist is created private. An empty folder, or one that
     already holds Kasal's database or lock file, is made private. Any other folder
     with files in it is someone else's (``data_dir: ~`` is a home folder): its mode
     is not changed and the run is refused, rather than locking the owner out.
+
+    The folder itself must not be a symbolic link. A link is refused rather than
+    followed: its target is then not judged, nor chmod-ed, on the link's say-so.
+    The same rule applies to output folders (``artifacts``, ``kasal init``). A
+    link above the folder (``/tmp`` on macOS) is normal and is not refused.
+
+    Returns:
+        The folder's real path, with the links above it resolved.
     """
+    if path.is_symlink():
+        raise TransportError(
+            f"{path} is a symbolic link; choose a real folder for server.data_dir "
+            "(a link is refused, not followed, so the folder it points at keeps its "
+            "permissions and its contents)"
+        )
     if path.exists() and not path.is_dir():
         raise TransportError(f"{path} is not a folder; choose a folder for data_dir")
     try:
@@ -391,6 +405,7 @@ def _data_directory(path: Path) -> None:
         raise TransportError(
             f"{path} cannot be made private for this run ({type(error).__name__})"
         ) from None
+    return path.resolve()
 
 
 def _is_kasal_folder(path: Path) -> bool:
@@ -532,14 +547,14 @@ async def local_app(
             directory, or this is the child process of a run (no main guard).
     """
     _refuse_run_child()
-    data_dir = Path(data_dir).expanduser().resolve()
+    given = Path(data_dir).expanduser().absolute()
     extra = dict(extra_env or {})
     reserved = sorted(set(extra) & set(OWNED_ENV))
     if reserved:
         raise TransportError(f"extra_env may not set {', '.join(reserved)}")
+    data_dir = _data_directory(given)
     database = data_dir / KASAL_DATABASE
     logs = data_dir / "logs"
-    _data_directory(data_dir)
     logs.mkdir(exist_ok=True, mode=_PRIVATE_DIR)  # made by this run, in its folder
     if database.is_file():  # left by an earlier version, or copied in
         try:

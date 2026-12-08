@@ -307,6 +307,8 @@ class _Judge:
         )
         share = _match_share(entry)
         if share is None:
+            if entry.get("not_compared"):
+                return _Judged(outcome(NOT_COMPARED, str(entry["not_compared"])))
             if entry.get("error"):
                 reason = f"the comparison of this measure failed: {entry['error']}"
             elif place.measure in _items(report.get("timed_out_measures")):
