@@ -1,9 +1,10 @@
 """Power BI report pages as PNG images, through the public Export To File REST API.
 
 ``POST .../reports/{report}/ExportTo`` starts an export job, ``GET .../exports/{id}`` reports
-its status and ``GET .../exports/{id}/file`` returns the file. One job per page, so each
-file is one PNG (several pages in one job come back as a zip; a zip is still read, first
-image only).
+its status and ``GET .../exports/{id}/file`` returns the file. All pages go into one job: a
+job takes minutes whatever it holds, and its file is then a zip with one PNG per page, named
+by page id (``overview.png``; seen on the service on 2026-12-09). A job for one page returns
+the PNG itself. A page the file does not hold is asked for again in a job of its own.
 
 Export To File needs the report on a capacity and the tenant setting that lets the caller
 export reports as images. A page that cannot be exported is returned with a reason; nothing
@@ -12,9 +13,9 @@ through the shared throttling retry.
 
 A job is slow: the service asks for 30 seconds between status calls (``Retry-After``), and a
 report that does not render keeps its job running for about nine minutes before it answers
-with a blank page (run of 2026-12-09). So a job is waited for up to ``_MAX_WAIT_S``, with
-status calls that start close together and settle at the service's interval, and a few
-jobs run at a time.
+with blank pages (run of 2026-12-09). So a job is waited for up to ``_MAX_WAIT_S`` (longer
+for several pages), with status calls that start close together and settle at the
+service's interval.
 """
 
 from __future__ import annotations
@@ -41,10 +42,11 @@ _POLL_INTERVAL_S = 3.0
 _POLL_BACKOFF = 1.5
 #: Longest gap between two status calls when the service names none.
 _MAX_POLL_INTERVAL_S = 30.0
-#: Longest wait for one export job.
+#: Longest wait for an export job of one page, and what each further page adds.
 _MAX_WAIT_S = 660.0
-#: Export jobs running at the same time (the service limits them per capacity; a refusal
-#: for too many is retried by the throttling retry).
+_WAIT_PER_PAGE_S = 30.0
+#: Jobs for single pages running at the same time (the service limits them per capacity;
+#: a refusal for too many is retried by the throttling retry).
 _CONCURRENT_EXPORTS = 3
 _REASON_CHARS = 200
 #: Pages exported per run; the rest are reported, not exported.
@@ -147,6 +149,25 @@ def _png(content: bytes) -> bytes:
     raise ExportRefused("export file is not a PNG image")
 
 
+def _images(content: bytes, page_ids: list[str]) -> dict[str, bytes]:
+    """``{page id: PNG}`` of the file of a job for several pages: a zip with
+    ``<page id>.png`` per page. Pages the file does not name are left out."""
+    if not content.startswith(_ZIP_MAGIC):
+        raise ExportRefused("export file is not a zip of PNG images")
+    wanted = {page_id.casefold(): page_id for page_id in page_ids}
+    found: dict[str, bytes] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            for name in archive.namelist():
+                stem = name.rsplit("/", 1)[-1].rsplit(".", 1)[0].casefold()
+                data = archive.read(name) if stem in wanted else b""
+                if data.startswith(_PNG_MAGIC):
+                    found[wanted[stem]] = data
+    except zipfile.BadZipFile:
+        raise ExportRefused("export file is not a zip of PNG images") from None
+    return found
+
+
 def _order(row: Mapping[str, object]) -> int:
     order = row.get("order")
     return order if isinstance(order, int) else 0
@@ -189,12 +210,32 @@ async def export_page(
     sleep: Sleep = asyncio.sleep,
 ) -> bytes:
     """One report page as PNG bytes. Raises :class:`ExportRefused` with the reason."""
+    file = await export_file(
+        client, token, workspace_id, report_id, [page_id], sleep=sleep
+    )
+    return _png(file)
+
+
+async def export_file(
+    client: Client,
+    token: str,
+    workspace_id: str,
+    report_id: str,
+    page_ids: list[str],
+    *,
+    sleep: Sleep = asyncio.sleep,
+) -> bytes:
+    """The file of one export job for ``page_ids``: a PNG for one page, a zip of PNGs for
+    several. Raises :class:`ExportRefused` with the reason."""
     base = _reports_url(workspace_id, report_id)
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     payload = {
         "format": "PNG",
-        "powerBIReportConfiguration": {"pages": [{"pageName": page_id}]},
+        "powerBIReportConfiguration": {
+            "pages": [{"pageName": page_id} for page_id in page_ids]
+        },
     }
+    limit = _MAX_WAIT_S + _WAIT_PER_PAGE_S * (len(page_ids) - 1)
     started = await send_with_throttle_retry_async(
         lambda: client.post(base + "/ExportTo", headers=headers, json=payload),
         "Export To File",
@@ -208,7 +249,7 @@ async def export_page(
     # The export id is opaque text from the service: one path segment, quoted.
     status_url = f"{base}/exports/{quote(export_id, safe='')}"
     waited, interval = 0.0, _POLL_INTERVAL_S
-    while waited < _MAX_WAIT_S:
+    while waited < limit:
         await sleep(interval)
         waited += interval
         poll = await send_with_throttle_retry_async(
@@ -225,7 +266,7 @@ async def export_page(
             )
             if file.status_code != 200:
                 raise ExportRefused(_error_reason("Export file", file))
-            return _png(file.content)
+            return bytes(file.content)
         if status == "Failed":
             raise ExportRefused("Export To File: the export job failed")
         # Close together at first (a small page is ready in seconds), then no more
@@ -246,15 +287,34 @@ async def export_pages(
     """Each page of ``pages`` (``(id, display name)``) as an image or a reason, in the
     order given.
 
-    A few jobs run at a time (``_CONCURRENT_EXPORTS``): one job takes minutes, and the
-    service limits how many a capacity runs at once.
+    One job for all pages. A page its file does not hold gets a job of its own, a few at
+    a time (``_CONCURRENT_EXPORTS``). A job for all pages that is refused or fails is the
+    reason of every page: a second attempt per page would only repeat it.
     """
+    capped = [page_id for page_id, _ in pages[:MAX_PAGES]]
+    found: dict[str, bytes] = {}
+    refused = ""
+    if len(capped) > 1:
+        try:
+            file = await export_file(
+                client, token, workspace_id, report_id, capped, sleep=sleep
+            )
+            found = _images(file, capped)
+        except (ExportRefused, ValueError) as error:
+            logger.info("Export To File: not exported (%s)", type(error).__name__)
+            refused = str(error)
+        except (httpx.HTTPError, OSError) as error:
+            refused = f"Export To File: network error ({type(error).__name__})"
     gate = asyncio.Semaphore(_CONCURRENT_EXPORTS)
 
     async def one(index: int, page_id: str, name: str) -> PageImage:
         if index >= MAX_PAGES:
             reason = f"not exported: only the first {MAX_PAGES} pages are compared"
             return PageImage(page_id, name, reason=reason)
+        if page_id in found:
+            return PageImage(page_id, name, found[page_id])
+        if refused:
+            return PageImage(page_id, name, reason=refused)
         try:
             async with gate:
                 png = await export_page(

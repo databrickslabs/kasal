@@ -4,11 +4,16 @@ references of a PBIR report listed ``pages.json`` as a page and every measure as
 """
 
 import base64
+import json
 import struct
 import zlib
 from pathlib import Path
 
-from src.services.tools.dashboard_creator_utils import page_export, screenshots
+from src.services.tools.dashboard_creator_utils import (
+    page_compare,
+    page_export,
+    screenshots,
+)
 from src.services.tools.dashboard_creator_utils.png_check import is_blank_png
 from src.services.tools.powerbi_report_references_tool import (
     PowerBIReportReferencesTool,
@@ -85,6 +90,45 @@ async def test_two_drawn_images_are_compared():
     assert next(e for e in entries if e["page"] == "Sales")["status"] == "compared"
 
 
+# ── the kinds the first real comparison showed were missing ──────────────────
+
+
+def test_a_series_split_and_a_number_format_are_kinds_of_their_own():
+    reply = json.dumps(
+        {
+            "summary": "s",
+            "differences": [
+                {"kind": "different_series", "visual": "Line", "detail": "by year"},
+                {"kind": "number_format", "visual": "Card", "detail": "426.85M"},
+                {"kind": "made_up", "visual": "x", "detail": "y"},
+            ],
+        }
+    )
+    _, differences = page_compare.parse_reply(reply)
+    assert [d["kind"] for d in differences] == [
+        "different_series",
+        "number_format",
+        "other",
+    ]
+
+
+async def test_the_model_is_told_what_is_not_a_wrong_value_or_chart_type():
+    seen = []
+
+    async def model(messages, _name):
+        seen.extend(messages)
+        return '{"summary": "", "differences": []}'
+
+    await page_compare.compare_page("Overview", DRAWN, DRAWN, "m", model)
+    text = seen[1]["content"][0]["text"]
+
+    for kind in page_compare.DIFFERENCE_KINDS:
+        assert kind in text
+    assert "that is not a wrong value" in text
+    assert "a line chart and a line chart are the same kind" in text
+    assert "a slicer or filter is a visual too" in text
+
+
 # ── a slow export job ────────────────────────────────────────────────────────
 
 
@@ -145,7 +189,21 @@ async def test_without_a_retry_after_the_gap_still_has_a_ceiling():
     assert page_export._retry_after(FakeResponse(headers={"Retry-After": "5"})) == 5.0
 
 
-async def test_jobs_run_a_few_at_a_time_and_results_keep_the_page_order():
+async def test_several_pages_are_one_job_waited_for_a_little_longer():
+    waits = Waits()
+    pages = [(f"p{i}", f"Page {i}") for i in range(4)]
+    client = SlowPowerBI(polls_before_done=10**6)
+    images = await _export(client, pages, waits)
+
+    assert len(client.jobs) == 1
+    limit = page_export._MAX_WAIT_S + 3 * page_export._WAIT_PER_PAGE_S
+    assert limit <= sum(waits.seconds) < limit + 30
+    assert {i.reason.split(" after ")[0] for i in images} == {
+        "Export To File: not finished"
+    }
+
+
+async def test_pages_asked_for_again_run_a_few_at_a_time_in_page_order():
     running, most = 0, 0
 
     class Counting(FakePowerBI):
@@ -168,10 +226,12 @@ async def test_jobs_run_a_few_at_a_time_and_results_keep_the_page_order():
 
         await asyncio.sleep(0)
 
-    images = await _export(Counting(polls_before_done=3), pages, yielding)
+    client = Counting(polls_before_done=3, left_out={p for p, _ in pages})
+    images = await _export(client, pages, yielding)
 
     assert [i.page_name for i in images] == [name for _, name in pages]
     assert all(i.png == PNG for i in images)
+    assert len(client.jobs) == 9  # the job for all pages, then one per page
     assert most == page_export._CONCURRENT_EXPORTS
 
 

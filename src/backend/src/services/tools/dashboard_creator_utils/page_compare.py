@@ -4,11 +4,17 @@ One model call per page, through the configured LLM path (``LLMManager``): the t
 as ``image_url`` content blocks with base64 data URLs. The reply is a JSON list of
 differences, each of one kind:
 
-* ``missing_visual``: a visual of the Power BI page has no counterpart,
+* ``missing_visual``: a visual of the Power BI page (a slicer too) has no counterpart,
 * ``wrong_chart_type``: the counterpart is another kind of chart,
+* ``different_series``: the same kind of chart, split into other series,
 * ``wrong_values``: numbers or labels that can be read differ,
+* ``number_format``: the same number, shown another way (``426.85M`` / ``426,848,786.9``),
 * ``layout``: position, size or order differ,
 * ``other``.
+
+``different_series`` and ``number_format`` were added after the first comparison of two
+rendered pages (2026-12-09): the model had called a number in another format a wrong value
+and a line split by year a wrong chart type, and had passed over a slicer.
 
 The result is a report entry. It never changes the dashboard. A page that cannot be
 compared (no image on one side, an image too large, a model error, an unreadable reply)
@@ -30,7 +36,9 @@ logger = logging.getLogger(__name__)
 DIFFERENCE_KINDS = (
     "missing_visual",
     "wrong_chart_type",
+    "different_series",
     "wrong_values",
+    "number_format",
     "layout",
     "other",
 )
@@ -55,11 +63,15 @@ _INSTRUCTIONS = (
     'Page: {page}\nReturn {{"summary": "<one sentence>", "differences": '
     '[{{"kind": "<kind>", "visual": "<title or short description of the Power BI '
     'visual>", "detail": "<what differs>"}}]}}.\n'
-    "kind is one of: missing_visual (a Power BI visual has no counterpart), "
-    "wrong_chart_type (the counterpart is another kind of chart), wrong_values "
-    "(numbers or labels you can read differ; quote both), layout (position, size or "
-    "order differ), other. Do not report colours, fonts or themes. An empty list means "
-    "no difference was found."
+    "kind is one of: missing_visual (a Power BI visual has no counterpart; a slicer "
+    "or filter is a visual too), wrong_chart_type (the counterpart is another kind of "
+    "chart; a line chart and a line chart are the same kind), different_series (the "
+    "same kind of chart, but split into other series or grouped by another field), "
+    "wrong_values (numbers or labels you can read differ; quote both), number_format "
+    "(the same number shown another way, such as 426.85M and 426,848,786.9: that is "
+    "not a wrong value; quote both), layout (position, size or order differ), other. "
+    "Go through every visual of the Power BI page, one by one. Do not report colours, "
+    "fonts or themes. An empty list means no difference was found."
 )
 
 

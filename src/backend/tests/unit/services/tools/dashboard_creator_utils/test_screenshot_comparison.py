@@ -45,11 +45,14 @@ class FakeResponse:
 class FakePowerBI:
     """Export To File as the public REST API describes it: start, poll, download."""
 
-    def __init__(self, *, refuse=None, fail=(), file=PNG, polls_before_done=1):
+    def __init__(
+        self, *, refuse=None, fail=(), file=PNG, polls_before_done=1, left_out=()
+    ):
         self.refuse = refuse  # a FakeResponse for every ExportTo call
         self.fail = set(fail)  # page ids whose job ends "Failed"
         self.file = file
         self.polls_before_done = polls_before_done
+        self.left_out = set(left_out)  # page ids a job for several pages leaves out
         self.jobs = {}
         self.polled = {}
         self.calls = []
@@ -60,9 +63,12 @@ class FakePowerBI:
         assert url == f"{BASE}/ExportTo" and json["format"] == "PNG"
         if self.refuse is not None:
             return self.refuse
-        [page] = json["powerBIReportConfiguration"]["pages"]
+        names = [
+            page["pageName"] for page in json["powerBIReportConfiguration"]["pages"]
+        ]
         export_id = f"job={len(self.jobs)}"
-        self.jobs[export_id] = page["pageName"]
+        # One page: its id. Several: the tuple of ids (the file is then a zip).
+        self.jobs[export_id] = names[0] if len(names) == 1 else tuple(names)
         return FakeResponse(202, {"id": export_id, "status": "NotStarted"})
 
     async def get(self, url, *, headers):
@@ -75,13 +81,27 @@ class FakePowerBI:
             return FakeResponse(200, {"value": pages})
         tail = url.removeprefix(f"{BASE}/exports/")
         if tail.endswith("/file"):
-            return FakeResponse(200, content=self.file)
+            job = self.jobs[tail.removesuffix("/file").replace("%3D", "=")]
+            return FakeResponse(200, content=self._file(job))
         export_id = tail.replace("%3D", "=")
         self.polled[export_id] = self.polled.get(export_id, 0) + 1
-        if self.jobs[export_id] in self.fail:
+        job = self.jobs[export_id]
+        if self.fail & set(job if isinstance(job, tuple) else [job]):
             return FakeResponse(200, {"status": "Failed"})
         done = self.polled[export_id] >= self.polls_before_done
         return FakeResponse(200, {"status": "Succeeded" if done else "Running"})
+
+    def _file(self, job):
+        """One page: the file as given. Several: a zip with ``<page id>.png`` each, as
+        the service returned it on 2026-12-09."""
+        if not isinstance(job, tuple):
+            return self.file
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            for page_id in job:
+                if page_id not in self.left_out:
+                    z.writestr(f"{page_id}.png", self.file)
+        return archive.getvalue()
 
 
 async def _no_sleep(_seconds):
@@ -109,9 +129,32 @@ async def test_each_page_is_exported_as_a_png_after_polling():
         ("Sales", PNG, ""),
         ("Detail", PNG, ""),
     ]
-    assert client.jobs == {"job=0": "p1", "job=1": "p2"}  # one job per page
-    assert client.polled == {"job=0": 3, "job=1": 3}
+    assert client.jobs == {"job=0": ("p1", "p2")}  # one job for all pages
+    assert client.polled == {"job=0": 3}
     assert f"{BASE}/exports/job%3D0/file" in [url for _, url in client.calls]
+
+
+async def test_a_page_the_zip_leaves_out_gets_a_job_of_its_own():
+    client = FakePowerBI(left_out={"p2"})
+    images = await _export(client, [("p1", "Sales"), ("p2", "Detail")])
+
+    assert [(i.page_name, i.png) for i in images] == [("Sales", PNG), ("Detail", PNG)]
+    assert client.jobs == {"job=0": ("p1", "p2"), "job=1": "p2"}
+
+
+async def test_a_failed_job_for_all_pages_is_the_reason_of_each_page():
+    client = FakePowerBI(fail={"p2"})
+    images = await _export(client, [("p1", "Sales"), ("p2", "Detail")])
+
+    assert [i.reason for i in images] == ["Export To File: the export job failed"] * 2
+    assert len(client.jobs) == 1  # not asked again page by page
+
+
+async def test_a_file_for_several_pages_that_is_no_zip_is_a_reason():
+    client = FakePowerBI()
+    client._file = lambda job: b"<html>"
+    images = await _export(client, [("p1", "Sales"), ("p2", "Detail")])
+    assert {i.reason for i in images} == {"export file is not a zip of PNG images"}
 
 
 async def test_a_zip_of_pages_yields_its_first_png():

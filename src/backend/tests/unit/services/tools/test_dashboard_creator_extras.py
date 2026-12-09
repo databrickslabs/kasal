@@ -291,7 +291,8 @@ def test_the_comparison_runs_after_publish_and_only_adds_to_the_report():
     )  # the dashboard is the same with and without the comparison
     assert model.await_args.kwargs["model"] == "vision-model"
     # page ids come from the definition; the hidden detail page is exported, the tooltip page is not
-    assert sorted(fake.jobs.values()) == ["p_detail", "p_sales"]
+    # (one export job for both pages)
+    assert [sorted(job) for job in fake.jobs.values()] == [["p_detail", "p_sales"]]
     pages = {p["page"]: p for p in output["screenshot_comparison"]["pages"]}
     assert pages["Sales"]["status"] == "compared"
     assert pages["Sales"]["differences"] == [

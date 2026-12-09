@@ -157,9 +157,9 @@ Limits to know:
 
 Off by default (`screenshot_comparison: true` turns it on). It costs one Power BI export job and one vision-model call per page, and it needs the right to export.
 
-1. **Power BI page images.** Each page is exported as PNG through the Power BI REST API ([Export To File](https://learn.microsoft.com/rest/api/power-bi/reports/export-to-file-in-group)): one job per page, three jobs at a time, each waited for up to eleven minutes (status calls start three seconds apart and settle at the interval the service asks for, 30 seconds). This needs the report on a capacity and the tenant setting that allows the identity to export reports as images. At most 20 pages per run. A report that does not render in Power BI is still exported, as a blank page: such an image (one colour) is reported as `not_compared` and is not sent to the model.
+1. **Power BI page images.** Each page is exported as PNG through the Power BI REST API ([Export To File](https://learn.microsoft.com/rest/api/power-bi/reports/export-to-file-in-group)): one job for all pages, whose file is a zip with one PNG per page named by page id; a page the file does not hold gets a job of its own, three at a time. A job is waited for up to eleven minutes, half a minute more per further page (status calls start three seconds apart and settle at the interval the service asks for, 30 seconds). This needs the report on a capacity and the tenant setting that allows the identity to export reports as images. At most 20 pages per run. A report that does not render in Power BI is still exported, as a blank page: such an image (one colour) is reported as `not_compared` and is not sent to the model.
 2. **Dashboard page images.** No documented API returns a rendered dashboard page (see "What an AI/BI dashboard supports"), so the tool cannot produce the image. You supply the images in `lakeview_page_images_json` (`{page display name: base64 PNG}`), for example from screenshots of an earlier run's dashboard. A page without a supplied image is reported as `not_compared`, with whether the Power BI image could be exported. So the comparison takes two runs of the tool: the first builds the dashboard, you take the screenshots, and the second (which updates the same dashboard) compares.
-3. **Comparison.** For each page with both images, a vision model lists the differences through the configured LLM path: `missing_visual`, `wrong_chart_type`, `wrong_values` (where numbers can be read), `layout`, `other`.
+3. **Comparison.** For each page with both images, a vision model lists the differences through the configured LLM path: `missing_visual` (a slicer counts as a visual), `wrong_chart_type`, `different_series` (the same kind of chart, split into other series), `wrong_values` (where numbers can be read), `number_format` (the same number shown another way), `layout`, `other`.
 
 The result is in the output (`screenshot_comparison`) and in the per-page coverage. **It never changes the dashboard.** A refused export, a missing capacity, a missing credential, a model error or an unreadable model reply is an entry with a reason, not a failed run. Page images are not returned in the output.
 
@@ -304,12 +304,26 @@ What the model listed, and whether it is true when both images are looked at:
 
 Not listed by the model: the year slicer of the Power BI page, which the dashboard does not have.
 
+**After that comparison, two changes in code:**
+
+- **The kinds.** The model had called a number in another format a wrong value and a line split by year a wrong chart type, and had passed over the slicer. The instructions now name `number_format` and `different_series`, say that a slicer is a visual, and ask for every Power BI visual in turn. The same two images, compared again through the model step:
+
+    | Kind | What it said | True? |
+    |---|---|---|
+    | `missing_visual` | The bar chart by market segment is not in the dashboard | True |
+    | `different_series` | One line in Power BI, one line per year in the dashboard | True, and now under the right kind |
+    | `number_format` | "426.85M" in Power BI, "426,848,786.9" in the dashboard | True, and no longer a wrong value |
+    | `other` | The year filter shows three years as checkboxes in Power BI; the dashboard shows seven years in a legend | Half true: the slicer is seen now, but it has no counterpart at all (the legend is not one), and three years are only what fits in the slicer's box |
+    | `layout` | Card top left, bar chart below, line chart right, slicer top right; line chart left, card right in the dashboard | True |
+
+- **One export job for all pages.** Asked for two named pages, the service returned one zip with a PNG per page, named by page id, in the time of one job. The tool now starts one job for all pages and reads the zip by page id; a page the zip does not hold gets a job of its own. Checked on the service only for the shape of the file (the pages were blank, the report being the unpublished one); the new code path itself has run in unit tests only.
+
 Still not verified:
 
 - **The comparison of two rendered pages through the tool itself.** The one comparison above went through the model step, with a Power BI image the tool could not have obtained. It needs the corrected report published, so that Export To File returns the page.
 - Whether the differences are as good on other pages: one page was judged, by one reader.
 - An export of a report that renders, with this identity on this capacity: how long it takes, and that the image shows the page (an export on 2026-12-07 of another report returned a real image).
-- One export job for all pages. Asked for two named pages, the service returned a zip with one PNG per page, named by page id, in the time of one job (checked on the blank pages). The tool still starts one job per page and reads the first image of a zip; the change is not made.
+- The one-job export in a run of the tool against the service, and the zip of a report whose page ids are not readable names.
 - The run through a crew or the `kasal run dashboard` flow: the three tools were called directly.
 
 ### Titles and number formats (code change after the browser check)
