@@ -420,7 +420,31 @@ A live run of the Microsoft sample's definition on synthetic rows (the sample's 
 | Business | 47 | 33 (70.2 %) | 17 / 16 | | | | 25 (53.2 %) |
 | All | 58 | 34 | 18 / 16 | 34 | 869 | 829 | 26 (44.8 %) |
 
-The 26 measures at the bar match every cell, among them the four previous-month windows, the ratio under a removed context, the what-if parameter measure and the four rank measures (each compared at the grain it is stated to be right at). The eight rank-conditional measures (`IF(rank < n, measure, 0)`) did not match: the view gave NULL where the DAX gives 0 (40 cells, all of this kind). That was a defect of the translation and is fixed in the commit after this run (the filtered aggregate is wrapped so that it gives 0); the fix is unit-tested and has not been re-run live. The negative control of this run was not made: the workspace sign-in expired before it.
+The 26 measures at the bar match every cell, among them the four previous-month windows, the ratio under a removed context, the what-if parameter measure and the four rank measures (each compared at the grain it is stated to be right at). The eight rank-conditional measures (`IF(rank < n, measure, 0)`) did not match: the view gave NULL where the DAX gives 0 (40 cells, all of this kind). That was a defect of the translation and is fixed in the commit after this run (the filtered aggregate is wrapped so that it gives 0) and confirmed by the second run below. The negative control of this run was not made: the workspace sign-in expired before it.
+
+### 2026-12-09: `sales_returns_sample` live again, after the fix
+
+The same run at Kasal commit `e8edb21f8` (what-if value 25, static ranks on, LLM off). Folder `results_live/2026-12-09_e8edb21f8/`, with the generated YAML and the answers of each step under `evidence/`.
+
+| Scope | In scope | Translated | Exact / stated difference | Compared | Cells compared | Cells matching | At or above 90 % |
+|---|---|---|---|---|---|---|---|
+| Business | 47 | 33 (70.2 %) | 17 / 16 | | | | 33 (70.2 %) |
+| All | 58 | 34 | 18 / 16 | 34 | 869 | 869 | 34 (58.6 %) |
+
+The eight rank-conditional measures now match every cell; the only change in the generated view is the `COALESCE(..., 0)` on them. Negative control, against the same deployed views with a scratch copy of the reference changed: a total multiplied by 1.01, a measure summing the wrong rows and a NULL in place of a 0 were each reported (40 cells in exactly those three measures); a total changed by 1e-7, inside the tolerance, was not. The deployer reports three definition differences on window measures (`wif_sales` and the two helper measures) with status deployed, as in the first run; they were not looked into. Not compared with Power BI.
+
+### 2026-12-09: with the LLM translation on
+
+Run at Kasal commit `e8edb21f8`, endpoint `databricks-claude-sonnet-4-5`, default options, about 3.5 minutes, nothing deployed, not compared with Power BI. Folder `results_llm/2026-12-09_e8edb21f8/`.
+
+| Model | Business measures | Rules only | With the LLM | Added by the LLM |
+|---|---|---|---|---|
+| `example_sales` | 9 | 8 | 8 | none |
+| `synthetic_retail` | 30 | 21 | 25 | `Sales per Customer`, `Bike Sales`, `Large Order Sales`, `Channel Weighted Sales` |
+| `sales_returns_sample` | 47 | 20 | 20 | none |
+| `regional_sales_sample` | 13 | 6 | 10 | `Revenue In Pipeline`, `Revenue Open`, `Forecast`, `Forecast by Win/Loss Ratio` |
+
+Read from the SQL, three of the eight added measures should not count. `Revenue In Pipeline` filters on a name that is neither a column of the source nor a dimension of the view, so it would fail at deploy, and `Forecast` reads it. `Bike Sales` filters where DAX replaces the query's filter on that column, and is recorded as exact with no stated difference. So the figures to trust from this run are 24 of 30 for `synthetic_retail` and 8 of 13 for `regional_sales_sample`. The LLM declines the rank and what-if chains of `sales_returns_sample`, as the rules do.
 
 ### 2026-12-09: all four models, deterministic only
 
@@ -574,9 +598,9 @@ The result files, with the reason for every untranslated measure, are in `src/ba
 
 - **Attempted, not completed:** a comparison with Power BI. On 2026-12-08 the model `example_sales` was published from its definition and rows with the Fabric create call (`POST /v1/workspaces/{id}/semanticModels`, TMSL with inline partitions). The service refused it with `Dataset_Import_FailedToImportDataset: Model (or item) count exceed the maximum limit`, and nothing was created. The target workspace held 1,055 items, and Fabric caps a workspace at 1,000 items (semantic models count toward it), so every creation route into that workspace is refused; the publish needs a workspace below the cap. The publish command is `python -m kasal.sdk.benchmark publish-powerbi` (see the `example_sales` README); it has run against the real service only up to that refusal. Until a model is published, no result is compared with Power BI, and the template's `benchmark` run with the comparison switched on and the live job of the CI workflow have not been executed.
 
-- **Verified:** a live run of `sales_returns_sample` on synthetic rows against reference SQL: generate, deploy and check of 36 view measures passed; 829 of 869 compared cells match; the 40 that differed were the NULL-for-0 defect of the eight rank-conditional measures, fixed afterwards and not re-run. Result: `results_live/2026-12-09_3827534e0/`. This is not a comparison with Power BI, and not the sample's own data.
+- **Verified:** a live run of `sales_returns_sample` on synthetic rows against reference SQL: generate, deploy and check of 36 view measures passed; 869 of 869 compared cells match (`results_live/2026-12-09_e8edb21f8/`). The first run of that day matched 829 of 869 (`results_live/2026-12-09_3827534e0/`): the 40 that differed were the NULL-for-0 defect of the eight rank-conditional measures, fixed in between. The negative control was run: three deliberately wrong references were each reported as differing, and a change inside the tolerance was not. This is not a comparison with Power BI, and not the sample's own data.
 
-- **Not verified:** `sales_returns_sample` against Power BI (no model is published from this definition); its negative control; `regional_sales_sample` (never deployed).
+- **Not verified:** `sales_returns_sample` against Power BI (no model is published from this definition); `regional_sales_sample` (never deployed); any deploy of a translation the LLM made.
 
 ## Related
 
