@@ -111,3 +111,20 @@ def test_flag_reads_booleans_and_text(raw, expected):
 def test_flag_refuses_other_values():
     with pytest.raises(ValueError):
         flag("maybe")
+
+
+@pytest.mark.parametrize(
+    ("dax", "zero"),
+    [
+        ("IF([Top N]<4,[Net Sales],0)", True),
+        ("IF([Top N]<=3,0,[Net Sales])", True),
+        ("IF([Top N]<4,[Net Sales],BLANK())", False),
+        ("IF([Top N]<4,[Net Sales])", False),
+    ],
+)
+def test_only_a_written_zero_makes_the_other_branch_zero(dax: str, zero: bool) -> None:
+    """BLANK() and an omitted third argument stay blank, so the view's NULL is already right."""
+    reader, reason = parse_reader(dax)
+    assert reader is not None, reason
+    assert reader.otherwise_zero is zero
+

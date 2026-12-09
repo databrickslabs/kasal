@@ -69,7 +69,11 @@ def test_option_on_builds_rank_measure_dependent_and_source():
     assert rank.stated_difference.startswith(RANK_TEXT)
     assert "group by product" in rank.stated_difference
     dep = names["Product Sales Top 3"]
-    assert dep.sql_expr == f"{SALES_SQL} FILTER (WHERE source.product_net_sales_rank < 4)"
+    # The DAX is IF(rank < 4, [Net Sales], 0): a member outside the rank gets 0, where a filtered
+    # aggregate over no rows is NULL (found by comparing a deployed view with reference SQL).
+    assert dep.sql_expr == (
+        f"COALESCE({SALES_SQL} FILTER (WHERE source.product_net_sales_rank < 4), 0)"
+    )
     assert dep.stated_difference.startswith(RANK_TEXT)
     dims = {d["name"]: d for d in spec.dimensions}
     assert dims["product_net_sales_rank"]["expr"] == "source.product_net_sales_rank"

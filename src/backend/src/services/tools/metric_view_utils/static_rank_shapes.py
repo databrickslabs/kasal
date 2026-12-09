@@ -89,6 +89,8 @@ class RankReader:
         dimension: The dimension a ``FILTER`` ranges over; None for an ``IF``.
         all_members: The filter ranges over ``ALL(...)``: Power BI then gives the total of the top
             members in every row of the query, not each member's own value.
+        otherwise_zero: An ``IF`` whose other branch is the number 0: where the rank does not hold
+            the measure is 0, not blank.
     """
 
     measure: str
@@ -97,6 +99,7 @@ class RankReader:
     number: int
     dimension: DimensionArg | None
     all_members: bool
+    otherwise_zero: bool = False
 
 
 def flag(raw: object) -> bool:
@@ -213,14 +216,23 @@ def _if_reader(text: str) -> tuple[RankReader | None, str]:
     true_ref = _MEASURE_REF.match(true_part)
     false_ref = _MEASURE_REF.match(false_part)
     if _is_zero(false_part) and true_ref is not None:
-        measure = true_ref.group(1)
+        measure, other = true_ref.group(1), false_part
     elif _is_zero(true_part) and false_ref is not None:
-        measure = false_ref.group(1)
+        measure, other = false_ref.group(1), true_part
         operator = _NEGATED[operator]
     else:
         return None, "IF of two measures: only a measure kept where a rank holds is a rank reader"
     return (
-        RankReader(measure, condition.group(1), operator, int(condition.group(3)), None, False),
+        RankReader(
+            measure,
+            condition.group(1),
+            operator,
+            int(condition.group(3)),
+            None,
+            False,
+            # An omitted third argument is blank, and so is BLANK(): only a written 0 is a zero.
+            otherwise_zero=len(args) == 3 and other.strip() == "0",
+        ),
         "",
     )
 

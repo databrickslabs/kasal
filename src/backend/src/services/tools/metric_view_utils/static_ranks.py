@@ -300,6 +300,9 @@ class _ViewRanks:
         sql = filter_aggregates(str(ranked.sql_expr or ""), condition)
         if sql is None:
             return None, f"reads [{reader.measure}], which is not a plain aggregate: a rank filter has no form for it"
+        if reader.otherwise_zero:
+            # A filtered aggregate over no rows is NULL; the DAX gives 0 there.
+            sql = f"COALESCE({sql}, 0)"
         return sql, ""
 
     def _compose(self) -> None:
