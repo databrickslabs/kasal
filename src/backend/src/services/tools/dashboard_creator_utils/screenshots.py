@@ -9,6 +9,8 @@ Export To File job and one vision-model call per page.
   ``{page display name: base64 PNG}``). Without it the page is reported as not compared,
   with whether the Power BI image could be exported.
 * Comparison: one vision-model call per page that has both images (``page_compare``).
+  An image that shows nothing (one colour) is not sent: Export To File answers with a blank
+  page when the report does not render, and comparing it would say nothing (``png_check``).
 
 Every failure (no credentials, export refused, no capacity, model error) is an entry with
 ``status: not_compared`` and a reason. Nothing here raises, and nothing changes the dashboard.
@@ -30,6 +32,7 @@ from .page_compare import (
     not_compared,
 )
 from .page_export import Client, ExportRefused, Sleep, export_pages, list_pages
+from .png_check import is_blank_png
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +41,11 @@ NO_LAKEVIEW_IMAGE = (
     "no Lakeview page image: a dashboard page cannot be rendered to an image from the "
     "backend; supply the page's PNG in lakeview_page_images_json"
 )
+BLANK_POWERBI_IMAGE = (
+    "the Power BI export is a blank image: the report page did not render in the "
+    "export (open the report in Power BI to see whether it loads)"
+)
+BLANK_LAKEVIEW_IMAGE = "the supplied Lakeview page image is blank (one colour)"
 _HTTP_TIMEOUT_S = 60.0
 
 
@@ -110,9 +118,20 @@ async def _compare(
             entry = not_compared(
                 image.page_name, image.reason, powerbi=False, lakeview=bool(other)
             )
+        elif is_blank_png(image.png):
+            entry = not_compared(
+                image.page_name,
+                BLANK_POWERBI_IMAGE,
+                powerbi=False,
+                lakeview=bool(other),
+            )
         elif not other:
             entry = not_compared(
                 image.page_name, NO_LAKEVIEW_IMAGE, powerbi=True, lakeview=False
+            )
+        elif is_blank_png(other):
+            entry = not_compared(
+                image.page_name, BLANK_LAKEVIEW_IMAGE, powerbi=True, lakeview=False
             )
         else:
             entry = await compare_page(

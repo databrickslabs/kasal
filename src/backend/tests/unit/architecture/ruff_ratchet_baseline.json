@@ -789,7 +789,7 @@
   "src/services/tools/powerbi_hierarchies_tool.py::G004": 29,
   "src/services/tools/powerbi_hierarchies_tool.py::TRY400": 2,
   "src/services/tools/powerbi_report_references_tool.py::BLE001": 5,
-  "src/services/tools/powerbi_report_references_tool.py::G004": 54,
+  "src/services/tools/powerbi_report_references_tool.py::G004": 44,
   "src/services/tools/powerbi_report_references_tool.py::TRY400": 2,
   "src/services/tools/skill_tools.py::S110": 1,
   "src/services/tools/tool_factory.py::BLE001": 22,

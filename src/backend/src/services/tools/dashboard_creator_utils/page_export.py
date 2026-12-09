@@ -9,6 +9,12 @@ Export To File needs the report on a capacity and the tenant setting that lets t
 export reports as images. A page that cannot be exported is returned with a reason; nothing
 here raises for a refused or failed export. All calls are asynchronous (``httpx``) and go
 through the shared throttling retry.
+
+A job is slow: the service asks for 30 seconds between status calls (``Retry-After``), and a
+report that does not render keeps its job running for about nine minutes before it answers
+with a blank page (run of 2026-12-09). So a job is waited for up to ``_MAX_WAIT_S``, with
+status calls that start close together and settle at the service's interval, and a few
+jobs run at a time.
 """
 
 from __future__ import annotations
@@ -32,7 +38,14 @@ logger = logging.getLogger(__name__)
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _ZIP_MAGIC = b"PK"
 _POLL_INTERVAL_S = 3.0
-_MAX_POLLS = 60
+_POLL_BACKOFF = 1.5
+#: Longest gap between two status calls when the service names none.
+_MAX_POLL_INTERVAL_S = 30.0
+#: Longest wait for one export job.
+_MAX_WAIT_S = 660.0
+#: Export jobs running at the same time (the service limits them per capacity; a refusal
+#: for too many is retried by the throttling retry).
+_CONCURRENT_EXPORTS = 3
 _REASON_CHARS = 200
 #: Pages exported per run; the rest are reported, not exported.
 MAX_PAGES = 20
@@ -102,6 +115,15 @@ def _error_reason(action: str, response: Response) -> str:
     elif status == 404:
         reason += "; report or page not found, or Export To File is not available"
     return reason
+
+
+def _retry_after(response: Response) -> float:
+    """The gap the service asks for between status calls; the default when it names none."""
+    try:
+        asked = float(response.headers.get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        asked = 0.0
+    return min(asked, _MAX_POLL_INTERVAL_S) if asked > 0 else _MAX_POLL_INTERVAL_S
 
 
 def _reports_url(workspace_id: str, report_id: str) -> str:
@@ -185,8 +207,10 @@ async def export_page(
         raise ExportRefused("Export To File: the service returned no export id")
     # The export id is opaque text from the service: one path segment, quoted.
     status_url = f"{base}/exports/{quote(export_id, safe='')}"
-    for _ in range(_MAX_POLLS):
-        await sleep(_POLL_INTERVAL_S)
+    waited, interval = 0.0, _POLL_INTERVAL_S
+    while waited < _MAX_WAIT_S:
+        await sleep(interval)
+        waited += interval
         poll = await send_with_throttle_retry_async(
             lambda: client.get(status_url, headers=headers), "Export status"
         )
@@ -204,8 +228,10 @@ async def export_page(
             return _png(file.content)
         if status == "Failed":
             raise ExportRefused("Export To File: the export job failed")
-    waited = int(_MAX_POLLS * _POLL_INTERVAL_S)
-    raise ExportRefused(f"Export To File: not finished after {waited}s")
+        # Close together at first (a small page is ready in seconds), then no more
+        # often than the service asks.
+        interval = min(interval * _POLL_BACKOFF, _retry_after(poll))
+    raise ExportRefused(f"Export To File: not finished after {int(waited)}s")
 
 
 async def export_pages(
@@ -217,25 +243,33 @@ async def export_pages(
     *,
     sleep: Sleep = asyncio.sleep,
 ) -> list[PageImage]:
-    """Each page of ``pages`` (``(id, display name)``) as an image or a reason.
+    """Each page of ``pages`` (``(id, display name)``) as an image or a reason, in the
+    order given.
 
-    Pages are exported one after the other: the service limits concurrent export jobs.
+    A few jobs run at a time (``_CONCURRENT_EXPORTS``): one job takes minutes, and the
+    service limits how many a capacity runs at once.
     """
-    images: list[PageImage] = []
-    for index, (page_id, name) in enumerate(pages):
+    gate = asyncio.Semaphore(_CONCURRENT_EXPORTS)
+
+    async def one(index: int, page_id: str, name: str) -> PageImage:
         if index >= MAX_PAGES:
             reason = f"not exported: only the first {MAX_PAGES} pages are compared"
-            images.append(PageImage(page_id, name, reason=reason))
-            continue
+            return PageImage(page_id, name, reason=reason)
         try:
-            png = await export_page(
-                client, token, workspace_id, report_id, page_id, sleep=sleep
-            )
-            images.append(PageImage(page_id, name, png))
+            async with gate:
+                png = await export_page(
+                    client, token, workspace_id, report_id, page_id, sleep=sleep
+                )
+            return PageImage(page_id, name, png)
         except (ExportRefused, ValueError) as error:
             logger.info("Export To File: page not exported (%s)", type(error).__name__)
-            images.append(PageImage(page_id, name, reason=str(error)))
+            return PageImage(page_id, name, reason=str(error))
         except (httpx.HTTPError, OSError) as error:
             reason = f"Export To File: network error ({type(error).__name__})"
-            images.append(PageImage(page_id, name, reason=reason))
-    return images
+            return PageImage(page_id, name, reason=reason)
+
+    return list(
+        await asyncio.gather(
+            *(one(index, page_id, name) for index, (page_id, name) in enumerate(pages))
+        )
+    )

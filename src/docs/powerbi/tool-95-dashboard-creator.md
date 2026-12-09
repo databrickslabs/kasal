@@ -157,8 +157,8 @@ Limits to know:
 
 Off by default (`screenshot_comparison: true` turns it on). It costs one Power BI export job and one vision-model call per page, and it needs the right to export.
 
-1. **Power BI page images.** Each page is exported as PNG through the Power BI REST API ([Export To File](https://learn.microsoft.com/rest/api/power-bi/reports/export-to-file-in-group)): one job per page, polled until it finishes. This needs the report on a capacity and the tenant setting that allows the identity to export reports as images. At most 20 pages per run.
-2. **Dashboard page images.** No documented API returns a rendered dashboard page (see "What an AI/BI dashboard supports"), so the tool cannot produce the image. You supply the images in `lakeview_page_images_json` (`{page display name: base64 PNG}`), for example from screenshots of an earlier run's dashboard. A page without a supplied image is reported as `not_compared`, with whether the Power BI image could be exported.
+1. **Power BI page images.** Each page is exported as PNG through the Power BI REST API ([Export To File](https://learn.microsoft.com/rest/api/power-bi/reports/export-to-file-in-group)): one job per page, three jobs at a time, each waited for up to eleven minutes (status calls start three seconds apart and settle at the interval the service asks for, 30 seconds). This needs the report on a capacity and the tenant setting that allows the identity to export reports as images. At most 20 pages per run. A report that does not render in Power BI is still exported, as a blank page: such an image (one colour) is reported as `not_compared` and is not sent to the model.
+2. **Dashboard page images.** No documented API returns a rendered dashboard page (see "What an AI/BI dashboard supports"), so the tool cannot produce the image. You supply the images in `lakeview_page_images_json` (`{page display name: base64 PNG}`), for example from screenshots of an earlier run's dashboard. A page without a supplied image is reported as `not_compared`, with whether the Power BI image could be exported. So the comparison takes two runs of the tool: the first builds the dashboard, you take the screenshots, and the second (which updates the same dashboard) compares.
 3. **Comparison.** For each page with both images, a vision model lists the differences through the configured LLM path: `missing_visual`, `wrong_chart_type`, `wrong_values` (where numbers can be read), `layout`, `other`.
 
 The result is in the output (`screenshot_comparison`) and in the per-page coverage. **It never changes the dashboard.** A refused export, a missing capacity, a missing credential, a model error or an unreadable model reply is an entry with a reason, not a failed run. Page images are not returned in the output.
@@ -242,6 +242,49 @@ Not verified, and open:
 - **Publish.** The tool publishes with `embed_credentials: true`. The earlier statement in this section, "without embedded credentials", was wrong for the code as it is.
 - **A screenshot comparison of a rebuilt page.** The dashboard-side image in the earlier test was a stand-in drawing, not a rendered dashboard page, so the differences the model returned say nothing about a rebuild. The browser check above did not run the comparison.
 - Date and number defaults of filter widgets, which is why they are not written.
+
+### Screenshot comparison, run on 2026-12-09
+
+Run against the real services for the benchmark model `example_sales` (the published semantic model and its report with the pages Overview, By nation and Customer detail), with `screenshot_comparison: true`. **The comparison ran behind its setting, and it compared no page: the published report does not render in Power BI, so there was no Power BI page image to compare with.**
+
+What ran, each through the tool's own `_run` inside the backend started in-process (the SDK's `local_app`, signed in with a CLI profile), with a service principal for Power BI:
+
+| Step | Result |
+|---|---|
+| Source rows and metric views | The sample rows and the two metric views of the reconciliation run of the same day, recreated in a scratch schema (the views by SQL from the recorded YAML, not by the generator) |
+| Report references (tool 78) | Read the report definition from Fabric: 3 pages, 7 visuals, 4 measures |
+| Visual mapper (tool 94), real model call | 2 of 6 visuals mapped (the Net Revenue card and the month line). The table by nation, the bar by market segment, the customer table and the Revenue vs Target % card are unmapped: these metric views have the dimensions `date_month` and `date_year` only and no such measure. The year slicer resolved to no dimension |
+| Dashboard Creator (tool 95) | Created the dashboard in a user folder through its own REST path, updated it on the second and third run, published it: 1 page (Overview), 2 widgets, 1 dataset |
+| Bookmark and drill-through | The report has one bookmark (Nation view) and one drill-through page (Customer detail, on `Dim_Customer[nation]`). The dashboard got neither: the bookmark is `unsupported` ("same filter state as its page: nothing to keep"), the drill-through is `unmapped` ("the detail page has no visual mapped to a metric view") |
+| Export To File with the service principal, on a trial capacity | Accepted (HTTP 202) and finished as `Succeeded`, after about 560 seconds per job. Three jobs at once were accepted. Every image was blank: 2560 x 1460 pixels, one colour. PDF and PPTX exports of the same report were empty as well |
+| The report in the browser (the user's own session, signed in by itself) | The report page stays in its loading state: no visual, no data query. The model itself answers a DAX query. The report definition is the cause, not the export; which part of it is not established (its `report.json` names a shared base theme that the definition does not carry, which is the first thing to check) |
+| Dashboard page image | A screenshot of the published dashboard's Overview page, taken in the browser. The tool cannot produce it; the embedded address of a dashboard answered "This dashboard is unavailable" when opened directly |
+| Vision model, through the configured LLM path | Called once outside the tool on the blank export and the dashboard screenshot, to see the path work: the default model accepted both images and its JSON reply was parsed. It listed the dashboard's two widgets as `missing_visual` of the Power BI page, which is the wrong way round and the reason a blank image is now refused |
+
+Per page, as the tool reported it on the last run (the comparison attached to the page coverage):
+
+| Page | Visuals | Screenshot |
+|---|---|---|
+| Overview | 4: 2 mapped, 2 unmapped (50%) | `not_compared`: the Power BI export is a blank image |
+| By nation | 2 unmapped, bookmark `unsupported` | `not_compared`: the page has no rebuilt dashboard page |
+| Customer detail | 1 unmapped, drill-through `unmapped` | `not_compared`: the page has no rebuilt dashboard page |
+
+Looking at the dashboard page by eye: the counter shows 426,848,786.9, which is the metric view's value and the value the Power BI model returns for `[Net Revenue]`; the line chart shows Net Revenue by month from 1992 to 1998 with one series per year (the mapper added `date_year`), where the report has one line.
+
+Defects found and fixed in this run:
+
+- **A job was waited for 180 seconds only.** The first run reported "not finished after 180s". A job is now waited for up to eleven minutes, and jobs run three at a time.
+- **A blank export was a page image.** It would have been compared, and the model's answer taken as differences. A one-colour image, on either side, is now `not_compared` with that reason.
+- **Tool 78 listed `pages.json` as a page and lost the page order.** The dashboard's pages came out in another order than the report's. The file is now read for the order and is no page.
+- **Tool 78 reported every measure of a PBIR visual as a column** (`measures: []`), so the automatic title read "Net Revenue, market_segment" and the mapper was given no measure names. A measure is now a measure; the title reads "Net Revenue by market_segment". With the measure names the mapper no longer mapped the Revenue vs Target % card to `net_revenue`, which the first run did (the card then showed the net revenue under that title).
+
+Still not verified:
+
+- **A comparison of two rendered pages.** It needs a report that renders in Power BI. The model step has still only seen a stand-in or a blank page on the Power BI side.
+- Whether the differences a model lists for a real pair of pages are true.
+- An export of a report that renders, with this identity on this capacity: how long it takes, and that the image shows the page (an export on 2026-12-07 of another report returned a real image).
+- One export job for all pages. It returns a zip with one PNG per page, named by page id, in the time of one job; the tool still starts one job per page and reads the first image of a zip.
+- The run through a crew or the `kasal run dashboard` flow: the three tools were called directly.
 
 ### Titles and number formats (code change after the browser check)
 

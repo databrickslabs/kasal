@@ -95,7 +95,7 @@ The first attempt, on 2026-12-08, stopped at step 2: the Fabric create call answ
 
 ## Runbook: from approval to a screenshot comparison
 
-Steps 0, 1 (with `--workspace-name` of an existing workspace, without `--create-workspace`) and 3 have been run against the service; `--create-workspace`, step 2 as written (see the note on the generator's own comparison above: use `compare-powerbi` for this model) and step 4 have not. Run it from the repository root, with `packaging/` on the Python path. Each `<NAME>` is a placeholder you fill in; none is stored in this folder.
+Steps 0, 1 (with `--workspace-name` of an existing workspace, without `--create-workspace`) and 3 have been run against the service; `--create-workspace` and step 2 as written (see the note on the generator's own comparison above: use `compare-powerbi` for this model) have not. Step 4 was run on 2026-12-09 with the three tools called directly, not through `kasal run dashboard`: the dashboard was built and published, the comparison ran with its setting on, and it compared no page, because the report published in step 3 does not render in Power BI (its pages stay in the loading state, and Export To File returns blank images). Until the report folder is corrected and published again, step 4 cannot compare anything. See "Screenshot comparison, run on 2026-12-09" in [the Dashboard Creator page](../../../../../docs/powerbi/tool-95-dashboard-creator.md). Run it from the repository root, with `packaging/` on the Python path. Each `<NAME>` is a placeholder you fill in; none is stored in this folder.
 
 | Placeholder | Meaning |
 |---|---|
@@ -147,7 +147,7 @@ src/backend/.venv/bin/python -m kasal.sdk.benchmark publish-report src/backend/t
   --published out/published.json --out out/report.json
 ```
 
-**Step 4. Build the Lakeview dashboard from the report and compare the screenshots.** The dashboard run maps the report's visuals to the metric views of step 2's `benchmark` run, so run step 2 first. Its flow stops twice for approval. The screenshot comparison is off in the template: turn it on for the Databricks Dashboard Creator tool (`screenshot_comparison: true`) and pass `lakeview_page_images_json` as a file of your own (`{page display name: base64 PNG}`). No documented API renders a Lakeview page, so those images come from screenshots you take of the built dashboard. Without them every page is reported as not compared.
+**Step 4. Build the Lakeview dashboard from the report and compare the screenshots.** The dashboard run maps the report's visuals to the metric views of step 2's `benchmark` run, so run step 2 first. Its flow stops twice for approval. The screenshot comparison is off in the template: turn it on for the Databricks Dashboard Creator tool (`screenshot_comparison: true`) and pass `lakeview_page_images_json` as a file of your own (`{page display name: base64 PNG}`). No documented API renders a Lakeview page, so those images come from screenshots you take of the built dashboard. Without them every page is reported as not compared. The comparison therefore takes two runs: the first builds the dashboard, the second (with the images) compares. An export job takes minutes.
 
 ```bash
 kasal run dashboard --out out \
