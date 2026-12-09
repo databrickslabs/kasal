@@ -1,0 +1,1459 @@
+{
+ "limitations": {
+  "prior_year_windows": {
+   "Sales": [
+    "net_sales_pm",
+    "units_sold_pm",
+    "returns_pm",
+    "units_returned_pm"
+   ]
+  },
+  "static_ranks": [
+   {
+    "attribute": "product_net_sales_rank",
+    "dimension": "product",
+    "measure": "Net Sales",
+    "measures": [
+     "Product Top N",
+     "Product Sales Top 3",
+     "Product Sales Other"
+    ],
+    "member": "product",
+    "order": "DESC",
+    "ties": "Skip",
+    "view": "Sales"
+   },
+   {
+    "attribute": "store_net_sales_rank",
+    "dimension": "store",
+    "measure": "Net Sales",
+    "measures": [
+     "Store Top N",
+     "Store Sales Other",
+     "Store Sales Top 3"
+    ],
+    "member": "store",
+    "order": "DESC",
+    "ties": "Skip",
+    "view": "Sales"
+   },
+   {
+    "attribute": "product_returns_rank",
+    "dimension": "product",
+    "measure": "Returns",
+    "measures": [
+     "ProductR Top N",
+     "Product Returns Other",
+     "Product Returns Top 3"
+    ],
+    "member": "product",
+    "order": "DESC",
+    "ties": "Skip",
+    "view": "Sales"
+   },
+   {
+    "attribute": "store_returns_rank",
+    "dimension": "store",
+    "measure": "Returns",
+    "measures": [
+     "StoreR Top N",
+     "Store Returns Other",
+     "Returns Sales Top 3"
+    ],
+    "member": "store",
+    "order": "DESC",
+    "ties": "Skip",
+    "view": "Sales"
+   }
+  ],
+  "what_if_parameters": {
+   "not_read": [],
+   "parameters": [
+    {
+     "connected": false,
+     "dependents": [
+      "profit indicator",
+      "wif adjusted net sales",
+      "wif adjusted units returned",
+      "wif forecast",
+      "wif profit",
+      "wif profit difference",
+      "wif same",
+      "wif total forecast",
+      "wif total profit",
+      "wif units returned",
+      "wif units returned average",
+      "wif units returned difference",
+      "wif units returned_2"
+     ],
+     "measures": [
+      "% return rate value"
+     ],
+     "parameter": "% Return Rate[% Return Rate]",
+     "source": "supplied",
+     "value": 25.0,
+     "variable": "what_if_return_rate"
+    }
+   ]
+  }
+ },
+ "measures_with_dax": [
+  {
+   "dax_expression": "CALCULATE(SUM(Sales[Amount]),Sales[Status]=\"Sold\")",
+   "measure_name": "net_sales",
+   "original_name": "Net Sales",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "SWITCH( TRUE(), ISINSCOPE('Product'[Product]), RANKX(ALL('Product'[Product]),[Net Sales],,DESC), ISINSCOPE('Product'[Segment]), RANKX(ALL('Product'[Segment]),[Net Sales],,DESC), RANKX(ALL('Product'[Category]),[Net Sales],,DESC) )",
+   "measure_name": "product_top_n",
+   "original_name": "Product Top N",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([Product Top N]<4,[Net Sales],0)",
+   "measure_name": "product_sales_top_3",
+   "original_name": "Product Sales Top 3",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([Product Top N]>3,[Net Sales],0)",
+   "measure_name": "product_sales_other",
+   "original_name": "Product Sales Other",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Net Sales],PREVIOUSMONTH('Calendar'[Date]))",
+   "measure_name": "net_sales_pm",
+   "original_name": "Net Sales PM",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "[Net Sales]+[Net Sales PM]",
+   "measure_name": "last_2_months_net_sales",
+   "original_name": "Last 2 Months Net Sales",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "RANKX(ALL('Store'[Store]),[Net Sales],,DESC)",
+   "measure_name": "store_top_n",
+   "original_name": "Store Top N",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([Store Top N]>3,[Net Sales],0)",
+   "measure_name": "store_sales_other",
+   "original_name": "Store Sales Other",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([Store Top N]<4,[Net Sales],0)",
+   "measure_name": "store_sales_top_3",
+   "original_name": "Store Sales Top 3",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "[Net Sales]-[Net Sales PM]",
+   "measure_name": "net_sales_variance",
+   "original_name": "Net Sales Variance",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE([Net Sales],[Net Sales PM],0)-1",
+   "measure_name": "net_sales_variance_pct",
+   "original_name": "Net Sales Variance %",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(IF([Net Sales Variance %]<=0,\"\",\"+\"),FORMAT([Net Sales Variance %],\"0.0%\"))",
+   "measure_name": "net_sales_indicator",
+   "original_name": "Net Sales Indicator",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE(SUM(Sales[Unit]),Sales[Status]=\"Sold\")",
+   "measure_name": "units_sold",
+   "original_name": "Units Sold",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Units Sold],PREVIOUSMONTH('Calendar'[Date]))",
+   "measure_name": "units_sold_pm",
+   "original_name": "Units Sold PM",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE([Units Sold],[Units Sold PM],0)-1",
+   "measure_name": "units_sold_variance_pct",
+   "original_name": "Units Sold Variance %",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(IF([Units Sold Variance %]<=0,\"\",\"+\"),FORMAT([Units Sold Variance %],\"0.0%\"))",
+   "measure_name": "units_sold_indicator",
+   "original_name": "Units Sold Indicator",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE(SUM(Sales[Amount]),Sales[Status]=\"Returned\")",
+   "measure_name": "returns",
+   "original_name": "Returns",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Returns],PREVIOUSMONTH('Calendar'[Date]))",
+   "measure_name": "returns_pm",
+   "original_name": "Returns PM",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "[Returns]+[Returns PM]",
+   "measure_name": "last_2_months_returns",
+   "original_name": "Last 2 Months Returns",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "[Returns]-[Returns PM]",
+   "measure_name": "returns_variance",
+   "original_name": "Returns Variance",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "(DIVIDE([Returns],[Returns PM],0)-1)",
+   "measure_name": "returns_variance_pct",
+   "original_name": "Returns Variance %",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE(SUM(Sales[Unit]),Sales[Status]=\"Returned\")",
+   "measure_name": "units_returned",
+   "original_name": "Units Returned",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Units Returned],PREVIOUSMONTH('Calendar'[Date]))",
+   "measure_name": "units_returned_pm",
+   "original_name": "Units Returned PM",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE([Units Returned],[Units Returned PM],0)-1",
+   "measure_name": "units_returned_variance_pct",
+   "original_name": "Units Returned Variance %",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(IF([Returns Variance %]<=0,\"\",\"+\"),FORMAT([Returns Variance %],\"0.0%\"))",
+   "measure_name": "returns_indicator",
+   "original_name": "Returns Indicator",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "SWITCH( TRUE(), ISINSCOPE('Product'[Product]), RANKX(ALL('Product'[Product]),[Returns],,DESC), ISINSCOPE('Product'[Segment]), RANKX(ALL('Product'[Segment]),[Returns],,DESC), RANKX(ALL('Product'[Category]),[Returns],,DESC) )",
+   "measure_name": "productr_top_n",
+   "original_name": "ProductR Top N",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([ProductR Top N]>3,[Returns],0)",
+   "measure_name": "product_returns_other",
+   "original_name": "Product Returns Other",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([ProductR Top N]<4,[Returns],0)",
+   "measure_name": "product_returns_top_3",
+   "original_name": "Product Returns Top 3",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "RANKX(ALL('Store'[Store]),[Returns],,DESC)",
+   "measure_name": "storer_top_n",
+   "original_name": "StoreR Top N",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([StoreR Top N]>3,[Returns],0)",
+   "measure_name": "store_returns_other",
+   "original_name": "Store Returns Other",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([StoreR Top N]<4,[Returns],0)",
+   "measure_name": "returns_sales_top_3",
+   "original_name": "Returns Sales Top 3",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(IF([Returns Variance %]<=0,\"\",\"+\"),FORMAT([Returns Variance %],\"0.0%\"))",
+   "measure_name": "units_returned_indicator",
+   "original_name": "Units Returned Indicator",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE((ROUND(((DIVIDE([Returns],SUM(Sales[Amount]),0))*100),0)),100,0)",
+   "measure_name": "return_rate",
+   "original_name": "Return Rate",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "SELECTEDVALUE('% Return Rate'[% Return Rate])/100",
+   "measure_name": "pct_return_rate_value",
+   "original_name": "% Return Rate Value",
+   "proposed_allocation": "Sales",
+   "what_if": {
+    "original_dax": "SELECTEDVALUE('% Return Rate'[% Return Rate])/100",
+    "reads": [
+     {
+      "column": "% Return Rate",
+      "connected": false,
+      "index": 0,
+      "source": "supplied",
+      "table": "% Return Rate",
+      "value": 25.0,
+      "variable": "what_if_return_rate"
+     }
+    ]
+   }
+  },
+  {
+   "dax_expression": "IF([Units Returned]-[WIF Units Returned Average]<0,0,[Units Returned]-[WIF Units Returned Average])",
+   "measure_name": "wif_units_returned",
+   "original_name": "WIF Units Returned",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE([WIF Units Returned Difference],CALCULATE(DISTINCTCOUNT('Calendar'[Date]), ALL('Calendar')),0)",
+   "measure_name": "wif_units_returned_average",
+   "original_name": "WIF Units Returned Average",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "[WIF Units Returned_1]-[WIF Units Returned_2]",
+   "measure_name": "wif_units_returned_difference",
+   "original_name": "WIF Units Returned Difference",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Units Returned], ALLSELECTED('Calendar'[Date]))",
+   "measure_name": "wif_units_returned_1",
+   "original_name": "WIF Units Returned_1",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([WIF Adjusted Units Returned], ALLSELECTED('Calendar'[Date]))",
+   "measure_name": "wif_units_returned_2",
+   "original_name": "WIF Units Returned_2",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)",
+   "measure_name": "wif_adjusted_units_returned",
+   "original_name": "WIF Adjusted Units Returned",
+   "proposed_allocation": "Sales",
+   "what_if": {
+    "original_dax": "DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)",
+    "reads": []
+   }
+  },
+  {
+   "dax_expression": "(SUM(Sales[Unit])*[WIF Price per Unit])-DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)*[WIF Price per Unit]",
+   "measure_name": "wif_adjusted_net_sales",
+   "original_name": "WIF Adjusted Net Sales",
+   "proposed_allocation": "Sales",
+   "what_if": {
+    "original_dax": "(SUM(Sales[Unit])*[WIF Price per Unit])-DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)*[WIF Price per Unit]",
+    "reads": []
+   }
+  },
+  {
+   "dax_expression": "DIVIDE([Net Sales],[Units Sold],0)",
+   "measure_name": "wif_price_per_unit",
+   "original_name": "WIF Price per Unit",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([WIF Same]=0,0,IF(ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)<0,0,ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)))",
+   "measure_name": "wif_profit",
+   "original_name": "WIF Profit",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE([WIF Adjusted Sales],[Net Sales],0)-1",
+   "measure_name": "profit_difference",
+   "original_name": "Profit Difference",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "[WIF Units Returned_1]*[WIF Price per Unit]",
+   "measure_name": "wif_adjusted_sales",
+   "original_name": "WIF Adjusted Sales",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Net Sales],ALL('Calendar'[Date].[Month]))",
+   "measure_name": "wif_sales",
+   "original_name": "WIF Sales",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "IF([% Return Rate Value]>=CALCULATE([Return Rate],ALL(Store[Type]),ALL(Store[Store])),0,1)",
+   "measure_name": "wif_same",
+   "original_name": "WIF Same",
+   "proposed_allocation": "Sales",
+   "what_if": {
+    "original_dax": "IF([% Return Rate Value]>=CALCULATE([Return Rate],ALL(Store[Type]),ALL(Store[Store])),0,1)",
+    "reads": []
+   }
+  },
+  {
+   "dax_expression": "[Net Sales]+[WIF Profit]",
+   "measure_name": "wif_forecast",
+   "original_name": "WIF Forecast",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([WIF Forecast],ALL('Calendar'[Date].[Month]))",
+   "measure_name": "wif_total_forecast",
+   "original_name": "WIF Total Forecast",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([WIF Profit],ALL('Calendar'[Date].[Month]))",
+   "measure_name": "wif_total_profit",
+   "original_name": "WIF Total Profit",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(\"\",FORMAT([Net Sales],\"$0,000\"))",
+   "measure_name": "net_sales_label",
+   "original_name": "Net Sales Label",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "DIVIDE([WIF Forecast],[Net Sales],0)-1",
+   "measure_name": "wif_profit_difference",
+   "original_name": "WIF Profit Difference",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(IF([WIF Profit Difference]<=0,\"\",\"+\"),FORMAT([WIF Profit Difference],\"0.0%\"))",
+   "measure_name": "profit_indicator",
+   "original_name": "Profit Indicator",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CALCULATE([Return Rate],ALL('Calendar'[Date].[Month]))",
+   "measure_name": "total_return_rate",
+   "original_name": "Total Return Rate",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "VALUE(CONCATENATE([Product Top N],(SUM(Association[Importance]))))",
+   "measure_name": "association",
+   "original_name": "Association",
+   "proposed_allocation": "Association"
+  },
+  {
+   "dax_expression": "\"image link removed\"",
+   "measure_name": "info_tooltip",
+   "original_name": "Info Tooltip",
+   "proposed_allocation": "Sales"
+  },
+  {
+   "dax_expression": "CONCATENATE(FORMAT(SUM(Association[Importance]),\"0.0\"),\"x\")",
+   "measure_name": "lift_label",
+   "original_name": "Lift Label",
+   "proposed_allocation": "Association"
+  },
+  {
+   "dax_expression": "\"image link removed\"",
+   "measure_name": "info_tooltip_2",
+   "original_name": "Info Tooltip 2",
+   "proposed_allocation": "Sales"
+  }
+ ],
+ "resolved_measures_by_table": {
+  "Sales": [
+   {
+    "dax_expression": "CALCULATE(SUM(Sales[Amount]),Sales[Status]=\"Sold\")",
+    "helper_of": null,
+    "measure_name": "net_sales",
+    "original_name": "Net Sales",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "CALCULATE(SUM(Sales[Unit]),Sales[Status]=\"Sold\")",
+    "helper_of": null,
+    "measure_name": "units_sold",
+    "original_name": "Units Sold",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Sold' THEN source.Unit END)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "CALCULATE(SUM(Sales[Amount]),Sales[Status]=\"Returned\")",
+    "helper_of": null,
+    "measure_name": "returns",
+    "original_name": "Returns",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "CALCULATE(SUM(Sales[Unit]),Sales[Status]=\"Returned\")",
+    "helper_of": null,
+    "measure_name": "units_returned",
+    "original_name": "Units Returned",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Unit END)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "CALCULATE([Net Sales],ALL('Calendar'[Date].[Month]))",
+    "helper_of": null,
+    "measure_name": "wif_sales",
+    "original_name": "WIF Sales",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MEASURE(net_sales)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": [
+     {
+      "order": "Date_month",
+      "range": "all"
+     }
+    ]
+   },
+   {
+    "dax_expression": "CALCULATE([Net Sales],PREVIOUSMONTH('Calendar'[Date]))",
+    "helper_of": null,
+    "measure_name": "net_sales_pm",
+    "original_name": "Net Sales PM",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MEASURE(net_sales)",
+    "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period",
+    "table_name": "Sales",
+    "window": {
+     "offset": "-1 month",
+     "order": "Date_month",
+     "range": "current",
+     "semiadditive": "last"
+    }
+   },
+   {
+    "dax_expression": "CALCULATE([Units Sold],PREVIOUSMONTH('Calendar'[Date]))",
+    "helper_of": null,
+    "measure_name": "units_sold_pm",
+    "original_name": "Units Sold PM",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MEASURE(units_sold)",
+    "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period",
+    "table_name": "Sales",
+    "window": {
+     "offset": "-1 month",
+     "order": "Date_month",
+     "range": "current",
+     "semiadditive": "last"
+    }
+   },
+   {
+    "dax_expression": "CALCULATE([Returns],PREVIOUSMONTH('Calendar'[Date]))",
+    "helper_of": null,
+    "measure_name": "returns_pm",
+    "original_name": "Returns PM",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MEASURE(returns)",
+    "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period",
+    "table_name": "Sales",
+    "window": {
+     "offset": "-1 month",
+     "order": "Date_month",
+     "range": "current",
+     "semiadditive": "last"
+    }
+   },
+   {
+    "dax_expression": "CALCULATE([Units Returned],PREVIOUSMONTH('Calendar'[Date]))",
+    "helper_of": null,
+    "measure_name": "units_returned_pm",
+    "original_name": "Units Returned PM",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MEASURE(units_returned)",
+    "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period",
+    "table_name": "Sales",
+    "window": {
+     "offset": "-1 month",
+     "order": "Date_month",
+     "range": "current",
+     "semiadditive": "last"
+    }
+   },
+   {
+    "dax_expression": "DIVIDE((ROUND(((DIVIDE([Returns],SUM(Sales[Amount]),0))*100),0)),100,0)",
+    "helper_of": null,
+    "measure_name": "return_rate",
+    "original_name": "Return Rate",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN NULLIF(100, 0) IS NULL THEN 0 ELSE (ROUND(((CASE WHEN NULLIF(SUM(source.Amount), 0) IS NULL THEN 0 ELSE MEASURE(returns) / NULLIF(SUM(source.Amount), 0) END)*100),0)) / NULLIF(100, 0) END",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "DIVIDE([Net Sales],[Units Sold],0)",
+    "helper_of": null,
+    "measure_name": "wif_price_per_unit",
+    "original_name": "WIF Price per Unit",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN NULLIF(MEASURE(units_sold), 0) IS NULL THEN 0 ELSE MEASURE(net_sales) / NULLIF(MEASURE(units_sold), 0) END",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "[Net Sales]+[Net Sales PM]",
+    "helper_of": null,
+    "measure_name": "last_2_months_net_sales",
+    "original_name": "Last 2 Months Net Sales",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0)+COALESCE(MEASURE(net_sales_pm), 0)) END",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "[Net Sales]-[Net Sales PM]",
+    "helper_of": null,
+    "measure_name": "net_sales_variance",
+    "original_name": "Net Sales Variance",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0)-COALESCE(MEASURE(net_sales_pm), 0)) END",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "DIVIDE([Net Sales],[Net Sales PM],0)-1",
+    "helper_of": null,
+    "measure_name": "net_sales_variance_pct",
+    "original_name": "Net Sales Variance %",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN NULLIF(MEASURE(net_sales_pm), 0) IS NULL THEN 0 ELSE MEASURE(net_sales) / NULLIF(MEASURE(net_sales_pm), 0) END-1",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "DIVIDE([Units Sold],[Units Sold PM],0)-1",
+    "helper_of": null,
+    "measure_name": "units_sold_variance_pct",
+    "original_name": "Units Sold Variance %",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN NULLIF(MEASURE(units_sold_pm), 0) IS NULL THEN 0 ELSE MEASURE(units_sold) / NULLIF(MEASURE(units_sold_pm), 0) END-1",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "[Returns]+[Returns PM]",
+    "helper_of": null,
+    "measure_name": "last_2_months_returns",
+    "original_name": "Last 2 Months Returns",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0)+COALESCE(MEASURE(returns_pm), 0)) END",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "[Returns]-[Returns PM]",
+    "helper_of": null,
+    "measure_name": "returns_variance",
+    "original_name": "Returns Variance",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0)-COALESCE(MEASURE(returns_pm), 0)) END",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "(DIVIDE([Returns],[Returns PM],0)-1)",
+    "helper_of": null,
+    "measure_name": "returns_variance_pct",
+    "original_name": "Returns Variance %",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "(CASE WHEN NULLIF(MEASURE(returns_pm), 0) IS NULL THEN 0 ELSE MEASURE(returns) / NULLIF(MEASURE(returns_pm), 0) END-1)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "DIVIDE([Units Returned],[Units Returned PM],0)-1",
+    "helper_of": null,
+    "measure_name": "units_returned_variance_pct",
+    "original_name": "Units Returned Variance %",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "CASE WHEN NULLIF(MEASURE(units_returned_pm), 0) IS NULL THEN 0 ELSE MEASURE(units_returned) / NULLIF(MEASURE(units_returned_pm), 0) END-1",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "(SUM(Sales[Unit])*[WIF Price per Unit])-DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)*[WIF Price per Unit]",
+    "helper_of": null,
+    "measure_name": "wif_adjusted_net_sales",
+    "original_name": "WIF Adjusted Net Sales",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "(SUM(source.Unit)*MEASURE(wif_price_per_unit))-CASE WHEN NULLIF(1, 0) IS NULL THEN 0 ELSE (SUM(source.Unit)*((what_if_return_rate)/100)) END*MEASURE(wif_price_per_unit)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "CALCULATE([Return Rate],ALL('Calendar'[Date].[Month]))",
+    "helper_of": null,
+    "measure_name": "total_return_rate",
+    "original_name": "Total Return Rate",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "((ROUND(((CASE WHEN NULLIF(MEASURE(amount_all), 0) IS NULL THEN 0 ELSE MEASURE(returns_all) / NULLIF(MEASURE(amount_all), 0) END) * 100), 0) / 100))",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "CALCULATE([Total Return Rate], <removal>)",
+    "helper_of": "Total Return Rate",
+    "measure_name": "returns_all",
+    "original_name": "Total Return Rate (all)",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": [
+     {
+      "order": "Date_month",
+      "range": "all"
+     }
+    ]
+   },
+   {
+    "dax_expression": "CALCULATE([Total Return Rate], <removal>)",
+    "helper_of": "Total Return Rate",
+    "measure_name": "amount_all",
+    "original_name": "Total Return Rate (all)",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(source.Amount)",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": [
+     {
+      "order": "Date_month",
+      "range": "all"
+     }
+    ]
+   },
+   {
+    "dax_expression": "SELECTEDVALUE('% Return Rate'[% Return Rate])/100",
+    "helper_of": null,
+    "measure_name": "pct_return_rate_value",
+    "original_name": "% Return Rate Value",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "(what_if_return_rate)/100",
+    "stated_difference": "",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "SWITCH( TRUE(), ISINSCOPE('Product'[Product]), RANKX(ALL('Product'[Product]),[Net Sales],,DESC), ISINSCOPE('Product'[Segment]), RANKX(ALL('Product'[Segment]),[Net Sales],,DESC), RANKX(ALL('Product'[Category]),[Net Sales],,DESC) )",
+    "helper_of": null,
+    "measure_name": "product_top_n",
+    "original_name": "Product Top N",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MIN(source.product_net_sales_rank)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: the rank of a product member; group by product \u00b7 Power BI ranks the Product level's other branches at the other visual levels; this view ranks the members of the dimension only",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "RANKX(ALL('Store'[Store]),[Net Sales],,DESC)",
+    "helper_of": null,
+    "measure_name": "store_top_n",
+    "original_name": "Store Top N",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MIN(source.store_net_sales_rank)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: the rank of a store member; group by store",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "SWITCH( TRUE(), ISINSCOPE('Product'[Product]), RANKX(ALL('Product'[Product]),[Returns],,DESC), ISINSCOPE('Product'[Segment]), RANKX(ALL('Product'[Segment]),[Returns],,DESC), RANKX(ALL('Product'[Category]),[Returns],,DESC) )",
+    "helper_of": null,
+    "measure_name": "productr_top_n",
+    "original_name": "ProductR Top N",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MIN(source.product_returns_rank)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: the rank of a product member; group by product \u00b7 Power BI ranks the Product level's other branches at the other visual levels; this view ranks the members of the dimension only",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "RANKX(ALL('Store'[Store]),[Returns],,DESC)",
+    "helper_of": null,
+    "measure_name": "storer_top_n",
+    "original_name": "StoreR Top N",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "MIN(source.store_returns_rank)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: the rank of a store member; group by store",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([Product Top N]<4,[Net Sales],0)",
+    "helper_of": null,
+    "measure_name": "product_sales_top_3",
+    "original_name": "Product Sales Top 3",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE source.product_net_sales_rank < 4)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by product",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([Product Top N]>3,[Net Sales],0)",
+    "helper_of": null,
+    "measure_name": "product_sales_other",
+    "original_name": "Product Sales Other",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE source.product_net_sales_rank > 3)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by product",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([Store Top N]>3,[Net Sales],0)",
+    "helper_of": null,
+    "measure_name": "store_sales_other",
+    "original_name": "Store Sales Other",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE source.store_net_sales_rank > 3)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by store",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([Store Top N]<4,[Net Sales],0)",
+    "helper_of": null,
+    "measure_name": "store_sales_top_3",
+    "original_name": "Store Sales Top 3",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE source.store_net_sales_rank < 4)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by store",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([ProductR Top N]>3,[Returns],0)",
+    "helper_of": null,
+    "measure_name": "product_returns_other",
+    "original_name": "Product Returns Other",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE source.product_returns_rank > 3)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by product",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([ProductR Top N]<4,[Returns],0)",
+    "helper_of": null,
+    "measure_name": "product_returns_top_3",
+    "original_name": "Product Returns Top 3",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE source.product_returns_rank < 4)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by product",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([StoreR Top N]>3,[Returns],0)",
+    "helper_of": null,
+    "measure_name": "store_returns_other",
+    "original_name": "Store Returns Other",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE source.store_returns_rank > 3)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by store",
+    "table_name": "Sales",
+    "window": null
+   },
+   {
+    "dax_expression": "IF([StoreR Top N]<4,[Returns],0)",
+    "helper_of": null,
+    "measure_name": "returns_sales_top_3",
+    "original_name": "Returns Sales Top 3",
+    "pbi_kind": null,
+    "pbi_sources": [],
+    "proposed_allocation": "Sales",
+    "source": "rule",
+    "sql_expr": "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE source.store_returns_rank < 4)",
+    "stated_difference": "rank over all data; does not react to the query's filters \u2014 equals Power BI only when no other filter is active \u00b7 grain: group by store",
+    "table_name": "Sales",
+    "window": null
+   }
+  ]
+ },
+ "specs_summary": {
+  "Association": {
+   "measures": 0,
+   "untranslatable": 2,
+   "view_name": "mv_association"
+  },
+  "Sales": {
+   "measures": 36,
+   "untranslatable": 22,
+   "view_name": "mv_sales"
+  }
+ },
+ "stats": {
+  "Association": {
+   "artifacts": 1,
+   "base": 0,
+   "cross_table": 0,
+   "dax": 0,
+   "implicit_column": 0,
+   "manual_override": 0,
+   "skip_reason": "All measures dropped by validation (no deployable measures)",
+   "skipped": true,
+   "switch": 0,
+   "total": 2,
+   "translated": 0,
+   "untranslatable": 2
+  },
+  "Calendar": {
+   "base": 0,
+   "cross_table": 0,
+   "dax": 0,
+   "original_mquery": "SELECT Date, Month, MonthSort, Week FROM main.kasal_bench_ms.src_calendar",
+   "skip_category": "unknown",
+   "skip_reason": "unrecognized M source shape",
+   "skipped": true,
+   "total": 0,
+   "translated": 0,
+   "untranslatable": 0
+  },
+  "Product": {
+   "base": 0,
+   "cross_table": 0,
+   "dax": 0,
+   "original_mquery": "SELECT ProductID, Product, CategoryID, Category, SegmentID, Segment, Price FROM main.kasal_bench_ms.src_product",
+   "skip_category": "unknown",
+   "skip_reason": "unrecognized M source shape",
+   "skipped": true,
+   "total": 0,
+   "translated": 0,
+   "untranslatable": 0
+  },
+  "Sales": {
+   "artifacts": 6,
+   "base": 0,
+   "cross_table": 0,
+   "dax": 27,
+   "implicit_column": 0,
+   "manual_override": 0,
+   "skipped": false,
+   "switch": 0,
+   "total": 56,
+   "translated": 27,
+   "untranslatable": 29
+  },
+  "Store": {
+   "base": 0,
+   "cross_table": 0,
+   "dax": 0,
+   "original_mquery": "SELECT StoreID, Store, Type, Longitude, Latitude FROM main.kasal_bench_ms.src_store",
+   "skip_category": "unknown",
+   "skip_reason": "unrecognized M source shape",
+   "skipped": true,
+   "total": 0,
+   "translated": 0,
+   "untranslatable": 0
+  }
+ },
+ "untranslatable_items": [
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CALCULATE([Units Returned], ALLSELECTED('Calendar'[Date]))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Units Returned_1",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 2,
+   "skip_reason": "ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "measure_arithmetic",
+   "dax_class": null,
+   "dax_expression": "IF([WIF Same]=0,0,IF(ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)<0,0,ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Profit",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 2,
+   "skip_reason": "uses a measure with removed filter context that is not in this view",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "measure_arithmetic",
+   "dax_class": null,
+   "dax_expression": "[Net Sales]+[WIF Profit]",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Forecast",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 2,
+   "skip_reason": "uses a measure with removed filter context that is not in this view",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Adjusted Units Returned",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "DIVIDE sub-expression not translatable",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CALCULATE([WIF Adjusted Units Returned], ALLSELECTED('Calendar'[Date]))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Units Returned_2",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "[WIF Units Returned_1]*[WIF Price per Unit]",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Adjusted Sales",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "depends on [WIF Units Returned_1], which is not translated",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "[WIF Units Returned_1]-[WIF Units Returned_2]",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Units Returned Difference",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "depends on [WIF Units Returned_1], which is not translated",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "DIVIDE([WIF Units Returned Difference],CALCULATE(DISTINCTCOUNT('Calendar'[Date]), ALL('Calendar')),0)",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Units Returned Average",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "depends on [WIF Units Returned Difference], which is not translated",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "single_table",
+   "dax_class": null,
+   "dax_expression": "IF([% Return Rate Value]>=CALCULATE([Return Rate],ALL(Store[Type]),ALL(Store[Store])),0,1)",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Same",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "return_rate is not one aggregate: a window applies to one aggregate only",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "measure_arithmetic",
+   "dax_class": null,
+   "dax_expression": "DIVIDE([WIF Forecast],[Net Sales],0)-1",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Profit Difference",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 1,
+   "skip_reason": "uses a measure with removed filter context that is not in this view",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(\"\",FORMAT([Net Sales],\"$0,000\"))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Net Sales Label",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "\"image link removed\"",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Info Tooltip",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "a text literal (display only, not a number)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "\"image link removed\"",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Info Tooltip 2",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "a text literal (display only, not a number)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(IF([Net Sales Variance %]<=0,\"\",\"+\"),FORMAT([Net Sales Variance %],\"0.0%\"))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Net Sales Indicator",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(IF([Units Sold Variance %]<=0,\"\",\"+\"),FORMAT([Units Sold Variance %],\"0.0%\"))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Units Sold Indicator",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(IF([Returns Variance %]<=0,\"\",\"+\"),FORMAT([Returns Variance %],\"0.0%\"))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Returns Indicator",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(IF([Returns Variance %]<=0,\"\",\"+\"),FORMAT([Returns Variance %],\"0.0%\"))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Units Returned Indicator",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "DIVIDE([WIF Adjusted Sales],[Net Sales],0)-1",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Profit Difference",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "depends on [WIF Adjusted Sales], which is not translated",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "IF([Units Returned]-[WIF Units Returned Average]<0,0,[Units Returned]-[WIF Units Returned Average])",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Units Returned",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "depends on [WIF Units Returned Average], which is not translated",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(IF([WIF Profit Difference]<=0,\"\",\"+\"),FORMAT([WIF Profit Difference],\"0.0%\"))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Profit Indicator",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "single_table",
+   "dax_class": null,
+   "dax_expression": "CALCULATE([WIF Forecast],ALL('Calendar'[Date].[Month]))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Total Forecast",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "wif_forecast is not one aggregate: a window applies to one aggregate only",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "single_table",
+   "dax_class": null,
+   "dax_expression": "CALCULATE([WIF Profit],ALL('Calendar'[Date].[Month]))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "WIF Total Profit",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "wif_profit is not one aggregate: a window applies to one aggregate only",
+   "source_view_sql_draft": null,
+   "table_key": "Sales",
+   "used_in_visuals": [],
+   "view_name": "mv_sales"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "VALUE(CONCATENATE([Product Top N],(SUM(Association[Importance]))))",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Association",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "depends on [Product Top N], which is not translated",
+   "source_view_sql_draft": null,
+   "table_key": "Association",
+   "used_in_visuals": [],
+   "view_name": "mv_association"
+  },
+  {
+   "category": "unassigned",
+   "dax_class": null,
+   "dax_expression": "CONCATENATE(FORMAT(SUM(Association[Importance]),\"0.0\"),\"x\")",
+   "explanation": null,
+   "indirect_visual_usage": [],
+   "original_name": "Lift Label",
+   "proposal": "Manual translation required \u2014 map the DAX to a source-view expression or a dashboard element.",
+   "referenced_by": 0,
+   "skip_reason": "FORMAT function (display-only)",
+   "source_view_sql_draft": null,
+   "table_key": "Association",
+   "used_in_visuals": [],
+   "view_name": "mv_association"
+  }
+ ],
+ "views_generated": 2
+}

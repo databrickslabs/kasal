@@ -411,6 +411,17 @@ The `sales_returns_sample` shows the same kind of gap from the other side: `CALC
 - **Not measured:** whether any translated expression returns the numbers Power BI returns. There is no Power BI model built from either definition, and no source tables for either (the sample data is not in the repository). The `Compared`, `Cells` and `At or above 90 %` columns are `n/a` and must stay so until a live run is made.
 - **Not in these samples:** calculation groups and RLS roles. The `roles.json` files are empty.
 
+### 2026-12-09: `sales_returns_sample` live, against reference SQL on synthetic rows
+
+A live run of the Microsoft sample's definition on synthetic rows (the sample's own data is not redistributed): the views deployed to a scratch schema and checked, and the cells of the translated measures compared with plain SQL on the same rows. Not compared with Power BI. Kasal commit `3827534e0`, deterministic (LLM off), with the what-if value 25 and static ranks on. Folder `results_live/2026-12-09_3827534e0/`.
+
+| Scope | In scope | Translated | Exact / stated difference | Compared | Cells compared | Cells matching | At or above 90 % |
+|---|---|---|---|---|---|---|---|
+| Business | 47 | 33 (70.2 %) | 17 / 16 | | | | 25 (53.2 %) |
+| All | 58 | 34 | 18 / 16 | 34 | 869 | 829 | 26 (44.8 %) |
+
+The 26 measures at the bar match every cell, among them the four previous-month windows, the ratio under a removed context, the what-if parameter measure and the four rank measures (each compared at the grain it is stated to be right at). The eight rank-conditional measures (`IF(rank < n, measure, 0)`) did not match: the view gave NULL where the DAX gives 0 (40 cells, all of this kind). That was a defect of the translation and is fixed in the commit after this run (the filtered aggregate is wrapped so that it gives 0); the fix is unit-tested and has not been re-run live. The negative control of this run was not made: the workspace sign-in expired before it.
+
 ### 2026-12-08: with removed filter context (deterministic only)
 
 The deterministic run at Kasal commit `786492b3f`: `results/2026-12-08_786492b3f/`. `ALL` and `REMOVEFILTERS` over a dimension of the view, and CALCULATE filters that replace the query's filter on a view dimension, are translated to a window with `range: all` over that dimension. Not compared with Power BI.
@@ -542,8 +553,9 @@ The result files, with the reason for every untranslated measure, are in `src/ba
 
 - **Attempted, not completed:** a comparison with Power BI. On 2026-12-08 the model `example_sales` was published from its definition and rows with the Fabric create call (`POST /v1/workspaces/{id}/semanticModels`, TMSL with inline partitions). The service refused it with `Dataset_Import_FailedToImportDataset: Model (or item) count exceed the maximum limit`, and nothing was created. The target workspace held 1,055 items, and Fabric caps a workspace at 1,000 items (semantic models count toward it), so every creation route into that workspace is refused; the publish needs a workspace below the cap. The publish command is `python -m kasal.sdk.benchmark publish-powerbi` (see the `example_sales` README); it has run against the real service only up to that refusal. Until a model is published, no result is compared with Power BI, and the template's `benchmark` run with the comparison switched on and the live job of the CI workflow have not been executed.
 
-- **Not verified:** the two Microsoft samples were not deployed, were not published as Power BI models and were not compared with Power BI. No `source_tables.sql` exists for them.
-- **Not measured yet:** whether any translated expression returns the numbers Power BI returns, for any model. The RLS roles of the first two models (`roles.json`) are not read by any run, and the two Microsoft samples have none.
+- **Verified:** a live run of `sales_returns_sample` on synthetic rows against reference SQL: generate, deploy and check of 36 view measures passed; 829 of 869 compared cells match; the 40 that differed were the NULL-for-0 defect of the eight rank-conditional measures, fixed afterwards and not re-run. Result: `results_live/2026-12-09_3827534e0/`. This is not a comparison with Power BI, and not the sample's own data.
+
+- **Not verified:** `sales_returns_sample` against Power BI (no model is published from this definition); its negative control; `regional_sales_sample` (never deployed).
 
 ## Related
 
