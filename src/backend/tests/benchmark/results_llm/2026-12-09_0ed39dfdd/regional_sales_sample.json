@@ -2,28 +2,31 @@
   "schema_version": 1,
   "model": "regional_sales_sample",
   "date": "2026-12-09",
-  "kasal_commit": "e8edb21f8",
+  "kasal_commit": "0ed39dfdd",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
   "bar_pct": 90.0,
   "business_measures_in_scope": 13,
-  "business_translated": 10,
-  "business_share_translated": 76.9,
+  "business_translated": 6,
+  "business_share_translated": 46.2,
   "business_measures_at_or_above_bar": null,
   "business_share_at_bar": null,
-  "business_translated_exact": 10,
+  "business_translated_exact": 6,
   "business_translated_with_stated_difference": 0,
   "measures_in_scope": 15,
-  "translated": 11,
-  "translated_exact": 11,
+  "translated": 7,
+  "translated_exact": 7,
   "translated_with_stated_difference": 0,
-  "untranslated": 4,
+  "untranslated": 8,
   "untranslated_by_reason": {
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Cross-table reference to 'Opportunities' table not available in source or joins; requires architecture change ": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer string concatenation for slicer label; not a numeric measure definition": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Measure references table 'Opportunities' which is not the source table and not a declared join. Architecture c": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer text concatenation for UI labels, not a metric definition": 1,
+    "LLM declined [unsupported] — no UC metric-view equivalent; References undefined measure [Rev Goal] not in available MEASURE() list": 1,
+    "LLM translation rejected: a what-if parameter's value was computed into a constant": 2,
     "LLM translation rejected: aggregate inside an aggregate": 1,
-    "not written to the view: a column, join or dimension it reads is not in the view": 1
+    "depends on [Revenue In Pipeline], which is not translated": 1,
+    "depends on [Revenue Open], which is not translated": 1
   },
   "compared": null,
   "cells_compared": null,
@@ -40,7 +43,7 @@
     "arithmetic": {
       "business": true,
       "in_scope": 5,
-      "translated": 3,
+      "translated": 1,
       "at_or_above_bar": null
     },
     "calculate_filter": {
@@ -52,7 +55,7 @@
     "iterator": {
       "business": true,
       "in_scope": 4,
-      "translated": 3,
+      "translated": 1,
       "at_or_above_bar": null
     },
     "display": {
@@ -68,7 +71,7 @@
       "at_or_above_bar": null
     }
   },
-  "run_time_seconds": 36.9,
+  "run_time_seconds": 36.8,
   "measures": [
     {
       "name": "Revenue Won",
@@ -81,9 +84,9 @@
     {
       "name": "Revenue In Pipeline",
       "class": "iterator",
-      "verdict": "not_compared",
+      "verdict": "not_translated",
       "match_share": null,
-      "reason": "not compared with Power BI",
+      "reason": "LLM translation rejected: a what-if parameter's value was computed into a constant",
       "stated_difference": null
     },
     {
@@ -91,15 +94,15 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "not written to the view: a column, join or dimension it reads is not in the view",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; References undefined measure [Rev Goal] not in available MEASURE() list",
       "stated_difference": null
     },
     {
       "name": "Forecast",
       "class": "arithmetic",
-      "verdict": "not_compared",
+      "verdict": "not_translated",
       "match_share": null,
-      "reason": "not compared with Power BI",
+      "reason": "depends on [Revenue In Pipeline], which is not translated",
       "stated_difference": null
     },
     {
@@ -145,9 +148,9 @@
     {
       "name": "Revenue Open",
       "class": "iterator",
-      "verdict": "not_compared",
+      "verdict": "not_translated",
       "match_share": null,
-      "reason": "not compared with Power BI",
+      "reason": "LLM translation rejected: a what-if parameter's value was computed into a constant",
       "stated_difference": null
     },
     {
@@ -155,7 +158,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Cross-table reference to 'Opportunities' table not available in source or joins; requires architecture change ",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Measure references table 'Opportunities' which is not the source table and not a declared join. Architecture c",
       "stated_difference": null
     },
     {
@@ -177,9 +180,9 @@
     {
       "name": "Forecast by Win/Loss Ratio",
       "class": "arithmetic",
-      "verdict": "not_compared",
+      "verdict": "not_translated",
       "match_share": null,
-      "reason": "not compared with Power BI",
+      "reason": "depends on [Revenue Open], which is not translated",
       "stated_difference": null
     },
     {
@@ -187,7 +190,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer string concatenation for slicer label; not a numeric measure definition",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer text concatenation for UI labels, not a metric definition",
       "stated_difference": null
     }
   ]

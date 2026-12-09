@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "example_sales",
   "date": "2026-12-09",
-  "kasal_commit": "e8edb21f8",
+  "kasal_commit": "0ed39dfdd",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
@@ -53,7 +53,7 @@
       "at_or_above_bar": null
     }
   },
-  "run_time_seconds": 15.4,
+  "run_time_seconds": 13.5,
   "measures": [
     {
       "name": "Order Count",

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "synthetic_retail",
   "date": "2026-12-09",
-  "kasal_commit": "e8edb21f8",
+  "kasal_commit": "0ed39dfdd",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
@@ -21,11 +21,11 @@
   "untranslated": 9,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence (rolling window) not validated this run per directive—requires window measure with trailing ": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Conditional formatting (colour assignment based on measure value)—display-layer logic, not a metric definition. Implement i": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer bucketing of an aggregated measure into text labels—not a metric definition. Implement in the dashboard/visua": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure dispatch (SWITCH/SELECTEDVALUE)—not a metric definition. Define sales_amount, gross_margin, units_sol": 1,
-    "LLM translation rejected: filter-context removal dropped — the DAX ignores a filter (ALL / REMOVEFILTERS) and the SQL is the measure with that filter still applied": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run; requires window measure with trailing 3 month range over calendar da": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer color formatting based on measure value; not a metric definition": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional label based on aggregated measure; not an aggregatable metric definition": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure selection; define each option as a separate measure and let the dashboard handle the toggle": 1,
+    "LLM translation rejected: SQL uses MEASURE() of a measure the DAX does not reference: sales_amount_all_products": 1,
     "cross-fact: its columns span the tables Returns, Sales": 2,
     "reads columns that are in no table of the input: netvalue": 1
   },
@@ -102,7 +102,7 @@
       "at_or_above_bar": null
     }
   },
-  "run_time_seconds": 43.3,
+  "run_time_seconds": 37.2,
   "measures": [
     {
       "name": "Sales Amount",
@@ -261,7 +261,7 @@
       "class": "context_removal",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM translation rejected: filter-context removal dropped — the DAX ignores a filter (ALL / REMOVEFILTERS) and the SQL is the measure with that filter still applied",
+      "reason": "LLM translation rejected: SQL uses MEASURE() of a measure the DAX does not reference: sales_amount_all_products",
       "stated_difference": null
     },
     {
@@ -301,7 +301,7 @@
       "class": "time_intelligence",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence (rolling window) not validated this run per directive—requires window measure with trailing ",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run; requires window measure with trailing 3 month range over calendar da",
       "stated_difference": null
     },
     {
@@ -309,7 +309,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer bucketing of an aggregated measure into text labels—not a metric definition. Implement in the dashboard/visua",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional label based on aggregated measure; not an aggregatable metric definition",
       "stated_difference": null
     },
     {
@@ -317,7 +317,7 @@
       "class": "selected_value",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure dispatch (SWITCH/SELECTEDVALUE)—not a metric definition. Define sales_amount, gross_margin, units_sol",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure selection; define each option as a separate measure and let the dashboard handle the toggle",
       "stated_difference": null
     },
     {
@@ -373,7 +373,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Conditional formatting (colour assignment based on measure value)—display-layer logic, not a metric definition. Implement i",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer color formatting based on measure value; not a metric definition",
       "stated_difference": null
     }
   ]
