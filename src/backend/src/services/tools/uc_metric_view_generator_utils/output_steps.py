@@ -221,6 +221,7 @@ def build_resolved_measures_by_table(
                     "table_name": table_key,
                     "pbi_kind": m.get("pbi_kind"),
                     "pbi_sources": m.get("pbi_sources"),
+                    "stated_difference": m.get("stated_difference", ""),
                 }
             )
         if rows:

@@ -83,6 +83,8 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
                     # TranslationResult.pbi_kind); None for an ordinary translation.
                     "pbi_kind": m.pbi_kind,
                     "pbi_sources": m.pbi_sources,
+                    # How the measure differs from Power BI, as it states it ("" when not known to).
+                    "stated_difference": m.stated_difference,
                 }
                 for m in spec.measures
             ],

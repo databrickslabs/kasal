@@ -107,6 +107,10 @@ class MeasureOutcome:
         match_share: Share of compared cells that agree with Power BI, 0 to
             100. ``None`` when the measure was not compared.
         reason: Why the verdict is not ``matched``, in the tool's words.
+        stated_difference: How the translated measure differs from its Power BI measure, as
+            the generator states it; ``None`` when it does not (exact), or when it is not known.
+        difference_known: Whether the result says it. A result written before the field
+            existed does not, and its measures are not called exact either.
     """
 
     name: str
@@ -114,6 +118,8 @@ class MeasureOutcome:
     verdict: str
     match_share: float | None = None
     reason: str = ""
+    stated_difference: str | None = None
+    difference_known: bool = True
 
     @property
     def business(self) -> bool:
@@ -125,13 +131,16 @@ class MeasureOutcome:
         return self.measure_class not in NON_BUSINESS_CLASSES
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "name": self.name,
             "class": self.measure_class,
             "verdict": self.verdict,
             "match_share": self.match_share,
             "reason": self.reason,
         }
+        if self.difference_known:  # an unknown difference is not written as "none"
+            data["stated_difference"] = self.stated_difference
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "MeasureOutcome":
@@ -146,6 +155,8 @@ class MeasureOutcome:
             verdict=verdict,
             match_share=_optional_number(data.get("match_share")),
             reason=str(data.get("reason") or ""),
+            stated_difference=_optional_text(data.get("stated_difference")),
+            difference_known="stated_difference" in data,
         )
 
 
@@ -250,6 +261,43 @@ class BenchmarkRecord:
         )
 
     @property
+    def difference_known(self) -> bool:
+        """Whether every translated measure says how it differs from Power BI (a result written
+        before the field existed does not)."""
+        return all(m.difference_known for m in self.measures if m.verdict != NOT_TRANSLATED)
+
+    def _difference_split(
+        self, outcomes: tuple[MeasureOutcome, ...]
+    ) -> tuple[int | None, int | None]:
+        """``(exact, with a stated difference)`` over the translated measures; ``None`` each when
+        this result does not say how its measures differ."""
+        translated = [m for m in outcomes if m.verdict != NOT_TRANSLATED]
+        if not all(m.difference_known for m in translated):
+            return None, None
+        stated = sum(1 for m in translated if m.stated_difference)
+        return len(translated) - stated, stated
+
+    @property
+    def translated_exact(self) -> int | None:
+        """Translated measures that agree with their Power BI measure by construction (no
+        stated difference); ``None`` when the result does not say."""
+        return self._difference_split(self.measures)[0]
+
+    @property
+    def translated_with_stated_difference(self) -> int | None:
+        """Translated measures that differ from their Power BI measure in a way the view states
+        (a rank over all data, a fixed what-if value, a window correct only at its grain)."""
+        return self._difference_split(self.measures)[1]
+
+    @property
+    def business_translated_exact(self) -> int | None:
+        return self._difference_split(self.business_outcomes)[0]
+
+    @property
+    def business_translated_with_stated_difference(self) -> int | None:
+        return self._difference_split(self.business_outcomes)[1]
+
+    @property
     def by_class(self) -> dict[str, dict[str, Any]]:
         """Per class: whether it is a business class, and its counts.
 
@@ -293,8 +341,14 @@ class BenchmarkRecord:
             "business_share_translated": self.business_share_translated,
             "business_measures_at_or_above_bar": self.business_measures_at_or_above_bar,
             "business_share_at_bar": self.business_share_at_bar,
+            "business_translated_exact": self.business_translated_exact,
+            "business_translated_with_stated_difference": (
+                self.business_translated_with_stated_difference
+            ),
             "measures_in_scope": self.measures_in_scope,
             "translated": self.translated,
+            "translated_exact": self.translated_exact,
+            "translated_with_stated_difference": self.translated_with_stated_difference,
             "untranslated": self.untranslated,
             "untranslated_by_reason": dict(self.untranslated_by_reason),
             "compared": self.compared,

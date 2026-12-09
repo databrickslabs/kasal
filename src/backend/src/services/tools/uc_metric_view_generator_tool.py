@@ -8,7 +8,7 @@ The tool class orchestrates the generation steps, which live in the
 import json
 import logging
 from types import ModuleType
-from typing import Any, ClassVar, Optional, Tuple, Type
+from typing import Any, Callable, ClassVar, Optional, Tuple, Type
 
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -99,6 +99,17 @@ logger = logging.getLogger(__name__)
 from src.services.tools.metric_view_utils.utils import (  # noqa: E402 - import follows module initialization
     run_async as _run_async,
 )
+
+
+def _overlay_options(
+    get: Callable[[str], object], get_json: Callable[[str], object]
+) -> dict[str, object]:
+    """The options that overlay the generator's configuration (``apply_config_overlays``)."""
+    return {
+        "what_if_raw": get_json("what_if_values"),
+        "what_if_mode_raw": get("what_if_mode"),
+        "static_ranks_raw": get("static_ranks"),
+    }
 
 
 def _looks_like_json(v: Any) -> bool:
@@ -294,6 +305,14 @@ class UCMetricViewGeneratorSchema(BaseModel):
     what_if_values: Optional[str] = Field(
         None, description="JSON {table or table[column]: number}: fixed what-if values"
     )
+    static_ranks: Optional[bool] = Field(
+        None,
+        description=(
+            "Compute a rank over a dimension (RANKX(ALL(Dim), [Measure])) in the view's source over "
+            "all data, not in the view (default: false). The rank is exact at the dimension's grain and "
+            "does not react to the query's filters."
+        ),
+    )
     inner_dim_joins: Optional[bool] = Field(
         None, description="Use INNER JOIN for dimensions (default: false)"
     )
@@ -440,6 +459,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "allow_best_effort",
             "fact_source_map",
             "what_if_mode",
+            "static_ranks",
         )
         default_config = {}
         for key in config_keys:
@@ -759,8 +779,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             implicit_column_measures_raw=raw.implicit_column_measures,
             manual_overrides_raw=overrides,
             pinned_overrides=pin_plan.overrides,
-            what_if_raw=_get_json("what_if_values"),
-            what_if_mode_raw=_get("what_if_mode"),
+            **_overlay_options(_get, _get_json),
         )
         # The whole M per table, captured before the M → SQL recovery rewrites it.
         mquery_entries = restore_full_mquery(mquery_entries, config)

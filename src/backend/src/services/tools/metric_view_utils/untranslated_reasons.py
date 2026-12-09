@@ -37,9 +37,8 @@ _MEASURE_ITERATOR = re.compile(
 )
 
 _RANKX = (
-    "RANKX over a dimension (a rank among its members): a metric view ranks the rows of a query, "
-    "not the members of a dimension (probed: a filter or a second grouping changes the ranked set), "
-    "so it has no faithful view form"
+    "RANKX over a dimension: a metric view ranks the rows of a query, not the members, so no view "
+    "form; set static_ranks to rank the members in the source over all data"
 )
 _FUNCTIONS = (
     (

@@ -32,6 +32,7 @@ A business measure is a measure whose class is not `display` or `selected_value`
 | Business translated, business share | Business measures that are in a generated metric view, and that count as a share of the business measures in scope | Yes |
 | Measures in scope | All Power BI measures of the model, display and slicer readers included | Yes |
 | Translated | All measures that are in a generated metric view | Yes |
+| Translated exact, translated with a stated difference | Of the translated measures: those the view says agree with Power BI by construction, and those whose view states how it differs (a rank over all data, a what-if value fixed at a number, a window correct only at its grain). The two add up to translated. Both scopes. `null` in a result written before the field existed: unknown, not exact | Yes |
 | Untranslated, by reason | Measures that are in no view, with the generator's reason | Yes |
 | Compared | Translated measures that were compared with Power BI, cell by cell | Not available |
 | Cells compared, cells matching | The cells of those measures (one cell is one measure in one period for one dimension value) | Not available |
@@ -39,6 +40,8 @@ A business measure is a measure whose class is not `display` or `selected_value`
 | Share at the bar | Measures at or above the bar, as a share of the measures in scope. Both scopes | Not available |
 | Measures by class | Per class: whether it is a business class, and how many measures of it are in scope, translated and at the bar, so a reader can apply a cut of their own | Yes |
 | Run time | How long the run took | Yes |
+
+A stated difference is not a failure: it is the view's own statement that the measure can differ from Power BI in one named way. The gate names a measure that moves from exact to stated difference between two results as a note, not as a regression.
 
 A number the run did not produce is `null` in the file and `n/a` in the summary. It is never zero and never an estimate. The business figures are computed from the measures of the record each time it is read, so a result written before they existed shows the same figures as one written now.
 
@@ -307,6 +310,8 @@ The generator's own totals (`stats` and the summary of its migration report) are
 A cell empty on both sides (NULL, or no row, in the reference and in the view) is neither compared nor matching. A group with a value on one side only is a difference. A measure with no compared cell is "not compared", never "matched". The comparison uses a relative tolerance of 1e-6 and an absolute tolerance of 1e-9; both are written into the answer. Measures that could not be checked (no view holds them, or the view was not deployed) are listed with the reason.
 
 `publish-powerbi` deletes the model it created if a later step fails; if that delete fails, the error names the model id.
+
+The per-measure `stated_difference` of a result is the text the measure states (`null` when it is exact). A result written before this field existed has no such key: its `translated_exact` and `translated_with_stated_difference` are `null`, and the summary shows `n/a`, because the run cannot say whether its translated measures are exact.
 
 ## Gate a result against the previous one
 

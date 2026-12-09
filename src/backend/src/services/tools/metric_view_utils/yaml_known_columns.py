@@ -22,6 +22,10 @@ def known_source_columns(
     """Columns a measure may reference as ``source.<col>``: those base measures, implicit
     measures, dimensions and switch filters read, and the native query's output columns.
     """
+    if spec.static_rank_source and not spec.fact_columns:
+        # A table's columns are not known (the source passes them through): no column is checked,
+        # as for a view whose source is a plain table.
+        return set()
     _known_source_cols: set[str] = set()
     for m in base_measures:
         if m.sql_expr:

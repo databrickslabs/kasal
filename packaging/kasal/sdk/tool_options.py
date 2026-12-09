@@ -104,6 +104,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "scan_data_json",
             "schema_name",
             "source_columns_json",
+            "static_ranks",
             "tenant_id",
             "translation_mode",
             "unflatten_tables",

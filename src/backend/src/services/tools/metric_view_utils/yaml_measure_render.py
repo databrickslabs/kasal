@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import window_specs
+from . import stated_differences, window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 from .drift.fingerprint import dax_fingerprint
 from .metadata_generator import MetadataGenerator
@@ -245,6 +245,7 @@ def render_dax_measures(
             dax_comment += _dropped_filter_suffix(m)
             dax_comment += _window_caveat(m.window_spec)
             dax_comment += m.what_if_note
+            dax_comment += stated_differences.comment_suffix(m)
             # A KEEPFILTERS intersects the query's filter: the aggregate's predicate is the measure.
             found = None if m.keep_filters or not spec else replacing_filter(spec, m.dax_expression or "")
             if found is not None and window_specs.covers_all(m.window_spec, found.dimensions):

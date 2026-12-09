@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from . import ratio_under_removal, share_of_total, what_if_values
+from . import ratio_under_removal, share_of_total, stated_differences, static_ranks, what_if_values
 from .data_classes import MetricViewSpec
 
 
@@ -33,4 +33,7 @@ def add_helpers(host: _HelperHost) -> list[str]:
             host.all_specs, host.mapping, host.config, host._limitations
         )
     )
+    # After the what-if pass: the rank pass reads each measure's own DAX, which that pass restores.
+    changed.update(static_ranks.add_static_ranks(host.all_specs, host.config, host._limitations))
+    stated_differences.apply(host.all_specs)
     return sorted(changed)

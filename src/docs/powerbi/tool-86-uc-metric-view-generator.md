@@ -304,6 +304,16 @@ Limits:
 
 ---
 
+### Ranks over a dimension (`static_ranks`)
+
+A metric view ranks the rows of a query, not the members of a dimension, so `RANKX(ALL('Product'[Product]), [Net Sales])` has no view form and is a gap by default. With `static_ranks` true, the rank is computed in the view's source, over all the data:
+
+- the source becomes a query that passes the fact's columns through and joins one rank attribute per (dimension, ranked measure, order, tie rule). Each member of the dimension (every row of its table, or each distinct value of the column) gets the rank of its ranked measure, `RANK()` for `Skip` (the DAX default) or `DENSE_RANK()` for `Dense`. A member with no rows ranks after the others.
+- the rank measure is `MIN(source.<attribute>)`, exact at the member's grain: group by the member dimension the view exposes next to it.
+- a measure that keeps its value where the rank holds (`IF([Rank] < 4, [M], 0)`, `CALCULATE([M], FILTER(...))`, `SUMX(FILTER(VALUES(...)), [M])`) becomes its aggregate with the rank condition in each `FILTER`. `[M] - [Top N]` is arithmetic over translated measures and needs nothing more.
+
+Stated difference: the rank does not react to the query's filters. It equals the Power BI rank only when no other filter is active, and a date filter gives a different top three (checked live on a synthetic model: the static top three of January was 800, the dynamic one 700; February matched). Each such measure says so in its comment and in the record (`stated_difference`). A `SWITCH(TRUE(), ISINSCOPE(...), RANKX(...))` uses the finest branch; Power BI ranks the other levels at the other visual levels, and the view does not. `ALLSELECTED` has no static form. The migration report's section "Ranks computed in the source" lists each attribute and the measures that read it.
+
 ## Configuration
 
 | Parameter | Required | Default | Description |
@@ -313,6 +323,7 @@ Limits:
 | `relationships_json` | No | - | Output from Tool 75 (improves join detection) |
 | `what_if_values` | No | - | JSON `{"Table" or "Table[column]": number}`: the value of a what-if parameter, fixed in the measures that read it (see "What-if parameters with a supplied value"). |
 | `what_if_mode` | No | `parameter` | `parameter` (a metric view parameter, interactive) or `constant` (the value fixed in the measures). See "What-if parameters". |
+| `static_ranks` | No | `false` | `true` computes a rank over a dimension (`RANKX(ALL(Dim), [Measure])`) in the view's source over all data, and the Top N / Other measures that read it. See "Ranks over a dimension". |
 | `config_json` | No | `{}` | Pipeline config (see [Config Guide](../UCMV_PIPELINE_CONFIG_GUIDE.md)). In a flow, the config handed off by Tool 90 fills an empty value. A value that holds switches only (for example `{"read_from_source_layer": true, "slicer_parameters": true}`) is kept on top of the handed-off config; a value that is a pipeline config of its own (`join_key_map`, `enrichment_joins`, `filter_sets` or `measure_resolutions`) is left as it is. |
 | `catalog` | No | `main` | Target Unity Catalog name |
 | `schema_name` | No | `default` | Target schema name |

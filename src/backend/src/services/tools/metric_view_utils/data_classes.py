@@ -93,6 +93,10 @@ class TranslationResult:
     helper_of: str | None = None
     # What-if parameter fixed at a supplied value (what_if_values.py): the note the comment carries.
     what_if_note: str = ""
+    # How the measure's value differs from its Power BI measure, as the measure states it
+    # (stated_differences.py). "" when it is not known to differ: a rank over a dimension, a fixed
+    # what-if value and a window that is correct only at its grain set it.
+    stated_difference: str = ""
 
 
 @dataclass
@@ -152,6 +156,9 @@ class MetricViewSpec:
     # Metric view parameters (``slicer_parameters``): {name, data_type, default,
     # allowed_values, selector}. Only the ones a written measure reads are emitted.
     parameters: list[dict] = field(default_factory=list)
+    # The source is a query that passes a table's columns through, with rank attributes added
+    # (static_ranks.py). Which columns the table has is not known, so no column is checked.
+    static_rank_source: bool = False
 
 
 @dataclass

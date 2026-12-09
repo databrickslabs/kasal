@@ -29,6 +29,9 @@ reasons                    reason is ``untranslatable_items[].skip_reason``,
 ``compared``, the cells    reconciliation answer,
 and ``match_share``        ``views.<view>.measures.<measure>``:
                            ``pct_aligned``, ``cells_total``, ``cells_aligned``
+``stated_difference``      the same row: how the view's measure differs from
+                           its Power BI measure, as the generator states it
+                           (``None`` = exact; absent = unknown, an old answer)
 ``class``                  the model's ``inventory.json`` (``measures``), else
                            ``untranslatable_items[].dax_class`` or ``category``
 =========================  ==================================================
@@ -86,10 +89,13 @@ class BuildError(ValueError):
 
 @dataclass(frozen=True)
 class Placement:
-    """Where one Power BI measure sits: a table's view and its name there."""
+    """Where one Power BI measure sits: a table's view and its name there, and how the view's
+    measure differs from it (``None``: not stated; ``known`` false when the answer predates it)."""
 
     table: str
     measure: str
+    stated_difference: str | None = None
+    known: bool = True
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -102,6 +108,10 @@ def _items(value: Any) -> list[Any]:
 
 def _short(text: Any) -> str:
     return " ".join(str(text or "").split())[:_REASON_CHARS]
+
+
+def _optional_text(value: Any) -> str | None:
+    return str(value) if isinstance(value, str) and value.strip() else None
 
 
 def _number(value: Any) -> float | None:
@@ -150,7 +160,12 @@ def placements_of(generator: Mapping[str, Any]) -> dict[str, list[Placement]]:
             # not a Power BI measure.
             if not measure or measure not in written or entry.get("helper_of"):
                 continue
-            place = Placement(str(table), measure)
+            place = Placement(
+                str(table),
+                measure,
+                _optional_text(entry.get("stated_difference")),
+                "stated_difference" in entry,
+            )
             for key in {str(entry.get("original_name") or ""), measure} - {""}:
                 placed.setdefault(key, []).append(place)
     return placed
@@ -280,7 +295,15 @@ class _Judge:
         def outcome(
             verdict: str, reason: str = "", share: float | None = None
         ) -> MeasureOutcome:
-            return MeasureOutcome(name, label, verdict, share, _short(reason))
+            return MeasureOutcome(
+                name,
+                label,
+                verdict,
+                share,
+                _short(reason),
+                stated_difference=place.stated_difference,
+                difference_known=place.known,
+            )
 
         deployed = _mapping(self._deployed.get(place.table))
         status = str(deployed.get("status") or "").lower()

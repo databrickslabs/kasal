@@ -38,6 +38,7 @@ __all__ = [
     "class_changes",
     "compare",
     "compare_runs",
+    "difference_changes",
 ]
 
 DEFAULT_MARGIN_POINTS = 2.0
@@ -117,6 +118,34 @@ def class_changes(new: BenchmarkRecord, previous: BenchmarkRecord) -> list[str]:
             f"{measure.measure_class or UNCLASSIFIED}; "
             f"{_scope_phrase(old, measure)}"
         )
+    return notes
+
+
+def difference_changes(new: BenchmarkRecord, previous: BenchmarkRecord) -> list[str]:
+    """One note per translated measure that moved from exact (no stated difference) to a stated
+    difference. Not a regression: the measure is translated either way, and the view now says how it
+    differs. A result without the field says nothing, and is not compared.
+
+    Raises:
+        ValueError: the two records are of different models.
+    """
+    if new.model != previous.model:
+        raise ValueError(
+            f"cannot compare the model {new.model!r} with {previous.model!r}"
+        )
+    before = {measure.name: measure for measure in previous.measures}
+    notes: list[str] = []
+    for measure in new.measures:
+        old = before.get(measure.name)
+        if old is None or not old.difference_known or not measure.difference_known:
+            continue
+        if old.verdict == NOT_TRANSLATED or measure.verdict == NOT_TRANSLATED:
+            continue
+        if old.stated_difference is None and measure.stated_difference:
+            notes.append(
+                f"{new.model}: the measure {measure.name!r} moved from exact to a stated "
+                f"difference ({measure.stated_difference}); not a regression"
+            )
     return notes
 
 
@@ -293,5 +322,6 @@ def compare_runs(
                 "from the translation model and not from a change of the code"
             )
         notes += class_changes(new[model], previous[model])
+        notes += difference_changes(new[model], previous[model])
         regressions += compare(new[model], previous[model], margin_points=margin_points)
     return GateResult(tuple(regressions), tuple(notes))

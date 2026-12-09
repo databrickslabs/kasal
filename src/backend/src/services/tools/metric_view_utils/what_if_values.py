@@ -28,6 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .data_classes import MetricViewSpec, TranslationResult
+from .stated_differences import FIXED_TEXT
 from .dax_condition_sql import split_top_level_args
 from .ratio_under_removal import constant_value
 from .what_if_parameter_route import (
@@ -368,6 +369,9 @@ def _note_reads(
                 if read.get("variable") is None:
                     measure.what_if_note = " · " + NOTE.format(
                         table=read["table"], value=_literal(read["value"])
+                    )
+                    measure.stated_difference = FIXED_TEXT.format(
+                        value=_literal(read["value"])
                     )
             elif not measure.is_translatable and _numeric(found["original_dax"]):
                 measure.skip_reason = _unfixed_reason(read)
