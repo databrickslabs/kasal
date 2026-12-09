@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "sales_returns_sample",
   "date": "2026-12-09",
-  "kasal_commit": "0ed39dfdd",
+  "kasal_commit": "447405435",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
@@ -21,25 +21,25 @@
   "untranslated": 38,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 7,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on '% Return Rate'[% Return Rate Value] from a disconnected parameter table. Parameter tables are not ": 2,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [% Return Rate Value] from a disconnected parameter table. Parameter tables are not expressible in ": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Sales] (measure 9) which is not translatable due to parameter-table dependency. Canno": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Units Returned] (measure 6) which is not translatable due to parameter-table dependen": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Same] and [WIF Adjusted Net Sales] which are not translatable due to parameter-table dependenc": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); References [WIF Units Returned_1] which is not in the available translated measures list and likely depends on": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer string concatenation — not a numeric measure definition": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Literal string for display (tooltip image URL). Not a metric definition — skip": 2,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on '% Return Rate'[% Return Rate Value] from a disconnected parameter table (not source or a declared ": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [% Return Rate Value] from a disconnected parameter table (not source or a declared join); requires": 2,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Sales] which references measures not available and ultimately a disconnected paramete": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Units Returned] which references a disconnected parameter table; ALLSELECTED approxim": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Same] and [WIF Adjusted Net Sales] which reference a disconnected parameter table; requires ar": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Literal string constant — display-layer only, not a metric": 2,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Measure concatenates text with a numeric aggregate and converts back to number — this is display-layer string manipulation ": 1,
     "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Forecast is not available (it depends on WIF Profit)": 2,
     "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Profit is not available in the translation context": 2,
-    "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Units Returned Average is not available (it depends on a chain of unavailable measures)": 1,
+    "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Units Returned Average is not available (it depends on WIF Units Returned Difference, which depends on WIF Units Return": 1,
     "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Units Returned Difference is not available (it depends on WIF Units Returned_1 and WIF Units Returned_2)": 1,
     "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measures WIF Units Returned_1 and WIF Units Returned_2 are not available in the translation context": 1,
-    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on 'Product Top N' (RANKX), which is unsupported. Requires source-view precompute of rank column": 2,
-    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on 'Store Top N' (RANKX), which is unsupported. Requires source-view precompute of rank column": 2,
-    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [ProductR Top N] rank measure which requires source-view precompute (ROW_NUMBER() OVER ...). RANKX is not a metric view aggregate": 2,
-    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [StoreR Top N] rank measure which requires source-view precompute (ROW_NUMBER() OVER ...). RANKX is not a metric view aggregate": 2,
-    "LLM declined [unsupported] — no UC metric-view equivalent; RANKX is not expressible as a metric view measure. Requires source-view precompute using ROW_NUMBER() OVER or dashboard-layer ranking": 2,
-    "LLM declined [unsupported] — no UC metric-view equivalent; RANKX with ISINSCOPE hierarchy dispatch is not expressible as a metric view measure. Requires source-view precompute of rank per hierarchy le": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [Product Top N] (RANKX) — requires source-view rank precompute": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [ProductR Top N] rank measure which is not translatable as a metric view measure (RANKX/ranking logic)": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [Store Top N] (RANKX) — requires source-view rank precompute": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [StoreR Top N] rank measure which is not translatable as a metric view measure (RANKX/ranking logic)": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [WIF Units Returned_1] which is not available in the MEASURE() reference list": 1,
+    "LLM declined [unsupported] — no UC metric-view equivalent; RANKX is not translatable — requires source-view ROW_NUMBER() OVER precompute or dashboard-layer ranking": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; RANKX with ISINSCOPE hierarchy dispatch is not translatable — requires source-view ROW_NUMBER() precompute per hierarchy level or dashboard-l": 2,
     "LLM translation rejected: filter-context removal dropped — the DAX ignores a filter (ALL / REMOVEFILTERS) and the SQL is the measure with that filter still applied": 1,
     "SELECTEDVALUE of what-if parameter % Return Rate[% Return Rate]: no value. Set the what_if_values option, e.g. {\"% Return Rate\": <number>}": 1
   },
@@ -98,7 +98,7 @@
       "at_or_above_bar": null
     }
   },
-  "run_time_seconds": 78.3,
+  "run_time_seconds": 77.1,
   "measures": [
     {
       "name": "Net Sales",
@@ -113,7 +113,7 @@
       "class": "rank",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX with ISINSCOPE hierarchy dispatch is not expressible as a metric view measure. Requires source-view precompute of rank per hierarchy le",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX with ISINSCOPE hierarchy dispatch is not translatable — requires source-view ROW_NUMBER() precompute per hierarchy level or dashboard-l",
       "stated_difference": null
     },
     {
@@ -121,7 +121,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on 'Product Top N' (RANKX), which is unsupported. Requires source-view precompute of rank column",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [Product Top N] (RANKX) — requires source-view rank precompute",
       "stated_difference": null
     },
     {
@@ -129,7 +129,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on 'Product Top N' (RANKX), which is unsupported. Requires source-view precompute of rank column",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [Product Top N] (RANKX) — requires source-view rank precompute",
       "stated_difference": null
     },
     {
@@ -153,7 +153,7 @@
       "class": "rank",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX is not expressible as a metric view measure. Requires source-view precompute using ROW_NUMBER() OVER or dashboard-layer ranking",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX is not translatable — requires source-view ROW_NUMBER() OVER precompute or dashboard-layer ranking",
       "stated_difference": null
     },
     {
@@ -161,7 +161,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on 'Store Top N' (RANKX), which is unsupported. Requires source-view precompute of rank column",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [Store Top N] (RANKX) — requires source-view rank precompute",
       "stated_difference": null
     },
     {
@@ -169,7 +169,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on 'Store Top N' (RANKX), which is unsupported. Requires source-view precompute of rank column",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [Store Top N] (RANKX) — requires source-view rank precompute",
       "stated_difference": null
     },
     {
@@ -305,7 +305,7 @@
       "class": "rank",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX with ISINSCOPE hierarchy dispatch is not expressible as a metric view measure. Requires source-view precompute of rank per hierarchy le",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX with ISINSCOPE hierarchy dispatch is not translatable — requires source-view ROW_NUMBER() precompute per hierarchy level or dashboard-l",
       "stated_difference": null
     },
     {
@@ -313,7 +313,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [ProductR Top N] rank measure which requires source-view precompute (ROW_NUMBER() OVER ...). RANKX is not a metric view aggregate",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [ProductR Top N] rank measure which is not translatable as a metric view measure (RANKX/ranking logic)",
       "stated_difference": null
     },
     {
@@ -321,7 +321,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [ProductR Top N] rank measure which requires source-view precompute (ROW_NUMBER() OVER ...). RANKX is not a metric view aggregate",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [ProductR Top N] rank measure which is not translatable as a metric view measure (RANKX/ranking logic)",
       "stated_difference": null
     },
     {
@@ -329,7 +329,7 @@
       "class": "rank",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX is not expressible as a metric view measure. Requires source-view precompute using ROW_NUMBER() OVER or dashboard-layer ranking",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; RANKX is not translatable — requires source-view ROW_NUMBER() OVER precompute or dashboard-layer ranking",
       "stated_difference": null
     },
     {
@@ -337,7 +337,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [StoreR Top N] rank measure which requires source-view precompute (ROW_NUMBER() OVER ...). RANKX is not a metric view aggregate",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [StoreR Top N] rank measure which is not translatable as a metric view measure (RANKX/ranking logic)",
       "stated_difference": null
     },
     {
@@ -345,7 +345,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [StoreR Top N] rank measure which requires source-view precompute (ROW_NUMBER() OVER ...). RANKX is not a metric view aggregate",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [StoreR Top N] rank measure which is not translatable as a metric view measure (RANKX/ranking logic)",
       "stated_difference": null
     },
     {
@@ -377,7 +377,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Units Returned Average is not available (it depends on a chain of unavailable measures)",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Dependent measure WIF Units Returned Average is not available (it depends on WIF Units Returned Difference, which depends on WIF Units Return",
       "stated_difference": null
     },
     {
@@ -409,7 +409,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Units Returned] (measure 6) which is not translatable due to parameter-table dependen",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Units Returned] which references a disconnected parameter table; ALLSELECTED approxim",
       "stated_difference": null
     },
     {
@@ -417,7 +417,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on '% Return Rate'[% Return Rate Value] from a disconnected parameter table. Parameter tables are not ",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on '% Return Rate'[% Return Rate Value] from a disconnected parameter table (not source or a declared ",
       "stated_difference": null
     },
     {
@@ -425,7 +425,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on '% Return Rate'[% Return Rate Value] from a disconnected parameter table. Parameter tables are not ",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [% Return Rate Value] from a disconnected parameter table (not source or a declared join); requires",
       "stated_difference": null
     },
     {
@@ -441,7 +441,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Same] and [WIF Adjusted Net Sales] which are not translatable due to parameter-table dependenc",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Same] and [WIF Adjusted Net Sales] which reference a disconnected parameter table; requires ar",
       "stated_difference": null
     },
     {
@@ -449,7 +449,7 @@
       "class": "arithmetic",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Sales] (measure 9) which is not translatable due to parameter-table dependency. Canno",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [WIF Adjusted Sales] which references measures not available and ultimately a disconnected paramete",
       "stated_difference": null
     },
     {
@@ -457,7 +457,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); References [WIF Units Returned_1] which is not in the available translated measures list and likely depends on",
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; Depends on [WIF Units Returned_1] which is not available in the MEASURE() reference list",
       "stated_difference": null
     },
     {
@@ -473,7 +473,7 @@
       "class": "what_if",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [% Return Rate Value] from a disconnected parameter table. Parameter tables are not expressible in ",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Depends on [% Return Rate Value] from a disconnected parameter table (not source or a declared join); requires",
       "stated_difference": null
     },
     {
@@ -537,7 +537,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer string concatenation — not a numeric measure definition",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Measure concatenates text with a numeric aggregate and converts back to number — this is display-layer string manipulation ",
       "stated_difference": null
     },
     {
@@ -545,7 +545,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Literal string for display (tooltip image URL). Not a metric definition — skip",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Literal string constant — display-layer only, not a metric",
       "stated_difference": null
     },
     {
@@ -561,7 +561,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Literal string for display (tooltip image URL). Not a metric definition — skip",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Literal string constant — display-layer only, not a metric",
       "stated_difference": null
     }
   ]

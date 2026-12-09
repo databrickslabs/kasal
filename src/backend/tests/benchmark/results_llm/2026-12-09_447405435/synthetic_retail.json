@@ -2,7 +2,7 @@
   "schema_version": 1,
   "model": "synthetic_retail",
   "date": "2026-12-09",
-  "kasal_commit": "0ed39dfdd",
+  "kasal_commit": "447405435",
   "llm_endpoint": "databricks-claude-sonnet-4-5",
   "run_kind": "offline",
   "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
@@ -21,10 +21,10 @@
   "untranslated": 9,
   "untranslated_by_reason": {
     "FORMAT function (display-only)": 1,
-    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run; requires window measure with trailing 3 month range over calendar da": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer color formatting based on measure value; not a metric definition": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional label based on aggregated measure; not an aggregatable metric definition": 1,
-    "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure selection; define each option as a separate measure and let the dashboard handle the toggle": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Dynamic segmentation on aggregated measure—requires source-view precompute of gross_margin_pct at the entity g": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run—DATESINPERIOD requires a window measure with trailing 3 month range, ": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (colour codes)—not a metric definition. Use the gross_margin_pct measure and apply col": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure dispatch (SWITCH/SELECTEDVALUE)—not a metric view measure. Define each option as a separate measure a": 1,
     "LLM translation rejected: SQL uses MEASURE() of a measure the DAX does not reference: sales_amount_all_products": 1,
     "cross-fact: its columns span the tables Returns, Sales": 2,
     "reads columns that are in no table of the input: netvalue": 1
@@ -102,7 +102,7 @@
       "at_or_above_bar": null
     }
   },
-  "run_time_seconds": 37.2,
+  "run_time_seconds": 44.1,
   "measures": [
     {
       "name": "Sales Amount",
@@ -301,7 +301,7 @@
       "class": "time_intelligence",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run; requires window measure with trailing 3 month range over calendar da",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run—DATESINPERIOD requires a window measure with trailing 3 month range, ",
       "stated_difference": null
     },
     {
@@ -309,7 +309,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional label based on aggregated measure; not an aggregatable metric definition",
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Dynamic segmentation on aggregated measure—requires source-view precompute of gross_margin_pct at the entity g",
       "stated_difference": null
     },
     {
@@ -317,7 +317,7 @@
       "class": "selected_value",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure selection; define each option as a separate measure and let the dashboard handle the toggle",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure dispatch (SWITCH/SELECTEDVALUE)—not a metric view measure. Define each option as a separate measure a",
       "stated_difference": null
     },
     {
@@ -373,7 +373,7 @@
       "class": "display",
       "verdict": "not_translated",
       "match_share": null,
-      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer color formatting based on measure value; not a metric definition",
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (colour codes)—not a metric definition. Use the gross_margin_pct measure and apply col",
       "stated_difference": null
     }
   ]

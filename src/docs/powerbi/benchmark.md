@@ -435,7 +435,7 @@ The eight rank-conditional measures now match every cell; the only change in the
 
 ### 2026-12-09: with the LLM translation on
 
-Run at Kasal commit `e8edb21f8`, endpoint `databricks-claude-sonnet-4-5`, default options, about 3.5 minutes, nothing deployed, not compared with Power BI. Folder `results_llm/2026-12-09_e8edb21f8/`.
+Run at Kasal commit `447405435`, endpoint `databricks-claude-sonnet-4-5`, default options, about 3.5 minutes, nothing deployed, not compared with Power BI. Folder `results_llm/2026-12-09_447405435/`.
 
 | Model | Business measures | Rules only | With the LLM | Added by the LLM |
 |---|---|---|---|---|
@@ -444,7 +444,11 @@ Run at Kasal commit `e8edb21f8`, endpoint `databricks-claude-sonnet-4-5`, defaul
 | `sales_returns_sample` | 47 | 20 | 20 | none |
 | `regional_sales_sample` | 13 | 6 | 10 | `Revenue In Pipeline`, `Revenue Open`, `Forecast`, `Forecast by Win/Loss Ratio` |
 
-Read from the SQL, three of the eight added measures should not count. `Revenue In Pipeline` filters on a name that is neither a column of the source nor a dimension of the view, so it would fail at deploy, and `Forecast` reads it. `Bike Sales` filters where DAX replaces the query's filter on that column, and is recorded as exact with no stated difference. So the figures to trust from this run are 24 of 30 for `synthetic_retail` and 8 of 13 for `regional_sales_sample`. The LLM declines the rank and what-if chains of `sales_returns_sample`, as the rules do.
+This is the third run of the day; only the last is kept. The first (commit `e8edb21f8`) gave the same counts, but two of its translations were wrong: `Revenue In Pipeline` filtered on a name that is neither a column of the source nor a dimension of the view and would have failed at deploy, and `Forecast` read it. With `what_if_values` set, a what-if measure also came out as a number nobody supplied. The guards added after it refuse an answer that names an unknown column, that computes a what-if parameter into a number, or that is a bare constant; the model is told the source's columns and sees a what-if parameter as a name. In this run the eight added measures read as correct against the DAX: `Revenue In Pipeline` uses the real `Sales Stage` column and keeps the parameter. Three answers were refused: `Share of All Products` (reads a measure the DAX does not), `WIF Units Returned_1` (the removed filter context was dropped) and `Revenue Won Average Deal Size` (an aggregate inside an aggregate). The LLM declines the rank and what-if chains of `sales_returns_sample`, as the rules do.
+
+Two things are not settled. `Revenue In Pipeline` uses `TRY_CAST` where DAX `VALUE` raises an error on text that is not a number. And none of the eight has been deployed: whether the view of `regional_sales_sample`, with its parameter and the column with a space, is accepted is not verified.
+
+`sales_returns_sample` with the what-if value 25, static ranks on and the LLM (measured, not committed): 34 of 47 business measures, one more than without the LLM (`WIF Adjusted Units Returned`, which reads right). One answer in that run is wrong and counted: `WIF Units Returned Difference` came out as a measure minus itself, because both measures its DAX subtracts are untranslated. The count to trust for that option set is 33 with or without the LLM.
 
 ### 2026-12-09: all four models, deterministic only
 
