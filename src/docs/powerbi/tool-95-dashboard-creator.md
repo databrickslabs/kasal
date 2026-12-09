@@ -245,7 +245,7 @@ Not verified, and open:
 
 ### Screenshot comparison, run on 2026-12-09
 
-Run against the real services for the benchmark model `example_sales` (the published semantic model and its report with the pages Overview, By nation and Customer detail), with `screenshot_comparison: true`. **The comparison ran behind its setting, and it compared no page: the published report does not render in Power BI, so there was no Power BI page image to compare with.**
+Run against the real services for the benchmark model `example_sales` (the published semantic model and its report with the pages Overview, By nation and Customer detail), with `screenshot_comparison: true`. **Outcome: after the report was corrected and published again, the comparison ran inside the tool with its setting on and compared the Overview page** (the last part of this section). The first runs compared no page: the report as first published did not render in Power BI, so there was no Power BI page image.
 
 What ran, each through the tool's own `_run` inside the backend started in-process (the SDK's `local_app`, signed in with a CLI profile), with a service principal for Power BI:
 
@@ -285,7 +285,7 @@ The cause was found without changing anything in Power BI, by correcting the rep
 - **`definition/version.json` said `1.0.0` while the pages and visuals use the 2.0.0 schemas.** With `2.0.0` the same parts render: all three pages, with data (Net Revenue 426.85M, the table total 426,848,786.90 over 2,960 orders). Removing the base theme, the bookmark or every visual changed nothing.
 - **A table column carried `"active": true`.** That flag belongs to a drill level of a chart axis. On the column of a table it left the table's measures undisplayed: only `nation` (and only `customer_name`) showed. Without it the tables show all their columns.
 
-Both are corrected in the report folder of the benchmark model, with tests. **The corrected report is not published**: the report in Power BI is still the one that does not render, and Export To File still returns blank pages for it. Publishing it again was not done in this run.
+Both are corrected in the report folder of the benchmark model, with tests. At that point the corrected report was not yet published, so the report in Power BI was still the one that did not render.
 
 With a rendered Power BI page available that way, the Overview page was compared once:
 
@@ -318,12 +318,49 @@ Not listed by the model: the year slicer of the Power BI page, which the dashboa
 
 - **One export job for all pages.** Asked for two named pages, the service returned one zip with a PNG per page, named by page id, in the time of one job. The tool now starts one job for all pages and reads the zip by page id; a page the zip does not hold gets a job of its own. Checked on the service only for the shape of the file (the pages were blank, the report being the unpublished one); the new code path itself has run in unit tests only.
 
+**The run that closes it: the corrected report, published again, compared inside the tool.**
+
+The corrected report folder was published under the same name (the old report deleted first). Then, with nothing changed in the browser:
+
+| Step | Result |
+|---|---|
+| The report in the browser | All three pages render with data: Overview (card 426.85M, bar chart, line chart, slicer), By nation (table with four columns, total 426,848,786.90 over 2,960 orders, card 0.95), Customer detail (table with three columns) |
+| Export To File through the tool's export code | One job for the three pages, 28 seconds, a zip read by page id: three PNGs of 2560 x 1460, none blank. This was the first use of the one-job export against the service |
+| Tool 78, mapper | As before: 3 pages, 7 visuals, 4 measures; 2 of 6 visuals mapped |
+| Dashboard Creator, first run, setting on | Dashboard created and published (1 page, 2 widgets). Overview `not_compared`: no dashboard page image supplied yet. 38 seconds |
+| Dashboard page image | **A browser screenshot of the published dashboard's Overview page, taken by hand and supplied in `lakeview_page_images_json`.** The tool cannot take it |
+| Dashboard Creator, second run, setting on, image supplied | Dashboard updated. **Overview `compared`: 5 differences.** 46 seconds, the export and the model call included |
+
+Per page, from the tool's output and its coverage report:
+
+| Page | Visuals | Screenshot comparison |
+|---|---|---|
+| Overview | 4: 2 mapped, 2 unmapped (50%) | 5 difference(s) |
+| By nation | 2 unmapped, bookmark `unsupported` | not compared: the page has no rebuilt dashboard page |
+| Customer detail | 1 unmapped, drill-through `unmapped` | not compared: the page has no rebuilt dashboard page |
+
+By nation and Customer detail have no dashboard page because the metric views of this model have the dimensions `date_month` and `date_year` only: a table by nation or by customer and a bar by market segment cannot be mapped, and the Revenue vs Target % measure is in no view.
+
+The differences the tool reported for Overview (Power BI image from Export To File, model `databricks-claude-sonnet-4-5`), each checked against the two images:
+
+| Kind | Visual | Detail | True? |
+|---|---|---|---|
+| `missing_visual` | Net Revenue by market_segment bar chart | The bar chart is not present in the dashboard | True |
+| `missing_visual` | Year filter with checkboxes (1992, 1993, 1994) | The year slicer is not present in the dashboard | True (the slicer holds more years than the three its box shows) |
+| `number_format` | Net Revenue card | Power BI shows '426.85M' while the dashboard shows '426,848,786.9' | True |
+| `different_series` | Net Revenue by year_month line chart | One line in Power BI, one line per year in the dashboard | True |
+| `layout` | Overall page layout | Card top left, bar chart bottom left, line chart right in Power BI; line chart left, card right in the dashboard | True |
+
+Nothing on the page was missed, and nothing was reported that is not there. The same five lines are in the coverage report's "Screenshot differences" table, and "5 difference(s)" is in the Overview row of its per-page table.
+
+What the differences say about the rebuild, not about the comparison: the mapper gives the line chart `date_year` as a second dimension, which splits the line by year; the counter shows the full number where the Power BI card shows display units; the layout is not carried over.
+
 Still not verified:
 
-- **The comparison of two rendered pages through the tool itself.** The one comparison above went through the model step, with a Power BI image the tool could not have obtained. It needs the corrected report published, so that Export To File returns the page.
-- Whether the differences are as good on other pages: one page was judged, by one reader.
-- An export of a report that renders, with this identity on this capacity: how long it takes, and that the image shows the page (an export on 2026-12-07 of another report returned a real image).
-- The one-job export in a run of the tool against the service, and the zip of a report whose page ids are not readable names.
+- More than one compared page, and a page with tables: the other two pages of this report have no dashboard page.
+- Whether the differences are as good on other reports: one page was judged, by one reader.
+- The dashboard page image is supplied by hand. Nothing takes it automatically.
+- The zip of a report whose page ids are not readable names (Power BI Desktop writes generated ids), and an export on another kind of capacity.
 - The run through a crew or the `kasal run dashboard` flow: the three tools were called directly.
 
 ### Titles and number formats (code change after the browser check)
