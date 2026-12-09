@@ -245,7 +245,7 @@ Not verified, and open:
 
 ### Titles and number formats (code change after the browser check)
 
-The two gaps above are addressed in code. Neither has been seen on screen with this change.
+The two gaps above are addressed in code. Both were seen on screen on 2026-12-09 (see the end of this section).
 
 **Titles.** The author's title is read from the report definition:
 
@@ -275,7 +275,22 @@ The earlier draft used a table `numberFormat` pattern string; it was removed. Th
 **Not verified:**
 
 - The PBIR-Legacy `report.json` title path (`singleVisual.vcObjects`) is taken from the earlier design note, not from a public schema or an exported legacy report in the repo.
-- The Lakeview `format` object has not been rendered: no dashboard with these formats has been opened in the browser. The public spec is the only evidence for it.
+- A chart with two measures and no series (the fixture's line chart) puts its measures in `y.fields`, and no `format` is written there: its axis showed the Lakeview default (`50K`).
 - `hideGroupSeparator` has no documented Lakeview option, so such measures keep the default separators.
 - Power BI's exact automatic title wording.
 - Whether the title and format actually match the Power BI visual on a real report: not compared.
+
+**Seen on screen, 2026-12-09.** The fixture dashboard (`filter_defaults`) was created and published through the REST API on a Databricks demo workspace, over metric views on synthetic rows that carry no `format` of their own, so every format on screen comes from the widget. Two counters were added through the same creator path, because the fixture has no currency or percent counter: gross margin (currency) and a margin share (`percentage`, one decimal). Read back through the API, all 28 widget specs were identical to what was sent, `format` objects and frames included. In the browser, signed in as the user, the Overview and Category detail pages were looked at:
+
+| Check | Seen |
+|---|---|
+| Explicit title (`Total sales`) on the counter | Yes |
+| Title switched off (region bar) | Yes: the widget has no title row |
+| Automatic title (`Returned Units by category`) | Yes |
+| Counter, `number-plain`, max 0 decimals | Yes: `189,667` (SQL: 189667.20) |
+| Counter, `number-currency` EUR, 2 decimals | Yes: `€68,481.25` (SQL: 68481.25) |
+| Counter, `number-percent`, 1 decimal | Yes: `36.1%` (SQL: 0.36106) |
+| Table columns | Yes: `13,839` (max 0), `95` (exact 0), `€5,072.83` (currency) |
+| Bar axis with a `format` | Rendered (`10,000` … `50,000`); not compared with an unformatted axis |
+
+Not looked at on screen: the Products page (the pie's `angle` format and its table), the two bookmark pages, tooltips and data labels, `abbreviation: compact`, and a currency other than EUR. The automatic title of a table with three measures reads `Sales Amount and Units Sold and Gross Margin by product_name`: the wording joins every measure with "and" and uses the raw column name.
