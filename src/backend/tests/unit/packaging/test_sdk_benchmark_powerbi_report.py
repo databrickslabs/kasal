@@ -191,6 +191,28 @@ def test_the_drill_through_field_is_a_column_of_the_model() -> None:
 # --- refusals ----------------------------------------------------------------------------
 
 
+def test_the_definition_version_matches_the_schemas_of_its_parts() -> None:
+    """Published with ``version: 1.0.0`` and 2.0.0 page and visual schemas, the report
+    never left its loading state in Power BI and was exported as blank pages (seen on
+    2026-12-09). With 2.0.0 the same parts render."""
+    assert _load("definition/version.json")["version"] == "2.0.0"
+    parts = [_load("definition/pages/overview/page.json")]
+    parts += [json.loads(path.read_text(encoding="utf-8")) for path in _visual_files()]
+    assert {part["$schema"].split("/")[-2] for part in parts} == {"2.0.0"}
+
+
+def test_no_table_column_is_marked_active() -> None:
+    """``active`` belongs to a drill level of a chart axis. On one column of a table it
+    left the table's other columns, its measures, undisplayed in Power BI."""
+    for path in _visual_files():
+        visual = json.loads(path.read_text(encoding="utf-8"))["visual"]
+        if visual["visualType"] != "tableEx":
+            continue
+        projections = visual["query"]["queryState"]["Values"]["projections"]
+        assert len(projections) > 1
+        assert not [p for p in projections if "active" in p], path.parent.name
+
+
 def test_a_model_id_that_is_not_a_guid_is_refused() -> None:
     with pytest.raises(PublishError, match="not a GUID"):
         report_parts(REPORT_DIR, "semanticmodelid; drop")

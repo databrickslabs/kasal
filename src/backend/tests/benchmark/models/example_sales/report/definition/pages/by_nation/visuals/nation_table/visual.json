@@ -11,8 +11,7 @@
             {
               "field": {"Column": {"Expression": {"SourceRef": {"Entity": "Dim_Customer"}}, "Property": "nation"}},
               "queryRef": "Dim_Customer.nation",
-              "nativeQueryRef": "nation",
-              "active": true
+              "nativeQueryRef": "nation"
             },
             {
               "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Fact_Sales"}}, "Property": "Gross Revenue"}},
