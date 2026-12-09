@@ -17,6 +17,10 @@ writes the comparison that ``record --reconciliation`` reads.
 ``publish-powerbi`` and ``drop-powerbi`` create and delete a benchmark semantic
 model (names prefixed ``kasal_benchmark_``) with the service principal in
 ``KASAL_SECRET_TENANT_ID``, ``KASAL_SECRET_CLIENT_ID`` and ``KASAL_SECRET_CLIENT_SECRET``.
+``publish-powerbi`` can also create its workspace (``--create-workspace``, named
+``kasal_benchmark...``, on ``--capacity-name``); a workspace that exists is never
+changed. ``publish-report`` publishes a PBIR report folder bound to the model that
+``publish-powerbi --out`` wrote.
 """
 
 from __future__ import annotations
@@ -31,6 +35,8 @@ from typing import Any, Sequence
 from kasal.sdk.benchmark.gate import DEFAULT_MARGIN_POINTS, compare_runs
 from kasal.sdk.benchmark.powerbi_api import ApiError, PowerBiApi
 from kasal.sdk.benchmark.powerbi_publish import PublishError, drop_model, publish_model
+from kasal.sdk.benchmark.powerbi_report import publish_report, read_published
+from kasal.sdk.benchmark.powerbi_workspace import resolve_workspace
 from kasal.sdk.benchmark.record import DEFAULT_BAR_PCT, RecordError
 from kasal.sdk.benchmark.recording import (
     current_commit,
@@ -153,7 +159,22 @@ def _parser() -> argparse.ArgumentParser:
     publish.add_argument(
         "--name", required=True, help="display name, starts with kasal_benchmark_"
     )
-    publish.add_argument("--workspace-id", required=True, help="the Power BI workspace")
+    publish.add_argument("--workspace-id", help="the Power BI workspace, by id")
+    publish.add_argument(
+        "--workspace-name",
+        help="the Power BI workspace, by display name (instead of --workspace-id)",
+    )
+    publish.add_argument(
+        "--create-workspace",
+        action="store_true",
+        help="create the --workspace-name workspace when it is not there "
+        "(off by default; the name must start with kasal_benchmark)",
+    )
+    publish.add_argument(
+        "--capacity-name",
+        help="the capacity display name a created workspace is assigned to "
+        "(with --create-workspace)",
+    )
     publish.add_argument(
         "--source-schema", required=True, help="catalog.schema of the source tables"
     )
@@ -168,6 +189,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     publish.add_argument(
         "--out", type=Path, required=True, help="where the published ids are written"
+    )
+
+    report = commands.add_parser(
+        "publish-report",
+        help="publish a PBIR report folder bound to a model published by publish-powerbi",
+    )
+    report.add_argument(
+        "report_dir", type=Path, help="the report folder (definition.pbir)"
+    )
+    report.add_argument(
+        "--name", required=True, help="display name, starts with kasal_benchmark_"
+    )
+    report.add_argument(
+        "--published",
+        type=Path,
+        required=True,
+        help="the file publish-powerbi --out wrote: names the workspace and the model",
+    )
+    report.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="where the published report id is written",
     )
 
     drop = commands.add_parser(
@@ -197,12 +241,32 @@ def _powerbi_api() -> PowerBiApi:
     )
 
 
+def _workspace_of(args: argparse.Namespace, api: PowerBiApi) -> str:
+    """The workspace id: given, or found (and created only with --create-workspace)."""
+    if bool(args.workspace_id) == bool(args.workspace_name):
+        raise ValueError("give exactly one of --workspace-id and --workspace-name")
+    if args.create_workspace and not args.workspace_name:
+        raise ValueError("--create-workspace needs --workspace-name")
+    if args.capacity_name and not args.create_workspace:
+        raise ValueError("--capacity-name is used only with --create-workspace")
+    if args.workspace_id:
+        return str(args.workspace_id)
+    workspace_id, _ = resolve_workspace(
+        api,
+        name=args.workspace_name,
+        create=args.create_workspace,
+        capacity_name=args.capacity_name,
+    )
+    return workspace_id
+
+
 def _publish_powerbi(args: argparse.Namespace) -> int:
+    api = _powerbi_api()
     published = publish_model(
         args.model_dir,
-        api=_powerbi_api(),
+        api=api,
         executor=WarehouseSql(warehouse_id=args.warehouse_id, profile=args.profile),
-        workspace_id=args.workspace_id,
+        workspace_id=_workspace_of(args, api),
         model_name=args.name,
         source_schema=args.source_schema,
         table_prefix=args.table_prefix,
@@ -224,6 +288,35 @@ def _drop_powerbi(args: argparse.Namespace) -> int:
         _powerbi_api(), workspace_id=args.workspace_id, model_name=args.name
     )
     print(f"{args.name}: {'deleted' if dropped else 'not in the workspace'}")
+    return EXIT_OK
+
+
+def _publish_report(args: argparse.Namespace) -> int:
+    workspace_id, dataset_id = read_published(args.published)
+    report_id = publish_report(
+        _powerbi_api(),
+        workspace_id=workspace_id,
+        name=args.name,
+        report_dir=args.report_dir,
+        dataset_id=dataset_id,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(
+        json.dumps(
+            {
+                "name": args.name,
+                "workspace_id": workspace_id,
+                "dataset_id": dataset_id,
+                "report_id": report_id,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(f"published report {args.name}")
+    print(f"  {args.out}")
     return EXIT_OK
 
 
@@ -330,6 +423,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _publish_powerbi(args)
         if args.command == "drop-powerbi":
             return _drop_powerbi(args)
+        if args.command == "publish-report":
+            return _publish_report(args)
         return _compare(args)
     except (SourceError, RecordError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)

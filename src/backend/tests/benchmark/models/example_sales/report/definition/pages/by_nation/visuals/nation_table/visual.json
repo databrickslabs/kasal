@@ -1,0 +1,38 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.0.0/schema.json",
+  "name": "nation_table",
+  "position": {"x": 20, "y": 20, "z": 0, "height": 560, "width": 800, "tabOrder": 0},
+  "visual": {
+    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
+    "visualType": "tableEx",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {"Column": {"Expression": {"SourceRef": {"Entity": "Dim_Customer"}}, "Property": "nation"}},
+              "queryRef": "Dim_Customer.nation",
+              "nativeQueryRef": "nation",
+              "active": true
+            },
+            {
+              "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Fact_Sales"}}, "Property": "Gross Revenue"}},
+              "queryRef": "Fact_Sales.Gross Revenue",
+              "nativeQueryRef": "Gross Revenue"
+            },
+            {
+              "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Fact_Sales"}}, "Property": "Net Revenue"}},
+              "queryRef": "Fact_Sales.Net Revenue",
+              "nativeQueryRef": "Net Revenue"
+            },
+            {
+              "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Fact_Sales"}}, "Property": "Order Count"}},
+              "queryRef": "Fact_Sales.Order Count",
+              "nativeQueryRef": "Order Count"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

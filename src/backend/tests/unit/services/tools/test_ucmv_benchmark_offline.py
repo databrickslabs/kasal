@@ -29,6 +29,29 @@ MODELS = offline.model_names()
 _REQUIRED_README_PARTS = ("## Origin and license", "## Expected inventory", "License")
 
 
+def _without_schema_urls(value):
+    """The JSON value with every ``$schema`` key dropped (at any depth)."""
+    if isinstance(value, dict):
+        return {k: _without_schema_urls(v) for k, v in value.items() if k != "$schema"}
+    if isinstance(value, list):
+        return [_without_schema_urls(v) for v in value]
+    return value
+
+
+def _scannable_text(path, folder):
+    """The text the no-address rule reads.
+
+    The one exception is the report folder (PBIR, in Power BI's public format): each
+    of its JSON files names its schema by a public Microsoft URL in ``$schema``, the
+    key the format requires. Those keys are dropped before the scan; no other URL is
+    allowed in the folder.
+    """
+    text = path.read_text("utf-8")
+    if path.relative_to(folder).parts[0] != "report":
+        return text
+    return json.dumps(_without_schema_urls(json.loads(text)))
+
+
 @pytest.fixture(scope="module")
 def records():
     return {
@@ -79,8 +102,9 @@ class TestModelDefinition:
             assert f"| `{label}` | {count} |" in readme
 
     def test_the_model_holds_no_address_and_no_credential(self, model):
-        for path in (offline.MODELS_DIR / model).iterdir():
-            text = path.read_text("utf-8").lower()
+        folder = offline.MODELS_DIR / model
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            text = _scannable_text(path, folder).lower()
             assert "http://" not in text and "https://" not in text, path.name
             assert "client_secret" not in text and "token" not in text, path.name
 

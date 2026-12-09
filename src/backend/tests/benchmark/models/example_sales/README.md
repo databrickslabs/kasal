@@ -19,6 +19,7 @@ A small synthetic sales model on the Databricks sample data `samples.tpch`: one 
 | `config.json` | `config_json` | Empty: the generator's defaults |
 | `inventory.json` | none | The expected inventory: each measure's class and the counts below |
 | `roles.json` | none | The RLS role `Region`. Not read by the offline run |
+| `report/` | none | The Power BI report in the public PBIR format: two pages, a drill-through page and one bookmark, on the model's own tables and measures. Published with `publish-report`; not read by any test except the folder checks |
 | `source_tables.sql` | none | Builds the four source tables from `samples.tpch`, for a live run |
 
 Column names are the same in Power BI and in the source tables (`net_revenue`, not `Net Revenue`). Renamed columns are measured by one measure of the model `synthetic_retail`.
@@ -74,5 +75,69 @@ Not done yet: the publish below was attempted on 2026-12-08 and the workspace re
 3. In `kasal.yml`: `${var:workspace_id}` and `${var:dataset_id}` of that model, `${var:catalog}`, `${var:schema_name}` (a scratch schema) and `${var:warehouse_id}`.
 
 The first attempt, on 2026-12-08, stopped at step 2: the Fabric create call answered `Dataset_Import_FailedToImportDataset: Dataset Workload failed to import the dataset ... Model (or item) count exceed the maximum limit` (the same answer after a retry). Nothing was created. Until that limit is cleared, the comparison with Power BI has no result.
+
+## Runbook: from approval to a screenshot comparison
+
+Nothing below has been run against the service. Run it from the repository root, with `packaging/` on the Python path. Each `<NAME>` is a placeholder you fill in; none is stored in this folder.
+
+| Placeholder | Meaning |
+|---|---|
+| `<CAPACITY_DISPLAY_NAME>` | The Power BI capacity the owner names. It must be visible to the service principal |
+| `<WAREHOUSE_ID>` | The Databricks SQL warehouse of the source tables and the views |
+| `<PROFILE>` | The Databricks CLI profile to sign in with |
+| `<CATALOG>` and `<SCRATCH_SCHEMA>` | The scratch schema of the source tables and the views |
+| `<WORKSPACE_ID>` and `<DATASET_ID>` | Filled in from `out/published.json` after step 1 (the file `publish-powerbi --out` writes) |
+| `<REPORT_ID>` | Filled in from `out/report.json` after step 3 |
+
+The service principal is passed as the three `KASAL_SECRET_*` environment variables, set in the shell for the session. Never type them into a file or onto a command line that is kept.
+
+**Step 0. Source tables** (once): build the four tables in `<CATALOG>.<SCRATCH_SCHEMA>` with the names that `publish-powerbi` reads, `src_` plus the Power Query table name. Run a copy of `source_tables.sql` with the schema and the table names changed, on `<WAREHOUSE_ID>`.
+
+**Step 1. Create the workspace, publish the model, refresh it and check it.** The workspace is created only with `--create-workspace` and only with a name that starts with `kasal_benchmark`. If the workspace already exists, pass `--workspace-id <WORKSPACE_ID>` instead, and nothing about the workspace changes.
+
+```bash
+export PYTHONPATH=packaging
+src/backend/.venv/bin/python -m kasal.sdk.benchmark publish-powerbi src/backend/tests/benchmark/models/example_sales \
+  --name kasal_benchmark_example_sales \
+  --workspace-name kasal_benchmark --create-workspace --capacity-name "<CAPACITY_DISPLAY_NAME>" \
+  --source-schema <CATALOG>.<SCRATCH_SCHEMA> --table-prefix src_ \
+  --warehouse-id <WAREHOUSE_ID> --profile <PROFILE> --out out/published.json
+```
+
+**Step 2. Kasal: config, generate, deploy, check, and reconciliation against Power BI, then record the result.** The `kasal` command is the one the SDK package installs.
+
+```bash
+kasal validate
+kasal run config benchmark benchmark_check --out out --results results \
+  --var benchmark_model=example_sales \
+  --var workspace_id=<WORKSPACE_ID> --var dataset_id=<DATASET_ID> \
+  --var catalog=<CATALOG> --var schema_name=<SCRATCH_SCHEMA> --var warehouse_id=<WAREHOUSE_ID>
+export PYTHONPATH=packaging
+src/backend/.venv/bin/python -m kasal.sdk.benchmark record out --model example_sales \
+  --generate-run benchmark --reconcile-run benchmark --check-run benchmark_check \
+  --inventory src/backend/tests/benchmark/models/example_sales/inventory.json \
+  --results results
+```
+
+Open point, not fixed here: the template has no `benchmark_deploy` run, which the "Live run without Power BI" steps above name, so the reference comparison (`compare-reference`) cannot run from the template as it is. The reconciliation against Power BI is the `benchmark` run, which needs no such run.
+
+**Step 3. Publish the report on the published model.** It is bound to the model id in `out/published.json`, so no id is typed by hand.
+
+```bash
+export PYTHONPATH=packaging
+src/backend/.venv/bin/python -m kasal.sdk.benchmark publish-report src/backend/tests/benchmark/models/example_sales/report \
+  --name kasal_benchmark_example_sales_report \
+  --published out/published.json --out out/report.json
+```
+
+**Step 4. Build the Lakeview dashboard from the report and compare the screenshots.** The dashboard run maps the report's visuals to the metric views of step 2's `benchmark` run, so run step 2 first. Its flow stops twice for approval. The screenshot comparison is off in the template: turn it on for the Databricks Dashboard Creator tool (`screenshot_comparison: true`) and pass `lakeview_page_images_json` as a file of your own (`{page display name: base64 PNG}`). No documented API renders a Lakeview page, so those images come from screenshots you take of the built dashboard. Without them every page is reported as not compared.
+
+```bash
+kasal run dashboard --out out \
+  --var workspace_id=<WORKSPACE_ID> --var report_id=<REPORT_ID> --var dataset_id=<DATASET_ID> \
+  --var catalog=<CATALOG> --var schema_name=<SCRATCH_SCHEMA> --var warehouse_id=<WAREHOUSE_ID>
+```
+
+Step 4 is the one step here the SDK template does not express in full: the screenshot options are set on the tool, not on the command line.
 
 See [the benchmark page](../../../../../docs/powerbi/benchmark.md).

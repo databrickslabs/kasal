@@ -152,27 +152,47 @@ class PowerBiApi:
 
         Waits for the long-running operation when the service answers 202.
         """
-        url = f"{FABRIC_API}/workspaces/{workspace_id}/semanticModels"
+        return self._create_item(
+            "semanticModels",
+            workspace_id,
+            display_name,
+            parts,
+            "create the semantic model",
+        )
+
+    def create_report(
+        self, workspace_id: str, display_name: str, parts: list[dict[str, str]]
+    ) -> str:
+        """Create a report from its PBIR definition parts; returns its id."""
+        return self._create_item(
+            "reports", workspace_id, display_name, parts, "create the report"
+        )
+
+    def _create_item(
+        self,
+        kind: str,
+        workspace_id: str,
+        display_name: str,
+        parts: list[dict[str, str]],
+        what: str,
+    ) -> str:
+        """Create a Fabric item of one kind from its definition; waits for a 202 operation."""
+        url = f"{FABRIC_API}/workspaces/{workspace_id}/{kind}"
         payload = {
             "displayName": display_name,
             "definition": {"parts": parts},
         }
         status, headers, data = self._call(
-            "POST",
-            url,
-            FABRIC_SCOPE,
-            payload,
-            "create the semantic model",
-            (200, 201, 202),
+            "POST", url, FABRIC_SCOPE, payload, what, (200, 201, 202)
         )
         if status in (200, 201):
             return str(data["id"])
         operation = headers.get("location")
         if not operation:
-            raise ApiError("create the semantic model: 202 without a Location header")
-        return self._operation_result(operation)
+            raise ApiError(f"{what}: 202 without a Location header")
+        return self._operation_result(operation, what)
 
-    def _operation_result(self, operation_url: str) -> str:
+    def _operation_result(self, operation_url: str, what: str) -> str:
         for _ in range(_POLL_LIMIT):
             _, _, state = self._call(
                 "GET", operation_url, FABRIC_SCOPE, what="poll the operation"
@@ -188,10 +208,58 @@ class PowerBiApi:
                 return str(result["id"])
             if status in ("Failed", "Undefined"):
                 raise ApiError(
-                    f"create the semantic model ended as {status}: {_reason(json.dumps(state).encode())}"
+                    f"{what} ended as {status}: {_reason(json.dumps(state).encode())}"
                 )
             self._sleep(_POLL_SECONDS)
-        raise ApiError("create the semantic model did not finish in time")
+        raise ApiError(f"{what} did not finish in time")
+
+    def workspace_id(self, display_name: str) -> str | None:
+        """The id of the workspace with that name the principal can see, or None."""
+        return self._named(f"{FABRIC_API}/workspaces", display_name, "workspace")
+
+    def create_workspace(self, display_name: str, capacity_id: str) -> str:
+        """Create a workspace on a capacity; returns its id. Nothing else is set."""
+        _, _, data = self._call(
+            "POST",
+            f"{FABRIC_API}/workspaces",
+            FABRIC_SCOPE,
+            {"displayName": display_name, "capacityId": capacity_id},
+            "create the workspace",
+            (200, 201),
+        )
+        return str(data["id"])
+
+    def capacity_id(self, display_name: str) -> str | None:
+        """The id of the capacity with that display name the principal can see, or None."""
+        return self._named(f"{FABRIC_API}/capacities", display_name, "capacity")
+
+    def report_id(self, workspace_id: str, display_name: str) -> str | None:
+        """The id of the report with that name in the workspace, or None."""
+        return self._named(
+            f"{FABRIC_API}/workspaces/{workspace_id}/reports", display_name, "report"
+        )
+
+    def _named(self, url: str, display_name: str, label: str) -> str | None:
+        """The id of the one item of that display name listed at ``url``, or None.
+
+        Follows the service's continuation token. Two items of one name are refused.
+        """
+        rows: list[dict[str, Any]] = []
+        current = url
+        while True:
+            _, _, data = self._call(
+                "GET", current, FABRIC_SCOPE, what=f"list the {label}s"
+            )
+            page = data or {}
+            rows.extend(page.get("value", []))
+            token = page.get("continuationToken")
+            if not token:
+                break
+            current = f"{url}?continuationToken={urllib.parse.quote(str(token))}"
+        matches = [str(r["id"]) for r in rows if r.get("displayName") == display_name]
+        if len(matches) > 1:
+            raise ApiError(f"{len(matches)} {label}s are named {display_name!r}")
+        return matches[0] if matches else None
 
     def dataset_id(self, workspace_id: str, display_name: str) -> str | None:
         """The id of the semantic model with that name in the workspace, or None."""

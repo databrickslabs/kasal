@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.0.0/schema.json",
+  "name": "variance_card",
+  "position": {"x": 860, "y": 20, "z": 1, "height": 120, "width": 400, "tabOrder": 1},
+  "visual": {
+    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
+    "visualType": "card",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {"Measure": {"Expression": {"SourceRef": {"Entity": "Fact_Sales"}}, "Property": "Revenue vs Target %"}},
+              "queryRef": "Fact_Sales.Revenue vs Target %",
+              "nativeQueryRef": "Revenue vs Target %"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
