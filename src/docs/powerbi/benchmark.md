@@ -422,6 +422,27 @@ A live run of the Microsoft sample's definition on synthetic rows (the sample's 
 
 The 26 measures at the bar match every cell, among them the four previous-month windows, the ratio under a removed context, the what-if parameter measure and the four rank measures (each compared at the grain it is stated to be right at). The eight rank-conditional measures (`IF(rank < n, measure, 0)`) did not match: the view gave NULL where the DAX gives 0 (40 cells, all of this kind). That was a defect of the translation and is fixed in the commit after this run (the filtered aggregate is wrapped so that it gives 0); the fix is unit-tested and has not been re-run live. The negative control of this run was not made: the workspace sign-in expired before it.
 
+### 2026-12-09: all four models, deterministic only
+
+The deterministic run at Kasal commit `936c49fc9`, with the generator's default options: `results/2026-12-09_936c49fc9/`. Nothing deployed, not compared with Power BI. Business measures leave out the classes `display` and `selected_value`.
+
+| Model | Business measures | Translated | Exact / stated difference | All measures | Translated |
+|---|---|---|---|---|---|
+| `example_sales` | 9 | 8 (88.9 %) | 6 / 2 | 9 | 8 |
+| `synthetic_retail` | 30 | 21 (70 %) | 18 / 3 | 34 | 21 |
+| `sales_returns_sample` | 47 | 20 (42.6 %) | 16 / 4 | 58 | 20 |
+| `regional_sales_sample` | 13 | 6 (46.2 %) | 6 / 0 | 15 | 7 |
+
+`sales_returns_sample` depends on two options that are off by default. The same commit, the same definition, measured offline with each set (only the default set is in the committed folder; the third set is also the one of the live run above):
+
+| Options | Business translated | Exact / stated difference | All translated |
+|---|---|---|---|
+| Default | 20 of 47 (42.6 %) | 16 / 4 | 20 of 58 |
+| `what_if_values` = `{"% Return Rate": 25}` | 21 of 47 (44.7 %) | 17 / 4 | 22 of 58 |
+| The same, and `static_ranks` on | 33 of 47 (70.2 %) | 17 / 16 | 34 of 58 |
+
+The 14 business measures left with every option on are the what-if chain: two roots read `ALLSELECTED('Calendar'[Date])`, which no window of a view expresses, and the others depend on them.
+
 ### 2026-12-08: with removed filter context (deterministic only)
 
 The deterministic run at Kasal commit `786492b3f`: `results/2026-12-08_786492b3f/`. `ALL` and `REMOVEFILTERS` over a dimension of the view, and CALCULATE filters that replace the query's filter on a view dimension, are translated to a window with `range: all` over that dimension. Not compared with Power BI.
