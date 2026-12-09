@@ -41,6 +41,36 @@ def _q(name: str, dotted: bool = False) -> str:
     return ".".join("`" + p.replace("`", "``") + "`" for p in parts)
 
 
+def _with_visual_facts(mappings: list, visuals: list, view_formats: dict) -> list:
+    """Title and measure formats from the report, applied over what the model returned.
+
+    The title is the one the author set on the visual (or Power BI's automatic one, see
+    ``services/powerbi/visual_titles``); a hidden title leaves the widget without one. The model's
+    ``chart_title`` is kept only when the report gives no title. Each mapping gets the ``format``
+    of its measures from the deployed metric view (``measure_formats``).
+    """
+    titles = {str(v.get("visual_id")): v for v in visuals if isinstance(v, dict)}
+    out: list = []
+    for m in mappings:
+        if not isinstance(m, dict):
+            continue
+        visual = titles.get(str(m.get("visual_id")))
+        if visual is not None:
+            shown = visual.get("title_shown") is not False
+            text = str(visual.get("title") or "")
+            m["title_shown"] = shown
+            if not shown:
+                m["chart_title"] = ""
+            elif text:
+                m["chart_title"] = text
+        formats = view_formats.get(str(m.get("ucmv_view") or ""), {})
+        m["measure_formats"] = {
+            name: formats[name] for name in (m.get("measures") or []) if name in formats
+        }
+        out.append(m)
+    return out
+
+
 class PBIVisualUCMVMapperSchema(BaseModel):
     """Input schema for PBIVisualUCMVMapperTool."""
 
@@ -214,6 +244,31 @@ class PBIVisualUCMVMapperTool(BaseTool):
             ]
             if names:
                 found[summary["view_name"]] = names
+        return found
+
+    def _view_facts(self, ucmv_data: dict, summaries: list) -> tuple[dict, dict]:
+        """``(dimensions, measure formats)`` of the deployed views, by view name."""
+        return (
+            self._view_dimensions(ucmv_data, summaries),
+            self._view_measure_formats(ucmv_data, summaries),
+        )
+
+    def _view_measure_formats(self, ucmv_data: dict, summaries: list) -> dict:
+        """The ``format`` of each measure of each deployed metric view, by view name."""
+        yaml_specs = ucmv_data.get("yaml", {})
+        found: dict = {}
+        for summary in summaries:
+            spec = self._parse_yaml_spec(yaml_specs.get(summary["key"]) or "")
+            measures = spec.get("measures") if isinstance(spec, dict) else None
+            formats = {
+                str(m["name"]): m["format"]
+                for m in (measures if isinstance(measures, list) else [])
+                if isinstance(m, dict)
+                and m.get("name")
+                and isinstance(m.get("format"), dict)
+            }
+            if formats:
+                found[summary["view_name"]] = formats
         return found
 
     def _extract_visuals(self, report_data: dict) -> list:
@@ -452,6 +507,167 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
     # Main _run
     # ──────────────────────────────────────────────────────────────────────────
 
+    def _report_source(
+        self, override: object, report_json: object, ucmv_candidate: object
+    ) -> str | None:
+        """The tool 78 output to map: the manual override, then ``report_references_json``,
+        then tool 78 output the flow injected as ``ucmv_output``."""
+        if isinstance(override, str) and override.strip() not in ("{}", ""):
+            logger.info(
+                "[PBIVisualMapper] Using report_references_override (manual upload)"
+            )
+            return override
+        if isinstance(report_json, str) and report_json:
+            return report_json
+        return self._report_from_ucmv_output(ucmv_candidate)
+
+    @staticmethod
+    def _report_from_ucmv_output(candidate: object) -> str | None:
+        """``candidate`` when it is tool 78 output (flow injection may deliver it as ``ucmv_output``)."""
+        if not isinstance(candidate, str) or not candidate:
+            return None
+        try:
+            parsed = json.loads(candidate)
+        except Exception:
+            return None
+        if not (isinstance(parsed, dict) and "reports" in parsed):
+            return None
+        logger.info(
+            "[PBIVisualMapper] Using ucmv_output as report_references_json (tool 78 output detected)"
+        )
+        return candidate
+
+    def _latest_ucmv_json(self) -> str | None:
+        """``ucmv_output`` from the database when the flow did not inject it.
+
+        This run's own UCMV Generator output first, for a flow whose multi-hop injection did not
+        deliver it; one read, as a flow's crews share its job id. Only a run with none of its own
+        (a standalone run) takes the latest in the teamspace.
+        """
+        try:
+            from src.services.tools.metric_view_validator_tool import (
+                MetricViewValidatorTool,
+            )
+
+            job_id = (getattr(self, "trace_context", None) or {}).get("job_id")
+            latest = (
+                MetricViewValidatorTool._fetch_latest_ucmv_from_db(job_id, attempts=1)
+                if job_id
+                else {}
+            )
+            if isinstance(latest, dict) and latest.get("yaml"):
+                logger.info(
+                    "[PBIVisualMapper] ucmv_output not injected — using this run's UCMV Generator output from DB"
+                )
+            else:
+                latest = MetricViewValidatorTool._fetch_latest_ucmv_from_db()
+                if isinstance(latest, dict) and latest.get("yaml"):
+                    logger.info(
+                        "[PBIVisualMapper] ucmv_output not injected and run %s has no UCMV output of its own — using the latest UCMV Generator output in this teamspace",
+                        job_id,
+                    )
+        except Exception as e:
+            logger.warning(f"[PBIVisualMapper] DB fallback for ucmv_output failed: {e}")
+            return None
+        if isinstance(latest, dict) and latest.get("yaml"):
+            return json.dumps(latest)
+        return None
+
+    @staticmethod
+    def _parse_measures(measures_raw: object) -> Optional[dict]:
+        """The optional ``measures_json`` as a dict, or ``None``."""
+        if not measures_raw:
+            return None
+        try:
+            parsed = (
+                json.loads(measures_raw)
+                if isinstance(measures_raw, str)
+                else measures_raw
+            )
+        except Exception as e:
+            logger.warning(f"[PBIVisualMapper] Could not parse measures_json: {e}")
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    @staticmethod
+    def _scan_prompt(prompt: str) -> None:
+        """SEC #4: the prompt embeds attacker-influenceable PBI visual/measure metadata. Scan for
+        prompt-injection before the LLM call (fail-open + log, consistent with the engine's
+        callback scanners)."""
+        try:
+            from src.services.security.scanner_pipeline import security_scanner
+
+            _inj = security_scanner.scan_injection(prompt)
+            if getattr(_inj, "detected", False):
+                logger.warning(
+                    "[PBIVisualMapper] Possible prompt-injection in PBI-sourced "
+                    "mapping input (severity=%s) — proceeding, output SQL is still "
+                    "SELECT-gated. Patterns: %s",
+                    getattr(_inj, "severity", "?"),
+                    getattr(_inj, "patterns_matched", None),
+                )
+        except Exception as e:  # noqa: BLE001 — scan is advisory, never blocks
+            logger.debug(f"[PBIVisualMapper] injection scan skipped: {e}")
+
+    def _llm_mappings(
+        self,
+        visuals: list,
+        ucmv_summaries: list,
+        measures_data: Optional[dict],
+        dashboard_title: str,
+        llm_model: str,
+    ) -> list:
+        """Mappings from the LLM; the structural fallback when it returns none."""
+        if not llm_model.startswith("databricks/"):
+            llm_model = f"databricks/{llm_model}"
+        prompt = self._build_prompt(
+            visuals, ucmv_summaries, measures_data, dashboard_title
+        )
+        self._scan_prompt(prompt)
+        logger.info(
+            f"[PBIVisualMapper] Calling LLM ({llm_model}) for {len(visuals)} visuals"
+        )
+        visual_mappings = self._parse_llm_response(self._call_llm(prompt, llm_model))
+        logger.info(f"[PBIVisualMapper] LLM returned {len(visual_mappings)} mappings")
+        if not visual_mappings:
+            logger.warning(
+                "[PBIVisualMapper] LLM returned no mappings — using structural fallback"
+            )
+            return self._fallback_mapping(visuals, ucmv_summaries)
+        return visual_mappings
+
+    def _map_visuals(
+        self,
+        visuals: list,
+        ucmv_summaries: list,
+        measures_data: Optional[dict],
+        dashboard_title: str,
+        llm_model: str,
+        host_override: Optional[str],
+    ) -> list:
+        """Authenticate, then map with the LLM; the structural fallback when auth or the call fails."""
+        try:
+            auth = self._authenticate(host_override=host_override)
+            if not auth:
+                logger.warning(
+                    "[PBIVisualMapper] Authentication failed — using structural fallback"
+                )
+                return self._fallback_mapping(visuals, ucmv_summaries)
+        except Exception as e:
+            logger.warning(
+                f"[PBIVisualMapper] Auth error — using structural fallback: {e}"
+            )
+            return self._fallback_mapping(visuals, ucmv_summaries)
+        try:
+            return self._llm_mappings(
+                visuals, ucmv_summaries, measures_data, dashboard_title, llm_model
+            )
+        except Exception as e:
+            logger.error(
+                f"[PBIVisualMapper] LLM call failed: {e} — using structural fallback"
+            )
+            return self._fallback_mapping(visuals, ucmv_summaries)
+
     def _run(self, **kwargs: Any) -> str:
         def _get(key: str) -> Any:
             val = kwargs.get(key)
@@ -465,193 +681,65 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         host_override = _get("databricks_host") or None
         llm_model = _get("llm_model") or "databricks-claude-sonnet-4-5"
 
-        # ── 1. Parse report_references — override wins over flow injection ──
-        # Priority: report_references_override > report_references_json > ucmv_output (tool 78 injected)
-        override = _get("report_references_override")
-        if override and override.strip() not in ("{}", ""):
-            logger.info(
-                "[PBIVisualMapper] Using report_references_override (manual upload)"
-            )
-            report_raw = override
-        else:
-            report_raw = None
-
-        # ── Falls back to ucmv_output field if tool 78 output was injected directly
-        # (tool 78 outputs {"reports": [...]} which the flow injects as ucmv_output
-        # when report_references_json key is missing)
-        if not report_raw:
-            report_raw = _get("report_references_json")
-        if not report_raw:
-            # Try ucmv_output — flow may have injected tool 78 output there
-            candidate = _get("ucmv_output")
-            if candidate:
-                try:
-                    parsed = (
-                        json.loads(candidate)
-                        if isinstance(candidate, str)
-                        else candidate
-                    )
-                    if isinstance(parsed, dict) and "reports" in parsed:
-                        report_raw = candidate
-                        logger.info(
-                            "[PBIVisualMapper] Using ucmv_output as report_references_json (tool 78 output detected)"
-                        )
-                except Exception:
-                    pass
+        # ── 1. Parse report_references (override > report_references_json > ucmv_output)
+        report_raw = self._report_source(
+            _get("report_references_override"),
+            _get("report_references_json"),
+            _get("ucmv_output"),
+        )
         if not report_raw:
             return json.dumps(
                 {
                     "error": "No report_references_json available — required for visual mapping"
                 }
             )
-
         report_data = self._parse_report_references(report_raw)
         visuals, slicers, skipped = self._extract_report_items(report_data)
         if not visuals:
             return json.dumps({"error": "No visuals found in report_references_json"})
-
         logger.info(f"[PBIVisualMapper] Found {len(visuals)} visuals to map")
 
-        # ── 2. Parse ucmv_output ─────────────────────────────────────────────
-        ucmv_raw = _get("ucmv_output")
-        if not ucmv_raw:
-            # DB fallback (as in the Genie config generator): this run's own
-            # UCMV Generator output first, for a flow whose multi-hop injection
-            # did not deliver it; one read, as a flow's crews share its job id.
-            # Only a run with none of its own (a standalone run) takes the
-            # latest in the teamspace.
-            try:
-                from src.services.tools.metric_view_validator_tool import (
-                    MetricViewValidatorTool,
-                )
-
-                job_id = (getattr(self, "trace_context", None) or {}).get("job_id")
-                latest = (
-                    MetricViewValidatorTool._fetch_latest_ucmv_from_db(
-                        job_id, attempts=1
-                    )
-                    if job_id
-                    else {}
-                )
-                if isinstance(latest, dict) and latest.get("yaml"):
-                    logger.info(
-                        "[PBIVisualMapper] ucmv_output not injected — using this run's UCMV Generator output from DB"
-                    )
-                else:
-                    latest = MetricViewValidatorTool._fetch_latest_ucmv_from_db()
-                    if isinstance(latest, dict) and latest.get("yaml"):
-                        logger.info(
-                            "[PBIVisualMapper] ucmv_output not injected and run %s has no UCMV output of its own — using the latest UCMV Generator output in this teamspace",
-                            job_id,
-                        )
-                if isinstance(latest, dict) and latest.get("yaml"):
-                    ucmv_raw = json.dumps(latest)
-            except Exception as e:
-                logger.warning(
-                    f"[PBIVisualMapper] DB fallback for ucmv_output failed: {e}"
-                )
+        # ── 2. Parse ucmv_output (the database when the flow did not inject it)
+        ucmv_raw = _get("ucmv_output") or self._latest_ucmv_json()
         if not ucmv_raw:
             return json.dumps(
                 {
                     "error": "No ucmv_output available — run the UC Metric View Generator first (flow injection or a prior run in this workspace)"
                 }
             )
-
         ucmv_data = self._parse_ucmv_output(ucmv_raw)
         ucmv_summaries = self._build_ucmv_summaries(ucmv_data, catalog, schema)
         if not ucmv_summaries:
             return json.dumps(
                 {"error": "No deployed metric views found in ucmv_output"}
             )
-
         logger.info(
             f"[PBIVisualMapper] Found {len(ucmv_summaries)} deployed metric views"
         )
         resolved_slicers = resolve_slicers(slicers, ucmv_summaries)
-        dims = self._view_dimensions(ucmv_data, ucmv_summaries)
-        extras = (resolved_slicers, skipped, dims)
+        dims, view_formats = self._view_facts(ucmv_data, ucmv_summaries)
 
-        def finish(mappings: list) -> str:
-            return self._build_output(
-                mappings, dashboard_title, catalog, schema, *extras
-            )
-
-        # ── 3. Parse optional measures_json ──────────────────────────────────
-        measures_data = None
-        measures_raw = _get("measures_json")
-        if measures_raw:
-            try:
-                measures_data = (
-                    json.loads(measures_raw)
-                    if isinstance(measures_raw, str)
-                    else measures_raw
-                )
-            except Exception as e:
-                logger.warning(f"[PBIVisualMapper] Could not parse measures_json: {e}")
-
-        # ── 4. Authenticate ──────────────────────────────────────────────────
-        try:
-            auth = self._authenticate(host_override=host_override)
-            if not auth:
-                logger.warning(
-                    "[PBIVisualMapper] Authentication failed — using structural fallback"
-                )
-                visual_mappings = self._fallback_mapping(visuals, ucmv_summaries)
-                return finish(visual_mappings)
-        except Exception as e:
-            logger.warning(
-                f"[PBIVisualMapper] Auth error — using structural fallback: {e}"
-            )
-            visual_mappings = self._fallback_mapping(visuals, ucmv_summaries)
-            return finish(visual_mappings)
-
-        # ── 5. Call LLM ──────────────────────────────────────────────────────
-        try:
-            if not llm_model.startswith("databricks/"):
-                llm_model = f"databricks/{llm_model}"
-
-            prompt = self._build_prompt(
-                visuals, ucmv_summaries, measures_data, dashboard_title
-            )
-            # SEC #4: the prompt embeds attacker-influenceable PBI visual/measure
-            # metadata. Scan for prompt-injection before the LLM call (fail-open +
-            # log, consistent with the engine's callback scanners).
-            try:
-                from src.services.security.scanner_pipeline import security_scanner
-
-                _inj = security_scanner.scan_injection(prompt)
-                if getattr(_inj, "detected", False):
-                    logger.warning(
-                        "[PBIVisualMapper] Possible prompt-injection in PBI-sourced "
-                        "mapping input (severity=%s) — proceeding, output SQL is still "
-                        "SELECT-gated. Patterns: %s",
-                        getattr(_inj, "severity", "?"),
-                        getattr(_inj, "patterns_matched", None),
-                    )
-            except Exception as e:  # noqa: BLE001 — scan is advisory, never blocks
-                logger.debug(f"[PBIVisualMapper] injection scan skipped: {e}")
-            logger.info(
-                f"[PBIVisualMapper] Calling LLM ({llm_model}) for {len(visuals)} visuals"
-            )
-            llm_response = self._call_llm(prompt, llm_model)
-            visual_mappings = self._parse_llm_response(llm_response)
-            logger.info(
-                f"[PBIVisualMapper] LLM returned {len(visual_mappings)} mappings"
-            )
-
-            if not visual_mappings:
-                logger.warning(
-                    "[PBIVisualMapper] LLM returned no mappings — using structural fallback"
-                )
-                visual_mappings = self._fallback_mapping(visuals, ucmv_summaries)
-
-        except Exception as e:
-            logger.error(
-                f"[PBIVisualMapper] LLM call failed: {e} — using structural fallback"
-            )
-            visual_mappings = self._fallback_mapping(visuals, ucmv_summaries)
-
-        return finish(visual_mappings)
+        # ── 3. Optional measures_json, 4-5. authenticate and map
+        measures_data = self._parse_measures(_get("measures_json"))
+        visual_mappings = self._map_visuals(
+            visuals,
+            ucmv_summaries,
+            measures_data,
+            dashboard_title,
+            llm_model,
+            host_override,
+        )
+        return self._build_output(
+            visual_mappings,
+            dashboard_title,
+            catalog,
+            schema,
+            resolved_slicers,
+            skipped,
+            dims,
+            visuals,
+            view_formats,
+        )
 
     def _build_output(
         self,
@@ -662,8 +750,13 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         slicers: Optional[list] = None,
         skipped: Optional[list] = None,
         view_dimensions: Optional[dict] = None,
+        visuals: Optional[list] = None,
+        view_formats: Optional[dict] = None,
     ) -> str:
-        """Assemble the final output JSON."""
+        """Assemble the final output JSON (titles and measure formats applied first)."""
+        visual_mappings = _with_visual_facts(
+            visual_mappings, visuals or [], view_formats or {}
+        )
         mapped = sum(1 for m in visual_mappings if m.get("ucmv_view"))
         unmapped = len(visual_mappings) - mapped
 

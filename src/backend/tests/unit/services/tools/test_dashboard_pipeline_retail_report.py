@@ -277,3 +277,64 @@ def test_static_copies_on_request():
         "WHERE `country` IN ('Germany') AND `region` IN ('North')" in queries[name]
         for name in names
     )
+
+
+def _widget(dashboard, page, name_part):
+    return next(w for w in _widgets(dashboard, page) if name_part in w["name"])
+
+
+def test_the_mapper_takes_the_titles_the_report_sets_over_the_models_ids():
+    # the stubbed model reply names every chart after its visual id ("Region Bar")
+    mapped = {m["visual_id"]: m for m in mapper_output()["visual_mappings"]}
+    assert mapped["v_sales_card"]["chart_title"] == "Total sales"
+    assert mapped["v_sales_card"]["title_shown"] is True
+    assert mapped["v_region_bar"]["chart_title"] == ""
+    assert mapped["v_region_bar"]["title_shown"] is False
+    # no title object: Power BI's automatic title, from the fields
+    assert (
+        mapped["v_year_line"]["chart_title"] == "Sales Amount and Gross Margin by year"
+    )
+    assert mapped["v_returns_col"]["chart_title"] == "Returned Units by category"
+
+
+def test_the_creator_puts_the_titles_and_number_formats_on_the_widgets():
+    _, dashboard = create_dashboard(mapper_output(), bookmark_mode="filter_defaults")
+
+    card = _widget(dashboard, "Overview", "v_sales_card")
+    assert card["spec"]["frame"] == {"showTitle": True, "title": "Total sales"}
+    assert card["spec"]["encodings"]["value"]["format"] == {
+        "type": "number-plain",
+        "abbreviation": "none",
+        "decimalPlaces": {"type": "max", "places": 0},
+    }
+    assert _widget(dashboard, "Overview", "v_region_bar")["spec"]["frame"] == {
+        "showTitle": False
+    }
+    assert _widget(dashboard, "Overview", "v_year_line")["spec"]["frame"]["title"] == (
+        "Sales Amount and Gross Margin by year"
+    )
+
+    table = _widget(dashboard, "Products", "v_cat_table")["spec"]["encodings"][
+        "columns"
+    ]
+    by_field = {c["fieldName"]: c for c in table}
+    assert by_field["sales_amount"]["format"] == {
+        "type": "number-plain",
+        "abbreviation": "none",
+        "decimalPlaces": {"type": "max", "places": 0},
+    }
+    assert by_field["units_sold"]["format"]["decimalPlaces"] == {
+        "type": "exact",
+        "places": 0,
+    }
+    assert "numberFormat" not in by_field["units_sold"]
+
+    detail = _widget(dashboard, "Category detail", "v_detail")["spec"]["encodings"][
+        "columns"
+    ]
+    assert {c["fieldName"]: c for c in detail}["gross_margin"]["format"] == {
+        "type": "number-currency",
+        "currencyCode": "EUR",
+        "abbreviation": "none",
+        "decimalPlaces": {"type": "exact", "places": 2},
+    }

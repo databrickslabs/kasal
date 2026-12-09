@@ -22,15 +22,25 @@ def norm(name: str) -> str:
 
 
 def _names(value: object) -> list[str]:
-    return [str(v) for v in value if isinstance(v, str) and v] if isinstance(value, list) else []
+    return (
+        [str(v) for v in value if isinstance(v, str) and v]
+        if isinstance(value, list)
+        else []
+    )
 
 
-def _raw_visuals(report_data: Mapping[str, object]) -> Iterable[tuple[Mapping[str, object], str]]:
+def _raw_visuals(
+    report_data: Mapping[str, object],
+) -> Iterable[tuple[Mapping[str, object], str]]:
     """``(visual, page_name)`` from the flat tool 78 format or the reports > pages format."""
     flat = report_data.get("visuals")
     if isinstance(flat, list) and flat:
         pages = report_data.get("pages")
-        first = pages[0] if isinstance(pages, list) and pages and isinstance(pages[0], dict) else {}
+        first = (
+            pages[0]
+            if isinstance(pages, list) and pages and isinstance(pages[0], dict)
+            else {}
+        )
         default_page = str(first.get("page_name") or "Page 1")
         for v in flat:
             if isinstance(v, dict):
@@ -42,14 +52,22 @@ def _raw_visuals(report_data: Mapping[str, object]) -> Iterable[tuple[Mapping[st
         for page in pages if isinstance(pages, list) else []:
             if not isinstance(page, dict):
                 continue
-            page_name = str(page.get("page_display_name") or page.get("displayName") or page.get("page_name") or page.get("name") or "")
+            page_name = str(
+                page.get("page_display_name")
+                or page.get("displayName")
+                or page.get("page_name")
+                or page.get("name")
+                or ""
+            )
             visuals = page.get("visuals")
             for v in visuals if isinstance(visuals, list) else []:
                 if isinstance(v, dict):
                     yield v, page_name
 
 
-def split_report_items(report_data: Mapping[str, object]) -> tuple[list[Item], list[Item], list[Item]]:
+def split_report_items(
+    report_data: Mapping[str, object],
+) -> tuple[list[Item], list[Item], list[Item]]:
     """``(visuals, slicers, skipped)``."""
     visuals: list[Item] = []
     slicers: list[Item] = []
@@ -62,6 +80,8 @@ def split_report_items(report_data: Mapping[str, object]) -> tuple[list[Item], l
             "measures": _names(v.get("measures")),
             "tables": _names(v.get("tables")),
             "columns": _names(v.get("columns")),
+            "title": str(v.get("title") or ""),
+            "title_shown": v.get("title_shown") is not False,
         }
         rule = rule_for(str(item["visual_type"]))
         if rule.status == "filter":
@@ -69,13 +89,18 @@ def split_report_items(report_data: Mapping[str, object]) -> tuple[list[Item], l
         elif rule.status in ("decorative", "unsupported"):
             skipped.append({**item, "status": rule.status, "note": rule.note})
         elif not item["measures"] and not item["columns"]:
-            skipped.append({**item, "status": "unmapped", "note": "no fields bound to the visual"})
+            skipped.append(
+                {**item, "status": "unmapped", "note": "no fields bound to the visual"}
+            )
         else:
             visuals.append(item)
     return visuals, slicers, skipped
 
 
-def resolve_slicers(slicers: Iterable[Mapping[str, object]], ucmv_summaries: Iterable[Mapping[str, object]]) -> list[Item]:
+def resolve_slicers(
+    slicers: Iterable[Mapping[str, object]],
+    ucmv_summaries: Iterable[Mapping[str, object]],
+) -> list[Item]:
     """Each slicer column -> the metric view dimension of the same (normalised) name and the views
     that have it. Tries ``column``, its last ``.`` part and ``table_column``."""
     by_dim: dict[str, dict[str, set[str]]] = {}
@@ -93,7 +118,9 @@ def resolve_slicers(slicers: Iterable[Mapping[str, object]], ucmv_summaries: Ite
             match = next((by_dim[k] for k in keys if k in by_dim), None)
             if match:
                 dim = sorted(match)[0]
-                fields.append({"column": column, "dimension": dim, "views": sorted(match[dim])})
+                fields.append(
+                    {"column": column, "dimension": dim, "views": sorted(match[dim])}
+                )
             else:
                 fields.append({"column": column, "dimension": "", "views": []})
         out.append({**slicer, "fields": fields})

@@ -23,6 +23,8 @@ report can be laid over other data of the same shape.
 import base64
 import json
 
+from src.services.powerbi.visual_references import visual_reference
+
 from .report_fixture import (
     _visual,
     bookmark,
@@ -83,6 +85,30 @@ MEASURES = {
 }
 TABLES = ("Sales", "Returns", "Product", "Store", "Calendar")
 
+#: The ``format`` the generator writes on a measure (the YAML reference's shape), as the
+#: translator derives it from the Power BI formatString: an integer with separators, a
+#: currency with its symbol, an integer with separators on a count.
+MEASURE_FORMATS = {
+    "sales_amount": {"type": "number", "decimal_places": {"type": "max", "places": 0}},
+    "units_sold": {"type": "number", "decimal_places": {"type": "exact", "places": 0}},
+    "gross_margin": {
+        "type": "currency",
+        "currency_code": "EUR",
+        "decimal_places": {"type": "exact", "places": 2},
+    },
+    "returned_units": {
+        "type": "number",
+        "decimal_places": {"type": "exact", "places": 0},
+    },
+}
+
+#: Title objects the author set on visuals (PBIR shape). A visual not listed here has none.
+#: ``v_sales_card`` shows an explicit title, ``v_region_bar`` has its title switched off.
+TITLES = {
+    "v_sales_card": {"text": "Total sales", "show": True},
+    "v_region_bar": {"show": False},
+}
+
 
 def view_name(key, catalog=CATALOG, schema=SCHEMA):
     return f"{catalog}.{schema}.ucm_{key.lower()}"
@@ -90,7 +116,7 @@ def view_name(key, catalog=CATALOG, schema=SCHEMA):
 
 def metric_view_yaml(key, source_table):
     """The metric view of one fact as YAML, on ``source_table`` (one row per fact row,
-    with the dimension columns on it)."""
+    with the dimension columns on it). Measures carry the ``format`` the generator writes."""
     spec = METRIC_VIEWS[key]
     lines = ["version: 1.1", f"source: {source_table}", "dimensions:"]
     for name, source_column in spec["dimensions"].items():
@@ -98,7 +124,21 @@ def metric_view_yaml(key, source_table):
     lines.append("measures:")
     for name, expression in spec["measures"].items():
         lines += [f"  - name: {name}", f"    expr: {expression}"]
+        if name in MEASURE_FORMATS:
+            lines.append(f"    format: {json.dumps(MEASURE_FORMATS[name])}")
     return "\n".join(lines) + "\n"
+
+
+def _title_objects(title):
+    """The PBIR ``title`` container object of a visual: properties as literal expressions."""
+    props = {
+        "show": {
+            "expr": {"Literal": {"Value": "true" if title.get("show") else "false"}}
+        }
+    }
+    if "text" in title:
+        props["text"] = {"expr": {"Literal": {"Value": f"'{title['text']}'"}}}
+    return {"title": [{"properties": props}]}
 
 
 def ucmv_output(catalog=CATALOG, schema=SCHEMA):
@@ -185,19 +225,30 @@ _PAGE_IDS = {
 }
 
 
+def _visual_config(vid):
+    """The visual's config as the report carries it: its container objects, if it has any."""
+    return (
+        {"visual": {"visualContainerObjects": _title_objects(TITLES[vid])}}
+        if vid in TITLES
+        else {}
+    )
+
+
 def report_references():
-    """The report as tool 78 lists it: every visual with its page, type and fields."""
-    visuals = [
-        {
-            "visual_id": vid,
-            "page_name": page,
-            "visual_type": visual_type,
-            "columns": columns,
-            "measures": measures,
-            "tables": sorted({c.split(".")[0] for c in columns} | ({fact} - {""})),
-        }
-        for vid, page, visual_type, columns, measures, fact, _ in _VISUALS
-    ]
+    """The report as tool 78 lists it: every visual with its page, type, fields and title."""
+    visuals = []
+    for vid, page, visual_type, columns, measures, fact, _ in _VISUALS:
+        reference = visual_reference(
+            visual_id=vid,
+            page_id=_PAGE_IDS[page],
+            visual_type=visual_type,
+            visual_name=vid,
+            measures=measures,
+            tables=sorted({c.split(".")[0] for c in columns} | ({fact} - {""})),
+            columns=columns,
+            config=_visual_config(vid),
+        )
+        visuals.append({**reference, "page_name": page})
     return {"pages": [{"page_name": page} for page in _PAGE_IDS], "visuals": visuals}
 
 
@@ -286,7 +337,10 @@ def report_files(**values):
         files[f"definition/pages/{page_id}/page.json"] = page
     for vid, title, visual_type, _, _, _, group in _VISUALS:
         path = f"definition/pages/{_PAGE_IDS[title]}/visuals/{vid}/visual.json"
-        files[path] = _visual(vid, visual_type, parent=group or None)
+        raw = _visual(vid, visual_type, parent=group or None)
+        if vid in TITLES:
+            raw["visual"]["visualContainerObjects"] = _title_objects(TITLES[vid])
+        files[path] = raw
     for raw in bookmarks(**values):
         files[f"definition/bookmarks/{raw['name']}.bookmark.json"] = raw
     return files

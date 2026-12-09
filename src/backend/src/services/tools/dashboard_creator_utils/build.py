@@ -159,12 +159,20 @@ def _widget_for(
     if not view:
         return None, _outcome(m, "unmapped", note="no metric view matched"), ""
     dims, measures = _strings(m.get("dimensions")), _strings(m.get("measures"))
-    fields = VisualFields(dims, measures, mode)
+    measure_formats = m.get("measure_formats")
+    fields = VisualFields(
+        dims,
+        measures,
+        mode,
+        formats=measure_formats if isinstance(measure_formats, dict) else {},
+    )
     query_fields = fields.query_fields()
     title = str(
         m.get("chart_title") or f"{m.get('page_name', '')} - {m.get('visual_type', '')}"
     )
-    spec, status, note = build_spec(fields, rule, title)
+    spec, status, note = build_spec(
+        fields, rule, title, shown=m.get("title_shown") is not False
+    )
     if not spec:
         return None, _outcome(m, status, note=note), ""
     if mode == METRIC_VIEW:
@@ -219,8 +227,9 @@ def _filters_for_page(
         if str(slicer.get("page_name") or "Default") != page:
             continue
         for entry in slicer_fields(slicer):
-            column, dim = str(entry.get("column") or ""), str(
-                entry.get("dimension") or ""
+            column, dim = (
+                str(entry.get("column") or ""),
+                str(entry.get("dimension") or ""),
             )
             base = {**slicer, "visual_type": str(slicer.get("visual_type") or "slicer")}
             if not dim:

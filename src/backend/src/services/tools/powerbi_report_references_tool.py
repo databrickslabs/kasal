@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.powerbi.fabric_definition import fetch_report_parts
 from src.services.powerbi.http_retry import send_with_throttle_retry_async
+from src.services.powerbi.visual_references import visual_output, visual_reference
 from src.services.tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -1186,15 +1187,16 @@ class PowerBIReportReferencesTool(BaseTool):
             cleaned_columns = sorted(set(clean_value(c) for c in columns))
 
             references.append(
-                {
-                    "visual_id": visual.get("id"),
-                    "page_id": visual.get("page_id"),
-                    "visual_type": visual.get("type"),
-                    "visual_name": visual.get("name"),
-                    "measures": cleaned_measures,
-                    "tables": cleaned_tables,
-                    "columns": cleaned_columns,
-                }
+                visual_reference(
+                    visual_id=visual.get("id"),
+                    page_id=visual.get("page_id"),
+                    visual_type=visual.get("type"),
+                    visual_name=visual.get("name"),
+                    measures=cleaned_measures,
+                    tables=cleaned_tables,
+                    columns=cleaned_columns,
+                    config=config,
+                )
             )
 
         return references
@@ -2032,13 +2034,7 @@ class PowerBIReportReferencesTool(BaseTool):
                 page_id = p["id"]
                 # Get visuals for this page
                 page_visuals = [
-                    {
-                        "visual_id": v.get("visual_id"),
-                        "visual_type": v.get("visual_type"),
-                        "measures": v.get("measures", []),
-                        "tables": v.get("tables", []),
-                        "columns": v.get("columns", []),
-                    }
+                    visual_output(v)
                     for v in visual_references
                     if v.get("page_id") == page_id
                 ]

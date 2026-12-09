@@ -242,3 +242,40 @@ Not verified, and open:
 - **Publish.** The tool publishes with `embed_credentials: true`. The earlier statement in this section, "without embedded credentials", was wrong for the code as it is.
 - **A screenshot comparison of a rebuilt page.** The dashboard-side image in the earlier test was a stand-in drawing, not a rendered dashboard page, so the differences the model returned say nothing about a rebuild. The browser check above did not run the comparison.
 - Date and number defaults of filter widgets, which is why they are not written.
+
+### Titles and number formats (code change after the browser check)
+
+The two gaps above are addressed in code. Neither has been seen on screen with this change.
+
+**Titles.** The author's title is read from the report definition:
+
+- PBIR `visual.json`: `visual.visualContainerObjects.title[].properties`, with `text` and `show` as literal expressions (`{"expr": {"Literal": {"Value": "'Total sales'"}}}`).
+- PBIR-Legacy `report.json`: `config.singleVisual.vcObjects.title[].properties`, read by the same rule.
+
+Precedence: `show` false means no title (`title_shown: false`, the widget gets `frame.showTitle: false`); an explicit text is used; otherwise Power BI's automatic title from the fields, `<Measure> by <Dimension>`; otherwise the id-derived title the mapper always gave. The automatic wording is an approximation of Power BI's: the public schemas do not state it. The title travels as `title` and `title_shown` on the reference (tool 78), is applied over the model's `chart_title` by the mapper, and reaches the widget frame in the creator.
+
+**Number formats.** A measure's metric-view `format` (written by the translator from the Power BI `formatString`) becomes a Lakeview `format` object on the counter value, the chart encoding, or the table column:
+
+| Metric-view format | Lakeview `format` |
+|---|---|
+| `number`, `decimal_places` max / exact | `{"type": "number-plain", "abbreviation": "none", "decimalPlaces": {"type": …, "places": N}}` |
+| `currency` with `currency_code` | `{"type": "number-currency", "currencyCode": "EUR", …}` |
+| `percentage` | `{"type": "number-percent", "decimalPlaces": …}` |
+| `abbreviation: compact` | kept (`abbreviation: "compact"`) |
+| scientific, another abbreviation, a byte or date type, a hidden group separator, a currency without code | not mapped: the Lakeview default is kept, the widget becomes `approximated`, and the reason is in the coverage note |
+
+The earlier draft used a table `numberFormat` pattern string; it was removed. The public Lakeview widget reference gives table columns the same `format` object as counters and axes.
+
+**Verified offline (unit tests and the fixture pipeline):**
+
+- The widget JSON the creator builds from the fixture carries the titles and formats above. Example, counter: `{"encodings": {"value": {"fieldName": "sales_amount", "format": {"type": "number-plain", "abbreviation": "none", "decimalPlaces": {"type": "max", "places": 0}}}}, "frame": {"showTitle": true, "title": "Total sales"}}`. Example, table column: `{"fieldName": "gross_margin", "format": {"type": "number-currency", "currencyCode": "EUR", "abbreviation": "none", "decimalPlaces": {"type": "exact", "places": 2}}}`.
+- The PBIR title shape is checked against the public `microsoft/json-schemas` visual configuration (version 2.0.0 defines a `title` object with `show` and `text`) and the Microsoft-published PBIR formatting guide (`microsoft/skills-for-fabric`, `formatting.md`, which gives the `Literal.Value` form and the single-quoted text).
+- The Lakeview `format` field names come from the public `databricks/databricks-agent-skills` widget specification (`1-widget-specifications.md`): `encodings.<x>.format` with `number-plain` / `number-currency` / `number-percent`, `abbreviation`, `decimalPlaces`, and `currencyCode`.
+
+**Not verified:**
+
+- The PBIR-Legacy `report.json` title path (`singleVisual.vcObjects`) is taken from the earlier design note, not from a public schema or an exported legacy report in the repo.
+- The Lakeview `format` object has not been rendered: no dashboard with these formats has been opened in the browser. The public spec is the only evidence for it.
+- `hideGroupSeparator` has no documented Lakeview option, so such measures keep the default separators.
+- Power BI's exact automatic title wording.
+- Whether the title and format actually match the Power BI visual on a real report: not compared.
