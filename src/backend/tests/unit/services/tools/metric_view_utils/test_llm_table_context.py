@@ -25,3 +25,13 @@ def test_the_real_view_columns_replace_the_parsed_ones():
 def test_without_known_columns_the_parsed_ones_are_listed_as_before():
     text = _fact_table_context(_table(), "c.s.fact", [])
     assert "- fact source columns (use as source.<col>): amount, inner_code" in text
+
+
+def test_the_columns_of_the_query_are_listed_when_the_view_columns_are_not_known():
+    text = _fact_table_context(_table(), "c.s.fact", [], None, ["Status", "Deal Stage"])
+    assert "(the ONLY names valid as source.<col>; a name with a space is written in backticks, as listed): Status, `Deal Stage`" in text
+
+
+def test_the_real_view_columns_are_listed_alone():
+    text = _fact_table_context(_table(), "c.s.fact", [], ["amount"], ["Status", "Deal Stage"])
+    assert "Deal Stage" not in text

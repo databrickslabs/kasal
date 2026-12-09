@@ -755,6 +755,7 @@ class MetricViewPipeline:
             filter_warnings=self._filter_warnings,
             limitations=self._limitations,
             slicer_parameters=plan.public_parameters() if plan is not None else [],
+            llm_held=what_if_values.held_from_llm(dax_measures),
         )
         # The calculated columns translated into this table's view: joins may key on them.
         table_info.calc_view_columns = list(

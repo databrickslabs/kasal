@@ -737,3 +737,59 @@ class TestManualOverridesOption:
         assert set(out) == {"error"}
         assert "manual_overrides" in out["error"]
         assert said in out["error"]
+
+
+_WHAT_IF_MEASURES = json.dumps(
+    [
+        {
+            "measure_name": "total_sales",
+            "original_name": "Total Sales",
+            "dax_expression": "SUM(fact_sales[amount])",
+            "proposed_allocation": "fact_sales",
+        },
+        {
+            "measure_name": "uplifted",
+            "original_name": "Uplifted",
+            "dax_expression": "SUM(fact_sales[amount]) * SELECTEDVALUE('Uplift'[Uplift])",
+            "proposed_allocation": "fact_sales",
+        },
+    ]
+)
+
+
+def _what_if(configured: dict, **arguments: object) -> list:
+    tool = UCMetricViewGeneratorTool(mquery_json=_SALES_MQUERY, **configured)
+    out = json.loads(tool.run(measures_json=_WHAT_IF_MEASURES, **arguments))
+    found = out["limitations"]["what_if_parameters"]["parameters"]
+    return [(p["parameter"], p["value"], p["source"]) for p in found]
+
+
+class TestWhatIfValuesOption:
+    """``what_if_values`` as a mapping (a nested mapping of ``kasal.yml``) or as its JSON text."""
+
+    SUPPLIED = [("Uplift[Uplift]", 25.0, "supplied")]
+
+    @pytest.mark.parametrize("value", [{"Uplift": 25}, '{"Uplift": 25}'], ids=["mapping", "json text"])
+    def test_a_configured_value_reaches_the_translation(self, value):
+        assert _what_if({"what_if_values": value}) == self.SUPPLIED
+
+    @pytest.mark.parametrize("value", [{"Uplift": 25}, '{"Uplift": 25}'], ids=["mapping", "json text"])
+    def test_a_value_passed_as_an_argument_reaches_the_translation(self, value):
+        assert _what_if({}, what_if_values=value) == self.SUPPLIED
+
+    def test_without_it_the_parameter_has_no_value(self):
+        assert _what_if({}) == [("Uplift[Uplift]", None, None)]
+
+    @pytest.mark.parametrize(
+        ("bad", "said"),
+        [
+            ("25", "must be a JSON object"),
+            ("Uplift=25", "is not JSON"),
+            ([25], "must be a JSON object"),
+            ({"Uplift": "25"}, "must be a number"),
+            ({"Uplift": {"value": 25}}, "must be a number"),
+        ],
+    )
+    def test_a_value_that_cannot_be_read_is_refused_not_dropped(self, bad, said):
+        with pytest.raises(ValueError, match=said):
+            _what_if({"what_if_values": bad})

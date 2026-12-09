@@ -151,4 +151,16 @@ def test_the_writer_reports_the_window_when_the_fact_lacks_the_period():
     assert moved == {"Fact": ["sales_py", "growth"]}
     gone = {m.measure_name: m.skip_reason for m in spec.untranslatable}
     assert "fiscper_key" in gone["sales_py"]
-    assert gone["growth"] == NOT_WRITTEN
+    assert gone["growth"] == "depends on [sales_py], which is not translated"
+
+
+def test_a_measure_that_reads_one_the_view_does_not_have_names_it():
+    # The reader's own SQL is fine; the measure it calls is a gap (refused, or never translated).
+    refused = _measure("in_pipeline", None)
+    refused.original_name, refused.is_translatable = "In Pipeline", False
+    spec = _spec([_measure("sales", "SUM(source.amount)"), _measure("outlook", "MEASURE(sales) + MEASURE(in_pipeline)")])
+    spec.untranslatable.append(refused)
+    moved = report_unemitted({"Fact": spec}, lambda key, s: WRITTEN)
+    assert moved == {"Fact": ["outlook"]}
+    reasons = {m.measure_name: m.skip_reason for m in spec.untranslatable}
+    assert reasons["outlook"] == "depends on [In Pipeline], which is not translated"

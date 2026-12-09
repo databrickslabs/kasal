@@ -18,6 +18,7 @@ from .dependency_graph import build_dependency_graph
 from .filtered_measure_refs import plain_aggregate, resolve_filtered_references
 from .implicit_column_builder import build_implicit_measures
 from .join_detector import _sanitize_alias
+from .llm_answer_checks import column_line, known_names, table_columns
 from .m_transform_folder import MTransformFolder
 from .measure_arithmetic import resolve_measure_arithmetic
 from .pbi_parameter_resolver import PbiParameterResolver
@@ -143,6 +144,9 @@ class TableProcessorContext:
     source_columns: dict[str, list[str]] = field(default_factory=dict)
     # The view's selector parameters the LLM is told about (slicer_parameter_text).
     slicer_parameters: list[dict] = field(default_factory=list)
+    # Measures the LLM fallback is not offered (original names, lower case): a what-if
+    # parameter's value is decided by its own route (what_if_values.held_from_llm).
+    llm_held: frozenset[str] = frozenset()
 
 
 def expand_calculation_groups(
@@ -300,6 +304,7 @@ def _fact_table_context(
     source_table: str | None,
     joins: list[dict],
     view_columns: list[str] | None = None,
+    known_columns: list[str] | None = None,
 ) -> str:
     """The fact-table block the LLM reads for a table's measures: its source columns,
     group-by columns, joined aliases and static filters. Built once per table.
@@ -315,6 +320,8 @@ def _fact_table_context(
         _ctx_lines.append(
             f"- fact source columns (use as source.<col>): {', '.join(sorted(set(_agg_cols))[:60])}"
         )
+    if not view_columns and known_columns:  # the query's select list (llm_answer_checks)
+        _ctx_lines.append(column_line(known_columns))
     if table_info.group_by_columns:
         _ctx_lines.append(
             f"- dimension / group-by columns: {', '.join(table_info.group_by_columns[:60])}"
@@ -365,7 +372,11 @@ def _llm_context(
     and the view's selector parameters."""
     return with_parameter_lines(
         _fact_table_context(
-            table_info, source_table, joins, ctx.source_columns.get(table_key)
+            table_info,
+            source_table,
+            joins,
+            ctx.source_columns.get(table_key),
+            table_columns(table_info),
         ),
         ctx.slicer_parameters,
     )
@@ -424,6 +435,7 @@ def _llm_fallback_step(
         if m.category != "external_measure"  # EXTERNALMEASURE: never translated in part
         and m.original_name not in _authoritative_names
         and to_snake_case(m.original_name) not in _authoritative_names
+        and m.original_name.strip().lower() not in ctx.llm_held
     ]
 
     _table_context = _llm_context(ctx, table_key, table_info, source_table, joins)
@@ -437,6 +449,19 @@ def _llm_fallback_step(
                 base_names=base_names,
                 original_to_snake=original_to_snake,
                 view_columns=frozenset(c.lower() for c in _agg_cols),
+                # The names an answer may read: a name that is no column of the fact or of
+                # a join, and no measure or parameter of the view, is refused.
+                known_names=known_names(
+                    table_key,
+                    joins,
+                    ctx.mquery_tables,
+                    ctx.source_columns,
+                    [
+                        *base_names,
+                        *(m.measure_name for m in [*translated, *untranslatable]),
+                        *(str(p.get("name") or "") for p in ctx.slicer_parameters),
+                    ],
+                ),
                 # The DAX of the view's measures, for the one-level reference rule: a
                 # measure a referenced measure reads is a legitimate MEASURE() target.
                 measure_dax={

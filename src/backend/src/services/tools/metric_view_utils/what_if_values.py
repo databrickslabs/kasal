@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from .data_classes import MetricViewSpec, TranslationResult
@@ -36,6 +36,7 @@ from .what_if_parameter_route import (
     finish_parameters,
     has_sentinel,
     inline_parameter_measures,
+    is_parameter_arithmetic,
     sentinel,
 )
 
@@ -273,6 +274,35 @@ def _inline(entry: dict, constants: Mapping[str, tuple[str, float]]) -> None:
     record = entry.setdefault("what_if", {"original_dax": dax, "reads": []})
     record.setdefault("original_dax", dax)
     entry["dax_expression"] = text
+
+
+def held_from_llm(rows: Iterable[Mapping[str, object]]) -> frozenset[str]:
+    """The measures (original names, lower case) that are not offered to the LLM fallback: their
+    value is decided here, and a model asked for one answers with a number of its own.
+
+    * a measure that is only a parameter's value (``SELECTEDVALUE(T[c])/100`` with a value): this
+      route translates it after the views are built (``finish``);
+    * a numeric read of a disconnected parameter that has no value: it stays a gap whose reason
+      names the option (``_unfixed_reason``). No model knows the value either.
+    """
+    held: set[str] = set()
+    for entry in rows:
+        record = entry.get("what_if")
+        if not isinstance(record, dict):
+            continue
+        reads = [r for r in record.get("reads", []) if not r["connected"]]
+        if not reads:
+            continue
+        text = str(entry.get("dax_expression") or "")
+        fixed = [r for r in reads if r["value"] is not None]
+        unfixed = len(fixed) < len(reads) and _numeric(str(record.get("original_dax") or ""))
+        decided = is_parameter_arithmetic(text) or (
+            bool(fixed) and constant_value(text) is not None
+        )
+        if unfixed or decided:
+            held.add(str(entry.get("original_name") or "").strip().lower())
+    held.discard("")
+    return frozenset(held)
 
 
 def _unfixed_reason(read: dict) -> str:

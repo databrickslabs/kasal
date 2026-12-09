@@ -8,7 +8,7 @@ The tool class orchestrates the generation steps, which live in the
 import json
 import logging
 from types import ModuleType
-from typing import Any, Callable, ClassVar, Optional, Tuple, Type
+from typing import Any, Callable, ClassVar, Dict, Optional, Tuple, Type, Union
 
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -302,7 +302,7 @@ class UCMetricViewGeneratorSchema(BaseModel):
             "entry of the same measure."
         ),
     )
-    what_if_values: Optional[str] = Field(
+    what_if_values: Optional[Union[str, Dict[str, object]]] = Field(
         None, description="JSON {table or table[column]: number}: fixed what-if values"
     )
     static_ranks: Optional[bool] = Field(

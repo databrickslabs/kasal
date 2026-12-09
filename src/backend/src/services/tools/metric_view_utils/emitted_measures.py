@@ -14,6 +14,7 @@ No I/O.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 import yaml
@@ -26,7 +27,35 @@ NOT_WRITTEN = (
 )
 
 
-def _reason(measure: TranslationResult, dimensions: set[str]) -> str:
+_MEASURE_CALL = re.compile(r"\bMEASURE\s*\(\s*`?(\w+)`?\s*\)", re.IGNORECASE)
+
+
+def _unwritten_dependency(
+    measure: TranslationResult, spec: MetricViewSpec, written: set[str]
+) -> str:
+    """The Power BI name of the first measure the SQL calls that the view does not have; ""
+    when it calls none."""
+    have = {name.lower() for name in written}
+    for name in _MEASURE_CALL.findall(str(measure.sql_expr or "")):
+        if name.lower() in have:
+            continue
+        for other in [*spec.untranslatable, *spec.measures]:
+            if other.measure_name.lower() == name.lower() and other.original_name:
+                return str(other.original_name)
+        return str(name)
+    return ""
+
+
+def _reason(
+    measure: TranslationResult,
+    dimensions: set[str],
+    spec: MetricViewSpec | None = None,
+    written: set[str] | None = None,
+) -> str:
+    if spec is not None and written is not None:
+        dependency = _unwritten_dependency(measure, spec, written)
+        if dependency:
+            return f"depends on [{dependency}], which is not translated"
     window = measure.window_spec
     missing = [o for o in window_specs.orders(window) if o not in dimensions]
     if missing:
@@ -77,7 +106,7 @@ def report_unemitted(
         for measure in candidates:
             if measure.measure_name in measures:
                 continue
-            measure.skip_reason = _reason(measure, dimensions)
+            measure.skip_reason = _reason(measure, dimensions, spec, measures)
             measure.is_translatable = False
             measure.sql_expr = None
             measure.window_spec = None

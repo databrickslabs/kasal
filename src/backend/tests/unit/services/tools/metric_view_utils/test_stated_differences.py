@@ -1,5 +1,7 @@
 """Stated differences (``stated_differences.py``): the window texts, the fixed what-if value, the comment suffix."""
 
+import pytest
+
 from src.services.tools.metric_view_utils import stated_differences as sd
 from src.services.tools.metric_view_utils.data_classes import MetricViewSpec, TranslationResult
 
@@ -57,3 +59,53 @@ def test_comment_suffix_skips_what_the_comment_already_carries():
 
 def test_what_if_fixed_text():
     assert sd.FIXED_TEXT.format(value=25) == "fixed at 25; not interactive"
+
+
+def _replacing_spec(measure):
+    return MetricViewSpec(
+        fact_table_key="Sales", source_table="s.t.x", view_name="v", comment="",
+        joins=[{"name": "product", "source": "s.t.product"}],
+        dimensions=[{"name": "channel", "expr": "source.channel"}, {"name": "category", "expr": "product.category"}],
+        measures=[measure], untranslatable=[],
+    )
+
+
+def _filtered(dax, sql, window=None, category="llm_translated"):
+    measure = translated("m", window=window)
+    measure.dax_expression, measure.sql_expr, measure.category = dax, sql, category
+    return measure
+
+
+RATIO_DAX = 'DIVIDE(CALCULATE(SUM(Sales[a]), Product[category] = "Bikes"), SUM(Sales[a]))'
+RATIO_SQL = "SUM(source.a) FILTER (WHERE product.category = 'Bikes') / NULLIF(SUM(source.a), 0)"
+
+
+@pytest.mark.parametrize("category", ["llm_translated", "single_table"])
+def test_a_replacing_filter_no_window_places_is_a_stated_difference_whoever_translated_it(category):
+    measure = _filtered(RATIO_DAX, RATIO_SQL, category=category)
+    sd.apply({"Sales": _replacing_spec(measure)})
+    assert measure.stated_difference.startswith("replacing filter: grouped or filtered by category")
+    # The comment carries the caveat of replacing_filters; the suffix does not repeat it.
+    assert sd.comment_suffix(measure) == ""
+
+
+def test_a_replacing_filter_placed_by_its_window_is_not_a_difference():
+    dax = 'CALCULATE(SUM(Sales[a]), Product[category] = "Bikes")'
+    measure = _filtered(dax, "SUM(source.a) FILTER (WHERE product.category = 'Bikes')", window=[{"order": "category", "range": "all"}])
+    sd.apply({"Sales": _replacing_spec(measure)})
+    assert measure.stated_difference == ""
+
+
+def test_a_filter_on_a_column_the_view_has_no_dimension_for_is_not_a_difference():
+    # No query of the view can group or filter by the column: replacing and intersecting agree.
+    dax = 'CALCULATE(SUM(Sales[a]), Product[subcategory] = "Road")'
+    measure = _filtered(dax, "SUM(source.a) FILTER (WHERE product.subcategory = 'Road')")
+    sd.apply({"Sales": _replacing_spec(measure)})
+    assert measure.stated_difference == ""
+
+
+def test_keepfilters_intersects_and_is_not_a_difference():
+    measure = _filtered(RATIO_DAX, RATIO_SQL)
+    measure.keep_filters = True
+    sd.apply({"Sales": _replacing_spec(measure)})
+    assert measure.stated_difference == ""

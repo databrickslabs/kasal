@@ -52,6 +52,39 @@ def sentinel_indexes(text: str | None) -> list[int]:
     return [int(m.group(1)) - 1 for m in _SENTINEL.finditer(str(text or ""))]
 
 
+def is_parameter_arithmetic(text: str | None) -> bool:
+    """Whether a DAX text is only numbers, sentinels, parentheses and ``+ - * /``: a measure that is
+    a what-if parameter's value and nothing else. This route translates it (``finish_parameters``)."""
+    if not has_sentinel(text):
+        return False
+    return _ARITHMETIC.fullmatch(_SENTINEL.sub("1", str(text))) is not None
+
+
+_SENTINEL_DIGITS = "9123456789"
+
+
+def sentinel_violation(dax: str | None, sql: str | None) -> str | None:
+    """Why a translation of a DAX that carries sentinels is refused, None when it is not.
+
+    The sentinel stands for the parameter: it must reach the SQL as it is written, so that it can
+    be replaced by the parameter's name. A translator that computes with it (``0.912345678911/100``
+    written as ``0.00912345678911``) or leaves it out has fixed the measure at a number nobody
+    supplied. A SQL that carries a sentinel its DAX does not have made one up."""
+    wanted = set(sentinel_indexes(dax))
+    found = sentinel_indexes(sql)
+    text = str(sql or "")
+    if text.count(_SENTINEL_DIGITS) != len(found):
+        return "a what-if parameter's value was computed into a constant"
+    if set(found) - wanted:
+        return "a what-if parameter the DAX does not read"
+    if wanted - set(found):
+        return (
+            "a what-if parameter the DAX reads is not in the SQL: its value was computed into "
+            "a constant or left out"
+        )
+    return None
+
+
 def parameter_arithmetic_sql(text: str | None, names: Mapping[int, str]) -> str | None:
     """The SQL of a DAX text that is only numbers, sentinels, parentheses and ``+ - * /``, with each
     sentinel replaced by its parameter's name. None when the text reads anything else, or a sentinel

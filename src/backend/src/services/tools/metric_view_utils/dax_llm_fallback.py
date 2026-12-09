@@ -37,8 +37,14 @@ from .dax_llm_prompt_builders import (  # noqa: F401 - names the tests and calle
     _time_intel_directive,
 )
 from .function_ref_retriever import render_function_refs
+from .llm_answer_checks import (
+    KnownNames,
+    constant_violation,
+    identifier_violation,
+)
 from .llm_reference_check import column_violation, reference_violation
 from .sql_measure_sanitizer import rejection_reason
+from .what_if_parameter_route import sentinel_violation
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +167,7 @@ def _apply_parsed(
     original_to_snake: Mapping[str, str] | None = None,
     view_columns: frozenset[str] | None = None,
     measure_dax: Mapping[str, str] | None = None,
+    known_names: KnownNames | None = None,
 ) -> None:
     """Apply a parsed LLM result dict to a measure in place (success or decline).
 
@@ -202,6 +209,16 @@ def _apply_parsed(
         if original_to_snake is not None and violation is None:
             violation = reference_violation(
                 measure.dax_expression or "", sql_expr, original_to_snake, measure_dax
+            )
+        # A number for a DAX that is not one, a what-if parameter computed into a number, and
+        # a name that is no column, dimension or measure of the view (llm_answer_checks).
+        if violation is None:
+            violation = (
+                constant_violation(measure.dax_expression or "", sql_expr)
+                or sentinel_violation(measure.dax_expression, sql_expr)
+                or identifier_violation(
+                    measure.dax_expression or "", sql_expr, known_names
+                )
             )
         if violation:
             logger.warning(
@@ -327,6 +344,7 @@ async def translate_with_llm(
     time_intel_enabled: bool = False,
     view_columns: frozenset[str] | None = None,
     measure_dax: Mapping[str, str] | None = None,
+    known_names: KnownNames | None = None,
 ) -> TranslationResult:
     """Attempt LLM translation of a single untranslatable measure.
 
@@ -345,6 +363,7 @@ async def translate_with_llm(
         original_to_snake=original_to_snake,
         view_columns=view_columns,
         measure_dax=measure_dax,
+        known_names=known_names,
     )
 
     # Cache key includes table_context: identical DAX on different tables (with
@@ -442,6 +461,7 @@ async def _retry_declined_readers(
     time_intel_enabled: bool,
     view_columns: frozenset[str] | None,
     measure_dax: Mapping[str, str] | None,
+    known_names: KnownNames | None = None,
 ) -> None:
     """One more offer to each declined measure that reads a measure translated in this call."""
     retry = [
@@ -470,6 +490,7 @@ async def _retry_declined_readers(
         time_intel_enabled=time_intel_enabled,
         view_columns=view_columns,
         measure_dax=measure_dax,
+        known_names=known_names,
         _retry_round=False,
     )
 
@@ -487,6 +508,7 @@ async def translate_batch_with_llm(
     time_intel_enabled: bool = False,
     view_columns: frozenset[str] | None = None,
     measure_dax: Mapping[str, str] | None = None,
+    known_names: KnownNames | None = None,
     _retry_round: bool = True,
 ) -> list[TranslationResult]:
     """Attempt LLM translation of a batch of untranslatable measures.
@@ -538,6 +560,7 @@ async def translate_batch_with_llm(
         original_to_snake=original_to_snake,
         view_columns=view_columns,
         measure_dax=measure_dax,
+        known_names=known_names,
     )
 
     def _ck(m: TranslationResult) -> str:
@@ -602,6 +625,7 @@ async def translate_batch_with_llm(
                             time_intel_enabled=time_intel_enabled,
                             view_columns=view_columns,
                             measure_dax=measure_dax,
+                            known_names=known_names,
                         )
                         for m in need_llm
                     )
@@ -642,6 +666,7 @@ async def translate_batch_with_llm(
                                 time_intel_enabled=time_intel_enabled,
                                 view_columns=view_columns,
                                 measure_dax=measure_dax,
+                                known_names=known_names,
                             )
                             for m in missing
                         )
@@ -664,6 +689,6 @@ async def translate_batch_with_llm(
         await _retry_declined_readers(
             candidates, newly_translated, base_names, original_to_snake,
             table_key, model, table_context, feedback, domain_context,
-            time_intel_enabled, view_columns, measure_dax,
+            time_intel_enabled, view_columns, measure_dax, known_names,
         )
     return measures
