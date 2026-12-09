@@ -3,7 +3,6 @@
   "name": "variance_card",
   "position": {"x": 860, "y": 20, "z": 1, "height": 120, "width": 400, "tabOrder": 1},
   "visual": {
-    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
     "visualType": "card",
     "query": {
       "queryState": {

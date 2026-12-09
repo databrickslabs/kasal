@@ -103,6 +103,13 @@ def test_every_report_file_names_its_schema_and_no_other_address() -> None:
         assert text.count("https://") == text.count('"$schema"'), path.name
 
 
+def test_no_visual_names_a_schema_inside_its_visual_object() -> None:
+    """The service refuses it: "Property '$schema' has not been defined" at visual.$schema."""
+    for path in _visual_files():
+        visual = json.loads(path.read_text(encoding="utf-8"))["visual"]
+        assert "$schema" not in visual, path.parent.name
+
+
 def test_pages_and_visuals_and_the_bookmark_are_named_as_their_folders() -> None:
     pages_dir = REPORT_DIR / "definition" / "pages"
     folders = sorted(p.name for p in pages_dir.iterdir() if p.is_dir())

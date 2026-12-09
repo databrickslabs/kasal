@@ -85,16 +85,22 @@ def column_type(databricks_type: str) -> str:
 
 
 def _m_type(tmsl_type: str) -> str:
+    """The column's type as written inside ``type table [...]``.
+
+    Inside a type the primitive types are named bare (``number``, not ``type
+    number``): the Power Query engine refuses the second form there with
+    "Token ',' expected".
+    """
     return {
         "int64": "Int64.Type",
-        "double": "type number",
-        "dateTime": "type datetime",
-        "string": "type text",
-        "boolean": "type logical",
+        "double": "number",
+        "dateTime": "datetime",
+        "string": "text",
+        "boolean": "logical",
     }[tmsl_type]
 
 
-def _m_value(value: str | None, tmsl_type: str, databricks_type: str) -> str:
+def _m_value(value: str | None, tmsl_type: str) -> str:
     if value is None:
         return "null"
     if tmsl_type == "string":
@@ -117,8 +123,8 @@ def _m_value(value: str | None, tmsl_type: str, databricks_type: str) -> str:
         if not match:
             raise PowerBiModelError(f"not a date: {value!r}")
         year, month, day = (int(match.group(i)) for i in (1, 2, 3))
-        if databricks_type.upper().startswith("DATE") and match.group(4) is None:
-            return f"#date({year}, {month}, {day})"
+        # Always a datetime, also for a DATE: the column is typed datetime, and a
+        # #date value in it is loaded as blank (the refresh then fails on a key).
         hour, minute, second = (int(match.group(i) or 0) for i in (4, 5, 6))
         return f"#datetime({year}, {month}, {day}, {hour}, {minute}, {second})"
     raise PowerBiModelError(f"unsupported type {tmsl_type}")
@@ -138,7 +144,7 @@ def m_expression(table: ModelTable) -> list[str]:
         if len(row) != len(table.columns):
             raise PowerBiModelError(f"a row of {table.name} has {len(row)} values")
         values = [
-            _m_value(value, column_type(column.databricks_type), column.databricks_type)
+            _m_value(value, column_type(column.databricks_type))
             for value, column in zip(row, table.columns)
         ]
         row_lines.append("        {" + ", ".join(values) + "}")

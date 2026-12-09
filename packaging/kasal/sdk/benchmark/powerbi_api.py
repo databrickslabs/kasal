@@ -12,6 +12,7 @@ an error message.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -279,7 +280,11 @@ class PowerBiApi:
         return str(matches[0]) if matches else None
 
     def refresh(self, workspace_id: str, dataset_id: str) -> str:
-        """Refresh the model and wait for the refresh to end; returns its status."""
+        """Refresh the model and wait for the refresh to end; returns its status.
+
+        Raises:
+            ApiError: the refresh failed and the service gave its reason.
+        """
         base = f"{POWERBI_API}/groups/{workspace_id}/datasets/{dataset_id}/refreshes"
         self._call(
             "POST",
@@ -295,6 +300,11 @@ class PowerBiApi:
             )
             rows = (data or {}).get("value", [])
             status = str(rows[0].get("status", "Unknown")) if rows else "Unknown"
+            if status == "Failed" and rows[0].get("serviceExceptionJson"):
+                raise ApiError(
+                    "the refresh ended as Failed: "
+                    + _refresh_reason(rows[0]["serviceExceptionJson"])
+                )
             if status in _REFRESH_DONE:
                 return status
             self._sleep(_POLL_SECONDS)
@@ -341,6 +351,20 @@ def _retry_after(headers: Mapping[str, str], attempt: int) -> float:
         return float(headers.get("retry-after", ""))
     except ValueError:
         return float(2**attempt)
+
+
+def _refresh_reason(service_exception: object) -> str:
+    """The service's reason for a failed refresh: its code and its description."""
+    text = str(service_exception)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        text = " ".join(
+            str(data[key]) for key in ("errorCode", "errorDescription") if data.get(key)
+        )
+    return re.sub(r"</?oii>", "", text)[:400]
 
 
 def _reason(raw: bytes) -> str:

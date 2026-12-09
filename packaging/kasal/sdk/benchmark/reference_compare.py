@@ -14,7 +14,7 @@ reason: it is never reported as matched.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping, Protocol, Sequence, TypeVar
 
 from kasal.sdk.benchmark.builder import Placement, measures_in_scope, placements_of
 from kasal.sdk.benchmark.record import COMPARED_WITH_REFERENCE
@@ -32,7 +32,7 @@ from kasal.sdk.benchmark.reference import (
     view_query,
 )
 
-__all__ = ["deployed_views", "reference_answer"]
+__all__ = ["compare_views", "deployed_views", "reference_answer"]
 
 #: How many differing cells an answer keeps per measure, for a reader to look at.
 MAX_DIFFERENCES_KEPT = 20
@@ -62,14 +62,32 @@ def _shown(value: float | None) -> str:
     return "NULL" if value is None else f"{value:.6g}"
 
 
+class _Check(Protocol):
+    """What a comparison needs of a check: its name and the dimensions it groups by."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def group_by(self) -> tuple[str, ...]: ...
+
+
+CheckT = TypeVar("CheckT", bound=_Check)
+
+
 def _measure_entry(
-    executor: SqlRows, view: str, measure: str, checks: tuple[ReferenceCheck, ...]
+    executor: SqlRows,
+    view: str,
+    measure: str,
+    checks: Sequence[CheckT],
+    reference_cells: Callable[[CheckT], dict[Cell, float | None]],
+    reference_name: str,
 ) -> dict[str, Any]:
     """One measure's numbers, cell by cell over all its checks."""
     total = matching = empty = 0
     differences: list[dict[str, Any]] = []
     for check in checks:
-        reference = cells_of(executor.rows(reference_query(check)), check.group_by)
+        reference = reference_cells(check)
         seen = cells_of(
             executor.rows(view_query(view, measure, check.group_by)), check.group_by
         )
@@ -106,7 +124,7 @@ def _measure_entry(
     classification = ""
     if first is not None:
         classification = (
-            f"{len(differences)} of {total} cells differ from the reference SQL; "
+            f"{len(differences)} of {total} cells differ from {reference_name}; "
             f"first, {first['check']}: "
             + _describe(tuple(first["group"]), first["reference"], first["view"])
         )
@@ -127,20 +145,30 @@ def _placement_of(
     return found[0] if found else None
 
 
-def reference_answer(
+def compare_views(
     *,
     generator: Mapping[str, Any],
     deploy: Mapping[str, Any],
-    spec: ReferenceSpec,
+    measures: Mapping[str, Sequence[CheckT]],
+    reference_cells: Callable[[CheckT], dict[Cell, float | None]],
+    reference_name: str,
     executor: SqlRows,
+    failures: tuple[type[Exception], ...] = (SqlError,),
 ) -> dict[str, Any]:
-    """The comparison of the deployed views with the reference checks of a model.
+    """The cells of the deployed views against a reference, measure by measure.
 
     Args:
         generator: The metric view generator's answer.
         deploy: The deployer's answer in mode ``deploy``: the view names.
-        spec: The model's reference checks.
-        executor: Runs the statements, on the warehouse that holds the views.
+        measures: The checks of each Power BI measure, by its name in Power BI.
+        reference_cells: The reference side of one check: ``{group: value}``.
+        reference_name: What the reference is, for the reader of a difference.
+        executor: Runs the view statements, on the warehouse that holds the views.
+        failures: The errors that make one measure "not compared" instead of
+            stopping the comparison.
+
+    Returns:
+        ``views``, ``overall``, ``not_in_model``, ``not_checked`` and ``tolerance``.
 
     Raises:
         ReferenceSpecError: a view name in the deployer's answer is not three parts.
@@ -151,7 +179,7 @@ def reference_answer(
     report: dict[str, Any] = {}
     not_in_model: list[str] = []
     not_checked: list[dict[str, str]] = []
-    for power_bi, checks in spec.measures.items():
+    for power_bi, checks in measures.items():
         if power_bi not in given:
             not_in_model.append(power_bi)
             continue
@@ -170,29 +198,27 @@ def reference_answer(
             place.table, {"view": views[place.table], "measures": {}}
         )
         try:
-            entry = _measure_entry(executor, views[place.table], place.measure, checks)
-        except SqlError as error:
+            entry = _measure_entry(
+                executor,
+                views[place.table],
+                place.measure,
+                checks,
+                reference_cells,
+                reference_name,
+            )
+        except failures as error:
             entry = {"error": str(error)}
         body["measures"][place.measure] = entry
-    cells_total = sum(
-        measure.get("cells_total", 0)
-        for body in report.values()
-        for measure in body["measures"].values()
-    )
-    cells_aligned = sum(
-        measure.get("cells_aligned", 0)
-        for body in report.values()
-        for measure in body["measures"].values()
-    )
-    empty_on_both = sum(
-        measure.get("empty_on_both", 0)
-        for body in report.values()
-        for measure in body["measures"].values()
-    )
+
+    def total(key: str) -> int:
+        return sum(
+            int(measure.get(key, 0))
+            for body in report.values()
+            for measure in body["measures"].values()
+        )
+
+    cells_total, cells_aligned = total("cells_total"), total("cells_aligned")
     return {
-        "comparison": COMPARED_WITH_REFERENCE,
-        "reference_model": spec.model,
-        "reference_source": spec.source,
         "not_in_model": sorted(not_in_model),
         "not_checked": not_checked,
         "tolerance": {"relative": REL_TOL, "absolute": ABS_TOL},
@@ -200,9 +226,46 @@ def reference_answer(
         "overall": {
             "cells_total": cells_total,
             "cells_aligned": cells_aligned,
-            "empty_on_both": empty_on_both,
+            "empty_on_both": total("empty_on_both"),
             "pct_aligned": (
                 100.0 * cells_aligned / cells_total if cells_total else None
             ),
         },
+    }
+
+
+def reference_answer(
+    *,
+    generator: Mapping[str, Any],
+    deploy: Mapping[str, Any],
+    spec: ReferenceSpec,
+    executor: SqlRows,
+) -> dict[str, Any]:
+    """The comparison of the deployed views with the reference checks of a model.
+
+    Args:
+        generator: The metric view generator's answer.
+        deploy: The deployer's answer in mode ``deploy``: the view names.
+        spec: The model's reference checks.
+        executor: Runs the statements, on the warehouse that holds the views.
+
+    Raises:
+        ReferenceSpecError: a view name in the deployer's answer is not three parts.
+    """
+
+    def reference_cells(check: ReferenceCheck) -> dict[Cell, float | None]:
+        return cells_of(executor.rows(reference_query(check)), check.group_by)
+
+    return {
+        "comparison": COMPARED_WITH_REFERENCE,
+        "reference_model": spec.model,
+        "reference_source": spec.source,
+        **compare_views(
+            generator=generator,
+            deploy=deploy,
+            measures=spec.measures,
+            reference_cells=reference_cells,
+            reference_name="the reference SQL",
+            executor=executor,
+        ),
     }

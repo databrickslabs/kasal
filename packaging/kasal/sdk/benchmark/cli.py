@@ -14,6 +14,8 @@
 exits 1 when the new result is worse than the previous one.
 ``compare-reference`` runs a model's reference SQL on its deployed views and
 writes the comparison that ``record --reconciliation`` reads.
+``compare-powerbi`` does the same against the model ``publish-powerbi`` published:
+the Power BI side of each cell is the model's own measure (``executeQueries``).
 ``publish-powerbi`` and ``drop-powerbi`` create and delete a benchmark semantic
 model (names prefixed ``kasal_benchmark_``) with the service principal in
 ``KASAL_SECRET_TENANT_ID``, ``KASAL_SECRET_CLIENT_ID`` and ``KASAL_SECRET_CLIENT_SECRET``.
@@ -34,6 +36,7 @@ from typing import Any, Sequence
 
 from kasal.sdk.benchmark.gate import DEFAULT_MARGIN_POINTS, compare_runs
 from kasal.sdk.benchmark.powerbi_api import ApiError, PowerBiApi
+from kasal.sdk.benchmark.powerbi_compare import load_powerbi_spec, powerbi_answer
 from kasal.sdk.benchmark.powerbi_publish import PublishError, drop_model, publish_model
 from kasal.sdk.benchmark.powerbi_report import publish_report, read_published
 from kasal.sdk.benchmark.powerbi_workspace import resolve_workspace
@@ -134,6 +137,41 @@ def _parser() -> argparse.ArgumentParser:
         help="Databricks CLI profile to sign in with (default: the SDK's sign-in)",
     )
     reference.add_argument(
+        "--out", type=Path, required=True, help="where the comparison is written"
+    )
+
+    powerbi = commands.add_parser(
+        "compare-powerbi",
+        help="compare the deployed views with the model published by publish-powerbi",
+    )
+    powerbi.add_argument(
+        "generate_dir",
+        type=Path,
+        help="output folder of the run that generated the views",
+    )
+    powerbi.add_argument(
+        "--deploy-dir",
+        type=Path,
+        required=True,
+        help="output folder of the run that deployed them (mode deploy)",
+    )
+    powerbi.add_argument(
+        "--spec", type=Path, required=True, help="the model's powerbi_reference.yml"
+    )
+    powerbi.add_argument(
+        "--published",
+        type=Path,
+        required=True,
+        help="the file publish-powerbi --out wrote: names the workspace and the model",
+    )
+    powerbi.add_argument(
+        "--warehouse-id", required=True, help="the SQL warehouse of the views"
+    )
+    powerbi.add_argument(
+        "--profile",
+        help="Databricks CLI profile to sign in with (default: the SDK's sign-in)",
+    )
+    powerbi.add_argument(
         "--out", type=Path, required=True, help="where the comparison is written"
     )
 
@@ -347,7 +385,9 @@ def _record(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _print_reference(answer: dict[str, Any], path: Path) -> None:
+def _print_reference(
+    answer: dict[str, Any], path: Path, reference: str = "reference"
+) -> None:
     for table, body in answer["views"].items():
         for measure, entry in body["measures"].items():
             if "error" in entry:
@@ -357,7 +397,7 @@ def _print_reference(answer: dict[str, Any], path: Path) -> None:
             else:
                 print(
                     f"{table}.{measure}: {entry['cells_aligned']} of "
-                    f"{entry['cells_total']} compared cells agree with the reference "
+                    f"{entry['cells_total']} compared cells agree with {_the(reference)} "
                     f"({entry['pct_aligned']:.1f} %), "
                     f"{entry['empty_on_both']} empty on both sides"
                 )
@@ -365,7 +405,7 @@ def _print_reference(answer: dict[str, Any], path: Path) -> None:
         print(f"{skipped['measure']}: not checked: {skipped['reason']}")
     overall = answer["overall"]
     print(
-        f"reference: {overall['cells_aligned']} of {overall['cells_total']} compared "
+        f"{reference}: {overall['cells_aligned']} of {overall['cells_total']} compared "
         f"cells agree, {overall['empty_on_both']} empty on both sides"
     )
     print(f"  {path}")
@@ -394,6 +434,37 @@ def _compare_reference(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _the(reference: str) -> str:
+    return "the reference" if reference == "reference" else reference
+
+
+def _compare_powerbi(args: argparse.Namespace) -> int:
+    spec = load_powerbi_spec(args.spec)
+    workspace_id, dataset_id = read_published(args.published)
+    generator = read_run_folder(args.generate_dir).required(
+        is_generator_answer, "metric view generator answer"
+    )
+    deploy = read_run_folder(args.deploy_dir).required(
+        is_deploy_answer, "deployer answer (mode deploy)"
+    )
+    answer = powerbi_answer(
+        generator=generator,
+        deploy=deploy,
+        spec=spec,
+        executor=WarehouseSql(warehouse_id=args.warehouse_id, profile=args.profile),
+        api=_powerbi_api(),
+        workspace_id=workspace_id,
+        dataset_id=dataset_id,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(
+        json.dumps(answer, indent=2, sort_keys=True, default=str) + "\n",
+        encoding="utf-8",
+    )
+    _print_reference(answer, args.out, "Power BI")
+    return EXIT_OK
+
+
 def _compare(args: argparse.Namespace) -> int:
     result = compare_runs(
         load_run(args.new), load_run(args.previous), margin_points=args.margin
@@ -419,6 +490,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _record(args)
         if args.command == "compare-reference":
             return _compare_reference(args)
+        if args.command == "compare-powerbi":
+            return _compare_powerbi(args)
         if args.command == "publish-powerbi":
             return _publish_powerbi(args)
         if args.command == "drop-powerbi":

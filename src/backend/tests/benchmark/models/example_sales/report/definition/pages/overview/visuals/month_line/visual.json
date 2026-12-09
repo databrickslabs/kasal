@@ -3,7 +3,6 @@
   "name": "month_line",
   "position": {"x": 660, "y": 160, "z": 2, "height": 520, "width": 600, "tabOrder": 2},
   "visual": {
-    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
     "visualType": "lineChart",
     "query": {
       "queryState": {

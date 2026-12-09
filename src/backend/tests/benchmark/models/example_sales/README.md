@@ -20,6 +20,7 @@ A small synthetic sales model on the Databricks sample data `samples.tpch`: one 
 | `inventory.json` | none | The expected inventory: each measure's class and the counts below |
 | `roles.json` | none | The RLS role `Region`. Not read by the offline run |
 | `report/` | none | The Power BI report in the public PBIR format: two pages, a drill-through page and one bookmark, on the model's own tables and measures. Published with `publish-report`; not read by any test except the folder checks |
+| `powerbi_reference.yml` | none | What `compare-powerbi` compares with the published Power BI model: the measures, their groupings, and the Power BI column of each view dimension |
 | `source_tables.sql` | none | Builds the four source tables from `samples.tpch`, for a live run |
 
 Column names are the same in Power BI and in the source tables (`net_revenue`, not `Net Revenue`). Renamed columns are measured by one measure of the model `synthetic_retail`.
@@ -59,7 +60,7 @@ This is a comparison with the **source data**, not with Power BI: a matching res
 
 ## Live run with Power BI
 
-Not done yet: the publish below was attempted on 2026-12-08 and the workspace refused the model (see the last paragraph of this section). It needs:
+Done once, on 2026-12-09, on a sample of the source rows (see the last paragraphs of this section). It needs:
 
 1. The source tables in a scratch schema, with names that differ from the view names. Build them with `source_tables.sql` (its schema and its table names changed in a copy), or prefix them as `src_` as the publish command expects.
 2. A Power BI semantic model built from this folder's JSON files and the rows of those tables, published with a service principal. The command builds the model (TMSL, `model.bim`) and its rows inline, so a refresh needs no data-source credential:
@@ -72,13 +73,29 @@ Not done yet: the publish below was attempted on 2026-12-08 and the workspace re
     ```
 
     It reads the service principal's tenant, client id and secret from the `KASAL_SECRET_*` environment variables the migration walkthrough uses, refuses a name without the `kasal_benchmark_` prefix, never overwrites a model of that name, and checks that the model answers a query. `drop-powerbi` deletes it again.
-3. In `kasal.yml`: `${var:workspace_id}` and `${var:dataset_id}` of that model, `${var:catalog}`, `${var:schema_name}` (a scratch schema) and `${var:warehouse_id}`.
+3. The views generated, deployed and checked as in [Live run without Power BI](#live-run-without-power-bi) (steps 1 and 2), then compared with the published model and recorded:
 
-The first attempt, on 2026-12-08, stopped at step 2: the Fabric create call answered `Dataset_Import_FailedToImportDataset: Dataset Workload failed to import the dataset ... Model (or item) count exceed the maximum limit` (the same answer after a retry). Nothing was created. Until that limit is cleared, the comparison with Power BI has no result.
+    ```bash
+    python -m kasal.sdk.benchmark compare-powerbi out/benchmark --deploy-dir out/benchmark_deploy \
+        --spec src/backend/tests/benchmark/models/example_sales/powerbi_reference.yml \
+        --published out/published.json --warehouse-id <id> --profile DEFAULT --out out/powerbi.json
+    python -m kasal.sdk.benchmark record out --model example_sales --generate-run benchmark \
+        --deploy-run benchmark_deploy --check-run benchmark_check \
+        --reconciliation out/powerbi.json --inventory src/backend/tests/benchmark/models/example_sales/inventory.json \
+        --results src/backend/tests/benchmark/results_live
+    ```
+
+    The Power BI side of each cell is the model's own measure, read with `executeQueries` (`EVALUATE SUMMARIZECOLUMNS(<column>, "value", [<measure>])`); the view side is `MEASURE(<measure>)` by the same dimension. The cells and tolerances are those of the reference comparison. The record is labelled "compared with Power BI".
+
+The inline rows limit the size of the model: publish a sample, and build the views on the same sample. The run of 2026-12-09 used every 2,500th customer of `samples.tpch` with all of their orders (300 customers, 2,960 orders) and a calendar of whole years; its statements are in `results_live/2026-12-09_a646eaefc-dirty/evidence/scratch_source_tables.sql`.
+
+The generator's own comparison (`enable_reconciliation: true`, the template's `benchmark` run) compares nothing for this model: it needs a period dimension and a second dimension to compare by, and these views have `date_month` and `date_year` only. It deploys the views and reports every measure as not compared (`evidence/generator_reconciliation_not_run.json` of that result).
+
+The first attempt, on 2026-12-08, stopped at step 2: the Fabric create call answered `Dataset_Import_FailedToImportDataset: Dataset Workload failed to import the dataset ... Model (or item) count exceed the maximum limit` (the same answer after a retry), because that workspace held more items than Fabric allows. The run of 2026-12-09 published into a workspace below the limit, on a trial capacity.
 
 ## Runbook: from approval to a screenshot comparison
 
-Nothing below has been run against the service. Run it from the repository root, with `packaging/` on the Python path. Each `<NAME>` is a placeholder you fill in; none is stored in this folder.
+Steps 0, 1 (with `--workspace-name` of an existing workspace, without `--create-workspace`) and 3 have been run against the service; `--create-workspace`, step 2 as written (see the note on the generator's own comparison above: use `compare-powerbi` for this model) and step 4 have not. Run it from the repository root, with `packaging/` on the Python path. Each `<NAME>` is a placeholder you fill in; none is stored in this folder.
 
 | Placeholder | Meaning |
 |---|---|

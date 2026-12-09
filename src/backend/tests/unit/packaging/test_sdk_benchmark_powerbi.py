@@ -75,9 +75,15 @@ def test_m_expression_renders_typed_rows_with_nulls_and_escaped_text() -> None:
     text = "\n".join(lines)
     assert lines[0] == "let"
     assert "key = Int64.Type" in text
-    assert "label = type text" in text
-    assert "when = type datetime" in text
-    assert '{1, "say ""hi""", #date(2020, 1, 2), 1.5},' in text
+    assert "label = text" in text
+    assert "when = datetime" in text
+    assert '{1, "say ""hi""", #datetime(2020, 1, 2, 0, 0, 0), 1.5},' in text
+    # Inside `type table [...]` a primitive type is named bare: the Power Query
+    # engine refused `label = type text` with "Token ',' expected".
+    assert "= type " not in text
+    # A DATE is written as a datetime: a #date value in the datetime column was
+    # loaded as blank, and the refresh failed on the calendar's key.
+    assert "#date(" not in text
     assert "{2, null, null, 0.25}" in text
     assert lines[-2:] == ["in", "    Source"]
 
@@ -89,7 +95,7 @@ def test_m_expression_quotes_names_that_are_not_identifiers() -> None:
         rows=[("3.0",)],
         source="x",
     )
-    assert '#"net revenue" = type number' in "\n".join(m_expression(table))
+    assert '#"net revenue" = number' in "\n".join(m_expression(table))
 
 
 def test_m_expression_refuses_a_value_that_is_not_a_number() -> None:
@@ -264,6 +270,32 @@ def test_dataset_id_finds_the_name_and_refuses_duplicates() -> None:
     api2, _, _ = api_with(token_answer(), (200, {}, twice))
     with pytest.raises(ApiError):
         api2.dataset_id(WORKSPACE, "n")
+
+
+def test_refresh_reports_the_reason_of_a_failed_refresh() -> None:
+    reason = json.dumps(
+        {
+            "errorCode": "ModelRefresh_ShortMessage_ProcessingError",
+            "errorDescription": "Column '<oii>date</oii>' contains blank values",
+        }
+    )
+    api, _, _ = api_with(
+        token_answer(),
+        (202, {}, {}),
+        (200, {}, {"value": [{"status": "Failed", "serviceExceptionJson": reason}]}),
+    )
+    with pytest.raises(ApiError) as caught:
+        api.refresh(WORKSPACE, DATASET)
+    message = str(caught.value)
+    assert "ModelRefresh_ShortMessage_ProcessingError" in message
+    assert "Column 'date' contains blank values" in message
+
+
+def test_refresh_returns_failed_when_the_service_gives_no_reason() -> None:
+    api, _, _ = api_with(
+        token_answer(), (202, {}, {}), (200, {}, {"value": [{"status": "Failed"}]})
+    )
+    assert api.refresh(WORKSPACE, DATASET) == "Failed"
 
 
 def test_refresh_polls_until_the_refresh_ends() -> None:

@@ -3,7 +3,6 @@
   "name": "segment_bar",
   "position": {"x": 20, "y": 160, "z": 1, "height": 520, "width": 620, "tabOrder": 1},
   "visual": {
-    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
     "visualType": "clusteredBarChart",
     "query": {
       "queryState": {

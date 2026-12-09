@@ -422,6 +422,30 @@ A live run of the Microsoft sample's definition on synthetic rows (the sample's 
 
 The 26 measures at the bar match every cell, among them the four previous-month windows, the ratio under a removed context, the what-if parameter measure and the four rank measures (each compared at the grain it is stated to be right at). The eight rank-conditional measures (`IF(rank < n, measure, 0)`) did not match: the view gave NULL where the DAX gives 0 (40 cells, all of this kind). That was a defect of the translation and is fixed in the commit after this run (the filtered aggregate is wrapped so that it gives 0) and confirmed by the second run below. The negative control of this run was not made: the workspace sign-in expired before it.
 
+### 2026-12-09: `example_sales` compared with Power BI
+
+The first benchmark result compared with Power BI. The model was published from its definition and rows into a Power BI workspace on a trial capacity (`publish-powerbi`, `publish-report`), the views were generated (LLM off), deployed and checked on the same rows, and each cell of the view was compared with the model's own measure through a DAX query (`compare-powerbi`, spec `models/example_sales/powerbi_reference.yml`; tolerances as for reference SQL). Folder `results_live/2026-12-09_a646eaefc-dirty/` (`-dirty`: the tree held the publish fixes of this run), with the answers of each step under `evidence/`.
+
+| Measure | Cells compared | Matching | Share |
+|---|---|---|---|
+| Order Count | 81 | 81 | 100 % |
+| Gross Revenue | 81 | 81 | 100 % |
+| Net Revenue | 81 | 81 | 100 % |
+| Avg Order Value | 81 | 81 | 100 % |
+| Old Margin % | 81 | 81 | 100 % |
+| Discount % | 85 | 81 | 95.3 % |
+| Net Revenue YTD | 84 | 80 | 95.2 % |
+| Net Revenue PY | 72 | 68 | 94.4 % |
+| Total | 646 | 634 | 98.1 % |
+
+Eight of nine measures are translated and all eight are at or above the 90 % bar; `Revenue vs Target %` is cross-fact and not translated. Cells are the total and each month; the to-date and prior-year measures by month only.
+
+The 12 cells that differ are real differences, all in the four months of the calendar after the last order. Power BI evaluates a measure for every calendar month: it carries the year-to-date forward, returns the prior year's month, and gives 1 for `1 - DIVIDE(blank, blank)`. The view has no row for a month in which the fact has no row. A report that shows months without facts will show these values in Power BI and nothing from the view.
+
+Negative control, on an altered copy of the view: net revenue multiplied by 1.001 was reported (the measure and the five built on it fell to 0 %, the two others stayed at 100 %); a change inside the tolerance was not.
+
+The generator's own reconciliation step compares nothing for this model: it stops for want of a period dimension it recognises, and would next need a second, non-time dimension, which these views do not have. The comparison above therefore runs from the benchmark package, not from the pipeline. Only the total and the month grain are compared: the views of this model have no other dimension.
+
 ### 2026-12-09: `sales_returns_sample` live again, after the fix
 
 The same run at Kasal commit `e8edb21f8` (what-if value 25, static ranks on, LLM off). Folder `results_live/2026-12-09_e8edb21f8/`, with the generated YAML and the answers of each step under `evidence/`.
@@ -600,7 +624,9 @@ The result files, with the reason for every untranslated measure, are in `src/ba
 
 - **Verified:** the Databricks side of `example_sales` on a sample of the source rows: generate, deploy and check of the views passed, and 240 of 240 cells of three measures agree with plain SQL on the same rows. This is not a Power BI comparison.
 
-- **Attempted, not completed:** a comparison with Power BI. On 2026-12-08 the model `example_sales` was published from its definition and rows with the Fabric create call (`POST /v1/workspaces/{id}/semanticModels`, TMSL with inline partitions). The service refused it with `Dataset_Import_FailedToImportDataset: Model (or item) count exceed the maximum limit`, and nothing was created. The target workspace held 1,055 items, and Fabric caps a workspace at 1,000 items (semantic models count toward it), so every creation route into that workspace is refused; the publish needs a workspace below the cap. The publish command is `python -m kasal.sdk.benchmark publish-powerbi` (see the `example_sales` README); it has run against the real service only up to that refusal. Until a model is published, no result is compared with Power BI, and the template's `benchmark` run with the comparison switched on and the live job of the CI workflow have not been executed.
+- **Verified:** `example_sales` against Power BI. The model and a report were published into a Power BI workspace on a trial capacity, and 634 of 646 cells of the eight translated measures agree with the model's own measures; the 12 others are the months without facts described above. The negative control was caught. Result: `results_live/2026-12-09_a646eaefc-dirty/`. A first attempt on 2026-12-08 was refused by the service (`Model (or item) count exceed the maximum limit`): the target workspace held 1,055 items and Fabric caps a workspace at 1,000.
+
+- **Not verified for `example_sales`:** grains other than the total and the month; the published report on screen; the generator's own reconciliation step (it compares nothing for this model); the live job of the CI workflow; `publish-powerbi --create-workspace`.
 
 - **Verified:** a live run of `sales_returns_sample` on synthetic rows against reference SQL: generate, deploy and check of 36 view measures passed; 869 of 869 compared cells match (`results_live/2026-12-09_e8edb21f8/`). The first run of that day matched 829 of 869 (`results_live/2026-12-09_3827534e0/`): the 40 that differed were the NULL-for-0 defect of the eight rank-conditional measures, fixed in between. The negative control was run: three deliberately wrong references were each reported as differing, and a change inside the tolerance was not. This is not a comparison with Power BI, and not the sample's own data.
 

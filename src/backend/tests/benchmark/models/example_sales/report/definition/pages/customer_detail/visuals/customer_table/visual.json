@@ -3,7 +3,6 @@
   "name": "customer_table",
   "position": {"x": 20, "y": 20, "z": 0, "height": 560, "width": 900, "tabOrder": 0},
   "visual": {
-    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
     "visualType": "tableEx",
     "query": {
       "queryState": {

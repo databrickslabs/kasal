@@ -3,7 +3,6 @@
   "name": "year_slicer",
   "position": {"x": 1000, "y": 20, "z": 3, "height": 120, "width": 260, "tabOrder": 3},
   "visual": {
-    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
     "visualType": "slicer",
     "query": {
       "queryState": {

@@ -3,7 +3,6 @@
   "name": "net_revenue_card",
   "position": {"x": 20, "y": 20, "z": 0, "height": 120, "width": 280, "tabOrder": 0},
   "visual": {
-    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualConfiguration/2.0.0/schema.json",
     "visualType": "card",
     "query": {
       "queryState": {

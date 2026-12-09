@@ -1,0 +1,74 @@
+{
+  "mode": "check",
+  "results": {
+    "Fact_Sales": {
+      "failing": 0,
+      "measures": 9,
+      "per_measure": {
+        "avg_order_value": {
+          "status": "ok"
+        },
+        "discount_pct": {
+          "status": "ok"
+        },
+        "gross_revenue": {
+          "status": "ok"
+        },
+        "net_revenue": {
+          "status": "ok"
+        },
+        "net_revenue_py": {
+          "grouped_by": "date_month",
+          "groups": 80,
+          "status": "ok"
+        },
+        "net_revenue_ytd": {
+          "grouped_by": "date_month",
+          "groups": 80,
+          "status": "ok"
+        },
+        "old_margin_pct": {
+          "status": "ok"
+        },
+        "order_count": {
+          "status": "ok"
+        },
+        "quantity": {
+          "status": "ok"
+        }
+      },
+      "slow": 0,
+      "status": "ok",
+      "view_name": "main.kasal_bench_pbi.fact_sales"
+    },
+    "Sales_Targets": {
+      "failing": 0,
+      "measures": 1,
+      "per_measure": {
+        "target_revenue": {
+          "status": "ok"
+        }
+      },
+      "slow": 0,
+      "status": "ok",
+      "view_name": "main.kasal_bench_pbi.sales_targets"
+    }
+  },
+  "summary": {
+    "differs": 0,
+    "error": 0,
+    "external_additive_change": 0,
+    "failing": 0,
+    "measures_failing": 0,
+    "missing": 0,
+    "not_metric_view": 0,
+    "ok": 2,
+    "skipped": 0,
+    "total": 2,
+    "verified": 0
+  },
+  "yaml": {
+    "Fact_Sales": "version: '1.1'\n\nsource: main.kasal_bench_pbi.src_fact_sales\n\ncomment: |-\n  SALES \u2014 UC Metric View (Fact_Sales)\n  Auto-generated from MQuery Conversion Report + DAX translation.\n  \n  Source: src_fact_sales\n  Target catalog/schema: main.kasal_bench_pbi\n  \n  3 base measures (from MQuery SUM columns)\n  6 DAX-translated measures\n  0 untranslatable DAX measures (documented below)\n\n# \u2500\u2500\u2500 Joins \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\njoins:\n  - name: dim_customer\n    source: main.kasal_bench_pbi.src_dim_customer\n    \"on\": source.customer_key = dim_customer.customer_key\n  - name: dim_calendar\n    source: main.kasal_bench_pbi.src_dim_calendar\n    \"on\": source.order_date = dim_calendar.date\n\n# \u2500\u2500\u2500 Dimensions \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\ndimensions:\n  - name: date_month\n    expr: \"DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))\"\n    comment: \"Month of the calendar date. Prior-year and previous-period measures are read by it: group by it, and by no other time dimension.\"\n    display_name: Date Month\n  - name: date_year\n    expr: \"DATE_TRUNC('YEAR', TRY_CAST(dim_calendar.date AS DATE))\"\n    comment: \"Period of the calendar date, for to-date measures (year, quarter or month to date): they reset in it. Group by the month (or the day, for a month to date), and by no coarser time dimension.\"\n    display_name: Date Year\n\n# \u2500\u2500\u2500 Base Measures (3) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nmeasures:\n  - name: quantity\n    expr: SUM(COALESCE(source.quantity, 0))\n    comment: Quantity\n    display_name: Quantity\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  - name: gross_revenue\n    expr: SUM(COALESCE(source.gross_revenue, 0))\n    comment: Gross revenue\n    display_name: Gross Revenue\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  - name: net_revenue\n    expr: SUM(COALESCE(source.net_revenue, 0))\n    comment: Net revenue\n    display_name: Net Revenue\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  # \u2500\u2500\u2500 DAX-Translated Measures (6) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n  - name: order_count\n    expr: COUNT(*)\n    comment: \"PBI: Order Count \u00b7 dax#f7fe550e \u2014 referenced by 1 measure\"\n    display_name: Order Count\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  - name: avg_order_value\n    expr: MEASURE(net_revenue) / NULLIF(MEASURE(order_count), 0)\n    comment: \"PBI: Avg Order Value \u00b7 dax#26296e78\"\n    display_name: Avg Order Value\n\n  - name: discount_pct\n    expr: 1 - MEASURE(net_revenue) / NULLIF(MEASURE(gross_revenue), 0)\n    comment: \"PBI: Discount % \u00b7 dax#848f1dcc\"\n    display_name: Discount Pct\n    format:\n      type: percentage\n      decimal_places:\n        type: exact\n        places: 2\n\n  - name: net_revenue_ytd\n    expr: (MEASURE(net_revenue))\n    window:\n      - order: date_month\n        range: cumulative\n      - order: date_year\n        range: current\n    comment: \"PBI: Net Revenue YTD \u00b7 dax#ccbd2187 \u00b7 to date: the running total of date_month from the start of each date_year. Group by date_month; grouped by a coarser period it is not the to-date value\"\n    display_name: Net Revenue Ytd\n\n  - name: net_revenue_py\n    expr: MEASURE(net_revenue)\n    window:\n      - order: date_month\n        range: current\n        offset: -1 year\n        semiadditive: last\n    comment: \"PBI: Net Revenue PY \u00b7 dax#b625b949 \u00b7 prior year: the value one year before each date_month. Group by date_month and by no other time dimension\"\n    display_name: Net Revenue Py\n\n  - name: old_margin_pct\n    expr: (MEASURE(net_revenue) - MEASURE(gross_revenue)) / NULLIF(MEASURE(gross_revenue), 0)\n    comment: \"PBI: Old Margin % \u00b7 dax#d10d3a0e\"\n    display_name: Old Margin Pct\n    format:\n      type: percentage\n      decimal_places:\n        type: exact\n        places: 2\n\n",
+    "Sales_Targets": "version: '1.1'\n\nsource: main.kasal_bench_pbi.src_sales_targets\n\ncomment: |-\n  SALES_TARGETS \u2014 UC Metric View (Sales_Targets)\n  Auto-generated from MQuery Conversion Report + DAX translation.\n  \n  Source: src_sales_targets\n  Target catalog/schema: main.kasal_bench_pbi\n  \n  1 base measures (from MQuery SUM columns)\n  0 DAX-translated measures\n  0 untranslatable DAX measures (documented below)\n\n# \u2500\u2500\u2500 Base Measures (1) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nmeasures:\n  - name: target_revenue\n    expr: SUM(COALESCE(source.target_revenue, 0))\n    comment: Target revenue\n    display_name: Target Revenue\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n"
+  }
+}
