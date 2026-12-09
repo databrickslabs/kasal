@@ -554,3 +554,138 @@ def test_fail_open_on_exception():
     result = emit_view(spec)
     assert result.error is not None
     assert "_placeholder" in result.ddl
+
+
+# ---------------------------------------------------------------------------
+# Calculated columns that are not translated: the SELECT stays valid SQL
+# ---------------------------------------------------------------------------
+
+
+def _select_items(ddl: str) -> list[str]:
+    """The select items of the final SELECT with the ``--`` comment lines left out, and a
+    check that the list is one the warehouse accepts (no trailing or doubled comma)."""
+    final = ddl[ddl.rindex("SELECT ") : ddl.rindex("\nFROM ")]
+    code = "\n".join(
+        line for line in final.split("\n") if not line.strip().startswith("--")
+    )
+    items = [item.strip() for item in code[len("SELECT ") :].split(",\n")]
+    assert all(items), f"empty select item (trailing or doubled comma) in:\n{final}"
+    assert not code.rstrip().endswith(","), f"trailing comma in:\n{final}"
+    return items
+
+
+def _sales_view(*columns: CalcColumn) -> str:
+    result = emit_view(
+        ViewSpec(
+            table_name="Sales",
+            target_view="`tgt`.`ucmv`.`src_sales`",
+            source=TableSource(native_sql="select id, amount from cat.sch.sales"),
+            calc_columns=list(columns),
+        )
+    )
+    assert result.error is None
+    return result.ddl
+
+
+def _todo(name: str, reason: str = "not translated") -> CalcColumn:
+    return CalcColumn(
+        name,
+        f'IF(Sales[amount] > 10, "high", "low") /* {name} */',
+        translation_status="todo",
+        comment=reason,
+    )
+
+
+def test_no_calc_column_translated_gives_no_trailing_comma():
+    """The reproduction: ``SELECT *,`` followed only by TODO comments was rejected by the
+    warehouse (TRAILING_COMMA_IN_SELECT), so the table had no source view."""
+    ddl = _sales_view(_todo("Band"))
+    assert _select_items(ddl) == ["*"]
+    assert "SELECT *\n       -- TODO calc column 'Band': not translated\nFROM src" in ddl
+
+
+def test_several_untranslated_columns_are_all_listed_and_reported():
+    spec = ViewSpec(
+        table_name="Sales",
+        target_view="`tgt`.`ucmv`.`src_sales`",
+        source=TableSource(native_sql="select id, amount from cat.sch.sales"),
+        calc_columns=[_todo("Band", "reason one"), _todo("Tier", "reason two")],
+    )
+    result = emit_view(spec)
+    assert _select_items(result.ddl) == ["*"]
+    assert "-- TODO calc column 'Band': reason one" in result.ddl
+    assert "-- TODO calc column 'Tier': reason two" in result.ddl
+    assert result.todo_steps == [
+        "CalcColumn 'Band': reason one",
+        "CalcColumn 'Tier': reason two",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("columns", "items"),
+    [
+        # some translated, the untranslated one last / first / between / around
+        (["sql:a", "todo:x"], ["*", "amount * 2 AS a"]),
+        (["todo:x", "sql:a"], ["*", "amount * 2 AS a"]),
+        (["sql:a", "todo:x", "sql:b"], ["*", "amount * 2 AS a", "amount * 2 AS b"]),
+        (
+            ["todo:x", "sql:a", "todo:y", "todo:z", "sql:b", "todo:w"],
+            ["*", "amount * 2 AS a", "amount * 2 AS b"],
+        ),
+        (["sql:a", "sql:b"], ["*", "amount * 2 AS a", "amount * 2 AS b"]),
+        (["todo:x", "todo:y"], ["*"]),
+    ],
+)
+def test_every_mix_of_translated_and_untranslated_columns_is_valid(columns, items):
+    specs = [
+        (
+            CalcColumn(name, "amount * 2")
+            if kind == "sql"
+            else _todo(name, f"why {name}")
+        )
+        for kind, name in (column.split(":") for column in columns)
+    ]
+    ddl = _sales_view(*specs)
+    assert _select_items(ddl) == items
+    for kind, name in (column.split(":") for column in columns):
+        assert (f"-- TODO calc column '{name}': why {name}" in ddl) == (kind == "todo")
+
+
+def test_comments_keep_the_order_of_the_columns():
+    ddl = _sales_view(_todo("x", "first"), CalcColumn("a", "amount * 2"), _todo("y", "last"))
+    assert ddl.endswith(
+        "SELECT *,\n"
+        "       -- TODO calc column 'x': first\n"
+        "       amount * 2 AS a\n"
+        "       -- TODO calc column 'y': last\n"
+        "FROM src"
+    )
+
+
+def test_a_formula_on_several_lines_stays_inside_its_comment():
+    """With no reason given the formula is the comment text; its second line would be SQL."""
+    column = CalcColumn(
+        "Band",
+        'IF(\n    Sales[amount] > 10,\n    "high",\n    "low"\n)',
+        translation_status="todo",
+    )
+    ddl = _sales_view(column)
+    assert _select_items(ddl) == ["*"]
+    assert (
+        "-- TODO calc column 'Band': IF( Sales[amount] > 10, \"high\", \"low\" )\nFROM src"
+        in ddl
+    )
+
+
+def test_renamed_columns_with_only_untranslated_calc_columns():
+    result = emit_view(
+        ViewSpec(
+            table_name="Sales",
+            target_view="`tgt`.`ucmv`.`src_sales`",
+            source=TableSource(full_table_name="`cat`.`sch`.`sales`"),
+            calc_columns=[_todo("Band")],
+            renamed_columns={"source": "source_"},
+        )
+    )
+    assert "SELECT * EXCEPT (source), source AS source_\n       -- TODO" in result.ddl
+    assert not result.ddl.split("-- TODO")[0].rstrip().endswith(",")

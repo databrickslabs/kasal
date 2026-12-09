@@ -5,21 +5,54 @@ the call is not already running inside the loop, delegate to the
 generate → deploy → reconcile → refine orchestrator. The loop calls the
 generator back with reconciliation off, so there is no recursion.
 
+``enable_reconciliation: false`` switches the loop off, also when a warehouse id
+is set: a warehouse id implies the loop only while the option is unset. The
+call's own value wins over the tool's configured one.
+
 Missing prerequisites never fail silently: the returned reason names exactly
-what is missing, and generation then runs single-pass.
+what is missing, and generation then runs single-pass. The reason is in the
+answer twice: as ``reconciliation_skipped`` (the UI and the history read it) and
+as an entry of ``warnings`` (a headless run lists it under ``tool_warnings``),
+so a loop that stopped on an error does not look like a run that had none.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from src.services.tools.ucmv_iterative_recon import ToolRunner
 
 logger = logging.getLogger(__name__)
+
+_OFF_TEXTS = frozenset({"false", "0", "no", "off"})
+
+
+def reconciliation_switched_off(tool: object, kwargs: Mapping[str, object]) -> bool:
+    """Whether ``enable_reconciliation`` is set to false: in the call, else in the tool's
+    configuration. Unset (None, or blank text) is not "off"."""
+    configured = getattr(tool, "_default_config", None)
+    for source in (kwargs, configured if isinstance(configured, Mapping) else {}):
+        value = source.get("enable_reconciliation")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            continue
+        if isinstance(value, str):
+            return value.strip().lower() in _OFF_TEXTS
+        return not value
+    return False
+
+
+def reconciliation_note(skipped: str | None) -> dict[str, object]:
+    """The generator's answer keys for a loop that was wanted and did not run:
+    ``reconciliation_skipped`` (None when it ran or was not wanted) and, with a reason,
+    the same text under ``warnings``."""
+    note: dict[str, object] = {"reconciliation_skipped": skipped}
+    if skipped:
+        note["warnings"] = [skipped]
+    return note
 
 
 def run_reconciliation_gate(
@@ -35,6 +68,9 @@ def run_reconciliation_gate(
     """
     recon_requested = get("enable_reconciliation") or get("warehouse_id")
     if not recon_requested or kwargs.get("_in_recon_loop"):
+        return None, None
+    if reconciliation_switched_off(tool, kwargs):
+        logger.info("[UCMV] enable_reconciliation is false: single-pass generation")
         return None, None
 
     # Reconciliation needs BOTH sides: a Databricks SQL warehouse (to deploy +
@@ -73,7 +109,12 @@ def run_reconciliation_gate(
         return None, skipped
     except Exception as e:
         # The loop must never break generation: fall back to single-pass.
-        skipped = f"Reconciliation was requested but FAILED: {e}"
+        skipped = (
+            f"Reconciliation was requested but FAILED: {e}. The generate, deploy "
+            "and compare loop stopped there: this answer is the single-pass "
+            "generation, and no view of it was deployed or compared with Power BI "
+            "by this run."
+        )
         logger.warning(
             "[UCMV] %s — falling back to single-pass.", skipped, exc_info=True
         )

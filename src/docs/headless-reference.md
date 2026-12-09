@@ -489,7 +489,7 @@ A run writes to `<output folder>/<run name>/`. Once a run has started, the files
 | `implicit_column_measures.json` | Columns a visual aggregates without a measure. Feeds `implicit_column_measures` | `implicit_column_measures` of the same answer |
 | `report_scope.json` | The report-scope draft. Feeds `report_scope` | `report_scope` of the same answer |
 | `metric_views/<view>.yml` | One metric view definition per view | The `uc_metrics` rows of the conversion history; the run's result when there are none |
-| `metric_views.json` | The metric view definitions as one JSON object, `{view name: YAML text}`: the form the Metric View Deployer takes as `yaml_specs_json`. The worklist `none_allocated_measures` is left out | Same |
+| `metric_views.json` | The metric view definitions as one JSON object, `{view name: YAML text}`: the form the Metric View Deployer takes as `yaml_specs_json`. The worklist `none_allocated_measures` is left out. A view that a later generator call of the run left empty is not written, also when an earlier call had a definition for it | Same |
 | `sql/<view>.sql` | The statement that deploys that view | Same |
 | `mappings/<view>.mapping_candidates.yml` | Draft mapping between Power BI and the metric view | Same |
 | `report.md` | The migration report | The generator's live answer |

@@ -167,6 +167,7 @@ def _compared_rows(
     why a measure was not part of the comparison, where the mapping or the run says."""
     results = as_map(report.get("measures"))
     timed_out = {str(m) for m in as_list(report.get("timed_out_measures"))}
+    errored = as_map(report.get("pbi_error_measures"))
     rows: list[dict[str, object]] = []
     for spec in _view_measures(yaml_text):
         name = str(spec.get("name") or "")
@@ -198,11 +199,12 @@ def _compared_rows(
                 )
             )
             continue
-        reason = (
-            "the Power BI query timed out"
-            if name in timed_out
-            else left_out.get(name) or "no Power BI counterpart in the mapping"
-        )
+        if name in errored:
+            reason: object = f"the measure raises an error in Power BI: {errored[name]}"
+        elif name in timed_out:
+            reason = "the Power BI query timed out"
+        else:
+            reason = left_out.get(name) or "no Power BI counterpart in the mapping"
         rows.append(_row(view, name, "not_compared", reason=_short(reason), **common))
     return rows
 

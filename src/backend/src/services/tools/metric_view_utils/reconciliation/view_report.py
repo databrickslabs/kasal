@@ -2,7 +2,8 @@
 
 Turns the long comparison frame of one view into the dict the tool returns:
 per measure its alignment, classification and cell counts; the summary; the
-measures the PBI side could not compare (timed out); the periods left out per
+measures the PBI side could not compare (timed out, or raising an error in Power
+BI: ``pbi_error_measures`` with Power BI's text); the periods left out per
 measure (calendar label NULL); and, when asked, the per-measure cross breakdown.
 
 Two shapes: the default one with sample mismatches (values), and the
@@ -45,6 +46,10 @@ class ViewRunInfo:
     timed_out: list[str] = field(default_factory=list)
     periods_skipped: dict[str, int] = field(default_factory=dict)
     cells_left_out: dict[str, int] = field(default_factory=dict)
+    # {measure: Power BI's error text}: raises an error in Power BI, so not compared.
+    errored: dict[str, str] = field(default_factory=dict)
+    # Set when the dimension is a number on one side and text on the other (key_types.py).
+    key_note: Optional[str] = None
 
 
 def num(value: object) -> object:
@@ -80,6 +85,10 @@ def build_view_report(
     report["measures"] = body.measures
     report["summary"] = _summary(long_df, body.measures_at_100, len(body.measures), run)
     report["timed_out_measures"] = sorted(run.timed_out)
+    if run.errored:
+        report["pbi_error_measures"] = dict(sorted(run.errored.items()))
+    if run.key_note:
+        report["dimension_compared_as_text"] = run.key_note
     if options.cross_breakdown:
         report["cross_breakdown"] = cross_breakdown(long_df)
     return report
@@ -193,6 +202,7 @@ def _summary(
         "measures_at_100": at_100,
         "total_measures": total_measures,
         "measures_timed_out": len(run.timed_out),
+        "measures_pbi_error": len(run.errored),
         "cells_total": cells_total,
         "cells_aligned": cells_aligned,
         "overall_cell_pct": (

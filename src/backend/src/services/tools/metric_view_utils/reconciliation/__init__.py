@@ -63,6 +63,8 @@ from .periods import (
     normalize_snapshot_date,
     periods_power_bi_lacks,
 )
+from .key_types import align_key_types
+from .pbi_errors import is_measure_error, isolate_errors, power_bi_error_text
 from .pbi_retry import TimeoutLadder, is_timeout
 from .run_lock import RunLockHeldError, lock_path_for, warehouse_run_lock
 from .runner import (
@@ -151,6 +153,10 @@ __all__ = [
     # timeouts
     "TimeoutLadder",
     "is_timeout",
+    "align_key_types",
+    "is_measure_error",
+    "isolate_errors",
+    "power_bi_error_text",
     # calendar labels / skipped periods
     "labels_from_ucmv",
     "periods_without_label",

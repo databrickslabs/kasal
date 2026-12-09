@@ -79,9 +79,10 @@ def test_a_sum_or_difference_of_measures_counts_a_blank_operand_as_zero():
         "MEASURE(a) / NULLIF(MEASURE(b), 0)",
         "MEASURE(a) * MEASURE(b)",
         "MEASURE(a)",
-        "MEASURE(a) - 1",
     ):
         assert _blank_as_zero(expr) == expr
+    # DAX: BLANK - 1 is -1. A number is never blank, so the result is not either.
+    assert _blank_as_zero("MEASURE(a) - 1") == "(COALESCE(MEASURE(a), 0) - 1)"
 
 
 def test_a_division_keeps_its_operands_together_and_its_alternate_result():

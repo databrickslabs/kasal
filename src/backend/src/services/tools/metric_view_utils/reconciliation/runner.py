@@ -14,7 +14,10 @@ Executor contracts:
   not fatal; ``df.empty`` is the only fatal signal for direct measures. An error
   that reads as a timeout is recovered by the retry ladder (``pbi_retry.py``):
   the measure is retried alone, then in chunks, and only if the chunks time out
-  too is it reported in :class:`PbiRunReport` as not compared.
+  too is it reported in :class:`PbiRunReport` as not compared. Any other error of
+  a query over several measures is narrowed down by halving (``pbi_errors.py``):
+  the measures that raise it alone are reported with Power BI's error text and
+  left out, the rest are compared. The view fails only when none could be read.
 - UCMV: ``executor.execute(sql) -> (DataFrame, err)``.
 """
 
@@ -31,7 +34,9 @@ import pandas as pd
 from ..raw_fields import DimensionValue
 from . import pbi_query as pq
 from .context_labels import ContextLabels
+from .key_types import align_key_types
 from .mapping import Measure, TimeDimension, UCMVMapping
+from .pbi_errors import is_measure_error, isolate_errors
 from .pbi_retry import BuildFn, PbiExecutor, Recovery, TimeoutLadder, is_timeout
 from .periods import normalize_snapshot_date
 from .values import parse_value
@@ -61,10 +66,19 @@ class PbiRunReport:
     ``timed_out``: measures whose queries timed out even after the retry ladder.
     ``skipped_periods``: ``{measure: periods}`` not queried because the metric
     view has no calendar label for them (NULL, e.g. future weeks).
+    ``errored``: ``{measure: Power BI's error text}`` for the measures that raise
+    an error in Power BI when queried alone (a calculation error in the model).
     """
 
     timed_out: set[str] = field(default_factory=set)
     skipped_periods: dict[str, list[str]] = field(default_factory=dict)
+    errored: dict[str, str] = field(default_factory=dict)
+
+    def absorb(self, other: "PbiRunReport") -> None:
+        """Add what a second run of the same view (prior-year pass) left out."""
+        self.timed_out.update(other.timed_out)
+        self.skipped_periods.update(other.skipped_periods)
+        self.errored.update(other.errored)
 
 
 def _execute_many(
@@ -152,6 +166,8 @@ def _merge_on_dimension(
         return b
     if b is None:
         return a
+    # Two queries of one view can return the key as a number and as text.
+    a, b, _note = align_key_types(a, b, dimension_name)
     return a.merge(b, on=(dimension_name, "period"), how="outer")
 
 
@@ -254,7 +270,9 @@ def _run_direct_queries(
 ) -> Optional[pd.DataFrame]:
     """One SUMMARIZECOLUMNS call per distinct extra_filter group (a fixed TREATAS
     filter applies to the whole query, so measures needing different fixed filters
-    cannot share one call). A query that times out goes to the retry ladder."""
+    cannot share one call). A query that times out goes to the retry ladder; one
+    that fails for another reason is halved until the erroring measures are known
+    (``report.errored``). Raises when no measure could be read at all."""
     td = mapping.binding.time_dimension
     strict = td.grain == "snapshot"
     build = _direct_build(mapping, dimension_name)
@@ -283,8 +301,15 @@ def _run_direct_queries(
         elif is_timeout(err):
             recovery = ladder.recover(ms, build, None)
             result = _absorb(result, recovery, frames_for(ms), dimension_name, report)
+        elif is_measure_error(err):
+            recovery, errored = isolate_errors(ladder, ms, build, err)
+            report.errored.update(errored)
+            result = _absorb(result, recovery, frames_for(ms), dimension_name, report)
         else:
             raise RuntimeError(f"DAX query failed (direct measures): {err}")
+    if result is None and report.errored and len(pending) == len(groups):
+        first = next(iter(report.errored.values()))
+        raise RuntimeError(f"DAX query failed (direct measures): {first}")
     for (_, chunk_by), ms in groups.items():
         if chunk_by is None:
             continue
@@ -365,6 +390,14 @@ def _context_group_frame(
             rows.append(_context_frame(df, dimension_name, period, measures, strict))
         elif chunk_by is not None or is_timeout(err):
             recovery = ladder.recover_period(measures, build, period, chunk_by)
+            report.timed_out.update(recovery.timed_out)
+            rows.extend(
+                _context_frame(raw, dimension_name, period, measures, strict)
+                for raw in recovery.frames
+            )
+        elif is_measure_error(err):
+            recovery, errored = isolate_errors(ladder, measures, build, err, period)
+            report.errored.update(errored)
             report.timed_out.update(recovery.timed_out)
             rows.extend(
                 _context_frame(raw, dimension_name, period, measures, strict)
@@ -548,8 +581,8 @@ class _SnapshotExecutor:
             model_id, f"EVALUATE CALCULATETABLE({expression}, {self.filter})"
         )
         if df is None or df.empty:
-            if is_timeout(err):
-                return df, err  # the retry ladder decides
+            if is_timeout(err) or is_measure_error(err):
+                return df, err  # the retry ladder / the error split decides
             raise RuntimeError(f"Snapshot DAX query returned no verifiable rows: {err}")
         return df, err
 
@@ -673,6 +706,7 @@ def run_pbi_queries_reported(
         if result is not None
         else pd.DataFrame(columns=[dimension_name, "period"])
     )
-    for measure_name in failed + sorted(report.timed_out - set(result.columns)):
+    left_out = report.timed_out | set(report.errored)
+    for measure_name in failed + sorted(left_out - set(result.columns)):
         result[measure_name] = pd.NA
     return result, report

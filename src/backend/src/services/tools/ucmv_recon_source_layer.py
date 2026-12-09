@@ -9,6 +9,12 @@ This module runs that DDL through the deployer's own session (auth, host check, 
 dependency order (``ucmv_source_layer_utils.deploy_order``), and reports every view that could not
 be created. A view that fails does not stop the others; the metric views that read it fail on
 deploy and say which source is missing.
+
+A request that fails on the way (a read timeout, a broken connection) is a failure of that one
+statement, not of the run: ``guarded`` sends it once more after a timeout and otherwise answers
+like a failed statement. Every statement of this layer can be repeated (CREATE OR REPLACE,
+CREATE SCHEMA IF NOT EXISTS, a column listing). Before, the exception left the reconciliation
+loop altogether and the run ended as a plain single-pass generation.
 """
 
 from __future__ import annotations
@@ -17,6 +23,8 @@ import hashlib
 import logging
 import re
 from collections.abc import Mapping
+
+import requests
 
 from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     SqlRunner,
@@ -66,6 +74,33 @@ def fingerprint(ddl_map: Mapping[str, object]) -> str:
     return digest.hexdigest()
 
 
+def guarded(runner: SqlRunner) -> SqlRunner:
+    """``runner`` that never raises on a failed request: a timeout is tried once more, and a
+    request that still fails is answered as a failed statement naming the cause."""
+
+    def run(sql: str) -> Mapping[str, object]:
+        cause = ""
+        for last in (False, True):
+            try:
+                return runner(sql)
+            except requests.Timeout as error:
+                logger.warning(
+                    "[UCMV] source layer: the request timed out (%s)%s",
+                    type(error).__name__,
+                    "" if last else ", trying once more",
+                )
+                cause = f"the request timed out twice ({type(error).__name__})"
+            except requests.RequestException as error:
+                logger.warning(
+                    "[UCMV] source layer: request failed (%s)", type(error).__name__
+                )
+                cause = f"the request failed ({type(error).__name__})"
+                break
+        return {"success": False, "error": cause}
+
+    return run
+
+
 def layer_session(
     deployer: object, deploy_base: Mapping[str, object]
 ) -> tuple[str, str, SqlRunner | None, str]:
@@ -87,7 +122,12 @@ def layer_session(
     )
     open_session = getattr(deployer, "_open_session")
     runner, session_error = open_session(opts)
-    return catalog, schema, runner, str(session_error or "")
+    return (
+        catalog,
+        schema,
+        guarded(runner) if runner is not None else None,
+        str(session_error or ""),
+    )
 
 
 def deploy_source_layer(

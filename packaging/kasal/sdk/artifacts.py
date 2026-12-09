@@ -26,7 +26,8 @@ Files written, each only when the run has it::
     scope.csv                      the report-scope decision per object
 
 The three files of one view share a file name. Views of every generator call
-of the run are written; when two calls produced the same view, the later wins.
+of the run are written; when two calls produced the same view, the later wins,
+also when the later call left the view empty (it is then not written at all).
 The generator's worklist of measures it could not place
 (``none_allocated_measures``) is written as a file like a view, and left out of
 ``metric_views.json``: it is not something to deploy.
@@ -256,17 +257,35 @@ def _rows(
     return [dict(row["output_data"]) for row in rows]
 
 
+_EMPTY = (None, "", {}, [])
+
+
 def _merged(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
-    """One mapping by view from every row; a later row replaces an earlier view."""
+    """One mapping by view from every row; a later row replaces an earlier view.
+
+    A view whose definition a later row lists as empty is gone, with its
+    statement and its mapping: that call rebuilt the view and found nothing to
+    put into it (its measures did not survive a check an earlier call could
+    not make), so the earlier definition is not what the run produced and must
+    not reach ``metric_views.json`` as something to deploy.
+    """
     merged: dict[str, Any] = {}
     for row in rows:
+        definitions = row.get("yaml")
+        emptied = (
+            {str(name) for name, content in definitions.items() if content in _EMPTY}
+            if isinstance(definitions, dict)
+            else set()
+        )
+        for name in emptied:
+            merged.pop(name, None)
         items = row.get(key)
         if isinstance(items, dict):
             merged.update(
                 {
                     str(name): content
                     for name, content in items.items()
-                    if content not in (None, "", {}, [])
+                    if content not in _EMPTY and str(name) not in emptied
                 }
             )
     return merged

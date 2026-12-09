@@ -67,6 +67,7 @@ from src.services.tools.uc_metric_view_generator_utils.previous_run_pins import 
     plan_previous_run_pins,
 )
 from src.services.tools.uc_metric_view_generator_utils.reconciliation_gate import (
+    reconciliation_note,
     run_reconciliation_gate,
 )
 from src.services.tools.uc_metric_view_generator_utils.report_scope_step import (
@@ -944,8 +945,8 @@ class UCMetricViewGeneratorTool(BaseTool):
             # {view_name: mapping_candidates_yaml_text} — the reconciliation
             # framework's input, deterministically derived. A DRAFT.
             "pbi_ucmv_mapping": pbi_ucmv_mapping,
-            # Non-null ONLY when reconciliation was requested but did not run.
-            "reconciliation_skipped": recon_skipped,
+            # reconciliation_skipped (+ a `warnings` entry): wanted, but did not run.
+            **reconciliation_note(recon_skipped),
             # {view_name: {server, database, table}} — views backed by a live connection.
             "live_connections": live_connections,
             # rec#3: one CREATE VIEW per PBI table the metric views sit on.

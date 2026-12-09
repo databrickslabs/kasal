@@ -457,28 +457,27 @@ class _Builder:
     # ------------------------------------------------------------------
 
     def final_select(self) -> str:
-        current = self._current()
-        translated = [
-            c for c in self._spec.calc_columns if c.translation_status == "translated"
-        ]
-        todo = [
-            c for c in self._spec.calc_columns if c.translation_status != "translated"
-        ]
+        """``SELECT *`` plus the calculated columns, in the order of the spec.
 
-        for c in todo:
+        An untranslated column is a ``-- TODO`` comment line and a ``todo_steps`` entry. A
+        comment is not a select item: the comma goes after a select item only when another
+        select item follows it, wherever the comments stand (``SELECT *,`` followed by
+        comments only was a trailing comma, which the warehouse rejects).
+        """
+        lines = [f"SELECT {self._star()}"]
+        last_item = 0  # index in ``lines`` of the last select item
+        for c in self._spec.calc_columns:
+            if c.translation_status == "translated":
+                lines[last_item] += ","
+                lines.append(f"       {c.sql_expr} AS {c.name}")
+                last_item = len(lines) - 1
+                continue
             desc = c.comment or c.sql_expr
             self.todo_steps.append(f"CalcColumn '{c.name}': {desc}")
-
-        if not translated and not todo:
-            return f"SELECT {self._star()}\nFROM {current}"
-
-        parts = [f"       {c.sql_expr} AS {c.name}" for c in translated]
-        todo_parts = [
-            f"       -- TODO calc column '{c.name}': {c.comment or c.sql_expr}"
-            for c in todo
-        ]
-        calc_block = ",\n".join(parts + todo_parts)
-        return f"SELECT {self._star()},\n{calc_block}\nFROM {current}"
+            # One line: a formula on several lines would leave its tail outside the comment.
+            lines.append(f"       -- TODO calc column '{c.name}': {' '.join(desc.split())}")
+        lines.append(f"FROM {self._current()}")
+        return "\n".join(lines)
 
     def _star(self) -> str:
         """``*``, or with renamed columns: each is excepted and re-added under its new name."""

@@ -25,6 +25,10 @@ from .dax_condition_sql import (
     split_top_level_args,
 )
 from .dax_preclean import preclean_dax, unwrap_keepfilters
+from .dax_filtered_iterator_sums import (
+    match_filtered_iterator_sum,
+    translate_filtered_iterator_sum,
+)
 from .dax_sumx_terms import match_sumx_terms, translate_sumx_terms
 from .dax_scalar_converters import DaxScalarConvertersMixin
 from .filter_reach import (
@@ -144,6 +148,11 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             ("simple_sumx", self._match_simple_sumx, self._translate_simple_sumx),
             ("sumx_terms", self._match_sumx_terms, self._translate_sumx_terms),
             (
+                "filtered_iterator_sum",
+                lambda dax, name: match_filtered_iterator_sum(dax, self._view_key),
+                self._translate_filtered_iterator_sum,
+            ),
+            (
                 "calculate_sumx_vars_divide",
                 self._match_calc_sumx_vars_divide,
                 self._translate_calc_sumx_vars_divide,
@@ -235,6 +244,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             "calculate_equality_filter",
             "simple_sumx",
             "sumx_terms",
+            "filtered_iterator_sum",
             "distinctcountnoblank",
             # Deterministic scalar/date converters — cheap, reproducible, no LLM.
             "date_part",
@@ -853,6 +863,17 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         self, match: dict, dax: str, table_key: str
     ) -> tuple[str | None, str]:
         return translate_sumx_terms(match, table_key)
+
+    def _translate_filtered_iterator_sum(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        """Each term by the single filtered-SUMX rule, combined as DAX adds."""
+        return translate_filtered_iterator_sum(
+            match,
+            lambda part: self._translate_sumx_parts(
+                {"parts": [{"var": None, **part}], "return_expr": None}, dax, table_key
+            ),
+        )
 
     def _translate_simple_sumx(
         self, match: dict, dax: str, table_key: str

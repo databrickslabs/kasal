@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 
+from .m_text_literal import decode_m_text
 from .mquery_let_evaluator import _extract_call_args
 from .mquery_parser import (
     _FQN_RE,
@@ -130,8 +131,8 @@ def _literal_native_query(mquery: str) -> str | None:
     lit = args[1].strip()
     if not re.fullmatch(r'"(?:[^"]|"")*"', lit):
         return None
-    sql = lit[1:-1].replace('""', '"')
-    return re.sub(r"#\((?:lf|cr|tab)\)", " ", sql, flags=re.IGNORECASE)
+    # Line breaks and tabs as one space each: the callers read this SQL with patterns.
+    return re.sub(r"[\r\n\t]", " ", decode_m_text(lit[1:-1]))
 
 
 def plain_join_source(

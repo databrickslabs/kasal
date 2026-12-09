@@ -39,6 +39,11 @@ Timeouts: a PBI query that times out is retried per measure, then in chunks. A
 measure that still times out is listed under ``timed_out_measures`` and is not
 compared; the run goes on.
 
+Errors: a measure that raises an error in Power BI is found by halving the
+query, listed under ``pbi_error_measures`` with Power BI's text and left out;
+the others are compared. A dimension that is text on one side and a number on
+the other is compared as text (``dimension_compared_as_text``).
+
 Reuse (no reinvention):
 
 - PBI auth: ``powerbi_auth_utils.get_powerbi_access_token`` (same as
@@ -564,8 +569,7 @@ class UCMVReconciliationTool(BaseTool):
             else:
                 ucmv_df = recon.merge_frames(ucmv_df, second[0], dimension_name)
                 pbi_df = recon.merge_frames(pbi_df, second[1], dimension_name)
-                report.timed_out.update(second[2].timed_out)
-                report.skipped_periods.update(second[2].skipped_periods)
+                report.absorb(second[2])
 
         result = self._compare_view(
             compared, dimension_name, reference_years, ucmv_df, pbi_df, report, kwargs
@@ -652,12 +656,16 @@ class UCMVReconciliationTool(BaseTool):
     ) -> dict[str, object]:
         """Compare the two sides cell-by-cell and build the view's report. Measures
         that timed out are left out of the comparison, and so are the cells of
-        periods the PBI side did not query."""
+        periods the PBI side did not query. So are measures that raise an error in
+        Power BI (named in ``pbi_error_measures``)."""
+        left_out = report.timed_out | set(report.errored)
         compared = [
-            m
-            for m in mapping.resolved_measures()
-            if m.ucmv_measure not in report.timed_out
+            m for m in mapping.resolved_measures() if m.ucmv_measure not in left_out
         ]
+        # Text on one side, a number on the other: compared as text, and said so.
+        ucmv_df, pbi_df, key_note = recon.align_key_types(
+            ucmv_df, pbi_df, dimension_name
+        )
         scoped = replace(mapping, measures=compared)
         grain = mapping.binding.time_dimension.grain
         lacking: list[str] = []
@@ -684,6 +692,8 @@ class UCMVReconciliationTool(BaseTool):
                 name: len(periods) for name, periods in report.skipped_periods.items()
             },
             cells_left_out=cells_left_out,
+            errored=dict(report.errored),
+            key_note=key_note,
         )
         options = recon.ViewOptions(
             statistics_only=bool(self._cfg(kwargs, "statistics_only")),
@@ -769,6 +779,9 @@ def _overall(views: dict[str, dict[str, object]]) -> dict[str, object]:
         "measures_at_100": measures_at_100,
         "total_measures": total_measures,
         "measures_timed_out": measures_timed_out,
+        "measures_pbi_error": sum(
+            as_int(s.get("measures_pbi_error")) for s in summaries
+        ),
         "cells_total": cells_total,
         "cells_aligned": cells_aligned,
         "overall_cell_pct": (

@@ -30,6 +30,7 @@ import pandas as pd
 
 from ..prior_year_dax import unshifted
 from ..raw_fields import RawMap, as_list, as_map
+from .key_types import align_key_types
 from .mapping import UCMVMapping
 
 _MEASURE_REF = re.compile(r"\bMEASURE\(\s*`?(\w+)`?\s*\)", re.IGNORECASE)
@@ -168,4 +169,5 @@ def merge_frames(
         return second
     if second.empty:
         return first
+    first, second, _note = align_key_types(first, second, dimension_name)
     return first.merge(second, on=[dimension_name, "period"], how="outer")

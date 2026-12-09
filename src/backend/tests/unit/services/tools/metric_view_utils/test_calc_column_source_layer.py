@@ -149,6 +149,28 @@ class TestUntranslatableCalculatedColumn:
         pipeline = _run(_config(), source_columns={})
         assert f"-- TODO calc column 'date_key': {OLD_TODO}" in _ddl(pipeline)
 
+    def test_an_untranslated_column_leaves_the_source_view_valid(self):
+        """First deploy: no view's columns are known yet, so every calculated column is a
+        TODO. ``SELECT *,`` followed by the comment was a trailing comma, the view was not
+        created, and every metric view on the table failed with it."""
+        for pipeline in (
+            _run(_config(), source_columns={}),
+            _run(_config(TODO_TODAY)),
+            _run(_config(DATE_KEY, calculated_columns_in_source_layer=False)),
+        ):
+            ddl = _ddl(pipeline)
+            select = ddl[ddl.rindex("SELECT ") :]
+            code = [
+                line.strip()
+                for line in select.split("\n")
+                if not line.strip().startswith("--")
+            ]
+            assert code[0] == "SELECT *" and code[1].startswith("FROM ")
+            # still listed in the view, and reported as a gap of the table
+            assert "-- TODO calc column 'date_key':" in select
+            [todo] = pipeline.source_layer_views["Fact_Sales"]["todo_steps"]
+            assert todo.startswith("CalcColumn 'date_key':")
+
 
 class TestFromAScannerPayload:
     """The calculated column comes from an Admin Scanner result, as the config generator reads it."""

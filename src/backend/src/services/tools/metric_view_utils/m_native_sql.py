@@ -2,7 +2,7 @@
 
 ``Value.NativeQuery(conn, "SELECT ... WHERE CASE WHEN '" & FiscperFilter & "' = 'Sample' ...")``
 splices a parameter into the SQL text. Reading the literal alone cuts the SQL off at the first
-splice. Here the whole argument is assembled: string literals as they are (``""`` unescaped),
+splice. Here the whole argument is assembled: string literals decoded (``m_text_literal``),
 each parameter by its value in the model. A parameter whose value is not known is replaced by an
 empty string and returned as an assumption, so the caller reports it: the comparison with Power
 BI then shows whether the assumption holds.
@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+
+from .m_text_literal import decode_m_text
 
 _NATIVE = re.compile(r"Value\.NativeQuery\s*\(")
 _IDENT = re.compile(r'#"((?:[^"]|"")+)"|([A-Za-z_][\w.]*)')
@@ -78,20 +80,19 @@ def native_sql_with_parameters(
             i += 1
             continue
         if expect_operand and text[i] == '"':
-            j, buf = i + 1, []
+            j = i + 1
             while j < len(text):
                 if text[j] == '"':
                     if text[j + 1 : j + 2] == '"':
-                        buf.append('"')
                         j += 2
                         continue
                     break
-                buf.append(text[j])
                 j += 1
-            parts.append("".join(buf))
+            # "" and the #(lf) / #(cr,lf) / #(tab) / #(XXXX) escapes of the literal.
+            parts.append(decode_m_text(text[i + 1 : j]))
             i, expect_operand = j + 1, False
         elif expect_operand and (m := _IDENT.match(text, i)):
-            name = (m.group(1) or m.group(2)).replace('""', '"')
+            name = decode_m_text(m.group(1) or m.group(2))
             value = parameters.get(name)
             in_literal = "".join(parts).count("'") % 2 == 1
             if (

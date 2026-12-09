@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 from .data_classes import TranslationResult
 from .prior_year_dax import _arguments
+from .sql_blank_arithmetic import blank_as_zero_sums
 from .sql_division import constant_alternate, divide_sql
 from .sql_division import operand as _operand  # noqa: F401 - imported by name in tests
 from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
@@ -157,15 +158,6 @@ def _if_blank_to_case(expr: str) -> str:
     return _if_blank_to_case(expr[: match.start()] + head + expr[index:])
 
 
-_TERM = r"MEASURE\(\s*\w+\s*\)"
-_CHAIN = rf"{_TERM}(?:\s*[-+]\s*{_TERM})+"
-_SUM_OF_MEASURES = re.compile(
-    rf"^\s*(?:(?P<bare>{_CHAIN})|\(\s*(?P<group>{_CHAIN})\s*\)"
-    rf"\s*(?P<scale>[*/]\s*\d+(?:\.\d+)?)?)\s*$",
-    re.IGNORECASE,
-)
-
-
 def _division(call: str, num: str, den: str) -> str | None:
     """SQL for ``DIVIDE(num, den[, alternate])``, None when the alternate is not a constant.
 
@@ -187,18 +179,9 @@ def _blank_as_zero(expr: str) -> str:
 
     In SQL one NULL operand makes the whole result NULL: ``MEASURE(a) - MEASURE(b)`` gave
     nothing wherever ``a`` had no rows, while Power BI shows ``-b`` (checked on a
-    warehouse)."""
-    match = _SUM_OF_MEASURES.match(expr)
-    if not match:
-        return expr
-    chain = match.group("bare") or match.group("group")
-    terms = re.findall(_TERM, chain, re.IGNORECASE)
-    total = re.sub(_TERM, lambda m: f"COALESCE({m.group(0)}, 0)", chain, flags=re.I)
-    scale = f" {match.group('scale')}" if match.group("scale") else ""
-    return (
-        f"CASE WHEN COALESCE({', '.join(terms)}) IS NOT NULL "
-        f"THEN ({total}){scale} END"
-    )
+    warehouse). The one implementation is ``sql_blank_arithmetic``: the sanitizer applies
+    it to every measure, aggregates and LLM answers included."""
+    return blank_as_zero_sums(expr)
 
 
 def _to_sql(

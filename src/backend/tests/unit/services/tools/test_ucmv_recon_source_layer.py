@@ -170,3 +170,123 @@ def test_settings_from_the_generator_configuration_reach_the_loop():
     assert json.loads(settings["config_json"])["read_from_source_layer"] is True
     assert (settings["dataset_id"], settings["workspace_id"]) == ("ds", "ws")
     assert mod._read_mode(settings) is True
+
+
+# ── a request that fails on the way does not end the loop ────────────────────
+
+
+def _flaky_session(statements, timeouts_for, error=None):
+    """A session whose runner raises on the first ``timeouts_for[name]`` attempts of a view."""
+    import requests
+
+    seen: dict[str, int] = {}
+
+    def runner(sql):
+        statements.append(sql)
+        for name, times in timeouts_for.items():
+            if name in sql and sql.startswith("CREATE OR REPLACE VIEW"):
+                seen[name] = seen.get(name, 0) + 1
+                if seen[name] <= times:
+                    raise error or requests.ReadTimeout(
+                        "Read timed out. (read timeout=60)"
+                    )
+        return {"success": True}
+
+    return lambda self, opts: (runner, None)
+
+
+def _deploy(statements, session):
+    with patch.object(MetricViewDeployerTool, "_open_session", session):
+        return deploy_source_layer(
+            MetricViewDeployerTool(),
+            DDL,
+            {"catalog": "cat", "schema_name": "sch", "warehouse_id": "wh"},
+        )
+
+
+def test_a_statement_that_times_out_once_is_sent_again():
+    statements = []
+    report = _deploy(statements, _flaky_session(statements, {"c_dim_calendar` AS": 1}))
+    assert report["deployed"] == ["C_Dim_calendar", "Fact"]
+    assert set(report["failures"]) == {"Sheet1"}
+    assert sum("c_dim_calendar` AS" in s for s in statements) == 2
+
+
+def test_a_statement_that_times_out_twice_fails_alone_and_the_rest_goes_on():
+    statements = []
+    report = _deploy(statements, _flaky_session(statements, {"`fact` AS": 5}))
+    assert report["deployed"] == ["C_Dim_calendar"]
+    assert report["failures"]["Fact"] == "the request timed out twice (ReadTimeout)"
+    assert sum("`fact` AS" in s for s in statements) == 2  # one retry, not more
+
+
+def test_a_broken_connection_is_that_views_failure_and_is_not_repeated_here():
+    import requests
+
+    statements = []
+    session = _flaky_session(
+        statements, {"`fact` AS": 5}, error=requests.ConnectionError("reset")
+    )
+    report = _deploy(statements, session)
+    assert report["failures"]["Fact"] == "the request failed (ConnectionError)"
+    assert sum("`fact` AS" in s for s in statements) == 1
+
+
+def test_the_loop_survives_a_timeout_and_its_answer_names_the_view_that_was_skipped():
+    """The field run: one read timeout left the loop, the run fell back to single-pass and
+    ended COMPLETED without a word."""
+    statements = []
+
+    def fake_deploy(self, **kwargs):
+        return json.dumps({"deployment_results": {"Fact": {"status": "deployed"}}})
+
+    reconciler = type(
+        "R",
+        (),
+        {
+            "_run": lambda self, **k: json.dumps(
+                {"views": {}, "overall": {"cells_total": 2, "overall_cell_pct": 100.0}}
+            )
+        },
+    )()
+    with (
+        patch.object(
+            MetricViewDeployerTool,
+            "_open_session",
+            _flaky_session(statements, {"`fact` AS": 5}),
+        ),
+        patch.object(MetricViewDeployerTool, "_run", fake_deploy),
+    ):
+        out = run_iterative_ucmv_generation(
+            generator=_Generator(),
+            deployer=MetricViewDeployerTool(),
+            reconciler=reconciler,
+            gen_kwargs={"config_json": json.dumps({"read_from_source_layer": True})},
+            deploy_kwargs={
+                "catalog": "cat",
+                "schema_name": "sch",
+                "warehouse_id": "wh",
+            },
+            max_cycles=1,
+        )
+    assert out["stop_reason"] == "target_reached"  # the loop ran to its end
+    failures = out["cycles"][0]["deploy_failures"]
+    assert failures["source_layer:Fact"] == "the request timed out twice (ReadTimeout)"
+    assert out["warnings"] == [
+        "source layer: 2 view(s) not created (Fact, Sheet1); the metric views that read "
+        "them were not deployed or compared — see cycles[].deploy_failures for each reason"
+    ]
+
+
+def test_a_loop_that_compared_nothing_says_so_and_a_clean_one_has_no_warning():
+    from src.services.tools.ucmv_iterative_recon import run_problems
+
+    assert run_problems({}, "target_reached") == []
+    assert run_problems({"deployed": ["a"], "failures": {}}, "max_cycles") == []
+    (text,) = run_problems({}, "deploy_failed")
+    assert "no metric view was deployed" in text and "deploy_failed" in text
+    (text,) = run_problems({}, "no_recon")
+    assert "no cell was compared with Power BI" in text
+    many = {"failures": {f"t{i}": "x" for i in range(8)}}
+    (text,) = run_problems(many, "converged")
+    assert "8 view(s) not created (t0, t1, t2, t3, t4 and 3 more)" in text

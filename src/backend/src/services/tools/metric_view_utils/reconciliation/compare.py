@@ -16,6 +16,7 @@ from typing import Optional
 
 import pandas as pd
 
+from .key_types import align_key_types
 from .mapping import Measure, UCMVMapping
 from .periods import is_closed_period, matches_reference_years, normalize_snapshot_date
 from .weeks import closed_weeks, week_key
@@ -97,6 +98,9 @@ def compare(
         ].reset_index(drop=True)
 
     measures = mapping.resolved_measures()
+    # A dimension that is text on one side and a number on the other is compared as text
+    # (key_types.py); the caller that wants the note aligns first and reports it.
+    ucmv_df, pbi_df, _note = align_key_types(ucmv_df, pbi_df, dimension_name)
     merged = ucmv_df.merge(
         pbi_df,
         on=[dimension_name, "period"],

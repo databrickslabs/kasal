@@ -16,6 +16,7 @@ from .constants import (
     RE_LEFT_JOIN,
 )
 from .data_classes import TableInfo
+from .m_text_literal import decode_m_escapes, decode_m_text
 from .mquery_steps import (
     MStep,
     build_select_clause,
@@ -245,14 +246,11 @@ def _skip_m_string(s: str, i: int) -> int:
 def _unescape_m_native_sql(sql: str) -> str:
     """Turn a Power Query native-SQL string literal back into plain SQL text.
 
-    M encodes control characters as ``#(lf)`` / ``#(cr)`` / ``#(tab)`` and escapes
-    embedded double quotes by doubling them. This restores newlines/tabs verbatim
-    so the SQL's derived columns, window functions and filters read exactly as the
-    author wrote them (the whole point of S4: nothing is discarded)."""
-    sql = re.sub(r"#\(lf\)", "\n", sql, flags=re.IGNORECASE)
-    sql = re.sub(r"#\(cr\)", "\r", sql, flags=re.IGNORECASE)
-    sql = re.sub(r"#\(tab\)", "\t", sql, flags=re.IGNORECASE)
-    return sql.replace('""', '"')
+    M encodes characters as ``#(lf)`` / ``#(cr,lf)`` / ``#(tab)`` / ``#(XXXX)`` and escapes
+    embedded double quotes by doubling them (``m_text_literal``). This restores them
+    verbatim so the SQL's derived columns, window functions and filters read exactly as
+    the author wrote them (the whole point of S4: nothing is discarded)."""
+    return decode_m_text(sql)
 
 
 def extract_native_query_sql(mquery: str) -> str | None:
@@ -810,10 +808,8 @@ class MQueryParser:
         """Parse transpiled SQL to extract structure."""
         # Normalize Power Query M escape tokens BEFORE parsing so they never leak
         # into extracted column/dimension names or the source SQL:
-        # #(lf)=newline, #(tab)=tab, #(cr)=CR, and doubled-quote literals ("" .. "").
-        sql = re.sub(r"#\(lf\)", "\n", sql, flags=re.IGNORECASE)
-        sql = re.sub(r"#\(cr\)", " ", sql, flags=re.IGNORECASE)
-        sql = re.sub(r"#\(tab\)", " ", sql, flags=re.IGNORECASE)
+        # the #(...) character escapes (m_text_literal) and doubled-quote literals ("" .. "").
+        sql = decode_m_escapes(sql)
         sql = re.sub(r'""([^"]*)""', r"'\1'", sql)
         is_cte = sql.strip().upper().startswith("CREATE") and "WITH " in sql.upper()
         main_sql = self._extract_final_select(sql) if is_cte else sql

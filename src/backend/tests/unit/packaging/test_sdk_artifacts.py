@@ -657,3 +657,59 @@ def test_a_rewritten_multi_line_secret_is_gone_from_every_run_record(tmp_path):
     for name in ("result.json", "traces.jsonl"):
         assert "MIIEvQ" not in (tmp_path / name).read_text(), name
         assert "VJTUt9" not in (tmp_path / name).read_text(), name
+
+
+def test_a_view_a_later_call_left_empty_is_not_written(tmp_path):
+    """The loop generates once without the source views' columns and once with them.
+    A view whose measures did not survive the second call is empty there; the
+    first call's definition used to stay in ``metric_views.json``, and the
+    deploy check then reported the measures of a view that was never created.
+    """
+    history = [
+        _history_row(
+            1,
+            "uc_metrics",
+            {
+                "yaml": {"sales": "v: 1", "stock": "v: 1"},
+                "sql": {"sales": "S1", "stock": "T1"},
+                "pbi_ucmv_mapping": {"sales": "m: 1", "stock": "m: 1"},
+            },
+            created="2026-01-01T10:00:00",
+        ),
+        _history_row(
+            2,
+            "uc_metrics",
+            {
+                "yaml": {"sales": "v: 2", "stock": ""},
+                "sql": {"sales": "S2", "stock": "T2"},
+                "pbi_ucmv_mapping": {"sales": "m: 2"},
+            },
+            created="2026-01-01T11:00:00",
+        ),
+    ]
+    write_run_outputs(tmp_path, execution={}, history=history, traces=[])
+    assert json.loads((tmp_path / "metric_views.json").read_text()) == {"sales": "v: 2"}
+    for folder in ("metric_views", "sql", "mappings"):
+        assert [p.name.split(".")[0] for p in (tmp_path / folder).iterdir()] == [
+            "sales"
+        ]
+
+
+def test_a_view_emptied_and_built_again_by_a_still_later_call_is_written(tmp_path):
+    history = [
+        _history_row(1, "uc_metrics", {"yaml": {"stock": "v: 1"}, "sql": {}}),
+        _history_row(
+            2,
+            "uc_metrics",
+            {"yaml": {"stock": ""}, "sql": {}},
+            created="2026-01-01T11:00:00",
+        ),
+        _history_row(
+            3,
+            "uc_metrics",
+            {"yaml": {"stock": "v: 3"}, "sql": {}},
+            created="2026-01-01T12:00:00",
+        ),
+    ]
+    write_run_outputs(tmp_path, execution={}, history=history, traces=[])
+    assert json.loads((tmp_path / "metric_views.json").read_text()) == {"stock": "v: 3"}

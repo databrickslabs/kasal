@@ -3,6 +3,8 @@ tools into the reconciliation loop. Fakes stand in for the real tools; no networ
 
 import json
 
+import pytest
+
 from src.services.tools.ucmv_iterative_recon import (
     _carry_forward_overrides,
     run_iterative_ucmv_generation,
@@ -530,3 +532,98 @@ def test_review_bar_reads_the_config_with_the_90_default():
     assert review_bar({"review_bar_pct": 95}) == 95.0
     assert review_bar({"review_bar_pct": "0"}) == 90.0
     assert review_bar({"review_bar_pct": "not a number"}) == 90.0
+
+
+# ── enable_reconciliation: false switches the loop off; a failed loop is a warning ──
+
+_RECON_READY = {
+    "warehouse_id": "wh123",
+    "workspace_id": "ws1",
+    "dataset_id": "ds1",
+    "access_token": "tok",
+    "measures_json": '[{"name": "sales", "expression": "SUM(S[a])", "table": "S"}]',
+    "mquery_json": '[{"table": "S", "expression": "let x=1 in x"}]',
+}
+
+
+def _generator_tool():
+    from src.services.tools.uc_metric_view_generator_tool import (
+        UCMetricViewGeneratorTool,
+    )
+
+    return UCMetricViewGeneratorTool()
+
+
+@pytest.mark.parametrize("off", [False, "false", "False", "0", "no", "off"])
+def test_enable_reconciliation_false_switches_the_loop_off_with_a_warehouse_id(off):
+    """A warehouse id used to imply the loop even when the option said no."""
+    tool = _generator_tool()
+    with patch(
+        "src.services.tools.ucmv_iterative_recon.run_from_generator"
+    ) as mock_bridge:
+        out = json.loads(tool._run(enable_reconciliation=off, **_RECON_READY))
+    mock_bridge.assert_not_called()
+    assert "stop_reason" not in out
+    assert out["reconciliation_skipped"] is None  # switched off is not "skipped"
+    assert "warnings" not in out
+
+
+def test_the_configured_false_holds_and_the_calls_own_value_wins_over_it():
+    from src.services.tools.uc_metric_view_generator_utils.reconciliation_gate import (
+        reconciliation_switched_off,
+    )
+
+    configured_off = type(
+        "T", (), {"_default_config": {"enable_reconciliation": False}}
+    )()
+    configured_on = type(
+        "T", (), {"_default_config": {"enable_reconciliation": True}}
+    )()
+    unset = type("T", (), {"_default_config": {"warehouse_id": "wh"}})()
+    assert reconciliation_switched_off(configured_off, {}) is True
+    assert reconciliation_switched_off(configured_off, {"enable_reconciliation": None})
+    assert (
+        reconciliation_switched_off(configured_off, {"enable_reconciliation": True})
+        is False
+    )
+    assert reconciliation_switched_off(configured_on, {"enable_reconciliation": False})
+    assert reconciliation_switched_off(configured_on, {}) is False
+    assert (
+        reconciliation_switched_off(unset, {}) is False
+    )  # the warehouse id still implies it
+    assert reconciliation_switched_off(unset, {"enable_reconciliation": ""}) is False
+    assert reconciliation_switched_off(object(), {}) is False
+
+
+def test_a_tool_configured_with_false_does_not_run_the_loop():
+    tool = _generator_tool()
+    tool._default_config = {**tool._default_config, "enable_reconciliation": False}
+    with patch(
+        "src.services.tools.ucmv_iterative_recon.run_from_generator"
+    ) as mock_bridge:
+        out = json.loads(tool._run(**_RECON_READY))
+    mock_bridge.assert_not_called()
+    assert out["reconciliation_skipped"] is None
+
+
+def test_a_loop_that_fails_is_a_warning_in_the_answer_not_only_a_field():
+    """The field run ended COMPLETED with no error and no warning: the reason sat in
+    ``reconciliation_skipped`` alone, which a headless run does not read."""
+    tool = _generator_tool()
+    with patch(
+        "src.services.tools.ucmv_iterative_recon.run_from_generator",
+        side_effect=RuntimeError("Read timed out. (read timeout=60)"),
+    ):
+        out = json.loads(tool._run(enable_reconciliation=True, **_RECON_READY))
+    reason = out["reconciliation_skipped"]
+    assert reason.startswith(
+        "Reconciliation was requested but FAILED: Read timed out. (read timeout=60)"
+    )
+    assert "no view of it was deployed or compared with Power BI" in reason
+    assert out["warnings"] == [reason]
+
+
+def test_missing_prerequisites_are_a_warning_too():
+    tool = _generator_tool()
+    out = json.loads(tool._run(enable_reconciliation=True))
+    assert out["warnings"] == [out["reconciliation_skipped"]]

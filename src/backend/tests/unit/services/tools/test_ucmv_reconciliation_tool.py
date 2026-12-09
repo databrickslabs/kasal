@@ -440,3 +440,90 @@ def test_scale_check_reports_verdicts_by_counts(monkeypatch):
     assert scale["measures"]["pet_yield_bp"]["verdict"] == "fraction"
     # The scale section is counts only, even when value output is enabled.
     assert "7654321" not in json.dumps(scale)
+
+
+# ── a view is still compared with a text/number key and with an erroring measure ──
+
+
+def _two_period_frames(pbi_country):
+    ucmv_df = pd.DataFrame(
+        [
+            {
+                "country": 40,
+                "period": period,
+                "sweetener_yield_bp": 0.5,
+                "pet_yield_bp": 2.0,
+            }
+            for period in ("2025001", "2025002")
+        ]
+    )
+    pbi_rows = [
+        {
+            "C_Dim_Geography[country]": pbi_country,
+            "C_Dim_calendar[fiscper]": period,
+            "sweetener_yield_bp": 0.5,
+            "pet_yield_bp": 2.0,
+        }
+        for period in ("2025001", "2025002")
+    ]
+    return ucmv_df, pbi_rows
+
+
+def test_a_text_dimension_against_an_integer_one_is_compared_and_said_so(monkeypatch):
+    """Was: "You are trying to merge on object and int64 columns", and no measure compared."""
+    ucmv_df, pbi_rows = _two_period_frames("40")
+    tool = UCMVReconciliationTool()
+    monkeypatch.setattr(tool, "_build_sql_executor", lambda *a, **k: _FakeSQL(ucmv_df))
+    monkeypatch.setattr(
+        tool, "_build_pbi_executor", lambda *a, **k: _FakePBI(pd.DataFrame(pbi_rows))
+    )
+    data = json.loads(
+        tool._run(
+            mapping=MAPPING_YAML,
+            warehouse_id="wh-1",
+            reference_years=[2025],
+            dimension_values=[40],
+        )
+    )
+    view = data["views"]["cat.sch.fact_sc"]
+    assert "error" not in view
+    assert view["summary"]["measures_at_100"] == 2
+    assert view["summary"]["cells_total"] == 4
+    assert view["dimension_compared_as_text"].startswith(
+        "dimension 'country' is number in the metric view and text in Power BI"
+    )
+
+
+def test_a_measure_that_errors_in_power_bi_is_named_and_the_other_is_compared(
+    monkeypatch,
+):
+    """Was: "DAX query failed (direct measures)", and no measure of the view compared."""
+    ucmv_df, pbi_rows = _two_period_frames(40)
+
+    class _ErroringPBI:
+        def execute(self, model_id, dax):
+            if "PET_Yeild_BP" in dax:
+                return pd.DataFrame(), "HTTP 400: Calculation error in measure PET"
+            frame = pd.DataFrame(pbi_rows).drop(columns=["pet_yield_bp"])
+            return frame, None
+
+    tool = UCMVReconciliationTool()
+    monkeypatch.setattr(tool, "_build_sql_executor", lambda *a, **k: _FakeSQL(ucmv_df))
+    monkeypatch.setattr(tool, "_build_pbi_executor", lambda *a, **k: _ErroringPBI())
+    data = json.loads(
+        tool._run(
+            mapping=MAPPING_YAML,
+            warehouse_id="wh-1",
+            reference_years=[2025],
+            dimension_values=[40],
+        )
+    )
+    view = data["views"]["cat.sch.fact_sc"]
+    assert view["pbi_error_measures"] == {
+        "pet_yield_bp": "HTTP 400: Calculation error in measure PET"
+    }
+    assert list(view["measures"]) == ["sweetener_yield_bp"]
+    assert view["measures"]["sweetener_yield_bp"]["pct_aligned"] == 100.0
+    assert view["summary"]["measures_pbi_error"] == 1
+    assert data["overall"]["measures_pbi_error"] == 1
+    assert "dimension_compared_as_text" not in view

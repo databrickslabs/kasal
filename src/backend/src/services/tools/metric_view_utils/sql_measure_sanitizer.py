@@ -13,12 +13,15 @@ Bugs addressed (from the reference iom35 output review):
   3. Base measures not NULL-safe — wrap a bare ``SUM(source.col)`` as
      ``SUM(COALESCE(source.col, 0))`` so NULLs sum to 0 (matches the customer's
      ground-truth convention). Only applied to base measures.
+  4. ``SUM(a) FILTER (...) - SUM(b) FILTER (...)`` — NULL when one side has no rows, where
+     DAX counts the blank side as 0 (``sql_blank_arithmetic``). Not applied to base measures.
 """
 
 from __future__ import annotations
 
 import re
 
+from .sql_blank_arithmetic import blank_as_zero_sums
 from .sql_division import null_safe_divisions, unguarded_divisions
 
 # M8: a UC Metric View measure name must be a valid [a-z0-9_] identifier. PBI
@@ -505,6 +508,12 @@ def sanitize_measure_sql(sql: str, *, is_base: bool) -> tuple[str | None, str | 
 
     # Bug 1: no-op division by NULLIF(1, 0).
     sql = strip_nullif_one(sql)
+
+    # A sum or difference of aggregates adds as DAX does: a blank operand counts as 0 and
+    # the result is NULL only when every operand is (sql_blank_arithmetic.py). Whichever
+    # path wrote the SQL: a rule, the measure arithmetic or an LLM answer.
+    if not is_base:
+        sql = blank_as_zero_sums(sql)
 
     # Every bare quotient divides by NULLIF(b, 0): a zero denominator is NULL (DAX BLANK)
     # instead of DIVIDE_BY_ZERO under ANSI (sql_division.py).

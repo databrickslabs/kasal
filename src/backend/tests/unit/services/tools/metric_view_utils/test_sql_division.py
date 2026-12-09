@@ -144,8 +144,11 @@ class TestArithmeticPath:
             "MEASURE(count_of_won)/(MEASURE(count_of_won)+MEASURE(count_of_lost))",
             is_base=False,
         )
+        # The denominator is a sum of measures: a blank one counts as 0 (sql_blank_arithmetic).
         assert sql == (
-            "MEASURE(count_of_won)/NULLIF((MEASURE(count_of_won)+MEASURE(count_of_lost)), 0)"
+            "MEASURE(count_of_won)/NULLIF((CASE WHEN COALESCE(MEASURE(count_of_won), "
+            "MEASURE(count_of_lost)) IS NOT NULL THEN (COALESCE(MEASURE(count_of_won), 0) "
+            "+ COALESCE(MEASURE(count_of_lost), 0)) END), 0)"
         )
 
     def test_the_arithmetic_resolver_refuses_a_non_constant_alternate_end_to_end(self):

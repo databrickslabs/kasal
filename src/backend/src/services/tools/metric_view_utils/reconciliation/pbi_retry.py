@@ -99,6 +99,12 @@ class TimeoutLadder:
         df, err = self.executor.execute(self.semantic_model_id, dax)
         return (df if df is not None and not df.empty else None), err
 
+    def attempt(
+        self, build: BuildFn, measures: Sequence[Measure], period: Optional[str] = None
+    ) -> tuple[Optional[pd.DataFrame], object]:
+        """One query over every dimension member (``period`` None: all periods)."""
+        return self._attempt(build, measures, self.dimension_values, period)
+
     def units(self, chunk_by: str) -> list[Unit]:
         """The chunks of a query over all periods: per period (all members), or
         per dimension member (all periods)."""
