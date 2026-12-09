@@ -104,12 +104,14 @@ def auto_title(measures: Sequence[str], columns: Sequence[str]) -> str:
     """Power BI's automatic title for the fields of a visual, or ``""`` without fields.
 
     ``Sales Amount`` -> ``Sales Amount``; ``Sales Amount`` + ``Store.region`` -> ``Sales Amount
-    by region``; several measures are joined with `` and ``.
+    by region``; several measures are listed with commas and a final `` and ``.
     """
     measure_names = [_field_name(m) for m in measures if m]
     column_names = [_field_name(c) for c in columns if c]
     if measure_names:
-        head = " and ".join(measure_names)
+        head = measure_names[-1]
+        if len(measure_names) > 1:
+            head = f"{', '.join(measure_names[:-1])} and {head}"
         return f"{head} by {column_names[0]}" if column_names else head
     return ", ".join(column_names)
 

@@ -93,3 +93,12 @@ def test_automatic_title_joins_measures_and_names_the_first_column():
         "Sales Amount and Gross Margin by year"
     )
     assert auto_title([], ["Product.category", "Product.name"]) == "category, name"
+
+
+def test_three_measures_are_listed_with_commas_and_a_final_and():
+    from src.services.powerbi.visual_titles import auto_title
+
+    assert (
+        auto_title(["Sales Amount", "Units Sold", "Gross Margin"], ["Product.product_name"])
+        == "Sales Amount, Units Sold and Gross Margin by product_name"
+    )
