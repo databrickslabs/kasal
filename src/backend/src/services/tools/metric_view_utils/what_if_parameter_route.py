@@ -85,6 +85,43 @@ def sentinel_violation(dax: str | None, sql: str | None) -> str | None:
     return None
 
 
+# What the LLM reads and writes for a parameter. A model handed the sentinel computes with it
+# (``0.912345678911 / 100`` comes back as ``0.00912345678911``); handed a name it keeps the name.
+_TOKEN_NAME = "what_if_parameter_{number}"
+_WRAPPED_TOKEN = re.compile(
+    r"\bMEASURE\s*\(\s*`?what_if_parameter_([1-9])`?\s*\)", re.IGNORECASE
+)
+_QUALIFIED_TOKEN = re.compile(
+    r"\bsource\s*\.\s*`?what_if_parameter_([1-9])\b`?", re.IGNORECASE
+)
+_BARE_TOKEN = re.compile(r"`?\bwhat_if_parameter_([1-9])\b`?", re.IGNORECASE)
+TOKEN_RULE = (
+    "- what_if_parameter_<n> in a DAX above is a parameter of the view: a value the person "
+    "who queries the view sets. Write it in the SQL verbatim, as that bare name, where the DAX "
+    "has it. Never compute with it, never replace it by a number, never qualify it with "
+    "source. and never wrap it in MEASURE(). Reading one is not a reason to decline.\n"
+)
+
+
+def sentinels_to_tokens(dax: str | None) -> str:
+    """The DAX as the LLM reads it: each sentinel is the name ``what_if_parameter_<n>``."""
+    return _SENTINEL.sub(
+        lambda m: _TOKEN_NAME.format(number=m.group(1)), str(dax or "")
+    )
+
+
+def tokens_to_sentinels(sql: str | None) -> str:
+    """The LLM's SQL with each ``what_if_parameter_<n>`` as its sentinel again (the form the
+    rules write), also where the model qualified the name or wrapped it in ``MEASURE()``."""
+
+    def back(match: re.Match[str]) -> str:
+        return sentinel(int(match.group(1)) - 1)
+
+    text = _WRAPPED_TOKEN.sub(back, str(sql or ""))
+    text = _QUALIFIED_TOKEN.sub(back, text)
+    return _BARE_TOKEN.sub(back, text)
+
+
 def parameter_arithmetic_sql(text: str | None, names: Mapping[int, str]) -> str | None:
     """The SQL of a DAX text that is only numbers, sentinels, parentheses and ``+ - * /``, with each
     sentinel replaced by its parameter's name. None when the text reads anything else, or a sentinel

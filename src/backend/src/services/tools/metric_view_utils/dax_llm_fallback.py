@@ -44,7 +44,7 @@ from .llm_answer_checks import (
 )
 from .llm_reference_check import column_violation, reference_violation
 from .sql_measure_sanitizer import rejection_reason
-from .what_if_parameter_route import sentinel_violation
+from .what_if_parameter_route import sentinel_violation, tokens_to_sentinels
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +178,9 @@ def _apply_parsed(
     ``skip_reason``.
     """
     if parsed.get("success") and parsed.get("sql_expr"):
-        sql_expr = parsed["sql_expr"]
+        # The model reads and writes a what-if parameter by name; the pipeline's form is
+        # the sentinel (what_if_parameter_route).
+        sql_expr = tokens_to_sentinels(parsed["sql_expr"])
         # Validate: no DAX-only constructs leaked into the output.
         if not _validate_sql(sql_expr):
             logger.warning(

@@ -8,6 +8,7 @@ from .data_classes import TranslationResult
 from .dax_llm_prompts import WINDOW_INSTRUCTIONS
 from .function_ref_retriever import render_function_refs
 from .sql_measure_sanitizer import rejected_because
+from .what_if_parameter_route import TOKEN_RULE, has_sentinel, sentinels_to_tokens
 
 
 def _domain_context_block(domain_context: str) -> str:
@@ -90,6 +91,8 @@ def _build_user_prompt(
     ctx_block = f"\n## Fact table context\n{table_context}\n" if table_context else ""
     dc_block = _domain_context_block(domain_context)
     ti_block = _time_intel_directive(time_intel_enabled)
+    token_rule = TOKEN_RULE if has_sentinel(dax_expression) else ""
+    dax_expression = sentinels_to_tokens(dax_expression)
 
     return f"""Translate this DAX measure to Spark SQL for a UC Metric View.
 {ctx_block}{dc_block}{ti_block}
@@ -107,7 +110,7 @@ Name: {measure_name}
 - Honour the domain context above (terminology, business rules, calendar) when interpreting the measure's intent.
 - If referencing another measure, use MEASURE(snake_case_name)
 - Column references: source.column_name (fact) or alias.column_name (joined dimension)
-{WINDOW_INSTRUCTIONS}- Return JSON with success, sql_expr, dax_class, confidence, explanation"""
+{WINDOW_INSTRUCTIONS}{token_rule}- Return JSON with success, sql_expr, dax_class, confidence, explanation"""
 
 
 def _build_batch_user_prompt(
@@ -132,7 +135,10 @@ def _build_batch_user_prompt(
     ti_block = _time_intel_directive(time_intel_enabled)
     lines = []
     for i, m in enumerate(measures, start=1):
-        entry = f"{i}. name: {m.original_name}\n   DAX: {m.dax_expression}"
+        entry = (
+            f"{i}. name: {m.original_name}\n"
+            f"   DAX: {sentinels_to_tokens(m.dax_expression)}"
+        )
         # Reconciliation feedback (iterative loop): a prior cycle's SQL for this
         # measure did NOT match Power BI — show the model where it diverged so it
         # corrects THIS measure rather than repeating the same translation.
@@ -149,6 +155,10 @@ def _build_batch_user_prompt(
     # this batch uses (skips functions already taught deeply in the cached prefix).
     # Goes in the VARIABLE user message so the corpus prefix stays cacheable.
     func_refs = render_function_refs(m.dax_expression for m in measures)
+    # A what-if parameter is shown by name, with the rule for it (what_if_parameter_route).
+    token_rule = (
+        TOKEN_RULE if any(has_sentinel(m.dax_expression) for m in measures) else ""
+    )
     return f"""Translate the following {len(measures)} DAX measures to Spark SQL for a UC Metric View, using the shared fact-table context below.
 {ctx_block}{dc_block}{ti_block}
 ## Available MEASURE() references (already translated)
@@ -162,4 +172,4 @@ def _build_batch_user_prompt(
 - Honour the domain context above (terminology, business rules, calendar) when interpreting each measure's intent.
 - If referencing another measure, use MEASURE(snake_case_name)
 - Column references: source.column_name (fact) or alias.column_name (joined dimension)
-{WINDOW_INSTRUCTIONS}- Return a JSON ARRAY with one object per measure, echoing "measure_name" exactly as given."""
+{WINDOW_INSTRUCTIONS}{token_rule}- Return a JSON ARRAY with one object per measure, echoing "measure_name" exactly as given."""

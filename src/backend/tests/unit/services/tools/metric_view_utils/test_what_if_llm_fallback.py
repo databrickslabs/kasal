@@ -42,8 +42,10 @@ class _Constant:
     def __init__(self, answers: dict[str, str] | None = None):
         self.answers = answers or {}
         self.asked: list[str] = []
+        self.prompts: list[str] = []
 
     async def __call__(self, prompt, system_prompt, model, max_tokens=2000):
+        self.prompts.append(prompt)
         names = re.findall(r"name: (.+)", prompt)
         self.asked.extend(names)
         body = [
@@ -116,6 +118,56 @@ def test_a_reader_whose_answer_keeps_the_placeholder_reads_the_parameter():
     adjusted = measures["Adjusted"]
     assert adjusted.is_translatable
     assert adjusted.sql_expr == "SUM(source.quantity * source.sales_amount) * (what_if_rate / 100)"
+
+
+def test_the_model_reads_the_parameter_by_name_not_as_a_number():
+    _, endpoint, _ = _run([_RATE, _ADJUSTED], {"what_if_values": {"Rate": 25}})
+    prompt = endpoint.prompts[0]
+    assert "* ((what_if_parameter_1)/100)" in prompt
+    assert "0.9123456789" not in prompt
+    assert "what_if_parameter_<n> in a DAX above is a parameter of the view" in prompt
+
+
+def test_a_prompt_without_a_parameter_does_not_carry_the_rule():
+    plain = ("Weighted", "SUMX(Sales, Sales[quantity] * Sales[sales_amount]) * 2")
+    _, endpoint, _ = _run([plain], {})
+    assert endpoint.prompts and "what_if_parameter" not in endpoint.prompts[0]
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["what_if_parameter_1", "source.what_if_parameter_1", "MEASURE(what_if_parameter_1)", "`what_if_parameter_1`"],
+)
+def test_an_answer_that_names_the_parameter_reads_the_view_parameter(written):
+    answer = f"SUM(source.quantity * source.sales_amount) * ({written} / 100)"
+    measures, _, spec = _run([_RATE, _ADJUSTED], {"what_if_values": {"Rate": 25}}, {"Adjusted": answer})
+    adjusted = measures["Adjusted"]
+    assert adjusted.is_translatable
+    assert adjusted.sql_expr == "SUM(source.quantity * source.sales_amount) * (what_if_rate / 100)"
+    assert "what_if_rate" in adjusted.what_if_note
+    assert [p["name"] for p in spec.parameters] == ["what_if_rate"]
+
+
+def test_an_answer_that_names_a_parameter_the_dax_does_not_read_is_refused():
+    answer = "SUM(source.quantity * source.sales_amount) * (what_if_parameter_1 / 100) * what_if_parameter_2"
+    measures, _, _ = _run([_RATE, _ADJUSTED], {"what_if_values": {"Rate": 25}}, {"Adjusted": answer})
+    assert not measures["Adjusted"].is_translatable
+    assert "a what-if parameter the DAX does not read" in measures["Adjusted"].skip_reason
+
+
+def test_the_single_measure_prompt_names_the_parameter_too():
+    prompt = dax_llm_fallback._build_user_prompt("Adjusted", "SUM(T[a]) * ((0.912345678921)/100)", set(), {})
+    assert "SUM(T[a]) * ((what_if_parameter_2)/100)" in prompt
+    assert "0.9123456789" not in prompt and "never replace it by a number" in prompt
+
+
+def test_tokens_and_sentinels_map_both_ways():
+    dax = "SUM(T[a]) * (0.912345678911) + (0.912345678931)"
+    shown = route.sentinels_to_tokens(dax)
+    assert shown == "SUM(T[a]) * (what_if_parameter_1) + (what_if_parameter_3)"
+    assert route.tokens_to_sentinels(shown) == dax
+    assert route.tokens_to_sentinels("SUM(source.a)") == "SUM(source.a)"
+    assert route.tokens_to_sentinels(None) == ""
 
 
 # ---- the pieces --------------------------------------------------------------------------
