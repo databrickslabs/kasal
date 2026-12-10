@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from . import approximations
 from .data_classes import TranslationResult
 from .dax_llm_prompt_builders import _build_batch_user_prompt
+from .llm_batch_filter_check import borrowed_filter_violation
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +54,31 @@ DECLINED_AGAIN = "approximation declined: "
 NOT_OFFERED = "not approximated: "
 #: Passes of the round: a measure whose dependency was placed in one is offered in the next.
 _PASSES = 3
+#: What an approximation refused after it was placed is put back to.
+_UNDO = (
+    "sql_expr",
+    "is_translatable",
+    "skip_reason",
+    "confidence",
+    "category",
+    "dax_class",
+    "explanation",
+    "removed_context",
+    "approximation",
+)
 #: Reasons that say the measure is text, a slicer or what-if value, or has no DAX of its own:
 #: never offered, whatever the scope (an approximation would be a label or a folded value).
 _NOT_A_NUMBER = (
-    "FORMAT", "Color", "display", "text literal", "conditional text", "BLANK() placeholder",
-    "SELECTEDVALUE", "what-if", "slicer parameter", "DAX expression not available",
+    "FORMAT",
+    "Color",
+    "display",
+    "text literal",
+    "conditional text",
+    "BLANK() placeholder",
+    "SELECTEDVALUE",
+    "what-if",
+    "slicer parameter",
+    "DAX expression not available",
     "EXTERNALMEASURE",
 )
 _REF = re.compile(r"\[([^\]]+)\]")
@@ -90,7 +111,10 @@ def eligible(measure: TranslationResult, scope: str = "refused") -> bool:
     ``scope``: option ``approximation_scope``."""
     if measure.is_translatable or measure.approximation:
         return False
-    if not (measure.dax_expression or "").strip() or measure.dax_expression.strip() == "Not available":
+    if (
+        not (measure.dax_expression or "").strip()
+        or measure.dax_expression.strip() == "Not available"
+    ):
         return False
     reason = measure.skip_reason or ""
     if any(mark in reason for mark in (REFUSED, DECLINED_AGAIN, NOT_OFFERED)):
@@ -117,7 +141,9 @@ def untranslated_read(
     refs: list[str] = [str(ref).strip().lower() for ref in _REF.findall(dax)]
     bare = {str(ref).strip().lower() for ref in _BARE_REF.findall(dax)}
     for ref in refs:
-        if ref not in own and (ref in untranslated or (ref in bare and ref not in translated)):
+        if ref not in own and (
+            ref in untranslated or (ref in bare and ref not in translated)
+        ):
             return ref
     return ""
 
@@ -148,7 +174,8 @@ def _prompt(
         measures, base_names, table_context, None, domain_context, time_intel_enabled
     )
     earlier = "\n".join(
-        f"- {m.original_name}: {approximations.one_line(m.skip_reason)}" for m in measures
+        f"- {m.original_name}: {approximations.one_line(m.skip_reason)}"
+        for m in measures
     )
     return f"{base}\n\n## Why each was not translated exactly\n{earlier}{APPROXIMATION_MODE}"
 
@@ -199,17 +226,24 @@ async def approximate_declined(
     translated_names: Iterable[str] = (),
     offered_names: set[str] | None = None,
     scope: str = "refused",
+    measure_dax: Mapping[str, str] | None = None,
 ) -> set[str]:
     """Offer every eligible measure once to the approximation mode. Returns the lower-case Power
     BI names placed as approximations (their names are added to ``base_names`` by the caller).
+    An answer that filters on what only another measure of its call reads is refused
+    (``llm_batch_filter_check``; ``measure_dax``: the view's DAX, what a reference justifies).
     ``other_untranslated``: Power BI names of the view's measures with no translation that are
     not in ``measures`` (a what-if reader the parameter route holds back, for one);
     ``translated_names``: Power BI names of the view's translated measures; ``offered_names``:
     the lower-case names offered in an earlier pass (skipped; this pass's are added);
     ``scope``: option ``approximation_scope``."""
-    from . import dax_llm_fallback as fallback  # the endpoint call and the parser live there
+    from . import (
+        dax_llm_fallback as fallback,  # the endpoint call and the parser live there
+    )
 
-    untranslated, translated = _name_sets(measures, other_untranslated, translated_names)
+    untranslated, translated = _name_sets(
+        measures, other_untranslated, translated_names
+    )
     done = offered_names if offered_names is not None else set()
     offered = [
         m
@@ -222,7 +256,9 @@ async def approximate_declined(
     placed: set[str] = set()
     for start in range(0, len(offered), max(batch_size, 1)):
         batch = offered[start : start + max(batch_size, 1)]
-        prompt = _prompt(batch, set(base_names), table_context, domain_context, time_intel_enabled)
+        prompt = _prompt(
+            batch, set(base_names), table_context, domain_context, time_intel_enabled
+        )
         response = await fallback._call_llm(
             prompt,
             fallback._SYSTEM_PROMPT_BATCH,
@@ -230,14 +266,27 @@ async def approximate_declined(
             max_tokens=min(len(batch) * 450 + 800, 16000),
         )
         answers = fallback._parse_batch_response(response.get("content") or "") or []
-        by_name = {
-            str(a.get("measure_name", "")).strip().lower(): a for a in answers
-        }
+        by_name = {str(a.get("measure_name", "")).strip().lower(): a for a in answers}
         for measure in batch:
             answer = by_name.get(_key(measure))
             if answer is None:
                 answer = {"success": False, "error": "no answer from the endpoint"}
+            before = {f: getattr(measure, f) for f in _UNDO}
             if settle(measure, answer, apply, response.get("usage")):
+                # A filter of another measure of the call is never part of this one's answer.
+                borrowed = borrowed_filter_violation(
+                    measure.dax_expression,
+                    measure.sql_expr or "",
+                    [m.dax_expression for m in batch if m is not measure],
+                    measure_dax,
+                )
+                if borrowed:
+                    for name, value in before.items():
+                        setattr(measure, name, value)
+                    measure.skip_reason = (
+                        f"{before['skip_reason']}; {REFUSED}{borrowed}"
+                    )
+                    continue
                 placed.add(_key(measure))
     if offered:
         logger.info(
@@ -275,7 +324,9 @@ def note_unoffered(
 ) -> None:
     """The reason of each measure the round could take but never offered: the measure it waits
     for, which has no translation (its closest form would stand a number in for it)."""
-    untranslated, translated = _name_sets(measures, other_untranslated, translated_names)
+    untranslated, translated = _name_sets(
+        measures, other_untranslated, translated_names
+    )
     for measure in measures:
         if not eligible(measure, scope):
             continue
@@ -326,6 +377,7 @@ async def approximation_rounds(
             translated_names=set(original_to_snake),
             offered_names=offered,
             scope=scope,
+            measure_dax=measure_dax,
         )
         if not placed:
             break
@@ -342,7 +394,9 @@ async def approximation_rounds(
             if not wave:
                 break
     note_unoffered(
-        measures, set(measure_dax or {}) - set(original_to_snake), set(original_to_snake),
+        measures,
+        set(measure_dax or {}) - set(original_to_snake),
+        set(original_to_snake),
         scope,
     )
     return placed_all

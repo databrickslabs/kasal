@@ -586,6 +586,45 @@ Like the product's Import BI, a measure that has no exact form is not left out: 
 
 **Default `label`, and why.** The aim is coverage like Import BI: a migrated report should show a value for as many measures as the view can hold, not a blank. That is safe only because nothing counts an approximation as exact: the comment, the answer, the report, the record and the run summary each say it apart, the gate fails an exact measure that becomes one, and the reconciliation shows which of them agree with Power BI. Set `approximations: off` for a migration that must hold exact or stated-difference measures only. Also a pipeline config key; any other value is refused before generation.
 
+### The LLM fallback's exact round: families, answer checks, routed declines
+
+With `use_llm_fallback`, the measures of a view that no rule translated go to the model in one call per *family* (`dax_llm_families.py`, run by `dax_llm_batch_round.py`):
+
+- **Dependency-first.** A measure's level is 0 when it reads no other measure still to be translated in this view, else one more than the deepest one it reads. Levels go in order, so a measure is sent after every measure it reads has an answer, and its prompt lists their `MEASURE()` names. The list is chosen for the family: the measures it reads come first and are never cut, then the measures those read, then others up to 50 (before, it was the first 50 names in alphabetical order). The measures it reads that have no translation are named as such, and a measure that needs one is declined with `needs missing_measure`.
+- **By what it reads.** Within a level: measures that read no fact first (constants, parameters, a calendar), then this view's fact only, then those that also read another fact.
+- **Split at shared base measures.** Measures reading the same base measures are one family; a base read by more measures than one call holds does not join them.
+- **Capped.** At most `dax_llm_batch_size` measures (Tools, Advanced; default 12) and 12,000 characters of DAX per call. The DAX function reference is chosen per call from the functions its measures use (`function_ref_retriever.py`), as before.
+
+Every answer passes the guards of `_apply_parsed`, then two more checks. A refused answer is undone and the measure is asked once more **alone**, with the reason (and the failing case) in its prompt. A second refusal leaves it a gap: `LLM translation rejected: <reason> (after one retry)`.
+
+1. **No filter borrowed from a neighbour** (`llm_batch_filter_check.py`). A string literal of the SQL, or a column it reads, that only another measure of the same call reads is refused. What justifies a literal or a column: the measure's own DAX, the DAX of the measures it reads (followed a few levels deep), and the rules' SQL of those. This is the case from a large customer model, `CALCULATE(SUMX(f, f[q]))` answered with the work-centre and country filters of its neighbour; the batch prompt now also says that each measure is translated from its own DAX only. The same check applies to an approximation answer in the approximation round.
+2. **Shape test** (`dax_llm_shape_tests.py`, with the DAX evaluator `dax_shape_eval.py`). It builds a 12-row table from the columns the DAX and the SQL read, in three groups by a column neither reads:
+   - text columns hold the literals both compare with, two other values and a BLANK;
+   - number columns hold numbers and a BLANK. A number column compared with a number holds the values around the literal and no BLANK.
+
+   The DAX is computed on the table exactly. The SQL runs on SQLite as the view will hold it (after `sanitize_measure_sql`), at the grand total and per group. The two must agree. Caught: a filter the DAX does not have (or one it dropped), `<>` that drops the BLANK rows, a BLANK operand of `+` that blanks the sum, a CALCULATE filter read as an intersection where it replaces the outer one (`CALCULATE([EU Amount], Region = "US")` is the EU amount), `DISTINCTCOUNT` that does not count the BLANK, a wrong ratio.
+
+**Declines name their requirement** (`dax_llm_decline_routes.py`). The output contract asks a decline for `"needs": {"kind", "on"}`, and the reason carries it (`LLM declined [...] — needs filter-context removal on Geo[Country]; ...`). Where Kasal has a route, the measure is offered once more with the route's building block in its prompt:
+
+| Need | Route | Retried when |
+|---|---|---|
+| `filter_removal` | the range-all window the pipeline places | always |
+| `selection_test`, `parameter` | a parameter of the view on that column | a parameter matches |
+| `time_intelligence` | a window over the period column | the reconciliation validates the run |
+| `missing_measure` | `MEASURE()` of it | it is translated by then |
+| `disconnected_table` | the `_kasal_total_...` column of the source | the column exists |
+| `second_fact` | none here (a combined view, or the approximation round) | never |
+
+A measure still declined after its route says so: `...; <kind> route tried once`.
+
+**Limitations of the shape test.** It is skipped, so the answer is judged by the other guards only, when it cannot be computed exactly:
+
+- the DAX reads another table, removes filters (`ALL`, `REMOVEFILTERS`), shifts time, reads a selection, uses `VAR`, is text, or divides by zero with `/`;
+- the SQL has a window or a join, or uses a function SQLite does not have;
+- the measure is placed with a window.
+
+A BLANK against 0 is not judged: a group with rows but no match counts 0 in SQL where DAX gives BLANK. The table is small and fixed, so a wrong answer that agrees on these rows passes. The DAX is computed with `CALCULATE` filter replacement, but not with replacement over a table filter.
+
 ## Configuration
 
 | Parameter | Required | Default | Description |

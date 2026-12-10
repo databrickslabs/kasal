@@ -758,7 +758,7 @@
   "src/services/tools/measure_conversion_pipeline_tool.py::TRY400": 1,
   "src/services/tools/metric_view_utils/capability_version.py::BLE001": 2,
   "src/services/tools/metric_view_utils/dax_llm_fallback.py::BLE001": 2,
-  "src/services/tools/metric_view_utils/dax_llm_fallback.py::G004": 10,
+  "src/services/tools/metric_view_utils/dax_llm_fallback.py::G004": 8,
   "src/services/tools/metric_view_utils/join_detector.py::G004": 6,
   "src/services/tools/metric_view_utils/mquery_llm_fallback.py::G004": 1,
   "src/services/tools/metric_view_utils/reevaluate.py::BLE001": 2,
