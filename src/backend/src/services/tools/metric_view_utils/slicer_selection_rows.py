@@ -122,9 +122,11 @@ def cross_fact_reason(
     table_key: str,
     by_name: Mapping[str, Mapping[str, object]],
     fact_keys: set[str],
+    allowed: Iterable[str] = (),
 ) -> str:
     """Why ``dax`` is not ``table_key``'s to translate, "" when it is: it reads another fact
-    (``facts_read``). Translated on this view, the other fact's columns would be resolved by
+    (``facts_read``) than ``table_key`` and the ``allowed`` facts (those of a multi-fact
+    view). Translated on this view, the other fact's columns would be resolved by
     name against this view's source, another column than Power BI reads. With no facts known
     there is nothing to check."""
     if not fact_keys:
@@ -132,7 +134,7 @@ def cross_fact_reason(
     facts = facts_read(dax, by_name, fact_keys)
     if facts is None:
         return "refers to measures too deeply to tell which facts it reads"
-    others = sorted(facts - {table_key})
+    others = sorted(facts - {table_key} - set(allowed))
     if not others:
         return ""
     return (

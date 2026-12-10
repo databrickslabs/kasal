@@ -1,0 +1,513 @@
+"""Measures that combine several facts, on one combined metric view (option ``multi_fact_views``).
+
+The generator builds one metric view per fact. A measure that reads several facts
+(``[A] + [B]``, ``DIVIDE([A], [B])``, a ``SWITCH`` over measures of different facts) has no
+view of its own and is a gap. With ``multi_fact_views: conformed`` (default ``off``: nothing in
+this module runs and every output is unchanged) each group of facts such measures connect gets
+ONE more view, ``multi_fact_<fact>_<fact>…``; the facts' own views are not changed.
+
+* Its source is a ``UNION ALL`` of the facts' rows, each arm reading exactly what the fact's
+  own view reads (its source, its view filter) and tagged with its fact in ``kasal_fact``.
+  Each arm carries its fact's columns under their own names; a column another arm does not
+  have is ``NULL`` there. A union adds rows and never joins facts, so no row is multiplied.
+* Every dimension join of the facts is declared once. Its key is a union column of its own
+  (``kasal_<alias>_key``), filled by the arms of the facts that have that join (the same
+  dimension table on the same dimension column: CONFORMED for them) and ``NULL`` in the other
+  arms, so a dimension filters only the facts related to it, as in Power BI. A dimension on a
+  fact's own column is read for that fact's rows only when another arm has a column of the
+  same name.
+* Every aggregate is restricted to its fact's rows with ``FILTER (WHERE source.kasal_fact =
+  '<fact>')``. A measure of a fact's view is copied with only that filter added, so it
+  aggregates the same raw rows as there: sums, counts, ``COUNT(*)``, ``MAX`` and distinct
+  counts alike (nothing is pre-aggregated, so a non-additive aggregate stays exact). A
+  combining measure is translated by the normal translator on the union; its measure
+  references become ``MEASURE()`` of those copies (placed before it), and each aggregate it
+  writes itself is tagged with the one fact whose columns it reads. A selection measure
+  (``SWITCH(SELECTEDVALUE(…), "x", [A on fact1], "y", [B on fact2])``) goes through the
+  selection planner as on any view; on this view a branch may read any fact of the group and
+  a measure reference becomes ``MEASURE()`` of the copy (``slicer_kwargs``).
+
+Exactness. A dimension that reaches every fact a measure reads filters each part as Power
+BI's relationships do, so grouped and filtered by such dimensions the measure equals Power
+BI. A dimension that reaches only some of them (``channel`` of Sales, for a measure over Sales
+and Returns) differs: there the other fact's part is blank in the view, where Power BI shows it
+unfiltered (its total repeated). Every measure on the view that has such a dimension states it
+(``stated_difference``), naming the dimensions; one with none is exact for every query.
+
+Refused, with the reason: a measure whose facts share no conformed dimension (stays a gap;
+``REASON_KEY`` on its mapping row, read by ``unplaced_measures``), and on the view a measure
+whose parts cannot be told apart (a measure name two facts define differently, an aggregate
+that reads no fact column or columns of two facts) — it is in the view's untranslated list.
+
+Rejected alternatives (``tool-86`` docs): pre-aggregating each fact to the shared grain and
+joining the aggregates is exact only at that grain or coarser and wrong for distinct counts;
+a ``one_to_many`` join of each fact from a spine of the shared keys is exact by construction
+but needs Databricks Runtime 18.1, a single aggregation may read one source only (a base
+measure's FILTER on a dimension column would not carry over) and no fact's own dimension
+could be a field.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import replace
+from typing import TYPE_CHECKING, TypedDict
+
+from .data_classes import MetricViewSpec, TranslationResult
+from .emitted_measures import _written
+from .multi_fact_builder import (
+    CONFORMED,
+    MODE_KEY,
+    MODES,
+    OFF,
+    REASON_KEY,
+    Layout,
+    _Builder,
+    _Copy,
+    _fact_views,
+    _Group,
+    _groups,
+    _Join,
+    _Refusal,
+    _renamed,
+    _snake,
+    _translate_group,
+    enabled,
+    mode,
+)
+from .multi_fact_sql import (
+    TAG,
+    Arm,
+    alias_refs,
+    measure_refs,
+    source_columns,
+    union_sql,
+)
+from .source_layer_binding import quote_uc_name
+
+if TYPE_CHECKING:
+    from .pipeline import MetricViewPipeline
+
+__all__ = [
+    "CONFORMED",
+    "MODES",
+    "MODE_KEY",
+    "OFF",
+    "REASON_KEY",
+    "enabled",
+    "mode",
+    "plan",
+    "reassemble",
+    "set_aside",
+    "slicer_kwargs",
+]
+
+logger = logging.getLogger(__name__)
+_DIMS_SHOWN = 8
+
+
+# ── Dimensions ─────────────────────────────────────────────────────────────
+
+
+def _nested_parents(joins: list[_Join]) -> dict[str, str]:
+    """Nested join alias -> the top-level alias it hangs off (snowflake dimensions)."""
+    out: dict[str, str] = {}
+    for j in joins:
+        for nested in j.join.get("joins") or []:
+            if isinstance(nested, Mapping) and nested.get("name"):
+                out[str(nested["name"])] = j.alias
+    return out
+
+
+def _written_dimensions(pipeline: MetricViewPipeline, fact: str) -> set[str] | None:
+    """The dimension names the fact's own view writes (the writer drops some of a spec's),
+    None when that cannot be read. Written from a copy: the writer edits what it writes.
+    """
+    try:
+        written = _written(
+            pipeline._written_yaml(fact, deepcopy(pipeline.all_specs[fact]))
+        )
+    except Exception:  # noqa: BLE001 — the copy's YAML is only a filter
+        logger.debug("[MultiFact] no written view of %s", fact, exc_info=True)
+        return None
+    return None if written is None else written[1]
+
+
+def _dimensions(b: _Builder) -> tuple[list[dict], dict[str, set[str]]]:
+    """The view's dimensions (every dimension the facts' views write) and the facts each
+    reaches."""
+    parents = _nested_parents(b.joins)
+    staged: list[tuple[str, dict, str, dict[str, str]]] = []
+    for fact in b.g.facts:
+        written = _written_dimensions(b.p, fact)
+        for dim in b.specs[fact].dimensions:
+            if written is not None and str(dim.get("name")) not in written:
+                continue
+            expr = _renamed(str(dim.get("expr") or ""), b.renames[fact])
+            cols = {c.lower(): c for c in source_columns(expr)}
+            b.used[fact].update({k: b.known[fact].get(k, v) for k, v in cols.items()})
+            staged.append((fact, dim, expr, cols))
+    dims: list[dict] = []
+    reach: dict[str, set[str]] = {}
+    by_name: dict[str, str] = {}
+    for fact, dim, expr, cols in staged:
+        others = [f for f in b.g.facts if f != fact]
+        if any(c in b.used[o] for c in cols for o in others):
+            expr = f"CASE WHEN source.{TAG} = '{fact}' THEN {expr} END"
+        name = str(dim.get("name") or "")
+        if name.lower() in by_name:
+            if by_name[name.lower()] == expr:
+                continue
+            new = f"{name}_{_snake(fact)}"
+            b.dim_renames[fact][name] = new
+            name = new
+        by_name[name.lower()] = expr
+        facts = set(b.g.facts) if not cols else {fact}
+        for alias in alias_refs(expr):
+            top = parents.get(alias, alias)
+            if top in b.joiners:
+                facts &= b.joiners[top]
+        reach[name] = facts
+        dims.append({**dim, "name": name, "expr": expr})
+    return dims, reach
+
+
+def _rename_windows(measure: TranslationResult, renames: Mapping[str, str]) -> None:
+    if not renames or not measure.window_spec:
+        return
+    specs = (
+        measure.window_spec
+        if isinstance(measure.window_spec, list)
+        else [measure.window_spec]
+    )
+    renamed = [
+        (
+            {**w, "order": renames.get(str(w.get("order")), w.get("order"))}
+            if isinstance(w, Mapping)
+            else w
+        )
+        for w in specs
+    ]
+    measure.window_spec = (
+        renamed if isinstance(measure.window_spec, list) else renamed[0]
+    )
+
+
+def _difference(facts: set[str], reach: Mapping[str, set[str]]) -> str:
+    """The stated difference of a measure that reads ``facts``; "" when every dimension
+    reaches all of them (then it equals Power BI for every query)."""
+    by_missing: dict[tuple[str, ...], list[str]] = {}
+    for dim, reached in sorted(reach.items()):
+        missing = tuple(sorted(facts - reached))
+        if missing:
+            by_missing.setdefault(missing, []).append(dim)
+    if not by_missing:
+        return ""
+    parts = []
+    for missing, dims in sorted(by_missing.items()):
+        shown = ", ".join(dims[:_DIMS_SHOWN]) + (
+            f" and {len(dims) - _DIMS_SHOWN} more" if len(dims) > _DIMS_SHOWN else ""
+        )
+        parts.append(f"by {shown} the part of {', '.join(missing)} is blank")
+    return (
+        "multi-fact view: equals Power BI grouped and filtered by dimensions that reach "
+        f"{', '.join(sorted(facts))}; "
+        + "; ".join(parts)
+        + " (those dimensions do not "
+        "reach it; Power BI shows that part unfiltered by them)"
+    )
+
+
+# ── Assembly ───────────────────────────────────────────────────────────────
+
+
+def _ordered(measures: list[TranslationResult]) -> list[TranslationResult]:
+    """Each measure after the measures it reads (a view reads only measures defined earlier)."""
+    by_name = {m.measure_name: m for m in measures}
+    out: list[TranslationResult] = []
+    state: dict[str, int] = {}
+
+    def visit(m: TranslationResult) -> None:
+        if state.get(m.measure_name):
+            return
+        state[m.measure_name] = 1
+        for ref in measure_refs(str(m.sql_expr or "")):
+            if ref in by_name:
+                visit(by_name[ref])
+        state[m.measure_name] = 2
+        out.append(m)
+
+    for m in measures:
+        visit(m)
+    return out
+
+
+def _to_gap(measure: TranslationResult, reason: str) -> TranslationResult:
+    return replace(
+        measure,
+        sql_expr=None,
+        is_translatable=False,
+        skip_reason=f"multi-fact view: {reason}",
+    )
+
+
+def _table_ref(name: str) -> str:
+    return name if "`" in name else quote_uc_name(name)
+
+
+def _arm(fact: str, spec: MetricViewSpec, columns: Mapping[str, str]) -> Arm:
+    where = str(spec.source_filter or "")
+    if where:
+        if alias_refs(where):
+            raise _Refusal(f"the view filter of {fact} reads a joined table")
+        where = where.replace("source.", "f.")
+    return Arm(
+        fact=fact,
+        table=_table_ref(str(spec.source_table)),
+        query=str(spec.source_sql or ""),
+        where=where,
+        columns=dict(columns),
+    )
+
+
+def _layout(b: _Builder) -> Layout:
+    columns: dict[str, dict[str, str]] = {f: {} for f in b.g.facts}
+    order: list[str] = []
+    out_name: dict[str, str] = {}
+    for fact in b.g.facts:
+        for low, own in sorted(b.used[fact].items()):
+            out = out_name.setdefault(low, own)
+            columns[fact][out] = own
+            if out not in order:
+                order.append(out)
+    for j in b.joins:
+        order += [k for k in j.keys if k not in order]
+        for fact, own_keys in j.own_keys.items():
+            for out, col in zip(j.keys, own_keys):
+                columns[fact][out] = b.known[fact].get(col.lower(), col)
+    return Layout(list(b.g.facts), list(b.joins), columns, order)
+
+
+def _union(layout: Layout, specs: Mapping[str, MetricViewSpec]) -> str:
+    arms = [_arm(f, specs[f], layout.columns[f]) for f in layout.facts]
+    return union_sql(arms, layout.order)
+
+
+def _combining(b: _Builder, processed: MetricViewSpec) -> list[TranslationResult]:
+    """Place the group's combining measures; returns the untranslated ones (with reasons)."""
+    names = set(b.g.names)
+    by_name = {m.measure_name: m for m in processed.measures if m.sql_expr}
+    gaps = [u for u in processed.untranslatable if u.original_name in names]
+    for measure in [m for m in processed.measures if m.original_name in names]:
+        if not measure.sql_expr:
+            gaps.append(measure)
+            continue
+        saved = (
+            dict(b.copies),
+            {f: dict(u) for f, u in b.used.items()},
+            measure.sql_expr,
+        )
+        try:
+            b.copies[measure.measure_name] = b.copies.get(
+                measure.measure_name
+            ) or _copy(measure)
+            b.place(measure, by_name)
+        except _Refusal as refusal:
+            b.copies, b.used, measure.sql_expr = saved[0], saved[1], saved[2]
+            gaps.append(_to_gap(measure, str(refusal)))
+    return gaps
+
+
+def _copy(measure: TranslationResult) -> _Copy:
+    return _Copy(measure, set())
+
+
+def _build(
+    pipeline: MetricViewPipeline, group: _Group
+) -> tuple[MetricViewSpec, Layout] | None:
+    b = _Builder(pipeline, group)
+    processed = _translate_group(pipeline, group, [j.join for j in b.joins])
+    gaps = _combining(b, processed)
+    if not b.copies:
+        return None
+    dims, reach = _dimensions(b)
+    measures: list[TranslationResult] = []
+    for entry in b.copies.values():
+        m = entry.measure
+        own = next(iter(entry.facts)) if len(entry.facts) == 1 else None
+        if own is not None:
+            _rename_windows(m, b.dim_renames.get(own, {}))
+        diff = _difference(entry.facts or set(group.facts), reach)
+        if diff:
+            m.stated_difference = "; ".join(x for x in (m.stated_difference, diff) if x)
+        measures.append(m)
+    layout = _layout(b)
+    params: dict[str, dict] = {}
+    texts = " ".join(str(m.sql_expr or "") for m in measures)
+    for spec in [*b.specs.values(), processed]:
+        for p in spec.parameters or []:
+            if p.get("name") and str(p["name"]) in texts:
+                params.setdefault(str(p["name"]), dict(p))
+    first = b.specs[group.facts[0]]
+    spec = MetricViewSpec(
+        fact_table_key=group.key,
+        source_table=first.source_table,
+        view_name=group.key,
+        comment="",
+        joins=[dict(j.join) for j in b.joins],
+        dimensions=dims,
+        measures=_ordered(measures),
+        untranslatable=gaps,
+        source_sql=_union(layout, b.specs),
+        parameters=list(params.values()),
+    )
+    spec.fact_columns = sorted({TAG, *layout.order} | {c.lower() for c in layout.order})
+    spec.dimension_notes = [
+        f"Combined source of {', '.join(group.facts)}: UNION ALL of their rows, {TAG} names "
+        "each row's fact and every aggregate reads its own fact's rows only. A dimension "
+        "that reaches only some facts leaves the others' part blank (each measure states it)."
+    ]
+    spec.comment = (
+        f"{group.key.upper()} — UC Metric View over {', '.join(group.facts)}\n"
+        + spec.dimension_notes[0]
+    )
+    return spec, layout
+
+
+def plan(pipeline: MetricViewPipeline) -> None:
+    """Option ``multi_fact_views``: add one combined view per group of facts that measures
+    over several facts connect. Off: does nothing."""
+    pipeline.multi_fact_groups = {}
+    pipeline.multi_fact_layouts = {}
+    if not enabled(pipeline.config):
+        return
+    facts = _fact_views(pipeline)
+    groups, refused = _groups(pipeline, facts)
+    # A refused measure a fact's view keeps as untranslated keeps that view's reason (the
+    # facts' views are not changed); the run's limitations say why it got no combined view.
+    views: dict[str, object] = {}
+    for group in groups:
+        try:
+            built = _build(pipeline, group)
+        except Exception as e:  # noqa: BLE001 — never break generation
+            logger.warning("[MultiFact] %s skipped: %s", group.key, e, exc_info=True)
+            built = None
+            reason = f"multi-fact view: {group.key} could not be built ({e})"
+        else:
+            reason = "multi-fact view: no measure of the group could be placed"
+        if built is None:
+            for row in group.rows:
+                row[REASON_KEY] = reason
+            pipeline.multi_fact_groups.pop(group.key, None)
+            continue
+        spec, layout = built
+        pipeline.all_specs[group.key] = spec
+        pipeline.multi_fact_layouts[group.key] = layout
+        views[group.key] = {
+            "facts": list(group.facts),
+            "measures": [m.original_name for m in spec.measures],
+            "untranslated": {
+                u.original_name: u.skip_reason for u in spec.untranslatable
+            },
+        }
+    if views or refused:
+        pipeline._limitations["multi_fact_views"] = {
+            "views": views,
+            "refused": dict(refused),
+        }
+
+
+class SlicerKwargs(TypedDict, total=False):
+    """The selection planner's arguments for a multi-fact view (``plan_view``)."""
+
+    group_facts: set[str]
+    measure_ref: Callable[[str], str | None]
+
+
+def slicer_kwargs(pipeline: object, table_key: str) -> SlicerKwargs:
+    """What the selection planner needs on a multi-fact view: the group's facts (a branch may
+    read any of them) and how a measure reference is read (``MEASURE()`` of the copy of a
+    measure a fact's view translates). Empty for any other view."""
+    facts = (getattr(pipeline, "multi_fact_groups", None) or {}).get(table_key)
+    if not facts:
+        return SlicerKwargs()
+    specs: Mapping[str, MetricViewSpec] = getattr(pipeline, "all_specs", {}) or {}
+
+    def measure_ref(name: str) -> str | None:
+        for fact in facts:
+            spec = specs.get(fact)
+            for m in spec.measures if spec is not None else []:
+                if m.sql_expr and name in (m.original_name, m.measure_name):
+                    return f"MEASURE({m.measure_name})"
+        return None
+
+    return SlicerKwargs(group_facts=set(facts), measure_ref=measure_ref)
+
+
+# ── Emit: the source and joins from the facts' emitted views ───────────────
+
+
+@contextmanager
+def set_aside(pipeline: MetricViewPipeline) -> Iterator[dict[str, MetricViewSpec]]:
+    """Keep the multi-fact views out of the source-layer binding (they read no table of their
+    own: their source is the union of the facts' emitted sources)."""
+    keys = list(getattr(pipeline, "multi_fact_layouts", None) or {})
+    aside = {k: pipeline.all_specs.pop(k) for k in keys if k in pipeline.all_specs}
+    try:
+        yield aside
+    finally:
+        pipeline.all_specs.update(aside)
+
+
+def reassemble(
+    pipeline: MetricViewPipeline,
+    aside: Mapping[str, MetricViewSpec],
+    emitted: Mapping[str, MetricViewSpec] | None,
+) -> dict[str, MetricViewSpec]:
+    """The emit specs with each multi-fact view rebuilt on what its facts' views emit: the
+    union reads each fact's emitted source (a source-layer view in read mode), and each join
+    the emitted dimension source. A join no fact keeps is dropped with what reads it."""
+    out = dict(emitted or {})
+    layouts: Mapping[str, Layout] = getattr(pipeline, "multi_fact_layouts", {}) or {}
+    for key, spec in aside.items():
+        layout = layouts[key]
+        bound = {f: out.get(f) or pipeline.all_specs[f] for f in layout.facts}
+        joins, dropped = [], set()
+        for j in layout.joins:
+            sources = [
+                str(e.get("source"))
+                for f, alias in j.original.items()
+                for e in bound[f].joins or []
+                if e.get("name") == alias
+            ]
+            if sources:
+                joins.append({**j.join, "source": sources[0]})
+            else:
+                dropped.add(j.alias)
+        dims = [
+            d for d in spec.dimensions if not (alias_refs(str(d.get("expr"))) & dropped)
+        ]
+        measures, gaps = [], list(spec.untranslatable)
+        for m in spec.measures:
+            if alias_refs(str(m.sql_expr or "")) & dropped:
+                gaps.append(_to_gap(m, "it reads a dimension no fact's view keeps"))
+            else:
+                measures.append(m)
+        try:
+            source_sql = _union(layout, bound)
+        except _Refusal as refusal:
+            logger.warning("[MultiFact] %s keeps its planned source: %s", key, refusal)
+            source_sql = spec.source_sql
+        out[key] = replace(
+            spec,
+            joins=joins,
+            dimensions=dims,
+            measures=measures,
+            untranslatable=gaps,
+            source_sql=source_sql,
+            source_filter="",
+        )
+    return out

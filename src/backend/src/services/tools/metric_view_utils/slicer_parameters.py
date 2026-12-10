@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -190,6 +190,10 @@ class ViewSlicerPlan:
     # The tables with a view (facts and mapping-only tables): a branch may read no other.
     fact_keys: set[str] = field(default_factory=set)
     cross_fact: set[str] = field(default_factory=set)  # declined: reads another fact
+    # A multi-fact view (multi_fact_views): the facts a branch may read, and how a measure
+    # reference is read there (MEASURE() of a fact's measure); empty / None on other views.
+    group_facts: set[str] = field(default_factory=set)
+    measure_ref: Callable[[str], str | None] | None = None
 
     def public_parameters(self) -> list[dict[str, object]]:
         """The parameters the LLM context names (those with a default, so usable)."""
@@ -310,13 +314,16 @@ def plan_view(
     llm_enabled: bool,
     trivial_only: bool,
     fact_keys: set[str] | None = None,
+    group_facts: set[str] | None = None,
+    measure_ref: Callable[[str], str | None] | None = None,
 ) -> ViewSlicerPlan:
     """Rewrite the selector reads of the view's measures and register their parameters.
 
     ``rows`` are the view's measures as ``process_table`` receives them; the returned
     ``process_rows`` replace them. ``all_rows`` is the whole model (branch references).
     ``fact_keys`` are the tables with a view: a measure that reads another one than
-    ``table_key`` is not translated here (``cross_fact_reason``).
+    ``table_key`` is not translated here (``cross_fact_reason``), unless it is one of
+    ``group_facts`` (a multi-fact view, ``multi_fact_views.slicer_kwargs``).
     """
     measure_rows: dict[str, dict] = {}
     for row in all_rows:
@@ -334,6 +341,8 @@ def plan_view(
         connected=connected,
         taken=set(taken_names),
         fact_keys=set(fact_keys or ()),
+        group_facts=set(group_facts or ()),
+        measure_ref=measure_ref,
     )
     dispositions: list[tuple[dict, _Candidate | None]] = []
 
@@ -345,7 +354,9 @@ def plan_view(
             continue
         reason = _hard_decline(dax, connected, dax_by_name)
         if not reason:
-            reason = cross_fact_reason(dax, table_key, measure_rows, plan.fact_keys)
+            reason = cross_fact_reason(
+                dax, table_key, measure_rows, plan.fact_keys, plan.group_facts
+            )
             if reason:
                 plan.cross_fact.add(name)
         if reason:
@@ -685,12 +696,16 @@ def _branch_sql(
         raise DispatchDecline("a branch refers to measures too deeply")
     branch = expanded_body(branch)  # VARs inlined: a referenced measure often has them
     reason = cross_fact_reason(
-        branch, plan.table_key, plan.measure_rows, plan.fact_keys
+        branch, plan.table_key, plan.measure_rows, plan.fact_keys, plan.group_facts
     )
     if reason:
         raise DispatchDecline(f"a branch {reason}")
 
     def resolve_ref(name: str) -> str:
+        if plan.measure_ref is not None:
+            ref = plan.measure_ref(name)
+            if ref:
+                return ref
         return _branch_sql(plan, plan.reference_dax(name), translator, depth + 1)
 
     def translate_text(text: str) -> str:

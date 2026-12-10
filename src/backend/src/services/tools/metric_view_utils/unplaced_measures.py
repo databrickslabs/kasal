@@ -23,6 +23,7 @@ from typing import Protocol
 
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .measure_allocator import BROKEN_KEY, CROSS_FACT_KEY, UNASSIGNED, VERDICT_KEY
+from .multi_fact_builder import REASON_KEY as MULTI_FACT_REASON_KEY
 from .prior_year import HELPER_OF
 from .sourceless_tables import reason as sourceless_reason
 from .utils import to_snake_case
@@ -131,10 +132,12 @@ def unplaced_reason(
     name = _name(row)
     if name in rooted:
         return sourceless_reason(rooted[name])
-    return (
+    reason = (
         f"in no view: {_table_reason(table, mquery_tables)}, and "
         f"{_reference_reason(row)}"
     )
+    multi_fact = row.get(MULTI_FACT_REASON_KEY)
+    return f"{reason}; {multi_fact}" if multi_fact else reason
 
 
 def collect_unplaced(

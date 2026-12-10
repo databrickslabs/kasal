@@ -1,0 +1,523 @@
+"""The parts of a multi-fact view (``multi_fact_views.py`` has the design): which measures
+combine facts and into which groups, the merged joins, the copies of the facts' measures with
+their fact tag, and the combining measures translated on the union. Pure apart from the
+pipeline's own translation call (``_translate_group``).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+from .data_classes import MetricViewSpec, TableInfo, TranslationResult
+from .multi_fact_sql import (
+    aggregate_calls,
+    alias_refs,
+    bare_names,
+    is_tagged,
+    measure_refs,
+    rename_alias,
+    source_columns,
+    tag_aggregates,
+    tag_call,
+)
+from .slicer_selection_rows import facts_read
+from .utils import to_snake_case
+
+if TYPE_CHECKING:
+    from .pipeline import MetricViewPipeline
+
+logger = logging.getLogger(__name__)
+
+MODE_KEY = "multi_fact_views"
+OFF = "off"
+CONFORMED = "conformed"
+MODES = (OFF, CONFORMED)
+PREFIX = "multi_fact_"
+#: Mapping-row key: why a measure over several facts got no multi-fact view.
+REASON_KEY = "_multi_fact_reason"
+_QUALIFIED = re.compile(r"(?:'([^']+)'|(?<![\w\]])([A-Za-z_][\w.]*))\s*\[")
+_SOURCE_DOT = re.compile(r"(?<![\w.`])source\.", re.IGNORECASE)
+
+
+def mode(config: Mapping[str, object] | None) -> str:
+    """The option's value; an unknown value is ``off`` (logged)."""
+    value = str((config or {}).get(MODE_KEY) or OFF).strip().lower()
+    if value not in MODES:
+        logger.warning("[MultiFact] unknown %s %r: off", MODE_KEY, value)
+        return OFF
+    return value
+
+
+def enabled(config: Mapping[str, object] | None) -> bool:
+    return mode(config) == CONFORMED
+
+
+def _pbi_name(row: Mapping[str, object]) -> str:
+    return str(row.get("original_name") or row.get("measure_name") or "")
+
+
+def _dax(row: Mapping[str, object]) -> str:
+    return str(row.get("dax_expression") or row.get("expression") or "")
+
+
+def _on(join: Mapping[str, object]) -> str:
+    return str(join.get("join_on") or join.get("on") or "")
+
+
+def _nested(join: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """The joins hung off a join (a snowflake dimension)."""
+    nested = join.get("joins")
+    return (
+        [j for j in nested if isinstance(j, Mapping)]
+        if isinstance(nested, list)
+        else []
+    )
+
+
+# ── Layout: the union's columns and joins ─────────────────────────────────
+
+
+@dataclass
+class _Join:
+    """One join of the view: declared once, keyed by its own union column(s)."""
+
+    alias: str
+    join: dict  # the join as written (on rewritten to the key columns)
+    keys: list[str]  # union key columns, in the order of the on clause
+    own_keys: dict[str, list[str]] = field(default_factory=dict)  # fact -> own columns
+    original: dict[str, str] = field(default_factory=dict)  # fact -> its alias there
+
+
+@dataclass
+class Layout:
+    """What the emit step needs to rebuild the source from the facts' emitted views."""
+
+    facts: list[str]
+    joins: list[_Join]
+    columns: dict[str, dict[str, str]]  # fact -> {union column: own column}
+    order: list[str]  # union columns after the tag
+
+
+def _identity(join: Mapping[str, object]) -> tuple[str, str, str]:
+    """A join with its fact-side columns and its alias abstracted: two facts with the same
+    identity join the same dimension table on the same dimension column (conformed)."""
+    alias = str(join.get("name") or "")
+    on = _on(join)
+    count = iter(range(1000))
+    template = re.sub(
+        r"(?<![\w.`])source\.(?:`[^`]+`|\w+)",
+        lambda _m: f"source.{{{next(count)}}}",
+        on,
+        flags=re.IGNORECASE,
+    )
+    template = rename_alias(template, alias, "{dim}") if alias else template
+    nested = repr(
+        sorted(
+            (str(j.get("source")), rename_alias(_on(j), alias, "{dim}"))
+            for j in _nested(join)
+        )
+    )
+    return str(join.get("source") or "").lower(), template.lower(), nested
+
+
+def _fact_keys_of(join: Mapping[str, object]) -> list[str]:
+    on = _on(join)
+    return [
+        m.group(1) or m.group(2)
+        for m in re.finditer(r"(?<![\w.`])source\.(?:`([^`]+)`|(\w+))", on, re.I)
+    ]
+
+
+def _merge_joins(
+    facts: list[str], specs: Mapping[str, MetricViewSpec]
+) -> tuple[list[_Join], dict[str, dict[str, str]]]:
+    """The view's joins (each identity once) and, per fact, its alias -> the view's alias."""
+    joins: list[_Join] = []
+    by_identity: dict[tuple[str, str, str], _Join] = {}
+    renames: dict[str, dict[str, str]] = {f: {} for f in facts}
+    taken: set[str] = set()
+    for fact in facts:
+        for raw in specs[fact].joins or []:
+            alias = str(raw.get("name") or "")
+            ident = _identity(raw)
+            keys = _fact_keys_of(raw)
+            if not alias or not keys:
+                continue
+            found = by_identity.get(ident)
+            if found is None:
+                final = (
+                    alias if alias.lower() not in taken else f"{alias}_{_snake(fact)}"
+                )
+                taken.add(final.lower())
+                outs = [
+                    f"kasal_{final}_key" if len(keys) == 1 else f"kasal_{final}_key{i}"
+                    for i in range(len(keys))
+                ]
+                found = _Join(final, _rewrite_join(raw, alias, final, outs), outs)
+                by_identity[ident] = found
+                joins.append(found)
+            found.own_keys[fact] = keys
+            found.original[fact] = alias
+            renames[fact][alias] = found.alias
+    return joins, renames
+
+
+def _rewrite_join(
+    raw: Mapping[str, object], alias: str, final: str, outs: list[str]
+) -> dict:
+    count = iter(range(len(outs)))
+    on = re.sub(
+        r"(?<![\w.`])source\.(?:`[^`]+`|\w+)",
+        lambda _m: f"source.{outs[next(count)]}",
+        _on(raw),
+        flags=re.IGNORECASE,
+    )
+    join = dict(raw)
+    join.pop("on", None)
+    join["name"] = final
+    join["join_on"] = rename_alias(on, alias, final) if final != alias else on
+    if final != alias and join.get("joins"):
+        join["joins"] = [
+            {**j, "join_on": rename_alias(_on(j), alias, final)} for j in _nested(join)
+        ]
+    return join
+
+
+def _snake(name: str) -> str:
+    return to_snake_case(name) or "fact"
+
+
+def _renamed(text: str, renames: Mapping[str, str]) -> str:
+    for old, new in renames.items():
+        if old != new:
+            text = rename_alias(text, old, new)
+    return text
+
+
+# ── The group's measures ───────────────────────────────────────────────────
+
+
+@dataclass
+class _Group:
+    key: str
+    facts: list[str]
+    names: list[str]  # Power BI names of the combining measures
+    rows: list[dict]
+
+
+@dataclass
+class _Copy:
+    measure: TranslationResult
+    facts: set[str]
+
+
+def _fact_views(pipeline: MetricViewPipeline) -> set[str]:
+    """The tables with a view of their own and a table to read: the facts, including the
+    ones a measure promoted to a view."""
+    return {
+        k
+        for k, spec in pipeline.all_specs.items()
+        if k in pipeline.mquery_tables
+        and spec.source_table
+        and not k.startswith(PREFIX)
+    }
+
+
+def _translated_names(specs: Mapping[str, MetricViewSpec]) -> set[str]:
+    return {
+        str(m.original_name)
+        for spec in specs.values()
+        for m in spec.measures
+        if m.sql_expr and m.original_name
+    }
+
+
+def _by_name(mapping: list[dict]) -> dict[str, dict]:
+    rows: dict[str, dict] = {}
+    for row in mapping:
+        for key in ("measure_name", "original_name"):
+            if row.get(key):
+                rows.setdefault(str(row[key]), row)
+    return rows
+
+
+def _join_identities(spec: MetricViewSpec) -> set[tuple[str, str, str]]:
+    return {_identity(j) for j in spec.joins or [] if _fact_keys_of(j)}
+
+
+def _candidates(
+    pipeline: MetricViewPipeline, facts: set[str]
+) -> dict[str, tuple[dict, set[str]]]:
+    """Power BI name -> (row, facts) of each measure over several facts no view translates."""
+    by_name = _by_name(pipeline.mapping)
+    placed = _translated_names(pipeline.all_specs)
+    out: dict[str, tuple[dict, set[str]]] = {}
+    for row in pipeline.mapping:
+        name = _pbi_name(row)
+        if (
+            not name
+            or name in placed
+            or name in out
+            or row.get("_prior_year_helper_of")
+        ):
+            continue
+        read = facts_read(_dax(row), by_name, facts)
+        if read is not None and len(read) >= 2:
+            out[name] = (row, set(read))
+    return out
+
+
+def _groups(
+    pipeline: MetricViewPipeline, facts: set[str]
+) -> tuple[list[_Group], dict[str, str]]:
+    """The groups of facts the combining measures connect, and the measures refused (no
+    conformed dimension)."""
+    identities = {f: _join_identities(pipeline.all_specs[f]) for f in facts}
+    parent = {f: f for f in facts}
+
+    def find(f: str) -> str:
+        while parent[f] != f:
+            parent[f] = parent[parent[f]]
+            f = parent[f]
+        return f
+
+    accepted: dict[str, tuple[dict, set[str]]] = {}
+    refused: dict[str, str] = {}
+    for name, (row, read) in sorted(_candidates(pipeline, facts).items()):
+        shared = set.intersection(*(identities[f] for f in read))
+        if not shared:
+            refused[name] = (
+                f"multi-fact view: the facts it reads ({', '.join(sorted(read))}) share no "
+                "conformed dimension (no dimension table that every one of them joins on "
+                "the same column), so no grouping of a combined view filters them alike"
+            )
+            row[REASON_KEY] = refused[name]
+            continue
+        accepted[name] = (row, read)
+        first, *rest = sorted(read)
+        for other in rest:
+            parent[find(other)] = find(first)
+    members: dict[str, list[str]] = {}
+    for name, (_row, read) in accepted.items():
+        members.setdefault(find(next(iter(read))), []).append(name)
+    groups = []
+    for names in members.values():
+        group_facts = sorted(set().union(*(accepted[n][1] for n in names)))
+        key = PREFIX + "_".join(_snake(f) for f in group_facts)
+        groups.append(
+            _Group(
+                key, group_facts, sorted(names), [accepted[n][0] for n in sorted(names)]
+            )
+        )
+    return sorted(groups, key=lambda g: g.key), refused
+
+
+def _rewrite_qualifiers(dax: str, facts: list[str], key: str) -> str:
+    """The DAX with each ``Fact[col]`` of the group read as ``'<key>'[col]``."""
+    lowered = {f.lower() for f in facts}
+
+    def sub(m: re.Match[str]) -> str:
+        table = m.group(1) or m.group(2)
+        if table.lower() not in lowered:
+            return m.group(0)
+        return f"{key}["
+
+    return _QUALIFIED.sub(sub, dax)
+
+
+def _closure_rows(
+    rows: Sequence[Mapping[str, object]], by_name: Mapping[str, dict]
+) -> list[dict]:
+    """The rows and every measure they reference, transitively (by ``[Name]``)."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    queue = list(rows)
+    while queue:
+        row = queue.pop(0)
+        name = _pbi_name(row)
+        if name in seen:
+            continue
+        seen.add(name)
+        out.append(dict(row))
+        for ref in re.findall(r"(?<!['\w])\[([^\]]+)\]", _dax(row)):
+            ref_row = by_name.get(ref)
+            if ref_row is not None and _pbi_name(ref_row) not in seen:
+                queue.append(ref_row)
+    return out
+
+
+def _known_columns(pipeline: MetricViewPipeline, fact: str) -> dict[str, str]:
+    """lower -> own spelling of the fact's columns, as far as the input says."""
+    spec = pipeline.all_specs[fact]
+    names: list[str] = list(spec.fact_columns or []) + list(
+        spec.derived_source_columns or []
+    )
+    info = pipeline.mquery_tables.get(fact)
+    if info is not None:
+        names += list(info.group_by_columns or [])
+        for agg in info.aggregate_columns or []:
+            names += [str(agg.get("source_col") or ""), str(agg.get("name") or "")]
+        names += [
+            str(c.get("name") or "")
+            for c in info.calculated_columns or []
+            if isinstance(c, dict)
+        ]
+    names += list((pipeline.source_columns or {}).get(fact) or [])
+    return {n.lower(): n for n in names if n}
+
+
+def _union_info(key: str, known: Mapping[str, Mapping[str, str]]) -> TableInfo:
+    cols: dict[str, str] = {}
+    for fact_cols in known.values():
+        for low, own in fact_cols.items():
+            cols.setdefault(low, own)
+    return TableInfo(
+        table_name=key,
+        source_table=key,
+        aggregate_columns=[],
+        group_by_columns=sorted(cols.values()),
+        calculated_columns=[],
+        is_fact=True,
+        full_sql="",
+    )
+
+
+class _Refusal(Exception):
+    """A measure of the view that cannot be placed exactly; the message is the reason."""
+
+
+def _columns_read(text: str, known: Mapping[str, str]) -> dict[str, str]:
+    """The columns ``text`` reads (``source.<col>`` and bare names the fact has), lower
+    case -> the fact's own spelling."""
+    cols = {c.lower(): known.get(c.lower(), c) for c in source_columns(text)}
+    for bare in bare_names(_SOURCE_DOT.sub(" ", text)) & set(known):
+        cols.setdefault(bare, known[bare])
+    return cols
+
+
+class _Builder:
+    """Builds one group's view: copies, combining measures, dimensions, the union."""
+
+    def __init__(self, pipeline: MetricViewPipeline, group: _Group) -> None:
+        self.p = pipeline
+        self.g = group
+        self.specs = {f: pipeline.all_specs[f] for f in group.facts}
+        self.known = {f: _known_columns(pipeline, f) for f in group.facts}
+        self.joins, self.renames = _merge_joins(group.facts, self.specs)
+        self.joiners = {j.alias: set(j.own_keys) for j in self.joins}
+        self.used: dict[str, dict[str, str]] = {f: {} for f in group.facts}
+        self.copies: dict[str, _Copy] = {}
+        self.dim_renames: dict[str, dict[str, str]] = {f: {} for f in group.facts}
+
+    # Measures copied from the facts' views.
+    def _on_fact(
+        self, name: str, prefer: str | None
+    ) -> list[tuple[str, TranslationResult]]:
+        found = [
+            (f, m)
+            for f in self.g.facts
+            for m in self.specs[f].measures
+            if m.measure_name == name and m.sql_expr
+        ]
+        if prefer is not None and any(f == prefer for f, _ in found):
+            return [(f, m) for f, m in found if f == prefer][:1]
+        return found
+
+    def copy(
+        self, name: str, prefer: str | None, processed: Mapping[str, TranslationResult]
+    ) -> None:
+        """Place measure ``name`` (a ``MEASURE()`` reference) on the view, with its own
+        references; raises ``_Refusal`` when it is not one fact's measure."""
+        if name in self.copies:
+            return
+        found = self._on_fact(name, prefer)
+        firsts = {f: m for f, m in reversed(found)}
+        if len(firsts) > 1:
+            raise _Refusal(
+                f"it reads {name}, a measure the views of {', '.join(sorted(firsts))} "
+                "each define, so which fact it means is not known"
+            )
+        if firsts:
+            fact, measure = next(iter(firsts.items()))
+            sql = _renamed(str(measure.sql_expr), self.renames[fact])
+            self.used[fact].update(_columns_read(sql, self.known[fact]))
+            copied = replace(measure, sql_expr=tag_aggregates(sql, fact))
+            self.copies[name] = _Copy(copied, {fact})
+            for ref in measure_refs(sql):
+                self.copy(ref, fact, processed)
+            return
+        other = processed.get(name)
+        if other is None or not other.sql_expr:
+            raise _Refusal(f"it reads {name}, which no view of its facts translates")
+        self.copies[name] = _Copy(other, set())
+        self.place(other, processed)
+
+    def place(
+        self, measure: TranslationResult, processed: Mapping[str, TranslationResult]
+    ) -> None:
+        """Tag the aggregates a measure translated on the union writes itself, by the fact
+        whose columns each reads, and place what it references."""
+        sql = str(measure.sql_expr)
+        facts: set[str] = set()
+        for call in reversed(aggregate_calls(sql)):
+            text = call.text(sql)
+            if is_tagged(text):
+                continue
+            fact = self._owner(text)
+            self.used[fact].update(_columns_read(text, self.known[fact]))
+            facts.add(fact)
+            sql = tag_call(sql, call, fact)
+        measure.sql_expr = sql
+        for ref in measure_refs(sql):
+            self.copy(ref, None, processed)
+            facts |= self.copies[ref].facts
+        entry = self.copies.get(measure.measure_name)
+        if entry is not None:
+            entry.facts = facts
+
+    def _owner(self, text: str) -> str:
+        cols = {c.lower() for c in source_columns(text)}
+        bare = bare_names(_SOURCE_DOT.sub(" ", text))
+        candidates = set(self.g.facts)
+        for col in cols:
+            candidates = {f for f in candidates if col in self.known[f]}
+        cols |= {b for b in bare if any(b in self.known[f] for f in self.g.facts)}
+        for col in cols:
+            candidates = {f for f in candidates if col in self.known[f]}
+        for alias in alias_refs(text):
+            if alias in self.joiners:
+                candidates &= self.joiners[alias]
+        if not cols and not (alias_refs(text) & set(self.joiners)):
+            raise _Refusal(
+                f"its aggregate {text[:60]!r} reads no fact column, so which fact's rows it "
+                "aggregates is not known on a combined view"
+            )
+        if len(candidates) != 1:
+            which = ", ".join(sorted(candidates)) or "none of its facts"
+            raise _Refusal(
+                f"its aggregate {text[:60]!r} reads columns of {which}; one aggregate must "
+                "read one fact"
+            )
+        return next(iter(candidates))
+
+
+def _translate_group(
+    pipeline: MetricViewPipeline, group: _Group, joins: list[dict]
+) -> MetricViewSpec:
+    """The group's combining measures translated on the union by the normal path."""
+    by_name = _by_name(pipeline.mapping)
+    rows = _closure_rows(group.rows, by_name)
+    for row in rows:
+        row["dax_expression"] = _rewrite_qualifiers(_dax(row), group.facts, group.key)
+        row["proposed_allocation"] = group.key
+    known = {f: _known_columns(pipeline, f) for f in group.facts}
+    pipeline._enrichment_joins[group.key] = joins
+    pipeline.multi_fact_groups[group.key] = list(group.facts)
+    try:
+        return pipeline._process_table(group.key, _union_info(group.key, known), rows)
+    finally:
+        pipeline._enrichment_joins.pop(group.key, None)

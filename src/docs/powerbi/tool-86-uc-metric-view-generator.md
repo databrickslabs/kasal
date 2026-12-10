@@ -353,6 +353,81 @@ Limits:
 - A measure that is also translated on its own fact view stays there, so it appears on both views. Each view is compared on its own.
 - Columns of unparsed tables are unknown to the generator, so a measure that reads one is not accepted. On a model with unparsed tables this is the usual reason nothing is combined.
 
+### Measures over several facts (`multi_fact_views`)
+
+Pipeline config key `multi_fact_views` (in `config_json`): `off` (default) or `conformed`. Off, nothing changes; the offline benchmark output is identical. With `conformed`, each group of facts that measures over several facts connect gets one more view, `multi_fact_<fact>_<fact>…`; the facts' own views are not changed. It runs offline, in read mode and outside it, and needs no reconciliation (unlike `cross_table_union_sources` above, which is limited to two facts at their shared grain).
+
+Typical measures: `[A] + [B]`, `DIVIDE([A], [B])` and `[A] - SUM(Fact2[x])` with `A` on one fact and `B` on another, and `SWITCH(SELECTEDVALUE(Selector[c]), "x", [A], "y", [B])`.
+
+How the view is built (`multi_fact_views.py`, `multi_fact_builder.py`, `multi_fact_sql.py`):
+
+- **Source.** A `UNION ALL` of the facts' rows, inline in the view's `source:`. Each arm reads what the fact's own view reads, such as its source table, its source query or (in read mode) its source view, with its view filter. It tags each row with its fact in `kasal_fact`. Each fact's columns keep their names; a column another fact does not have is `NULL` in that arm. Nothing is joined or pre-aggregated, so no row is multiplied.
+- **Joins.** Every dimension join of the facts is declared once, keyed by a union column of its own (`kasal_<alias>_key`). The arm of each fact that joins that dimension table on the same dimension column fills the key (the dimension is conformed for those facts); the other arms leave it `NULL`. A dimension therefore filters only the facts related to it, as the relationships do in Power BI. The view keeps the dimensions the facts' views write.
+- **Measures.** Every aggregate reads its own fact's rows only: `SUM(source.amount) FILTER (WHERE kasal_fact = 'Orders')`. A measure of a fact's view is copied with only that filter added, so sums, `COUNT(*)`, `MAX` and distinct counts aggregate the same raw rows as on the fact's view. A non-additive aggregate stays exact. A combining measure is translated by the normal translator; its references become `MEASURE()` of the copies, placed before it. Each aggregate it writes itself is tagged with the one fact whose columns it reads.
+- **Selection measures.** On this view, the selection planner (`selection_measures`) allows a branch that reads any fact of the group (`cross_fact_reason` with the group's facts). A branch that is a measure reference becomes `MEASURE()` of the fact's measure. On every other view a branch from another fact is still declined.
+
+```yaml
+source: |-
+  SELECT 'Returns' AS kasal_fact, f.`return_quantity` AS `return_quantity`, NULL AS `quantity`,
+         f.`store_id` AS `kasal_store_key`, f.`return_date` AS `kasal_calendar_key`
+  FROM `cat`.`sch`.`returns` AS f
+  UNION ALL
+  SELECT 'Sales' AS kasal_fact, NULL AS `return_quantity`, f.`quantity` AS `quantity`,
+         f.`store_id` AS `kasal_store_key`, f.`order_date` AS `kasal_calendar_key`
+  FROM `cat`.`sch`.`sales` AS f
+joins:
+  - name: calendar
+    source: cat.sch.calendar
+    "on": source.kasal_calendar_key = calendar.date
+measures:
+  - name: units_sold
+    expr: SUM(source.quantity) FILTER (WHERE kasal_fact = 'Sales')
+  - name: returned_units
+    expr: SUM(source.return_quantity) FILTER (WHERE kasal_fact = 'Returns')
+  - name: return_rate
+    expr: MEASURE(returned_units) / NULLIF(MEASURE(units_sold), 0)
+```
+
+**When it equals Power BI.** Grouped and filtered by dimensions that reach every fact a measure reads, each part is filtered as Power BI filters it, so the measure equals Power BI. A dimension that reaches only some of those facts differs. For example, `channel` is a column of Sales only, so a Sales-and-Returns measure grouped by channel has a blank Returns part. Power BI shows that part unfiltered (the Returns total on every channel). The view puts it on the row of no channel. Every measure on the view that has such a dimension says so in its `stated_difference`, naming the dimensions and the facts they do not reach. A measure with none is exact for every query.
+
+**Refused, with the reason.**
+
+- A measure whose facts share no conformed dimension stays a gap. Its reason ("share no conformed dimension") is in `limitations.multi_fact_views.refused`; when the measure is in no view, the reason is also in its review reason.
+- On the view, some measures go to its untranslated list with the reason:
+  - a measure that reads a measure name two facts define differently;
+  - an aggregate that reads no fact column (a `COUNT(*)` written by the combining measure itself);
+  - an aggregate that reads a column several facts have (`company_code` in both).
+- A measure that a fact's view already translates is not moved.
+
+The output lists each view's facts, measures and untranslated measures under `limitations.multi_fact_views.views`.
+
+**Verified.**
+
+- Offline: `tests/unit/services/tools/metric_view_utils/test_multi_fact_views.py` runs a made-up two-fact model with option on. The model has a shared calendar and company, a dimension only one fact has, a sum, a ratio, a distinct count, a selection over both facts, and a fact with no shared dimension. The test executes the view on SQLite and compares each measure with a value computed by hand.
+- Benchmark, `synthetic_retail` with the option on: `Return Rate` and `Net Sales After Returns` newly translate, 22 → 24 business measures. Both have the stated difference "by channel the part of Returns is blank".
+- Live on 2026-12-10, `synthetic_retail` in a scratch schema on a SQL warehouse:
+  - `Return Rate` by year and region and `Net Sales After Returns` by month equal hand-written SQL on the same rows;
+  - the copies of `units_sold`, `returned_units` and `sales_amount` equal the facts' own views by category;
+  - a tagged `COUNT(*)` and `COUNT(DISTINCT …)` are exact;
+  - `returned_units` by channel is blank per channel, with the total on the row of no channel.
+
+**Why this design** (checked against the public metric view docs: joins, composability, YAML syntax, materialization):
+
+- A view has one `source`, which may be a SQL query. Its joins are `LEFT OUTER` and must be many-to-one ("if the join produces a fan-out, measures return incorrect results"). Joining two facts is therefore never correct; adding their rows is.
+- `MEASURE()` composes measures "defined earlier in the same metric view", hence the copies come first.
+- Aggregate `FILTER (WHERE …)` clauses are documented measures.
+- Rejected:
+  - Pre-aggregating each fact to the shared grain and joining the aggregates (`FULL OUTER`) is exact only at that grain or coarser and wrong for distinct counts.
+  - A `one_to_many` join of each fact from a spine of the shared keys (available on the warehouse used above; the docs require DBR 18.1 and YAML 1.1) aggregates each fact separately. But the spine must itself be a union of the facts' keys, "a single aggregation function must reference columns from only one source", so a base measure's `FILTER` on a dimension column does not carry over, and no column of a one-to-many join can be a field. A fact's own dimensions, such as `channel`, would be lost, with no gain in exactness for the queries both accept.
+- Materialization: these views have no parameters unless a selection measure adds one, and a measure with several aggregates or a `MEASURE()` composition matches exactly only (no rollup), as on any view.
+
+Limits:
+
+- A measure over facts that share no dimension has no view (by design).
+- The copies of the facts' measures are placements too: on the combined view they carry the stated difference of the dimensions that do not reach their fact.
+- Not compared with Power BI by the reconciliation loop yet.
+- A fact's view filter (`filter:`) that reads a joined table cannot be applied in a union arm: that group gets no view, and its measures keep their reasons (logged).
+
 ---
 
 ### Ranks over a dimension (`static_ranks`)
@@ -442,6 +517,7 @@ The view is left as it is, with the reason under `limitations.calendar_rows`, wh
 | `what_if_mode` | No | `parameter` | `parameter` (a metric view parameter, interactive) or `constant` (the value fixed in the measures). See "What-if parameters". |
 | `selection_measures` | No | `parameter` | `parameter`: a slicer reader, a measure picked by a slicer and a switch on `ISFILTERED` / `HASONEVALUE` / `ISINSCOPE` become metric view parameters (default "nothing selected" / the grand total), each with a stated difference; `off`: they stay gaps. Also a pipeline config key; when it is not set, the old key `slicer_parameters` (`true` / `false`) is read. Any other value is refused. See "Measures that read a slicer or parameter". |
 | `static_ranks` | No | `false` | `true` computes a rank over a dimension (`RANKX(ALL(Dim), [Measure])`) in the view's source over all data, and the Top N / Other measures that read it. See "Ranks over a dimension". |
+| `multi_fact_views` | No | `off` | `conformed` adds one view per group of facts that measures over several facts connect: a tagged `UNION ALL` of the facts' rows, each aggregate on its own fact's rows, each measure with a stated difference for the dimensions that do not reach its facts. Set it in `config_json` (pipeline config key); an unknown value is `off`. See "Measures over several facts". |
 | `calendar_rows` | No | `off` | `calendar` gives each view whose window measures order by the calendar a row for every calendar key without facts, as Power BI evaluates every calendar period. Any other value is refused. See "Calendar rows". |
 | `config_json` | No | `{}` | Pipeline config (see [Config Guide](../UCMV_PIPELINE_CONFIG_GUIDE.md)). In a flow, the config handed off by Tool 90 fills an empty value. A value that holds switches only (for example `{"read_from_source_layer": true, "slicer_parameters": true}`) is kept on top of the handed-off config; a value that is a pipeline config of its own (`join_key_map`, `enrichment_joins`, `filter_sets` or `measure_resolutions`) is left as it is. |
 | `catalog` | No | `main` | Target Unity Catalog name |
