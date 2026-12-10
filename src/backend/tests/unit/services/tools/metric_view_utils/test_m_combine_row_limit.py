@@ -155,8 +155,10 @@ class TestDecisionOrder:
 class TestLabels:
     def _specs(self):
         def m(name, dax):
+            # The fields a real TranslationResult always has (inherit reads MEASURE() refs).
             return SimpleNamespace(
-                original_name=name, dax_expression=dax, helper_of=None,
+                measure_name=name.lower().replace(" ", "_"), original_name=name,
+                sql_expr=None, dax_expression=dax, helper_of=None,
                 approximation="", stated_difference="",
             )
 

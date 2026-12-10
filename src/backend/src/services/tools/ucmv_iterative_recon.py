@@ -48,6 +48,11 @@ from src.services.tools.metric_view_utils.translation_source import (
 from src.services.tools.uc_metric_view_generator_utils.manual_overrides import (
     parse_manual_overrides,
 )
+from src.services.tools.ucmv_recon_warnings import (
+    refused_problems,
+    run_problems,
+    uncompared_warning,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -379,16 +384,13 @@ def run_iterative_ucmv_generation(
     if approximated is not None:
         output["approximations_reconciled"] = approximated
     problems = run_problems(as_map(source_layer.get("report")), result.stop_reason)
-    problems += _uncompared_warning(as_map(output["reconciliation_status"]))
+    problems += uncompared_warning(as_map(output["reconciliation_status"]))
     problems += refused_problems(as_map(output.get("deploy_refused")))
     if problems:
         # A headless run lists these under tool_warnings (kasal.sdk.tool_flags).
         output["warnings"] = [*as_list(output.get("warnings")), *problems]
     # What a person has to check, per measure: statistics only, no values.
     return with_review(output, _loads(context.get("config_json")))
-
-
-_MAX_NAMES_IN_WARNING = 5
 
 
 def refused_output(result: LoopResult) -> dict[str, object]:
@@ -409,66 +411,6 @@ def refused_output(result: LoopResult) -> dict[str, object]:
             for k, v in sorted(refused.items())
         },
     }
-
-
-def refused_problems(refused: Mapping[str, object]) -> list[str]:
-    """The warning for the refused views, by name."""
-    if not refused:
-        return []
-    names = sorted(str(k) for k in refused)
-    shown = ", ".join(names[:_MAX_NAMES_IN_WARNING])
-    more = len(names) - _MAX_NAMES_IN_WARNING
-    return [
-        f"deploy: {len(names)} metric view(s) refused by the warehouse and not healed ({shown}"
-        + (f" and {more} more" if more > 0 else "")
-        + "); they are left out of the definitions, each error is in deploy_refused"
-    ]
-
-
-_NOTHING_COMPARED = {
-    "deploy_failed": "no metric view was deployed, so nothing was compared with Power BI",
-    "no_recon": "no cell was compared with Power BI",
-}
-
-
-def run_problems(layer_report: RawMap, stop_reason: str) -> list[str]:
-    """What the loop skipped without failing, as texts for the answer's ``warnings``: the
-    source-layer views that were not created (by name), and a loop that ended without
-    comparing anything. The per-view reasons stay in ``cycles[].deploy_failures``."""
-    problems: list[str] = []
-    failures = sorted(str(table) for table in as_map(layer_report.get("failures")))
-    if failures:
-        shown = ", ".join(failures[:_MAX_NAMES_IN_WARNING])
-        more = len(failures) - _MAX_NAMES_IN_WARNING
-        problems.append(
-            f"source layer: {len(failures)} view(s) not created ({shown}"
-            + (f" and {more} more" if more > 0 else "")
-            + "); the metric views that read them were not deployed or compared — "
-            "see cycles[].deploy_failures for each reason"
-        )
-    if stop_reason in _NOTHING_COMPARED:
-        problems.append(
-            f"reconciliation: {_NOTHING_COMPARED[stop_reason]} "
-            f"(stop_reason {stop_reason}) — see cycles[] for the reasons"
-        )
-    return problems
-
-
-def _uncompared_warning(status: RawMap) -> list[str]:
-    """One warning naming the views that were not compared with Power BI (any reason)."""
-    views = as_map(status.get("views"))
-    names = sorted(
-        v for v, entry in views.items() if as_map(entry).get("status") != "compared"
-    )
-    if not names:
-        return []
-    shown = ", ".join(names[:_MAX_NAMES_IN_WARNING])
-    more = len(names) - _MAX_NAMES_IN_WARNING
-    return [
-        f"reconciliation: {len(names)} of {len(views)} view(s) not compared with Power BI "
-        f"({shown}" + (f" and {more} more" if more > 0 else "") + ") — see "
-        "reconciliation_status for each reason"
-    ]
 
 
 # Power BI credential/id fields on the generator → the reconciliation tool's

@@ -224,8 +224,10 @@ def test_every_view_of_the_run_ends_with_a_status():
     )
     assert reconciler.asked == [["Fact_Sales", "Fact_Stock"]]
     status = out["reconciliation_status"]
-    # The invariant: views in = views reported.
-    assert set(status["views"]) == set(out["yaml"])
+    # The invariant: views in = views reported. A view the warehouse refused is out of
+    # the answer's yaml (under deploy_refused) and still reported, as not deployed.
+    assert set(out["deploy_refused"]) == {"Fact_Plan"}
+    assert set(status["views"]) == set(out["yaml"]) | set(out["deploy_refused"])
     views = status["views"]
     assert views["Fact_Sales"] == {
         "status": "compared",

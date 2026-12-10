@@ -178,7 +178,9 @@ def _compared_entry(report: Mapping[str, object]) -> dict[str, object]:
 def run_statuses(output: Mapping[str, object]) -> dict[str, object]:
     """Per view of a verify-numbers output (``yaml``), its reconciliation status:
     ``compared`` with counts, ``not_deployed`` or ``not_compared`` with a reason. Every
-    view of ``yaml`` gets one; ``counts`` adds them up.
+    view of ``yaml`` gets one, and so does every view the warehouse refused
+    (``deploy_refused``, out of ``yaml``): ``not_deployed`` with its error. ``counts`` adds
+    them up.
 
     Read from the final ``reconciliation`` first, then the last cycle's deploy failures,
     mapping gaps, comparison errors and not-compared reasons."""
@@ -189,7 +191,12 @@ def run_statuses(output: Mapping[str, object]) -> dict[str, object]:
     errors = as_map(last.get("reconcile_errors"))
     not_compared = as_map(last.get("not_compared"))
     views: dict[str, dict[str, object]] = {}
+    for view, refusal in as_map(output.get("deploy_refused")).items():
+        reason = as_map(refusal).get("error") or failures.get(view) or "refused"
+        views[view] = {"status": NOT_DEPLOYED, "reason": str(reason)}
     for view in as_map(output.get("yaml")):
+        if view in views:
+            continue
         report = as_map(report_views.get(view))
         if _cells(report) > 0:
             views[view] = _compared_entry(report)
