@@ -240,6 +240,7 @@ A run name starts with a letter or digit and holds only letters, digits, `.`, `_
 | `model` | Text | Empty | The run-level model of this run; wins over the top-level `model` |
 | `auto_approve` | `true` or `false` | `false` | Flow only: approve each approval gate as it is reached |
 | `timeout_minutes` | Whole number above zero | `120` | After this the server is asked to stop the run and the run ends as `TIMED_OUT` |
+| `dashboard` | `true` or `false` | `false` | On the run of the Metric View Deployer: when it deploys for real (`dry_run` not true), the runs `dashboard_report`, `dashboard_mapping` and `dashboard_publish` of the file follow it in the same command, unless the command line names them itself. A dry run adds none and prints why. The scaffold's `deploy` sets `true`. See [build the dashboard in the same command](./powerbi/03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command) |
 
 The rules for `tool_configs` are:
 
@@ -346,7 +347,7 @@ An in-process run sets four variables regardless of your environment, and restor
 
 ## What validate checks
 
-`kasal validate` reports findings per run, in the order the runs would execute. With a model list, what depends on a model's variables or on its own files is checked per model: a finding every model has is reported once, and any other is prefixed with the models that have it (`config: model finance: …`). These block a run:
+`kasal validate` reports findings per run, in the order the runs would execute, the runs a deploy with `dashboard: true` brings with it included. With a model list, what depends on a model's variables or on its own files is checked per model: a finding every model has is reported once, and any other is prefixed with the models that have it (`config: model finance: …`). These block a run:
 
 | Finding | Detail |
 |---|---|
@@ -362,6 +363,7 @@ An in-process run sets four variables regardless of your environment, and restor
 | Model list not usable | A model name that is not a folder name, that is the name of a file or folder a run writes, or that two models share |
 | Engine setting as input | `inputs` holds one of the 17 keys the engine reads as settings of the run. The server refuses the same names; they are listed under [run a saved crew by id](./api_endpoints.md#run-a-saved-crew-by-id) |
 | Deploy without warehouse | The Metric View Deployer would create views (`dry_run` is not true) and `warehouse_id` is empty |
+| Dashboard setting not usable | `dashboard: true` on a run that sets nothing for the Metric View Deployer, or in a file without one of the runs `dashboard_report`, `dashboard_mapping`, `dashboard_publish` |
 | Server host not confirmed | `server.url` names a host that is not on this machine and was not passed with `--allow-host` |
 | Server address | `server.url` is `http://` to a host other than `localhost`, is not an `http` or `https` address, or carries a user name or password. The run refuses it too |
 | Credential under eight characters | A typed-in credential of four to seven characters: a warning, not a block. It names the place in the settings file, never the value |
@@ -384,6 +386,7 @@ These are warnings; the run starts:
 | Typed-in credential | A credential-named entry of `variables` or `tool_configs` holds a value instead of a reference. Blocking instead when the value is shorter than four characters (see above) |
 | Long run on a profile token | In-process with `auth: profile`, a run's `timeout_minutes` is above 45. The profile's token lasts about an hour and is not renewed |
 | Approval gates | A flow has approval gates and `auto_approve` is `false`, so the run stops at the first one |
+| One dashboard for every model | With a model list and `dashboard: true`, every model would write its dashboard under the same `dashboard_title` and `parent_path`, so each replaces the one before it |
 | Existing output reused | An `${output:RUN/FILE}` reads a file of an earlier command because `RUN` is not part of this one |
 | Unverified tool title | `tool_configs` names a title this command does not know: a custom tool, or a typo |
 | Missing input | A `{name}` in agent or task text has no value under `inputs`; the text is sent as written |
@@ -495,6 +498,11 @@ A run writes to `<output folder>/<run name>/`. Once a run has started, the files
 | `report.md` | The migration report | The generator's live answer |
 | `review.csv` | One row per measure with status and reason | The generator's live answer |
 | `scope.csv` | The report-scope decision per object | The generator's live answer |
+| `deployed_views.json` | The views a real deploy created: `deployment_results` (each with its full `view_name`) and `yaml`, for the views whose status is `deployed` or `deployed_grants_incomplete`. Not written for a dry run. Feeds `ucmv_output` of the PBI Visual-UCMV Mapper | The Metric View Deployer's answer |
+| `report_references.json` | The report's pages and visuals. Feeds `report_references_json` of the mapper | The Power BI Report References Tool's answer with `output_format: json` |
+| `visual_mappings.json` | Each visual and the view it maps to (`ucmv_view` null: maps to none). Feeds `visual_mappings_json` of the Databricks Dashboard Creator | The mapper's answer |
+| `dashboard.json` | The dashboard: id, URL, name, `parent_path`, `path`, whether it was published, and the coverage per visual and page | The creator's answer |
+| `coverage.md` | The coverage report: every visual of the report and what became of it, with the reason for each one left out | `coverage_report` of the creator's answer |
 
 The three files of one view share a file name: every run of characters other than letters, digits, `.`, `_` and `-` in the view name becomes `_`. `metric_views.json` keeps the original view names as its keys. When several generator calls of one run produced the same view, the later one wins. The generator's worklist of measures it could not place on any table, `none_allocated_measures`, is written to `metric_views/` like a view and left out of `metric_views.json`: it is not something to deploy.
 

@@ -171,7 +171,7 @@ The differences come from a model reading two images. Treat them as hints to che
 
 | Key | Content |
 |---|---|
-| `dashboard_id`, `dashboard_url`, `status`, `published`, `page_count`, `widget_count`, `dataset_count` | The dashboard |
+| `dashboard_id`, `dashboard_url`, `display_name`, `parent_path`, `path`, `status`, `published`, `page_count`, `widget_count`, `dataset_count` | The dashboard; `path` is its workspace file, `<parent_path>/<display_name>.lvdash.json` |
 | `visual_coverage`, `visual_outcomes` | Per-visual status: `mapped`, `approximated`, `table_fallback`, `filter`, `decorative`, `unsupported`, `unmapped`, with a note for every loss |
 | `feature_coverage`, `feature_outcomes` | One entry per bookmark and per drill-through field: `feature`, `name`, `page`, `status`, `target`, `note` (a drill-through entry also has `url_parameter`) |
 | `page_coverage` | One row per page: visuals by status, share rebuilt, its bookmarks and drill-through fields, its screenshot result |

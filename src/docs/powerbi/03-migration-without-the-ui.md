@@ -1,6 +1,6 @@
 # Power BI to metric views without the UI
 
-How to migrate a Power BI semantic model to Unity Catalog Metric Views from a terminal with `kasal run`: three runs, linked by files you can review and keep in git. For engineers who want the migration as a repeatable job rather than a canvas session.
+How to migrate a Power BI semantic model to Unity Catalog Metric Views, and its report to an AI/BI dashboard, from a terminal with `kasal run`: three runs, linked by files you can review and keep in git, and a dashboard built by the same command once the views are deployed. For engineers who want the migration as a repeatable job rather than a canvas session.
 
 - [At a glance](#at-a-glance)
 - [Before you begin](#before-you-begin)
@@ -10,6 +10,7 @@ How to migrate a Power BI semantic model to Unity Catalog Metric Views from a te
 - [Review the pipeline config](#review-the-pipeline-config)
 - [Generate the metric views](#generate-the-metric-views)
 - [Deploy the metric views](#deploy-the-metric-views)
+- [Build the dashboard in the same command](#build-the-dashboard-in-the-same-command)
 - [Run the whole pipeline as one flow](#run-the-whole-pipeline-as-one-flow)
 - [Migrate many models with one command](#migrate-many-models-with-one-command)
 - [Use another Power BI sign-in](#use-another-power-bi-sign-in)
@@ -29,6 +30,8 @@ flowchart LR
     G -->|"out/generate/<br/>metric_views.json"| D["kasal run deploy<br/>Tool 88, dry run"]
     G --> F["out/generate/<br/>metric_views/*.yml<br/>sql/*.sql"]
     D -->|"dry_run: false"| UC[("Unity Catalog<br/>metric views")]
+    D -->|"dry_run: false, dashboard: true<br/>out/deploy/deployed_views.json"| DB["dashboard_report → dashboard_mapping<br/>→ dashboard_publish<br/>Tools 78, 94, 95"]
+    DB --> AIBI[("AI/BI dashboard<br/>and coverage.md")]
 ```
 
 The runs of the scaffold are:
@@ -37,9 +40,14 @@ The runs of the scaffold are:
 |---|---|---|---|---|
 | `config` | `crew_ucmv_pipeline_config_generator.json` | Pipeline Config Generator (90) | The Power BI model | `out/config/pipeline_config.json`, and the model as it was read: `measures.json`, `mquery.json`, `relationships.json`, `visual_usage_index.json`, `implicit_column_measures.json`, `report_scope.json` |
 | `generate` | `crew_uc_metric_view_generator.json` | UC Metric View Generator (86) | The seven files of `config`, each as `${output:config/<file>}` | `out/generate/metric_views/*.yml`, `out/generate/sql/*.sql`, `out/generate/metric_views.json` |
-| `deploy` | `crew_metric_view_deployer.json` | Metric View Deployer (88) | `${output:generate/metric_views.json}` | `out/deploy/result.json` |
+| `deploy` | `crew_metric_view_deployer.json` | Metric View Deployer (88) | `${output:generate/metric_views.json}` | `out/deploy/result.json`, and after a real deploy `out/deploy/deployed_views.json` |
+| `dashboard_report` | `crew_pbi_report_references.json` | Power BI Report References Tool (78) | The report | `out/dashboard_report/report_references.json` |
+| `dashboard_mapping` | `crew_pbi_visual_ucmv_mapper.json` | PBI Visual-UCMV Mapper (94) | `${output:dashboard_report/report_references.json}`, `${output:deploy/deployed_views.json}` | `out/dashboard_mapping/visual_mappings.json` |
+| `dashboard_publish` | `crew_databricks_dashboard_creator.json` | Databricks Dashboard Creator (95) | `${output:dashboard_mapping/visual_mappings.json}` | `out/dashboard_publish/dashboard.json`, `out/dashboard_publish/coverage.md` |
 | `pipeline` | `flow_ucmv_full_pipeline.json` | Tools 90, 86, 91 and 92 in one flow of four crews | The Power BI model | `out/pipeline/…` |
-| `dashboard` | `flow_pbi_to_dashboard_pipeline.json` | Tools 78, 94 and 95 in one flow of three crews | The report, and the metric views of the latest `generate` or `pipeline` run | `out/dashboard/…` |
+| `dashboard` | `flow_pbi_to_dashboard_pipeline.json` | Tools 78, 94 and 95 in one flow of three crews, with two approval gates | The report, and the metric views of the latest `generate` or `pipeline` run | `out/dashboard/…` |
+
+The three `dashboard_*` runs are not named on the command line: they follow a real deploy by themselves (see [build the dashboard in the same command](#build-the-dashboard-in-the-same-command)).
 
 ## Before you begin
 
@@ -257,6 +265,38 @@ You can name several runs in one command; they execute in order and stop at the 
 kasal run generate deploy
 ```
 
+## Build the dashboard in the same command
+
+The scaffold's `deploy` run has `dashboard: true`. When the deploy creates views (`dry_run: false`), the same command then builds an AI/BI dashboard of the report, as the product's Import BI does in one action:
+
+```bash
+kasal run config generate deploy
+```
+
+After `deploy`, three runs follow by themselves, each a crew with one tool, each handing its result to the next through its folder:
+
+| Step | Tool | Reads | Writes |
+|---|---|---|---|
+| `dashboard_report` | Power BI Report References Tool (78), `output_format: json` | The report of `report_id` | `report_references.json`: its pages and visuals |
+| `dashboard_mapping` | PBI Visual-UCMV Mapper (94) | `report_references.json`, and `deploy/deployed_views.json`: the views this deploy created, with their full names | `visual_mappings.json`: each visual and the view it maps to |
+| `dashboard_publish` | Databricks Dashboard Creator (95) | `visual_mappings.json` | The dashboard in the workspace; `dashboard.json` and `coverage.md` |
+
+No view name or id is typed anywhere: the mapper reads the views from the deploy's own output, so the dashboard draws on exactly what this command created. The title and the folder are `dashboard_title` and `dashboard_folder` under `variables` (the scaffold has `Migrated Power BI report` in `/Workspace/Shared`). A dashboard of that name in that folder is updated in place, so with a [model list](#migrate-many-models-with-one-command) give each model its own `dashboard_title`; `kasal validate` warns when all models would write the same one.
+
+The command's output ends with the dashboard: its name, its workspace path, its link, how many visuals were rebuilt, and the coverage report. A model list has the same line per model, and `summary.md` of the `dashboard_publish` run lists them:
+
+```text
+Dashboard: 'Migrated Power BI report' at /Workspace/Shared/Migrated Power BI report.lvdash.json — https://<workspace-host>/sql/dashboardsv3/… (14 visual(s), 85.7 % rebuilt: 12 mapped, 2 unmapped); coverage: /path/to/pbi-migration/out/dashboard_publish/coverage.md
+```
+
+**A report that maps in part is published.** A visual that maps to no metric view is left out of the dashboard and listed in `out/dashboard_publish/coverage.md` with the reason; the run stays `COMPLETED`. Only a report of which no visual maps leaves nothing to publish: then `dashboard_publish` is `FAILED` with the creator's message, and the metric views of the command stay deployed.
+
+**A dry run builds no dashboard.** With `dry_run: true` (the scaffold's default) nothing is created that a dashboard could draw from, so the three runs are left out and the command prints `deploy: no dashboard — the deploy is a dry run …`. The exit code is unaffected. `dashboard: false` leaves them out always.
+
+**Approvals.** The three runs are crews, which have no approval gate, so nothing is approved for you. To review the report reading and the mapping before the dashboard is made, set `dashboard: false` and run the `dashboard` flow: it stops at its two gates, and with `auto_approve: false` an in-process run ends as `WAITING_FOR_APPROVAL` at the first (on a deployed Kasal you approve it in the UI). If you point one of the `dashboard_*` runs at a flow with gates, it follows its own `auto_approve` the same way.
+
+`kasal validate config generate deploy` checks the three runs too once the deploy is real, and its `OK:` line names them. `dashboard: true` on a run without the Metric View Deployer, or in a file that lacks one of the three runs, is refused with exit code 2.
+
 ## Run the whole pipeline as one flow
 
 The run `pipeline` executes `flows/flow_ucmv_full_pipeline.json`: four crews in one run, each handing its result to the next (pipeline config, metric views, validation, Genie space). `crews` lists the crew files the flow is built from.
@@ -273,7 +313,7 @@ Two things differ from the three single runs:
 
 Use the three single runs while you are still tuning the config, and the flow for a model whose config you trust. The scaffold gives the flow 240 minutes.
 
-The scaffold has one more flow, `dashboard`: it reads the report's visuals, maps them to metric views and creates an AI/BI dashboard. It maps to the metric views of the latest `generate` or `pipeline` run in the project's data directory, so run one of those first. It also stops twice for approval.
+The scaffold has one more flow, `dashboard`: it reads the report's visuals, maps them to metric views and creates an AI/BI dashboard, the reviewed alternative to [the dashboard steps after a deploy](#build-the-dashboard-in-the-same-command). It maps to the metric views of the latest `generate` or `pipeline` run in the project's data directory, so run one of those first. It stops twice for approval.
 
 ## Migrate many models with one command
 

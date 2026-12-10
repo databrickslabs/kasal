@@ -39,7 +39,7 @@ Use this table to pick a mode:
 | Build crews and flows on a canvas, on your own machine | `kasal` (the server and its UI) | [Run the server with its UI](#run-the-server-with-its-ui) |
 | Run exported crews or flows from a terminal, a script or CI | `kasal init`, `kasal validate`, `kasal run` | [Run Kasal without the UI](./headless-runs.md) |
 | Start runs from your own Python code | `kasal.sdk` | [Python API](./headless-reference.md#python-api) |
-| Migrate a Power BI model to metric views from a terminal | `kasal run config generate deploy` | [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md) |
+| Migrate a Power BI model to metric views, and its report to an AI/BI dashboard, from a terminal | `kasal run config generate deploy` | [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md) |
 
 ## First run in 10 minutes
 
@@ -78,6 +78,12 @@ The shortest path from an empty folder to a Power BI migration run. Each step na
    kasal run config
    kasal run generate
    kasal run deploy
+   ```
+
+6. Set `warehouse_id` and change the deploy run's `dry_run: true` to `dry_run: false`, then run the whole migration as one command. After the views are created, the same command builds the AI/BI dashboard of the report (the deploy run's `dashboard: true`), and its last line names the dashboard with its workspace path and the coverage report:
+
+   ```bash
+   kasal run config generate deploy
    ```
 
 Each command exits with `0` on success, `1` when a run did not succeed and `2` when nothing was started (see [the exit codes](#command-reference)). When a command fails, the message names the fix; the common ones are in the [troubleshooting table](./headless-runs.md#troubleshoot-a-run).

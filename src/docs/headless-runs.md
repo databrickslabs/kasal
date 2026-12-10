@@ -219,6 +219,21 @@ A run succeeds only when it completed, no tool reported an error, and every outp
 
 A flow can stop at an approval gate. With `auto_approve: false` (the default) the run ends as `WAITING_FOR_APPROVAL`; on a remote server it keeps waiting there and you can approve it in the UI. With `auto_approve: true` each gate is approved as soon as it is reached.
 
+A run can bring others with it. A deploy run with `dashboard: true` (the scaffold's `deploy`) is followed, when it deploys for real, by the runs `dashboard_report`, `dashboard_mapping` and `dashboard_publish`, so `kasal run config generate deploy` ends with an AI/BI dashboard of the report. They are crews and have no approval gate; a dry-run deploy adds none and prints `deploy: no dashboard — the deploy is a dry run …`. `kasal validate` checks the runs a command would execute, these included, and its `OK:` line names them. The dashboard is named at the end of the output:
+
+```text
+config           COMPLETED              7a1c…
+generate         COMPLETED              7a1d…
+deploy           COMPLETED              7a1e…
+dashboard_report COMPLETED              7a1f…
+dashboard_mapping COMPLETED              7a20…
+dashboard_publish COMPLETED              7a21…
+Dashboard: 'Migrated Power BI report' at /Workspace/Shared/Migrated Power BI report.lvdash.json — https://<workspace-host>/sql/dashboardsv3/… (14 visual(s), 85.7 % rebuilt: 12 mapped, 2 unmapped); coverage: /path/to/my-project/out/dashboard_publish/coverage.md
+Output: /path/to/my-project/out
+```
+
+With `--json` the same is under `dashboard` of the run that created it: `display_name`, `path`, `url`, `status`, `published`, `visuals`, `rebuilt_share`, `by_status` and `coverage_file`. For the steps and what a partly mapped report gives, see [build the dashboard in the same command](./powerbi/03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command).
+
 ## Run a list of models
 
 A model list runs the same runs once per model, each with its own variables and its own output folder. Put the list under `models` in `kasal.yml`, or in a CSV or YAML file:
@@ -231,7 +246,7 @@ kasal run config generate --models models.csv --parallel 4 --allow-host kasal.ex
 
 - **Each model writes to `<output_dir>/<run>/<model>/`**, and a file one run hands to the next stays inside the model.
 - **The command carries on after a model that fails.** `--fail-fast` stops at the first failure instead. Without a model list, stopping is the default and `--keep-going` carries on.
-- **A summary is written and printed.** `<output_dir>/<run>/summary.md` and `summary.json` have one row per model: status, the numbers the tools reported, time and error. The exit code is `0` only when every model succeeded.
+- **A summary is written and printed.** `<output_dir>/<run>/summary.md` and `summary.json` have one row per model: status, the numbers the tools reported, time and error. A row of a run that created a dashboard also names it (`dashboard` in the JSON, a `Dashboards:` list below the table). The exit code is `0` only when every model succeeded.
 - **`--parallel N` needs a deployed Kasal.** In-process the models run one after another, because the data directory serves one run at a time; `--parallel 2` is refused there. The cap is 8: every run calls Power BI, which throttles callers, and the Power BI tools retry a throttled call themselves.
 - **Each model has crews of its own on the server**, saved as `<crew name> [<model>]`. They are kept and updated in place by the next command, which on a deployed server needs `--replace`.
 
@@ -250,10 +265,15 @@ Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files
 | `metric_views/<view>.yml` | One metric view definition per view |
 | `sql/<view>.sql` | The statement that deploys that view |
 | `metric_views.json` | The metric view definitions as one object, the form the deployer takes |
+| `deployed_views.json` | The views a real deploy created, with their full names and definitions (a deploy run; not written for a dry run) |
+| `report_references.json` | The report's pages and visuals, as the Power BI Report References Tool read them (`dashboard_report`) |
+| `visual_mappings.json` | Each visual and the metric view it maps to; `ucmv_view` is null for one that maps to none (`dashboard_mapping`) |
+| `dashboard.json` | The dashboard: id, URL, name, workspace path, and the coverage per visual and page (`dashboard_publish`) |
+| `coverage.md` | The coverage report: every visual of the report and what became of it, with the reason for each one left out (`dashboard_publish`) |
 
 For the complete list and the rules about credentials in output files, see [output files](./headless-reference.md#output-files).
 
-A later run reads a file an earlier run wrote with an `${output:RUN/FILE}` reference. This is how the scaffold links its runs: `generate` reads `${output:config/pipeline_config.json}` and the six files beside it, and `deploy` reads `${output:generate/metric_views.json}`. The reference follows `--out`.
+A later run reads a file an earlier run wrote with an `${output:RUN/FILE}` reference. This is how the scaffold links its runs: `generate` reads `${output:config/pipeline_config.json}` and the six files beside it, `deploy` reads `${output:generate/metric_views.json}`, `dashboard_mapping` reads `${output:deploy/deployed_views.json}` and `${output:dashboard_report/report_references.json}`, and `dashboard_publish` reads `${output:dashboard_mapping/visual_mappings.json}`. The reference follows `--out`.
 
 Feed `generate` from `config`, as the scaffold does. The six files hold the model as the configuration run read it, with the DAX of every measure. Without them the generator reads the model again through the Power BI API, where many measures come back as a bare column name, and fewer measures are translated.
 
