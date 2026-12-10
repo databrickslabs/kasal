@@ -43,6 +43,11 @@ def known_source_columns(
     _known_source_cols.update(spec.fact_columns)  # the native query's output columns
     if _known_source_cols:  # an empty set checks nothing: the added columns must not start a check
         _known_source_cols.update(spec.derived_source_columns)  # added by a source query
+        # A join's fact key: a dimension that read it may read the dimension's key instead
+        # (dimension_tables.read_keys_through_joins), and the fact still has the column.
+        for j in spec.joins:
+            on = str(j.get("join_on") or j.get("on") or "")
+            _known_source_cols.update(re.findall(r"\bsource\.`?(\w+)", on))
     # Also pull columns from FILTER clauses in switch measures
     for m in switch_measures:
         if m.sql_expr:
