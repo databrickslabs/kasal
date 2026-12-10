@@ -117,13 +117,8 @@ def load_inventory(model: str) -> dict[str, Any]:
     return parsed
 
 
-def generate_offline(model: str) -> OfflineRun:
-    """Run the generator on one model definition, deterministic path only.
-
-    Raises:
-        OfflineRunError: the definition is incomplete or the generator
-            answered with an error.
-    """
+def _generate(model: str, **options: Any) -> OfflineRun:
+    """Run the generator on one model definition with the given options."""
     from src.services.tools.uc_metric_view_generator_tool import (
         UCMetricViewGeneratorTool,
     )
@@ -139,13 +134,38 @@ def generate_offline(model: str) -> OfflineRun:
             **definition,
             catalog=SCRATCH_CATALOG,
             schema_name=SCRATCH_SCHEMA,
-            use_llm_fallback=False,
+            **options,
         )
     seconds = round(time.perf_counter() - started, 2)
     answer = json.loads(raw)
     if not isinstance(answer, dict) or set(answer) == {"error"}:
         raise OfflineRunError(f"the generator failed on {model!r}: {raw[:300]}")
     return OfflineRun(model, answer, seconds)
+
+
+def generate_offline(model: str) -> OfflineRun:
+    """Run the generator on one model definition, deterministic path only.
+
+    Raises:
+        OfflineRunError: the definition is incomplete or the generator
+            answered with an error.
+    """
+    return _generate(model, use_llm_fallback=False)
+
+
+def generate_llm(model: str, endpoint: str) -> OfflineRun:
+    """Run the generator on one model definition with the LLM fallback on, at ``endpoint``.
+
+    Raises:
+        OfflineRunError: the definition is incomplete or the generator answered
+            with an error.
+    """
+    return _generate(model, use_llm_fallback=True, llm_model=endpoint)
+
+
+def checkout_commit() -> str | None:
+    """The Kasal commit of this checkout (None when it cannot be read)."""
+    return current_commit(_REPOSITORY)
 
 
 def offline_record(

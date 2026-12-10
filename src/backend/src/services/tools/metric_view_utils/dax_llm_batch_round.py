@@ -28,6 +28,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
 from .data_classes import TranslationResult
+from .dax_llm_decline_retry import RetryBudget, retry_declines
+from .dax_llm_decline_retry import restore as _restore
+from .dax_llm_decline_retry import snapshot as _snapshot
 from .dax_llm_decline_routes import RouteInfo, parse_needs, route_declines
 from .dax_llm_families import build_families, family_references
 from .dax_llm_prompt_builders import _build_batch_user_prompt
@@ -39,25 +42,6 @@ logger = logging.getLogger(__name__)
 
 REJECTED = "LLM translation rejected: "
 _RUN_CACHE_MAX = 128
-_FIELDS = (
-    "sql_expr",
-    "is_translatable",
-    "skip_reason",
-    "confidence",
-    "category",
-    "dax_class",
-    "explanation",
-    "removed_context",
-)
-
-
-def _snapshot(m: TranslationResult) -> dict[str, object]:
-    return {name: getattr(m, name) for name in _FIELDS}
-
-
-def _restore(m: TranslationResult, state: Mapping[str, object]) -> None:
-    for name, value in state.items():
-        setattr(m, name, value)
 
 
 def _key(m: TranslationResult) -> str:
@@ -82,12 +66,12 @@ class BatchRound:
     original_to_snake: dict[str, str]
     batch_size: int
     approximate: bool = False
-    # One measure alone, for what the batch answer left out (``translate_with_llm``).
-    translate_one: (
-        Callable[[TranslationResult, set[str]], Awaitable[TranslationResult]] | None
-    ) = None
+    # One measure alone, for what the batch answer left out (``translate_with_llm``):
+    # (measure, base names, its own cache, the family's references, its untranslated reads, note).
+    translate_one: Callable[..., Awaitable[TranslationResult]] | None = None
     run_cache: OrderedDict = field(default_factory=OrderedDict)
     needs: dict[str, dict[str, str]] = field(default_factory=dict)
+    retry_budget: RetryBudget = field(default_factory=RetryBudget)
     newly_translated: set[str] = field(default_factory=set)
     accepted_sql: dict[str, str] = field(default_factory=dict)
     stats: dict[str, int] = field(
@@ -96,6 +80,7 @@ class BatchRound:
             "shape_failed": 0,
             "shape_passed": 0,
             "retried": 0,
+            "split": 0,
         }
     )
 
@@ -226,7 +211,24 @@ class BatchRound:
                 self.model,
                 max_tokens=min(len(need) * 400 + 800, 16000),
             )
-            parsed = fallback._parse_batch_response(response.get("content") or "")
+            content = response.get("content") or ""
+            parsed = fallback._parse_batch_response(content)
+            if parsed is None and content and len(need) > 1:
+                # A truncated or malformed answer to many measures: the same measures asked
+                # in two halves, each with the same context, before any falls back to alone.
+                self.stats["split"] += 1
+                logger.warning(
+                    "[DAX_LLM] batch answer unparseable for %s (%d measures, %d chars); "
+                    "splitting the call in two",
+                    self.table_key,
+                    len(need),
+                    len(content),
+                )
+                half = len(need) // 2
+                await self.ask(need[:half], notes=notes, retry=retry)
+                await self.ask(need[half:], notes=notes, retry=retry)
+                await self._retry_alone(refused, retry)
+                return
             if parsed is None:
                 logger.warning(
                     "[DAX_LLM] batch response unparseable for %s; per-measure for %d measure(s)",
@@ -244,32 +246,61 @@ class BatchRound:
                         singles.append(m)
                         continue
                     if not notes:
-                        if len(self.run_cache) >= _RUN_CACHE_MAX:
-                            self.run_cache.popitem(last=False)
-                        self.run_cache[self._cache_key(m)] = found
+                        self._remember(self._cache_key(m), found)
                     before = _snapshot(m)
                     self.apply(m, found, response.get("usage", {}) or {})
                     reason, case = self._settle(m, need, before, found)
                     if reason:
                         refused.append((m, reason, case))
         if singles:
-            refused += await self._singles(singles, batch)
+            refused += await self._singles(singles, need or batch, notes)
         await self._retry_alone(refused, retry)
 
+    def _remember(self, key: str, answer: dict) -> None:
+        """Put an answer in the run cache (bounded, oldest out first)."""
+        if len(self.run_cache) >= _RUN_CACHE_MAX:
+            self.run_cache.popitem(last=False)
+        self.run_cache[key] = answer
+
     async def _singles(
-        self, measures: list[TranslationResult], family: list[TranslationResult]
+        self,
+        measures: list[TranslationResult],
+        family: list[TranslationResult],
+        notes: Mapping[str, str] | None = None,
     ) -> list[tuple[TranslationResult, str, str]]:
-        """Measures the batch answer left out: one call each (``translate_with_llm``)."""
+        """Measures the batch answer left out: one call each (``translate_with_llm``), with the
+        family's MEASURE() references and untranslated reads as its batch prompt had them.
+
+        The calls run concurrently, each into its own store; the answers enter the run cache and
+        are settled in input order, so the order the calls finish in changes nothing."""
         one = self.translate_one
         if one is None:
             return []
+        snap = set(self.base_names)
+        listed, missing = family_references(
+            family, snap, self.original_to_snake, self.measure_dax
+        )
         befores = [_snapshot(m) for m in measures]
-        await asyncio.gather(*(one(m, set(self.base_names)) for m in measures))
-        out = []
-        for m, before in zip(measures, befores):
-            reason, case = self._settle(
-                m, [m], before, self.run_cache.get(self._cache_key(m))
+        stores: list[OrderedDict] = [OrderedDict() for _ in measures]
+        await asyncio.gather(
+            *(
+                one(
+                    m,
+                    set(snap),
+                    store,
+                    listed,
+                    missing,
+                    (notes or {}).get(m.original_name, ""),
+                )
+                for m, store in zip(measures, stores)
             )
+        )
+        out = []
+        for m, before, store in zip(measures, befores, stores):
+            answer = store.get(self._cache_key(m))
+            if answer is not None and not notes:
+                self._remember(self._cache_key(m), answer)
+            reason, case = self._settle(m, [m], before, answer)
             if reason:
                 out.append((m, reason, case))
         return out
@@ -330,7 +361,15 @@ class BatchRound:
         await route_declines(
             candidates, self.needs, info, self._ask_route, self.batch_size
         )
+        # One more exact offer, alone, to each declined measure that is not structural
+        # (dax_llm_decline_retry): the translations of this round are in base_names by now.
         self._merge(candidates)
+        recovered = await retry_declines(
+            candidates, self.needs, self.ask, self.retry_budget
+        )
+        if recovered:
+            self._merge(candidates)
+        self.stats["declined_recovered"] = recovered
         if any(self.stats.values()):
             logger.info(
                 "[DAX_LLM] answer checks for %s: %s", self.table_key, self.stats
