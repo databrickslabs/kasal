@@ -17,7 +17,6 @@ tests/
 ├── README.md                    # This file
 ├── conftest.py                  # Global pytest configuration and fixtures
 ├── pytest.ini                  # Pytest settings and configuration
-├── requirements-test.txt        # Test-specific dependencies
 ├── unit/                        # Unit tests
 │   ├── test_execution_service.py
 │   ├── test_crew_service.py
@@ -57,8 +56,8 @@ python run_tests.py --coverage --html-coverage
 ### Using pytest directly
 
 ```bash
-# Install test dependencies
-pip install -r tests/requirements-test.txt
+# Install dependencies (the dev group in pyproject.toml holds the test tools)
+uv sync --frozen
 
 # Run all tests
 pytest
@@ -232,9 +231,8 @@ open tests/.artifacts/coverage_html/index.html
 The test suite is designed to run in CI/CD environments:
 
 ```bash
-# Install dependencies
-pip install -r requirements.txt
-pip install -r tests/requirements-test.txt
+# Install dependencies from the committed lock (dev group included)
+uv sync --frozen
 
 # Run tests with coverage
 python run_tests.py --coverage --type all

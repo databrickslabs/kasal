@@ -51,7 +51,6 @@ This document summarizes the comprehensive test suite created for the Kasal back
 ### Configuration Files
 - `conftest.py` - Global test configuration and fixtures
 - `pytest.ini` - Pytest settings and coverage configuration
-- `requirements-test.txt` - Test-specific dependencies
 - `README.md` - Comprehensive testing documentation
 
 ### Test Utilities
