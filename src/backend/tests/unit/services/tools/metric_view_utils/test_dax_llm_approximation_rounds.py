@@ -355,3 +355,27 @@ def test_scope_all_offers_what_the_rules_refused_and_refused_does_not():
     assert "Picked Rate" not in asked and "Picked Rate" not in placed
     placed, asked = found["refused"]
     assert "Filtered Units" not in asked and "Filtered Units" not in placed
+
+
+def test_the_scope_option_is_validated_before_generation():
+    import pytest
+
+    from src.services.tools.metric_view_utils.approximations import round_scope
+    from src.services.tools.uc_metric_view_generator_utils.pipeline_config_assembly import (
+        apply_config_overlays,
+    )
+
+    def overlay(config, raw=None):
+        apply_config_overlays(
+            config, in_recon_loop=False, naming_raw=None, implicit_column_measures_raw=None,
+            manual_overrides_raw=None, approximation_scope_raw=raw,
+        )
+        return config
+
+    assert overlay({}, "Refused")["approximation_scope"] == "refused"
+    assert overlay({"approximation_scope": "all"})["approximation_scope"] == "all"
+    assert "approximation_scope" not in overlay({})
+    with pytest.raises(ValueError, match="approximation_scope must be one of"):
+        overlay({}, "everything")
+    assert round_scope({}) == "all"
+    assert round_scope({"approximations": "off"}) == ""
