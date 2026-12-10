@@ -129,9 +129,10 @@ def apply_config_overlays(
         config["reconciliation_active"] = True
     _apply_naming_config(config, naming_raw)
     _merge_implicit_column_measures(config, implicit_column_measures_raw)
-    _drop_placeholder_overrides(config)
     _merge_manual_overrides(config, manual_overrides_raw)
     _merge_manual_overrides(config, pinned_overrides)
+    # After the merges: a skeleton entry passed as a tool argument is a note as well.
+    _drop_placeholder_overrides(config)
     if what_if_raw is not None and what_if_raw != "":
         config[WHAT_IF_OPTION] = parse_option(what_if_raw)
     if what_if_mode_raw is not None and str(what_if_mode_raw).strip():

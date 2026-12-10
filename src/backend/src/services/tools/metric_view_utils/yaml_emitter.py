@@ -19,6 +19,7 @@ import re
 from .data_classes import MetricViewSpec, TranslationResult
 from .join_columns import missing_join_columns
 from .metadata_generator import MetadataGenerator
+from .placeholder_sql import placeholder_reason
 from .source_columns import rebind_dropped_join_columns
 from .sql_guard import SIDE_EFFECT_FUNCTIONS
 from .utils import spark_sql_compat
@@ -353,6 +354,30 @@ def _drop_unknown_filter_columns(
             measure_list.pop(i)
 
 
+def _drop_unemittable_measures(
+    spec: MetricViewSpec, measure_lists: tuple[list[TranslationResult], ...]
+) -> None:
+    """Move to the untranslated list each measure whose SQL must not be emitted: a dangerous
+    pattern (security), or a placeholder ("TODO: ...", "/* UNRESOLVED */", placeholder_sql),
+    which is a gap and never part of a view. The MEASURE() cascade drops what reads them."""
+    for measure_list in measure_lists:
+        for m in list(measure_list):
+            if not m.sql_expr:
+                continue
+            if not _check_dangerous_sql(m.sql_expr):
+                logger.warning(
+                    f"[SECURITY] Dangerous SQL detected in {m.measure_name}: {m.sql_expr[:100]}"
+                )
+                reason = "Blocked: dangerous SQL pattern detected"
+            else:
+                reason = placeholder_reason(m.sql_expr)
+                if not reason:
+                    continue
+            m.is_translatable, m.skip_reason, m.sql_expr = False, reason, None
+            spec.untranslatable.append(m)
+            measure_list.remove(m)
+
+
 def emit_yaml(
     spec: MetricViewSpec,
     measure_metadata: dict | None = None,
@@ -535,26 +560,9 @@ def emit_yaml(
         if m.sql_expr:
             m.sql_expr = spark_sql_compat(m.sql_expr, _cat, _sch)
 
-    # Security: reject measures with dangerous SQL patterns
-    for measure_list in (
-        base_measures,
-        dax_measures,
-        switch_measures,
-        implicit_measures,
-    ):
-        drop_idx = []
-        for i, m in enumerate(measure_list):
-            if m.sql_expr and not _check_dangerous_sql(m.sql_expr):
-                logger.warning(
-                    f"[SECURITY] Dangerous SQL detected in {m.measure_name}: {m.sql_expr[:100]}"
-                )
-                m.is_translatable = False
-                m.skip_reason = "Blocked: dangerous SQL pattern detected"
-                m.sql_expr = None
-                spec.untranslatable.append(m)
-                drop_idx.append(i)
-        for i in reversed(drop_idx):
-            measure_list.pop(i)
+    _drop_unemittable_measures(
+        spec, (base_measures, dax_measures, switch_measures, implicit_measures)
+    )
 
     # Security: validate source_filter and source_sql
     if spec.source_filter and not _check_dangerous_sql(spec.source_filter):

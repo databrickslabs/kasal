@@ -16,6 +16,7 @@ from .dax_whole_call import (
 from .context_removal import translate_ref
 from .data_classes import TranslateFn, TranslationResult
 from .translation_sentinels import is_sentinel, split_sentinel
+from .placeholder_sql import usable_resolutions
 from .dax_var_chain import divide_alternate
 from .sql_division import divide_or_reason
 from .dax_condition_sql import (
@@ -74,7 +75,8 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         self.filter_sets = cfg.get("filter_sets", {})
         self.column_overrides: dict[str, str] = cfg.get("column_overrides", {})
         self._fact_join_map_cfg = cfg.get("fact_join_map", {})
-        self._measure_resolutions: dict[str, dict] = cfg.get("measure_resolutions", {})
+        # A "TODO: fill SQL expression" note is no resolution (placeholder_sql).
+        self._measure_resolutions = usable_resolutions(cfg.get("measure_resolutions"))
         self._dim_alias_map: dict[str, str] = cfg.get("dim_alias_map", {})
         # Every table of the model: a DAX qualifier naming one of them that the
         # view does not own is a foreign-table reference (see _is_foreign_table).

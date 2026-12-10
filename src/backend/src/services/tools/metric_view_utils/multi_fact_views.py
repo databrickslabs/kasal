@@ -4,7 +4,8 @@ The generator builds one metric view per fact. A measure that reads several fact
 (``[A] + [B]``, ``DIVIDE([A], [B])``, a ``SWITCH`` over measures of different facts) has no
 view of its own and is a gap. With ``multi_fact_views: conformed`` (default ``off``: nothing in
 this module runs and every output is unchanged) each group of facts such measures connect gets
-ONE more view, ``multi_fact_<fact>_<fact>…``; the facts' own views are not changed.
+ONE more view, ``multi_fact_<fact>_<fact>…`` (bounded: ``multi_fact_builder.view_key``); the
+facts' own views are not changed.
 
 * Its source is a ``UNION ALL`` of the facts' rows, each arm reading exactly what the fact's
   own view reads (its source, its view filter) and tagged with its fact in ``kasal_fact``.
@@ -57,6 +58,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, TypedDict
 
+from .calendar_rows import FACT_ROW
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .emitted_measures import _written
 from .multi_fact_builder import (
@@ -90,7 +92,7 @@ from .multi_fact_sql import (
 from .multi_fact_totals import EmittedNames, RawNames
 from .multi_fact_totals import wrap as _with_totals
 from .source_layer_binding import quote_uc_name
-from .source_template import Names
+from .source_template import Names, render
 
 if TYPE_CHECKING:
     from .pipeline import MetricViewPipeline
@@ -281,6 +283,13 @@ def _arm(fact: str, spec: MetricViewSpec, columns: Mapping[str, str]) -> Arm:
         if alias_refs(where):
             raise _Refusal(f"the view filter of {fact} reads a joined table")
         where = where.replace("source.", "f.")
+    if FACT_ROW in (spec.derived_source_columns or []) and FACT_ROW in str(
+        spec.source_sql or ""
+    ):
+        # The fact's own view has calendar rows (calendar_rows): the arm reads its fact
+        # rows only, or each calendar row would be one more row of that fact here.
+        only = f"f.{FACT_ROW} = 1"
+        where = f"({where}) AND {only}" if where else only
     return Arm(
         fact=fact,
         table=_table_ref(str(spec.source_table)),
@@ -537,6 +546,22 @@ def _sources(emitted: Mapping[str, MetricViewSpec]) -> dict[str, str]:
     }
 
 
+def _wrapped(
+    spec: MetricViewSpec,
+    union: str,
+    joins: list[dict],
+    views: Mapping[str, str],
+) -> str:
+    """The rebuilt union, inside the query a later pass built around the planned one (the
+    calendar rows: ``source_template.py``), so the columns that query adds
+    (``_kasal_fact_row``, ``_kasal_calendar_key``) stay in the source the measures read.
+    """
+    if not spec.source_template:
+        return union
+    sources = {str(j.get("name")): str(j.get("source")) for j in joins}
+    return render(spec, f"(\n{union}\n) _kasal_union", sources, views)
+
+
 def reassemble(
     pipeline: MetricViewPipeline,
     aside: Mapping[str, MetricViewSpec],
@@ -550,6 +575,9 @@ def reassemble(
     for key, spec in aside.items():
         layout = layouts[key]
         bound = {f: out.get(f) or pipeline.all_specs[f] for f in layout.facts}
+        # The view's own joins: a later pass may have rewritten one (the calendar rows read
+        # the calendar join on their key column).
+        own = {str(x.get("name")): x for x in spec.joins or []}
         joins, dropped = [], set()
         for j in layout.joins:
             sources = [
@@ -559,7 +587,7 @@ def reassemble(
                 if e.get("name") == alias
             ]
             if sources:
-                joins.append({**j.join, "source": sources[0]})
+                joins.append({**own.get(j.alias, j.join), "source": sources[0]})
             else:
                 dropped.add(j.alias)
         dims = [
@@ -572,8 +600,13 @@ def reassemble(
             else:
                 measures.append(m)
         try:
-            source_sql = _union(
-                layout, bound, pipeline.mquery_tables, EmittedNames(_sources(out))
+            source_sql = _wrapped(
+                spec,
+                _union(
+                    layout, bound, pipeline.mquery_tables, EmittedNames(_sources(out))
+                ),
+                joins,
+                _sources(out),
             )
         except _Refusal as refusal:
             logger.warning("[MultiFact] %s keeps its planned source: %s", key, refusal)

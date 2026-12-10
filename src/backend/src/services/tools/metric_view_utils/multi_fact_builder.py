@@ -6,6 +6,7 @@ pipeline's own translation call (``_translate_group``).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from collections.abc import Mapping, Sequence
@@ -40,6 +41,8 @@ OFF = "off"
 CONFORMED = "conformed"
 MODES = (OFF, CONFORMED)
 PREFIX = "multi_fact_"
+#: The longest combined-view name (``view_key``); Unity Catalog allows 255 characters.
+MAX_KEY = 100
 #: Mapping-row key: why a measure over several facts got no multi-fact view.
 REASON_KEY = "_multi_fact_reason"
 _QUALIFIED = re.compile(r"(?:'([^']+)'|(?<![\w\]])([A-Za-z_][\w.]*))\s*\[")
@@ -315,6 +318,22 @@ def _same_table_other_key(
     )
 
 
+def view_key(facts: Sequence[str]) -> str:
+    """The combined view's name: ``multi_fact_<fact>_<fact>…`` while that is at most
+    ``MAX_KEY`` characters, else ``multi_fact_<first fact>_<n>_facts_<hash>``, the hash of
+    the sorted fact names (the same facts give the same name in every run; the view's
+    comment lists them all). Twelve facts' names joined were 282 characters: more than
+    Unity Catalog allows for a name (255) and more than a file name may have."""
+    snakes = [_snake(f) for f in sorted(facts)]
+    joined = PREFIX + "_".join(snakes)
+    if len(joined) <= MAX_KEY:
+        return joined
+    digest = hashlib.sha256("\n".join(sorted(facts)).encode("utf-8")).hexdigest()[:8]
+    tail = f"_{len(snakes)}_facts_{digest}"
+    first = snakes[0][: MAX_KEY - len(PREFIX) - len(tail)].rstrip("_") or "fact"
+    return f"{PREFIX}{first}{tail}"
+
+
 def _groups(
     pipeline: MetricViewPipeline, facts: set[str]
 ) -> tuple[list[_Group], dict[str, str]]:
@@ -354,7 +373,7 @@ def _groups(
     groups = []
     for names in members.values():
         group_facts = sorted(set().union(*(accepted[n][1] for n in names)))
-        key = PREFIX + "_".join(_snake(f) for f in group_facts)
+        key = view_key(group_facts)
         groups.append(
             _Group(
                 key, group_facts, sorted(names), [accepted[n][0] for n in sorted(names)]

@@ -729,7 +729,9 @@ def test_the_views_the_loop_healed_are_what_metric_views_json_holds(tmp_path):
     write_run_outputs(tmp_path, execution=execution, history=history, traces=[])
     deployable = json.loads((tmp_path / "metric_views.json").read_text())
     assert deployable["v"] == "healed: true\n"
-    assert deployable["w"] == "w: 1\n"  # a view the loop's answer does not name stays
+    # A view the loop's answer does not name is not what the run ended with.
+    assert "w" not in deployable
+    assert not (tmp_path / "metric_views" / "w.yml").exists()
     assert (tmp_path / "metric_views" / "v.yml").read_text() == "healed: true\n"
 
 

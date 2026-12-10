@@ -28,11 +28,15 @@ Files written, each only when the run has it::
     review.csv                     one row per measure with status and reason
     scope.csv                      the report-scope decision per object
 
-The three files of one view share a file name. Views of every generator call
+The three files of one view share a file name, the view name made safe and,
+when long, cut and ended with a hash of the name (a view name has no length
+limit a file name has). Views of every generator call
 of the run are written; when two calls produced the same view, the later wins,
 also when the later call left the view empty (it is then not written at all).
 When the generator ran its reconciliation loop, the loop's answer comes last: a
-view it healed after a failed deploy is written as healed, as it was deployed.
+view it healed after a failed deploy is written as healed, as it was deployed,
+and only the views that answer ends with are written (a view of an earlier pass
+of the loop that its answer does not list is not written).
 The generator's worklist of measures it could not place
 (``none_allocated_measures``) is written as a file like a view, and left out of
 ``metric_views.json``: it is not something to deploy.
@@ -79,6 +83,7 @@ under ``withheld``, so that a later run cannot build on them unnoticed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -167,6 +172,11 @@ _REPORT_FILES = {
     "scope.csv": "report_scope",
 }
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
+# A view's file name: its stem (ASCII after _UNSAFE) plus at most 23 characters of
+# suffix (".mapping_candidates.yml") and a "_<n>" for a repeated stem, well below
+# the 255 bytes of a file name.
+_MAX_STEM = 160
+_STEM_HASH = 10
 _MAX_JSON_DEPTH = 6
 _PRIVATE_DIR = 0o700
 _PRIVATE_FILE = 0o600
@@ -273,8 +283,28 @@ def _rows(
 _EMPTY = (None, "", {}, [])
 
 
-def _merged(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
+def _final_views(answer: Mapping[str, Any]) -> set[str] | None:
+    """The views the reconciliation loop's answer ends with: its ``yaml`` (what it
+    deployed, the refused views already left out). None for any other answer."""
+    if not _is_loop_answer(answer):
+        return None
+    definitions = answer.get("yaml")
+    if not isinstance(definitions, Mapping):
+        return set()
+    return {str(name) for name, content in definitions.items() if content not in _EMPTY}
+
+
+def _merged(
+    rows: Sequence[Mapping[str, Any]],
+    key: str,
+    final: Collection[str] | None = None,
+) -> dict[str, Any]:
     """One mapping by view from every row; a later row replaces an earlier view.
+
+    With ``final`` (the views the loop's answer ends with, ``_final_views``), only
+    those views are kept: a view an earlier generator pass of the loop produced and
+    a later pass did not is not what the run ended with, whether or not a row says
+    so, and a deploy step would fail on it.
 
     A view whose definition a later row lists as empty is gone, with its
     statement and its mapping: that call rebuilt the view and found nothing to
@@ -307,6 +337,8 @@ def _merged(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
                     if content not in _EMPTY and str(name) not in emptied
                 }
             )
+    if final is not None:
+        merged = {name: content for name, content in merged.items() if name in final}
     return merged
 
 
@@ -449,14 +481,26 @@ def remove_previous_outputs(out_dir: Path, *, root: Path | None = None) -> None:
         ) from None
 
 
+def _bounded(stem: str, name: str) -> str:
+    """``stem`` cut to ``_MAX_STEM`` characters, ending in a hash of the whole view
+    name so that two long names that share their beginning stay apart. A file
+    name has at most 255 bytes on the usual file systems; a view name has no
+    such limit, and ``open`` failed with "File name too long" on one."""
+    if len(stem) <= _MAX_STEM:
+        return stem
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:_STEM_HASH]
+    return f"{stem[: _MAX_STEM - _STEM_HASH - 1].rstrip('._')}_{digest}"
+
+
 def _file_stems(names: Iterable[str]) -> dict[str, str]:
-    """A safe, distinct file name (without suffix) for every view name."""
+    """A safe, distinct file name (without suffix) for every view name, never
+    longer than ``_MAX_STEM`` characters (``_bounded``)."""
     stems: dict[str, str] = {}
     used: set[str] = set()
     for name in names:
         if name in stems:
             continue
-        stem = _UNSAFE.sub("_", name).strip("._") or "view"
+        stem = _bounded(_UNSAFE.sub("_", name).strip("._") or "view", name)
         unique, count = stem, 1
         while unique.lower() in used:
             count += 1
@@ -608,16 +652,19 @@ def write_run_outputs(
     # The history rows are the stored truth; the live answer is the fallback. The answer
     # of the reconciliation loop comes after every row: its views are the ones it
     # deployed, healed where a deploy failed (the loop also stores them as the newest row).
+    # Of the loop's run only the views its answer ends with are written.
+    final = _final_views(answer)
     source: Sequence[Mapping[str, Any]] = (
         [*stored, answer]
-        if _is_loop_answer(answer)
+        if final is not None
         else stored if _merged(stored, "yaml") else [answer]
     )
     skipped = _write_views(
         writer,
-        _merged(source, "yaml"),
-        _merged(source, "sql"),
-        _merged(source, "pbi_ucmv_mapping") or _merged([answer], "pbi_ucmv_mapping"),
+        _merged(source, "yaml", final),
+        _merged(source, "sql", final),
+        _merged(source, "pbi_ucmv_mapping", final)
+        or _merged([answer], "pbi_ucmv_mapping", final),
         needles,
     )
 

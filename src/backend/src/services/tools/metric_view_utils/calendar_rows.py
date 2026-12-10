@@ -53,6 +53,11 @@ calendar join's source view (``source_template.py``): ``<the fact>`` is ``SELECT
 source view>`` and the calendar keys come from the view the join reads. The source views stay as
 they are; the metric view's source is the query.
 
+A combined multi-fact view (``multi_fact_views``) gets them the same way, around its union: its
+source is rebuilt from the facts' emitted views at emit, inside this query (``reassemble``), and
+each arm of a fact whose own view has calendar rows reads that fact's rows only
+(``_kasal_fact_row = 1``), so a calendar row is never one more row of a fact there.
+
 The view is left as it is, with the reason, when it has no such join, or when a measure is not one
 this can limit to the fact rows (a SQL window function, unbalanced text). Recorded under
 ``limitations["calendar_rows"]``.

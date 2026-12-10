@@ -21,6 +21,7 @@ import yaml
 
 from . import window_specs
 from .data_classes import MetricViewSpec, TranslationResult
+from .placeholder_sql import placeholder_reason
 
 NOT_WRITTEN = (
     "not written to the view: a column, join or dimension it reads is not in the view"
@@ -52,6 +53,9 @@ def _reason(
     spec: MetricViewSpec | None = None,
     written: set[str] | None = None,
 ) -> str:
+    placeholder = placeholder_reason(measure.sql_expr)
+    if placeholder:
+        return placeholder
     if spec is not None and written is not None:
         dependency = _unwritten_dependency(measure, spec, written)
         if dependency:
