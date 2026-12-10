@@ -16,6 +16,10 @@ from typing import TYPE_CHECKING, Any, Optional, Type
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.dashboard_creator_utils import calendar_rows_filter
+from src.services.tools.dashboard_creator_utils.mapping_facts import (
+    with_visual_facts as _with_visual_facts,
+)
 from src.services.tools.dashboard_creator_utils.report_items import (
     resolve_slicers,
     split_report_items,
@@ -39,36 +43,6 @@ def _q(name: str, dotted: bool = False) -> str:
     model-supplied name cannot leave it. ``dotted`` quotes ``a.b.c`` part by part."""
     parts = str(name).split(".") if dotted else [str(name)]
     return ".".join("`" + p.replace("`", "``") + "`" for p in parts)
-
-
-def _with_visual_facts(mappings: list, visuals: list, view_formats: dict) -> list:
-    """Title and measure formats from the report, applied over what the model returned.
-
-    The title is the one the author set on the visual (or Power BI's automatic one, see
-    ``services/powerbi/visual_titles``); a hidden title leaves the widget without one. The model's
-    ``chart_title`` is kept only when the report gives no title. Each mapping gets the ``format``
-    of its measures from the deployed metric view (``measure_formats``).
-    """
-    titles = {str(v.get("visual_id")): v for v in visuals if isinstance(v, dict)}
-    out: list = []
-    for m in mappings:
-        if not isinstance(m, dict):
-            continue
-        visual = titles.get(str(m.get("visual_id")))
-        if visual is not None:
-            shown = visual.get("title_shown") is not False
-            text = str(visual.get("title") or "")
-            m["title_shown"] = shown
-            if not shown:
-                m["chart_title"] = ""
-            elif text:
-                m["chart_title"] = text
-        formats = view_formats.get(str(m.get("ucmv_view") or ""), {})
-        m["measure_formats"] = {
-            name: formats[name] for name in (m.get("measures") or []) if name in formats
-        }
-        out.append(m)
-    return out
 
 
 class PBIVisualUCMVMapperSchema(BaseModel):
@@ -206,7 +180,7 @@ class PBIVisualUCMVMapperTool(BaseTool):
             dims = [
                 d.get("name", "")
                 for d in (spec.get("dimensions") or [])[:20]
-                if d.get("name")
+                if d.get("name") and not calendar_rows_filter.is_fact_row(d)
             ]
             meas = [
                 m.get("name", "")
@@ -252,6 +226,16 @@ class PBIVisualUCMVMapperTool(BaseTool):
             self._view_dimensions(ucmv_data, summaries),
             self._view_measure_formats(ucmv_data, summaries),
         )
+
+    def _view_calendar_rows(self, ucmv_data: dict, summaries: list) -> dict:
+        """The views built with calendar rows (``calendar_rows_filter.view_facts``), by view name."""
+        specs = {
+            s["view_name"]: self._parse_yaml_spec(
+                ucmv_data.get("yaml", {}).get(s["key"]) or ""
+            )
+            for s in summaries
+        }
+        return calendar_rows_filter.by_view(specs)
 
     def _view_measure_formats(self, ucmv_data: dict, summaries: list) -> dict:
         """The ``format`` of each measure of each deployed metric view, by view name."""
@@ -739,6 +723,7 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
             dims,
             visuals,
             view_formats,
+            self._view_calendar_rows(ucmv_data, ucmv_summaries),
         )
 
     def _build_output(
@@ -752,10 +737,11 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         view_dimensions: Optional[dict] = None,
         visuals: Optional[list] = None,
         view_formats: Optional[dict] = None,
+        view_calendar_rows: Optional[dict] = None,
     ) -> str:
-        """Assemble the final output JSON (titles and measure formats applied first)."""
+        """Assemble the final output JSON (titles, formats and calendar-rows filter applied first)."""
         visual_mappings = _with_visual_facts(
-            visual_mappings, visuals or [], view_formats or {}
+            visual_mappings, visuals or [], view_formats or {}, view_calendar_rows
         )
         mapped = sum(1 for m in visual_mappings if m.get("ucmv_view"))
         unmapped = len(visual_mappings) - mapped

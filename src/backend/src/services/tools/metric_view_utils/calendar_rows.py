@@ -28,9 +28,18 @@ they give a row only where the year before had one, double the rows every measur
 and leave a to-date total with no row in a month whose year before was empty. The calendar rows are
 the periods Power BI evaluates, and the windows the view already has do the shifting.
 
-Stated difference (on a measure whose value over no rows is not blank, such as ``1 - DIVIDE``):
-grouped by a dimension that is not the calendar's, the calendar's rows form one group with an empty
-member, where the measure shows that value; Power BI shows it for each member without rows instead.
+Grouped by a dimension that is not the calendar's (a customer's nation), the calendar's rows have
+NULL in every fact column, so NULL in every joined dimension: they form one group with an empty
+member. Power BI has no such member. No form of the view removes it: a view-level ``filter`` would
+take the calendar rows from the calendar queries too, and a group exists wherever the source has a
+row, whatever its measures return (the base measures are blank there; a measure whose value over no
+rows is not blank, such as ``1 - DIVIDE``, shows that value). So the view gets the dimension
+``kasal_fact_row`` (1 on the fact's rows, 0 on the calendar's own), and a query grouped by such a
+dimension leaves the group out with ``WHERE kasal_fact_row = 1``. That takes away only the calendar's
+rows: they are all in the empty group, so no other group, and no value, changes (a fact row whose
+key has no match stays, as Power BI's blank member). The dashboard creator adds the condition to each
+widget grouped by such a dimension (``dashboard_creator_utils/calendar_rows_filter.py``). A measure
+whose value over no rows is not blank carries the stated difference for other queries.
 
 The view is left as it is, with the reason, when it has no such join, when a measure is not one this
 can limit to the fact rows (a SQL window function, unbalanced text), or in read mode (the source layer
@@ -56,10 +65,16 @@ MODES = ("off", "calendar")
 FACT_ROW = "_kasal_fact_row"
 CALENDAR_KEY = "_kasal_calendar_key"
 CONDITION = f"source.{FACT_ROW} = 1"
+FACT_ROW_DIMENSION = "kasal_fact_row"
 DIFFERENCE = (
     "calendar rows: grouped by a dimension that is not the calendar's, the calendar's rows without "
     "facts form one group with an empty member, where this measure shows its value over no rows; "
-    "Power BI shows that value for each member without rows instead"
+    "Power BI has no such member (leave it out with WHERE kasal_fact_row = 1)"
+)
+FACT_ROW_COMMENT = (
+    "1 on the fact's rows, 0 on the calendar's rows without facts. Grouped by a dimension that is "
+    "not the calendar's, those rows form one group with an empty member that Power BI does not "
+    "have: filter kasal_fact_row = 1 to leave it out (no other value changes)"
 )
 
 _AGGREGATE = re.compile(
@@ -294,10 +309,19 @@ def _apply(spec: MetricViewSpec) -> tuple[str, dict[str, str]]:
     for column in (FACT_ROW, CALENDAR_KEY):
         if column not in spec.derived_source_columns:
             spec.derived_source_columns.append(column)
+    if not any(d.get("name") == FACT_ROW_DIMENSION for d in spec.dimensions):
+        spec.dimensions.append(
+            {
+                "name": FACT_ROW_DIMENSION,
+                "expr": f"COALESCE(source.{FACT_ROW}, 0)",
+                "comment": FACT_ROW_COMMENT,
+            }
+        )
     return "", {
         "join": str(join.get("name")),
         "fact_column": fact_column,
         "calendar_key": key,
+        "fact_row_dimension": FACT_ROW_DIMENSION,
     }
 
 

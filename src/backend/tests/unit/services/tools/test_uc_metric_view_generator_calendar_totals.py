@@ -8,6 +8,7 @@ measures use. The windows are the metric view's and are not run here.
 """
 
 import json
+import re
 import sqlite3
 from unittest.mock import AsyncMock, patch
 
@@ -48,7 +49,15 @@ for _m in MEASURES:
 MQUERY = [
     {
         "table_name": "Shipments",
-        "transpiled_sql": "SELECT ship_id, day, SUM(units) AS units FROM cat.sch.shipments GROUP BY ship_id, day",
+        "transpiled_sql": (
+            "SELECT ship_id, day, store_id, SUM(units) AS units FROM cat.sch.shipments "
+            "GROUP BY ship_id, day, store_id"
+        ),
+        "validation_passed": "Yes",
+    },
+    {
+        "table_name": "Store",
+        "transpiled_sql": "SELECT store_id, country FROM cat.sch.store",
         "validation_passed": "Yes",
     },
     {
@@ -71,7 +80,16 @@ RELATIONSHIPS = [
         "from_cardinality": "Many",
         "to_cardinality": "One",
         "is_active": True,
-    }
+    },
+    {
+        "from_table": "Shipments",
+        "from_column": "store_id",
+        "to_table": "Store",
+        "to_column": "store_id",
+        "from_cardinality": "Many",
+        "to_cardinality": "One",
+        "is_active": True,
+    },
 ]
 
 
@@ -97,10 +115,13 @@ def generate(**options):
 def database() -> sqlite3.Connection:
     db = sqlite3.connect(":memory:")
     db.executescript("""
-        CREATE TABLE shipments (ship_id INT, day TEXT, units INT);
+        CREATE TABLE shipments (ship_id INT, day TEXT, store_id INT, units INT);
         CREATE TABLE day (day TEXT, month TEXT);
         CREATE TABLE plan (region TEXT, planned INT);
-        INSERT INTO shipments VALUES (1, '2024-01-05', 10), (2, '2024-01-20', 5), (3, '2024-02-03', 7);
+        CREATE TABLE store (store_id INT, country TEXT);
+        INSERT INTO shipments VALUES (1, '2024-01-05', 1, 10), (2, '2024-01-20', 2, 5),
+                                     (3, '2024-02-03', 1, 7);
+        INSERT INTO store VALUES (1, 'AT'), (2, 'DE'), (3, 'CH');
         INSERT INTO day VALUES ('2024-01-05', '2024-01'), ('2024-01-20', '2024-01'), ('2024-02-03', '2024-02'),
                                ('2024-02-10', '2024-02'), ('2024-03-01', '2024-03');
         INSERT INTO plan VALUES ('N', 30), ('S', 14);
@@ -123,6 +144,126 @@ def by_month(view: dict, measures: dict, names: list[str]) -> dict:
         f"LEFT JOIN day {join['name']} ON {join['on']} GROUP BY 1 ORDER BY 1"
     )
     return {row[0]: row[1:] for row in database().execute(sql)}
+
+
+def grouped(
+    view: dict, measures: dict, dimension: str, names: list[str], where: str = ""
+) -> dict:
+    """Each base measure grouped by one dimension of the view, every join read as the view reads
+    it, with ``where`` (on the view's dimensions) as a query of the view would give it.
+    """
+    source = view["source"].replace("cat.sch.", "").replace("`", "")
+    dims = {d["name"]: d["expr"] for d in view["dimensions"]}
+    joins = " ".join(
+        f"LEFT JOIN {j['source'].split('.')[-1]} {j['name']} ON {j['on']}"
+        for j in view["joins"]
+    )
+
+    def inline(expr: str) -> str:  # MEASURE(m) is the measure's own expression
+        return re.sub(
+            r"MEASURE\((\w+)\)",
+            lambda m: f"({inline(measures[m.group(1)]['expr'])})",
+            expr,
+        )
+
+    exprs = ", ".join(inline(measures[n]["expr"]) for n in names)
+    condition = ""
+    if where:
+        name, value = where.split(" = ")
+        condition = f"WHERE {dims[name]} = {value}"
+    sql = (
+        f"SELECT {dims[dimension]}, {exprs} FROM ({source}) source {joins} {condition} "
+        "GROUP BY 1 ORDER BY 1"
+    )
+    return {row[0]: row[1:] for row in database().execute(sql)}
+
+
+GROUPED = ["units", "shipment_count", "unit_gap_pct"]
+
+
+def test_grouped_by_a_dimension_that_is_not_the_calendars_the_calendar_rows_leave_an_empty_group():
+    # The cause: the calendar's rows have no store, so grouped by the store they are one group with
+    # an empty member, whatever the measures return there (the base measures are blank; 1 - DIVIDE
+    # over no rows is 1). Power BI has no such member.
+    _, view, measures = generate(calendar_rows="calendar")
+    rows = grouped(view, measures, "country", GROUPED)
+    assert rows[None] == (None, None, 1.0)
+
+
+def test_the_fact_row_dimension_leaves_out_only_the_empty_group():
+    answer, view, measures = generate(calendar_rows="calendar")
+    dimension = next(d for d in view["dimensions"] if d["name"] == "kasal_fact_row")
+    assert dimension["expr"] == "COALESCE(source._kasal_fact_row, 0)"
+    assert (
+        answer["limitations"]["calendar_rows"][0]["fact_row_dimension"]
+        == "kasal_fact_row"
+    )
+    filtered = grouped(view, measures, "country", GROUPED, "kasal_fact_row = 1")
+    # No empty group, and every store's values are what the view without the option gives.
+    _, plain_view, plain_measures = generate()
+    plain = grouped(plain_view, plain_measures, "country", ["units", "shipment_count"])
+    assert None not in filtered
+    assert (
+        {k: v[:2] for k, v in filtered.items()}
+        == plain
+        == {"AT": (17, 2), "DE": (5, 1)}
+    )
+    assert {k: v[2] for k, v in filtered.items()} == {"AT": 0.0, "DE": 0.0}
+
+
+def test_grouped_by_the_calendar_every_month_stays_without_the_filter():
+    # The dashboard filters only widgets grouped by a dimension that is not the calendar's: by
+    # month, the months without facts are what Power BI shows, so they stay.
+    _, view, measures = generate(calendar_rows="calendar")
+    rows = grouped(view, measures, "month", GROUPED)
+    assert rows == {
+        "2024-01": (15, 2, 0.0),
+        "2024-02": (7, 1, 0.0),
+        "2024-03": (None, None, 1.0),
+    }
+
+
+def test_the_dashboard_filters_the_widget_grouped_by_the_store_only():
+    from src.services.tools.dashboard_creator_utils.build import build_dashboard
+    from src.services.tools.dashboard_creator_utils.calendar_rows_filter import (
+        mark_mappings,
+        view_facts,
+    )
+
+    _, view, _ = generate(calendar_rows="calendar")
+    facts = view_facts(view)
+    assert facts is not None
+    assert {"day", "month", "day_month"} <= set(facts["calendar_dimensions"])
+    assert "country" not in facts["calendar_dimensions"]
+    mappings = [
+        {
+            "visual_id": v,
+            "page_name": "P",
+            "visual_type": "tableEx",
+            "ucmv_view": "cat.out.shipments",
+            "dimensions": dims,
+            "measures": ["units"],
+        }
+        for v, dims in (
+            ("by_store", ["country"]),
+            ("by_month", ["month"]),
+            ("total", []),
+        )
+    ]
+    mark_mappings(mappings, {"cat.out.shipments": facts})
+    assert [m.get("fact_row_dimension") for m in mappings] == [
+        "kasal_fact_row",
+        None,
+        None,
+    ]
+    dashboard, outcomes = build_dashboard(mappings)
+    queries = {str(d.get("query") or "") for d in dashboard["datasets"]}
+    assert (
+        "SELECT `country`, MEASURE(`units`) AS `units` FROM `cat`.`out`.`shipments` "
+        "WHERE `kasal_fact_row` = 1 GROUP BY ALL"
+    ) in queries
+    assert "calendar rows left out" in outcomes[0]["note"]
+    assert outcomes[1]["note"] == outcomes[2]["note"] == ""
 
 
 def test_option_off_keeps_the_fact_rows_only():

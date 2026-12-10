@@ -75,6 +75,16 @@ The documentation describes these features but does not print the dashboard file
 
 ---
 
+## Views built with calendar rows
+
+A metric view generated with `calendar_rows: calendar` (tool 86, "Calendar rows") has a row for every calendar period without facts, so to-date and prior-year measures carry on in those months as in Power BI. Grouped by a dimension that is not the calendar's (nation, segment, customer), those rows form one extra group with an empty member, shown as "null" in a table or a bar chart; Power BI has no such member. The view has the dimension `kasal_fact_row`, and `kasal_fact_row = 1` removes exactly those rows (no other group or value changes).
+
+- Tool 94 reads it from each view's YAML (`dashboard_creator_utils/calendar_rows_filter.py`): the dimensions that read only the calendar join, and the fact-row dimension. A mapping grouped by any other dimension gets `fact_row_dimension: kasal_fact_row`. Grouped by the calendar alone, or by nothing, it gets none: there the calendar's rows are the months Power BI shows. `kasal_fact_row` is not offered to the mapping model.
+- Tool 95 adds `` `kasal_fact_row` = 1 `` to the widget's query. With `dataset_mode: sql` it goes into the visual's SQL dataset. With `metric_view` the widget gets its own SQL dataset with the condition (`SELECT ... FROM <view> WHERE ... GROUP BY ALL`), as a static bookmark copy does, **only when no filter widget on the page reaches that view**: a widget on its own dataset no longer follows the page's filters, and a filter that silently stopped applying is worse than the empty row. In that case the widget keeps the metric-view dataset and its outcome note says the empty member shows. A dashboard widget-level filter would keep both, but its field in the dashboard file is not documented, so it is not written.
+- The outcome note of a filtered widget says "calendar rows left out". The live query of 2026-12-10 on `example_sales`: by nation 25 groups with the condition, 26 without (the extra one empty, `Discount %` 1), every other cell the same.
+
+---
+
 ## Bookmarks
 
 A dashboard has no saved-view object. So a bookmark that carries a filter state becomes **a page named after the bookmark**, built in one of two ways.

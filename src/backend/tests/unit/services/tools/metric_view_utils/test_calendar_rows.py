@@ -7,6 +7,7 @@ from src.services.tools.metric_view_utils.calendar_rows import (
     CALENDAR_KEY,
     DIFFERENCE,
     FACT_ROW,
+    FACT_ROW_DIMENSION,
     add_calendar_rows,
     fact_rows_only,
     parse_mode,
@@ -180,8 +181,12 @@ def test_option_on_builds_the_source_the_join_and_the_measures():
             "join": "cal",
             "fact_column": "sold_on",
             "calendar_key": "day",
+            "fact_row_dimension": FACT_ROW_DIMENSION,
         }
     ]
+    # The dimension a query grouped by a dimension that is not the calendar's filters on (= 1).
+    assert spec.dimensions[-1]["name"] == FACT_ROW_DIMENSION
+    assert spec.dimensions[-1]["expr"] == f"COALESCE(source.{FACT_ROW}, 0)"
 
 
 def test_only_a_measure_that_is_not_blank_over_no_rows_states_the_difference():

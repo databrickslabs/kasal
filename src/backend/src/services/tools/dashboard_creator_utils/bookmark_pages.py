@@ -155,7 +155,12 @@ def static_page(
             clauses.append(clause)
         else:
             entry, outcome, _ = _widget_for(
-                m, built.datasets, grid, where=" AND ".join(clauses) or None, tag=tag
+                m,
+                built.datasets,
+                grid,
+                where=" AND ".join(clauses) or None,
+                tag=tag,
+                filtered_views=frozenset(),  # a static page has no filter widget
             )
             if entry:
                 layout.append(entry)

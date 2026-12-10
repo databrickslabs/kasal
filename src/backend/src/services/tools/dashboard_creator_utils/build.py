@@ -17,9 +17,18 @@ from dataclasses import dataclass, field
 
 from src.services.tools.metric_view_utils.sql_guard import is_read_only_select
 
+from . import calendar_rows_filter
 from .filters import filter_widget, slicer_fields
 from .visual_types import rule_for
-from .widgets import METRIC_VIEW, SQL, VisualFields, build_spec, label, widget_size
+from .widgets import (
+    METRIC_VIEW,
+    SQL,
+    VisualFields,
+    build_spec,
+    label,
+    quote,
+    widget_size,
+)
 
 _COLUMNS = 6
 _FILTER_SIZE = (2, 2)
@@ -147,13 +156,29 @@ def _widget_for(
     *,
     where: str | None = None,
     tag: str = "",
+    filtered_views: frozenset[str] | None = None,
 ) -> tuple[dict[str, object] | None, Outcome, str]:
     """The widget of one mapped visual. With ``where`` (a predicate on the view's dimensions) the
     widget reads its own filtered SQL dataset whatever the dashboard's mode; ``tag`` keeps the
-    names of such a copy apart from the original's."""
+    names of such a copy apart from the original's.
+
+    A visual with ``fact_row_dimension`` (``calendar_rows_filter``) gets ``<it> = 1`` added to
+    ``where``, on a SQL dataset: always in SQL mode or with a ``where``; in metric-view mode only
+    when no page filter reaches its view (``filtered_views``; None: assume one does), since a
+    widget on its own SQL dataset is not filtered by the page's filter widgets."""
+    view = str(m.get("ucmv_view") or "")
+    fact_note = ""
+    fact_dim = str(m.get("fact_row_dimension") or "")
+    if fact_dim:
+        own = where is not None or datasets.mode == SQL
+        if own or (filtered_views is not None and view not in filtered_views):
+            clause = f"{quote(fact_dim)} = 1"
+            where = f"({where}) AND {clause}" if where else clause
+            fact_note = calendar_rows_filter.FILTERED
+        else:
+            fact_note = calendar_rows_filter.NOT_FILTERED
     mode = datasets.mode if where is None else SQL
     rule = rule_for(str(m.get("visual_type") or ""))
-    view = str(m.get("ucmv_view") or "")
     if rule.status in ("decorative", "unsupported"):
         return None, _outcome(m, rule.status, note=rule.note), ""
     if not view:
@@ -207,6 +232,7 @@ def _widget_for(
         "spec": spec,
     }
     layout = {"widget": widget, "position": grid.place(*widget_size(widget_type))}
+    note = "; ".join(n for n in (note, fact_note) if n)
     return layout, _outcome(m, status, widget_type, note), ds
 
 
@@ -282,6 +308,20 @@ def _filters_for_page(
     return layout, outcomes
 
 
+def _views_filtered(
+    page: str, slicers: Iterable[Mapping[str, object]]
+) -> frozenset[str]:
+    """The views a filter widget of ``page`` can reach (every slicer field with a dimension)."""
+    views: set[str] = set()
+    for slicer in slicers:
+        if str(slicer.get("page_name") or "Default") != page:
+            continue
+        for entry in slicer_fields(slicer):
+            if entry.get("dimension"):
+                views.update(_strings(entry.get("views")))
+    return frozenset(views)
+
+
 @dataclass
 class Built:
     """A built dashboard with the parts later steps add to."""
@@ -330,8 +370,9 @@ def build_pages(
         layout += extra_layout
         built.extra_outcomes += extra_outcomes
         grid.new_row()
+        reached = _views_filtered(page, [*(slicers or []), *(extra_filters or [])])
         for m in visuals:
-            entry, outcome, _ = _widget_for(m, datasets, grid)
+            entry, outcome, _ = _widget_for(m, datasets, grid, filtered_views=reached)
             built.outcomes.append(outcome)
             if entry:
                 layout.append(entry)
