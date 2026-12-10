@@ -274,7 +274,10 @@ def test_the_loop_survives_a_timeout_and_its_answer_names_the_view_that_was_skip
     assert failures["source_layer:Fact"] == "the request timed out twice (ReadTimeout)"
     assert out["warnings"] == [
         "source layer: 2 view(s) not created (Fact, Sheet1); the metric views that read "
-        "them were not deployed or compared — see cycles[].deploy_failures for each reason"
+        "them were not deployed or compared — see cycles[].deploy_failures for each reason",
+        # The fake reconciler reports no entry for the view: it says so, by name.
+        "reconciliation: 1 of 1 view(s) not compared with Power BI (Fact) — see "
+        "reconciliation_status for each reason",
     ]
 
 

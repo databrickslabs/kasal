@@ -57,11 +57,14 @@ from .pbi_query import (
     validate_dimension_conditional_usage,
 )
 from .periods import (
+    BLANK_PERIOD,
     current_period,
     is_closed_period,
     matches_reference_years,
     normalize_snapshot_date,
+    period_key,
     periods_power_bi_lacks,
+    with_blank_periods,
 )
 from .key_types import align_key_types
 from .pbi_errors import is_measure_error, isolate_errors, power_bi_error_text
@@ -117,6 +120,9 @@ __all__ = [
     "is_closed_period",
     "matches_reference_years",
     "normalize_snapshot_date",
+    "BLANK_PERIOD",
+    "period_key",
+    "with_blank_periods",
     # compare
     "compare",
     "to_long_format",

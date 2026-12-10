@@ -10,15 +10,23 @@ is computed from.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Optional
 
+import numpy as np
 import pandas as pd
+import pandas.api.types as pdt
 
 from .key_types import align_key_types
 from .mapping import Measure, UCMVMapping
-from .periods import is_closed_period, matches_reference_years, normalize_snapshot_date
+from .periods import (
+    BLANK_PERIOD,
+    is_closed_period,
+    matches_reference_years,
+    normalize_snapshot_date,
+    with_blank_periods,
+)
 from .weeks import closed_weeks, week_key
 
 LONG_FORMAT_COLUMNS = [
@@ -60,9 +68,7 @@ def compare(
                     "Duplicate dimension/snapshot keys would multiply comparison rows."
                 )
         ucmv_df = ucmv_df[
-            ucmv_df["period"].apply(
-                lambda p: matches_reference_years(p, reference_years)
-            )
+            _rows_where(ucmv_df, lambda p: matches_reference_years(p, reference_years))
         ]
         periods = set(ucmv_df["period"])
         pbi_df = pbi_df[pbi_df["period"].isin(periods)]
@@ -74,30 +80,39 @@ def compare(
         pbi_df["period"] = pbi_df["period"].map(week_key)
         closed = closed_weeks(ucmv_df["period"])
         ucmv_df = ucmv_df[
-            ucmv_df["period"].isin(closed)
-            & ucmv_df["period"].apply(
-                lambda p: matches_reference_years(p, reference_years)
+            _rows_where(
+                ucmv_df,
+                lambda p: p in closed and matches_reference_years(p, reference_years),
             )
         ].reset_index(drop=True)
         pbi_df = pbi_df[
-            pbi_df["period"].isin(closed)
-            & pbi_df["period"].apply(
-                lambda p: matches_reference_years(p, reference_years)
+            _rows_where(
+                pbi_df,
+                lambda p: p in closed and matches_reference_years(p, reference_years),
             )
         ].reset_index(drop=True)
     else:
-        ucmv_df = ucmv_df[ucmv_df["period"].apply(is_closed_period)].reset_index(
+        # A row with no period is the blank member on both sides: compared as one key.
+        ucmv_df = with_blank_periods(ucmv_df)
+        pbi_df = with_blank_periods(pbi_df)
+        ucmv_df = ucmv_df[_rows_where(ucmv_df, _comparable_period)].reset_index(
             drop=True
         )
         pbi_df = pbi_df[
-            pbi_df["period"].apply(
+            _rows_where(
+                pbi_df,
                 lambda p: (
-                    matches_reference_years(p, reference_years) and is_closed_period(p)
-                )
+                    _comparable_period(p)
+                    and matches_reference_years(p, reference_years)
+                ),
             )
         ].reset_index(drop=True)
 
     measures = mapping.resolved_measures()
+    # A measure one side has no column for (Power BI returns no row where every measure of a
+    # query is blank) is blank there; with the column on both sides the merge suffixes it.
+    ucmv_df = _numeric_measures(ucmv_df, measures)
+    pbi_df = _numeric_measures(pbi_df, measures)
     # A dimension that is text on one side and a number on the other is compared as text
     # (key_types.py); the caller that wants the note aligns first and reports it.
     ucmv_df, pbi_df, _note = align_key_types(ucmv_df, pbi_df, dimension_name)
@@ -137,6 +152,34 @@ def compare(
         f"{m.ucmv_measure}{s}" for m in measures for s in ("_ucmv", "_pbi", "_delta")
     ]
     return merged[cols].sort_values([dimension_name, "period"]).reset_index(drop=True)
+
+
+def _rows_where(frame: pd.DataFrame, keep: Callable[[str], bool]) -> pd.Series:
+    """A boolean row mask over ``frame["period"]``. Built as a bool Series even when the
+    frame has no rows: ``frame[empty object Series]`` selects COLUMNS, and the frame
+    loses its key columns (the merge then fails with ``KeyError: '<dimension>'``)."""
+    return pd.Series(
+        [bool(keep(p)) for p in frame["period"]], index=frame.index, dtype=bool
+    )
+
+
+def _comparable_period(period: object) -> bool:
+    """A closed period, or the blank one (no calendar row: never the open period)."""
+    return period == BLANK_PERIOD or is_closed_period(str(period))
+
+
+def _numeric_measures(frame: pd.DataFrame, measures: Sequence[Measure]) -> pd.DataFrame:
+    """Every measure column present and numeric: a missing one is blank (NaN), and a
+    column of NA objects (a measure Power BI gave no value for) becomes NaN, so the
+    delta is arithmetic. Text the parser could not read is already NaN here."""
+    frame = frame.copy()
+    for m in measures:
+        name = m.ucmv_measure
+        if name not in frame.columns:
+            frame[name] = np.nan
+        elif not pdt.is_numeric_dtype(frame[name].dtype):
+            frame[name] = pd.to_numeric(frame[name], errors="coerce")
+    return frame
 
 
 _FLOAT_NOISE = 1e-9  # relative: what double arithmetic alone can differ by

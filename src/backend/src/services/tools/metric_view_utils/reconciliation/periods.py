@@ -8,9 +8,12 @@ quarter-/year-grain UCMV enters scope rather than guessing the shape now.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timezone
 from typing import Optional
+
+import pandas as pd
 
 
 def matches_reference_years(period: str, reference_years: Sequence[object]) -> bool:
@@ -60,6 +63,32 @@ def normalize_snapshot_date(value: object) -> str:
             f"Expected an unzoned snapshot date at midnight, got {value!r}"
         )
     return parsed.date().isoformat()
+
+
+#: The period key of a row with no period (a fact row that matches no calendar row). Power BI
+#: shows these rows as the blank member of the calendar column, the metric view as a NULL
+#: group: one key on both sides, so they are compared like any closed period.
+BLANK_PERIOD = "(blank)"
+_BLANK_TEXTS = frozenset({"", "none", "nan", "nat", "<na>", "null"})
+
+
+def period_key(value: object) -> str:
+    """A period as text, every spelling of "no period" as :data:`BLANK_PERIOD`."""
+    if value is None or value is pd.NA or value is pd.NaT:
+        return BLANK_PERIOD
+    if isinstance(value, float) and math.isnan(value):
+        return BLANK_PERIOD
+    text = str(value)
+    return BLANK_PERIOD if text.strip().lower() in _BLANK_TEXTS else text
+
+
+def with_blank_periods(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` with its ``period`` column as :func:`period_key` text (a copy)."""
+    if "period" not in frame.columns:
+        return frame
+    out = frame.copy()
+    out["period"] = out["period"].map(period_key).astype(object)
+    return out
 
 
 def periods_power_bi_lacks(

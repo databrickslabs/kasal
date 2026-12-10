@@ -32,6 +32,7 @@ import yaml
 
 from ..filter_reach import filter_reach
 from ..raw_fields import RawMap, as_list, as_map
+from ..utils import to_snake_case
 from . import time_shift
 
 _COLUMN_REF = re.compile(r"^\s*`?([A-Za-z_]\w*)`?\.`?([A-Za-z_]\w*)`?\s*$")
@@ -56,6 +57,80 @@ def alias_tables(join_key_map: Mapping[str, object]) -> dict[str, str]:
         if alias:
             out[alias] = str(table)
     return out
+
+
+def _source_leaf(source: object) -> str:
+    """The unqualified, lower-case name of a join's source table; "" for a query."""
+    text = str(source or "").strip()
+    if not text or any(ch.isspace() for ch in text):
+        return ""
+    return text.split(".")[-1].strip("`").lower()
+
+
+def view_aliases(
+    spec: RawMap,
+    aliases: Mapping[str, str],
+    joined: object = None,
+    relationships: object = None,
+) -> dict[str, str]:
+    """``{join alias: Power BI table}`` for ONE deployed view, read from its joins.
+
+    The run-wide ``alias_tables`` map has one table per alias, so two tables that share an
+    alias (``dim_plant`` for both ``C_Dim_Plant`` and ``Dim_Plant``) resolve to whichever
+    came last. The deployed YAML names the table each join really reads: its source is the
+    table's source view (``src_c_dim_plant``) or the table itself. A join whose source names
+    exactly one known table (the pipeline config's tables, the relationship list's) takes
+    that table; any other keeps the run-wide alias."""
+    tables: set[str] = set(aliases.values()) | {str(t) for t in as_map(joined)}
+    for rel in as_list(relationships):
+        for key in ("from_table", "to_table"):
+            if as_map(rel).get(key):
+                tables.add(str(as_map(rel)[key]))
+    by_leaf: dict[str, set[str]] = {}
+    for table in tables:
+        snake = to_snake_case(table)
+        for leaf in {table.lower(), snake, f"src_{snake}"}:
+            by_leaf.setdefault(leaf, set()).add(table)
+    for table, raw in as_map(joined).items():
+        leaf = _source_leaf(as_map(raw).get("source_table"))
+        if leaf:
+            by_leaf.setdefault(leaf, set()).add(str(table))
+    out = dict(aliases)
+    for raw in as_list(spec.get("joins")):
+        join = as_map(raw)
+        candidates = by_leaf.get(_source_leaf(join.get("source")), set())
+        if join.get("name") and len(candidates) == 1:
+            out[str(join["name"])] = next(iter(candidates))
+    return out
+
+
+def mapping_fits_view(mapping: object, yaml_text: object) -> str:
+    """Why a supplied mapping does not fit the deployed view, "" when it does: every view
+    column it names (the compared dimension, the period) must be a dimension of the view.
+    A mapping written for an earlier version of the view (a dimension renamed, now read
+    through a join under another name) otherwise fails the comparison with a bare
+    ``KeyError``."""
+    try:
+        spec = as_map(yaml.safe_load(str(yaml_text or "")))
+    except yaml.YAMLError:
+        return "the YAML does not parse"
+    names = {str(as_map(d).get("name")) for d in as_list(spec.get("dimensions"))}
+    raw = as_map(mapping)
+    td = as_map(raw.get("time_dimension"))
+    wanted = [
+        str(as_map(d).get("ucmv_column") or k)
+        for k, d in as_map(raw.get("dimensions")).items()
+    ]
+    ucmv_td = as_map(td.get("ucmv"))
+    if ucmv_td.get("name"):
+        wanted.append(str(ucmv_td["name"]))
+    missing = sorted({w for w in wanted if w not in names})
+    if missing:
+        return (
+            f"the supplied mapping names {', '.join(missing)}, which the deployed view "
+            "has no dimension for"
+        )
+    return ""
 
 
 def _dimensions(
@@ -423,6 +498,7 @@ def assemble_mapping(
         spec = as_map(yaml.safe_load(yaml_text))
     except yaml.YAMLError:
         return None, "the YAML does not parse"
+    aliases = view_aliases(spec, aliases, joined, relationships)
     measures = _measures(spec, resolved)
     if pbi_fact is None:
         measures += _base_measures(

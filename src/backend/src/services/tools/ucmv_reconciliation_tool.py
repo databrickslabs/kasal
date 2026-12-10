@@ -74,10 +74,10 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
 from src.services.tools.metric_view_utils import reconciliation as recon
+from src.services.tools.metric_view_utils.reconciliation import view_status
 from src.services.tools.metric_view_utils.raw_fields import (
     DimensionValue,
     RawMap,
-    as_int,
     as_list,
     as_map,
     opt_scalar_list,
@@ -470,6 +470,12 @@ class UCMVReconciliationTool(BaseTool):
     ) -> list[DimensionValue]:
         dax = recon.build_dimension_scope_query(mapping, dimension_name)
         df, err = pbi_executor.execute(model_id, dax)
+        if (df is None or df.empty) and not err:
+            raise RuntimeError(
+                "Could not discover dimension values from PBI: no value of "
+                f"{dimension_name} has a row of {mapping.binding.pbi_fact_table} "
+                "(the table is empty in the model, or no member reaches it)"
+            )
         if df is None or df.empty:
             raise RuntimeError(f"Could not discover dimension values from PBI: {err}")
         discovered: list[DimensionValue] = [
@@ -522,6 +528,7 @@ class UCMVReconciliationTool(BaseTool):
                 ]
             return {
                 "dry_run": True,
+                "status": view_status.DRY_RUN,
                 "dimension": dimension_name,
                 "measures": [m.ucmv_measure for m in measures],
                 "ucmv_sql": ucmv_sql,
@@ -658,16 +665,20 @@ class UCMVReconciliationTool(BaseTool):
         that timed out are left out of the comparison, and so are the cells of
         periods the PBI side did not query. So are measures that raise an error in
         Power BI (named in ``pbi_error_measures``)."""
-        left_out = report.timed_out | set(report.errored)
+        left_out = report.left_out()
         compared = [
             m for m in mapping.resolved_measures() if m.ucmv_measure not in left_out
         ]
+        grain = mapping.binding.time_dimension.grain
+        if grain not in ("snapshot", "week"):
+            # A row with no period is one key on both sides (the calendar's blank member).
+            ucmv_df = recon.with_blank_periods(ucmv_df)
+            pbi_df = recon.with_blank_periods(pbi_df)
         # Text on one side, a number on the other: compared as text, and said so.
         ucmv_df, pbi_df, key_note = recon.align_key_types(
             ucmv_df, pbi_df, dimension_name
         )
         scoped = replace(mapping, measures=compared)
-        grain = mapping.binding.time_dimension.grain
         lacking: list[str] = []
         if grain not in ("snapshot", "week") and "period" in pbi_df.columns:
             # Periods the run itself did not query (no calendar label) are counted
@@ -694,6 +705,7 @@ class UCMVReconciliationTool(BaseTool):
             cells_left_out=cells_left_out,
             errored=dict(report.errored),
             key_note=key_note,
+            text_values=dict(report.text_values),
         )
         options = recon.ViewOptions(
             statistics_only=bool(self._cfg(kwargs, "statistics_only")),
@@ -711,7 +723,12 @@ class UCMVReconciliationTool(BaseTool):
                 "first": lacking[0],
                 "last": lacking[-1],
             }
-        return view
+        reason = ""
+        if not len(long_df):
+            reason = view_status.zero_cell_reason(
+                ucmv_df, pbi_df, mapping, report, dimension_name, reference_years
+            )
+        return view_status.finish(view, reason)
 
     # ── entry point ───────────────────────────────────────────────────────────
 
@@ -727,9 +744,18 @@ class UCMVReconciliationTool(BaseTool):
                 views[view_name] = self._reconcile_view(
                     view_name, mapping, kwargs, dry_run
                 )
-            except Exception as e:  # noqa: BLE001
-                logger.warning("[UCMVReconciliation] %s failed: %s", view_name, e)
-                views[view_name] = {"error": str(e)}
+            except Exception as e:  # noqa: BLE001 — one view's failure is its status
+                views[view_name] = view_status.failed(e)
+                logger.warning(
+                    "[UCMVReconciliation] %s failed: %s",
+                    view_name,
+                    views[view_name]["reason"],
+                )
+        # The invariant: every view asked for has an entry, with a status.
+        for view_name in view_status.unreported(mappings, views):
+            views[view_name] = view_status.failed(
+                RuntimeError("no result was recorded")
+            )
         return views
 
     def _run(self, **kwargs: object) -> str:
@@ -761,30 +787,7 @@ class UCMVReconciliationTool(BaseTool):
                 return json.dumps({"error": f"Reconciliation not started: {e}"})
 
         return json.dumps(
-            {"views": views, "overall": _overall(views)}, indent=2, default=str
+            {"views": views, "overall": view_status.overall(views)},
+            indent=2,
+            default=str,
         )
-
-
-def _overall(views: dict[str, dict[str, object]]) -> dict[str, object]:
-    summaries = [as_map(v["summary"]) for v in views.values() if "summary" in v]
-    measures_at_100 = sum(as_int(s.get("measures_at_100")) for s in summaries)
-    total_measures = sum(as_int(s.get("total_measures")) for s in summaries)
-    measures_timed_out = sum(as_int(s.get("measures_timed_out")) for s in summaries)
-    cells_total = sum(as_int(s.get("cells_total")) for s in summaries)
-    cells_aligned = sum(as_int(s.get("cells_aligned")) for s in summaries)
-    scored = summaries
-    return {
-        "views": len(views),
-        "views_scored": len(scored),
-        "measures_at_100": measures_at_100,
-        "total_measures": total_measures,
-        "measures_timed_out": measures_timed_out,
-        "measures_pbi_error": sum(
-            as_int(s.get("measures_pbi_error")) for s in summaries
-        ),
-        "cells_total": cells_total,
-        "cells_aligned": cells_aligned,
-        "overall_cell_pct": (
-            round(100 * cells_aligned / cells_total, 2) if cells_total else 0.0
-        ),
-    }

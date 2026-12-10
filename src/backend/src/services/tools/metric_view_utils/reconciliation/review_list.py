@@ -201,6 +201,8 @@ def _compared_rows(
             continue
         if name in errored:
             reason: object = f"the measure raises an error in Power BI: {errored[name]}"
+        elif name in as_map(report.get("pbi_text_measures")):
+            reason = as_map(report.get("pbi_text_measures"))[name]
         elif name in timed_out:
             reason = "the Power BI query timed out"
         else:
@@ -256,7 +258,9 @@ def build_review_list(
             continue
         reason = (
             report.get("error")
+            or report.get("reason")
             or recon_errors.get(view)
+            or as_map(last.get("not_compared")).get(view)
             or failures.get(f"mapping:{view}")
             or deploy_error
             or "not compared with Power BI"

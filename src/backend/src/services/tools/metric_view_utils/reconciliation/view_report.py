@@ -50,6 +50,8 @@ class ViewRunInfo:
     errored: dict[str, str] = field(default_factory=dict)
     # Set when the dimension is a number on one side and text on the other (key_types.py).
     key_note: Optional[str] = None
+    # {measure: cells}: Power BI returned text, not a number, so it is not compared.
+    text_values: dict[str, int] = field(default_factory=dict)
 
 
 def num(value: object) -> object:
@@ -87,6 +89,11 @@ def build_view_report(
     report["timed_out_measures"] = sorted(run.timed_out)
     if run.errored:
         report["pbi_error_measures"] = dict(sorted(run.errored.items()))
+    if run.text_values:
+        report["pbi_text_measures"] = {
+            name: f"Power BI returns text, not a number, in {cells} cell(s)"
+            for name, cells in sorted(run.text_values.items())
+        }
     if run.key_note:
         report["dimension_compared_as_text"] = run.key_note
     if options.cross_breakdown:
@@ -203,6 +210,7 @@ def _summary(
         "total_measures": total_measures,
         "measures_timed_out": len(run.timed_out),
         "measures_pbi_error": len(run.errored),
+        "measures_pbi_text": len(set(run.text_values) - set(run.errored)),
         "cells_total": cells_total,
         "cells_aligned": cells_aligned,
         "overall_cell_pct": (
