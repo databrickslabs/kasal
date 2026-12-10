@@ -227,6 +227,34 @@ def _parse_columns(content: str) -> list[dict]:
     return result
 
 
+_TABLE_CHILD = re.compile(
+    r"^\s*(?:column|measure|partition|hierarchy|calculationGroup|annotation)\b"
+)
+_TIME_CATEGORY = re.compile(r"^\s*dataCategory\s*:\s*Time\s*$", re.IGNORECASE)
+
+
+def extract_date_tables_from_tmdl(tmdl_parts: list[dict]) -> list[str]:
+    """The tables Power BI marks as date tables: ``dataCategory: Time`` among the table's
+    own properties (before its first column, measure or partition). Automatic date tables
+    are left out."""
+    found: list[str] = []
+    for part in tmdl_parts or []:
+        path = part.get("path", "")
+        if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
+            continue
+        content = _decode_payload(part.get("payload", ""))
+        name = _parse_table_name(content) if content else ""
+        if not name or name.startswith(("LocalDateTable", "DateTableTemplate")):
+            continue
+        for line in content.strip().splitlines()[1:]:
+            if _TABLE_CHILD.match(line):
+                break
+            if _TIME_CATEGORY.match(line):
+                found.append(name)
+                break
+    return sorted(set(found))
+
+
 # ---------------------------------------------------------------------------
 # S9 — Fiscal 4-4-5 calendar detection
 # ---------------------------------------------------------------------------

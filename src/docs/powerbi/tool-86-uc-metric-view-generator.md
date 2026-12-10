@@ -392,9 +392,16 @@ measures:
 
 **When it equals Power BI.** Grouped and filtered by dimensions that reach every fact a measure reads, each part is filtered as Power BI filters it, so the measure equals Power BI. A dimension that reaches only some of those facts differs. For example, `channel` is a column of Sales only, so a Sales-and-Returns measure grouped by channel has a blank Returns part. Power BI shows that part unfiltered (the Returns total on every channel). The view puts it on the row of no channel. Every measure on the view that has such a dimension says so in its `stated_difference`, naming the dimensions and the facts they do not reach. A measure with none is exact for every query.
 
+**A dimension with a view of its own is still a dimension** (`multi_fact_dimensions.py`). A calendar gets a view when measures are homed on it (`Months in Context = MAX(Calendar[month])`, or wrapper KPIs filed on the date table). Taken as a fact, it joins nothing, so any measure that read it "shared no conformed dimension" with the facts it filters. For the grouping, a table with a view is a dimension, not a fact, when:
+
+- Power BI marks it as a date table (`dataCategory: Time`; the config generator writes these tables to the pipeline config key `date_tables`), or a time-intelligence function reads its column (`SAMEPERIODLASTYEAR('Calendar'[Date])`, the date argument of `TOTALYTD`, the prior-year calendar) and it is the many side of no relationship. A fact's own date column in a time-intelligence call does not count. The config generator's fiscal-calendar guess is not used, because it also matches facts.
+- Or it is the one side of the model's many-to-one relationships from other tables with a view, and the many side of none (relationships to a date table or to an automatic `LocalDateTable_*` do not count). A header table that its lines relate to, or a snowflake level, stays a fact.
+
+Such a table keeps its own view and its own measures. A measure homed on it that reads facts is a measure of those facts and goes to their combined view (as any measure over several facts, only when no view already translates it). An aggregate that reads only the columns of a dimension every fact of the group joins (`MAX(calendar.month)`) reads every fact's rows. It states that it reads the dimension's values on the facts' rows, so a dimension row that no fact has is left out (Power BI reads the dimension's own rows). Measures that use it state the same. `limitations.multi_fact_views.dimensions` lists these tables with the reason for each. A table with no relationship stays a fact: it conforms nothing.
+
 **Refused, with the reason.**
 
-- A measure whose facts share no conformed dimension stays a gap. Its reason ("share no conformed dimension") is in `limitations.multi_fact_views.refused`; when the measure is in no view, the reason is also in its review reason.
+- A measure whose facts share no conformed dimension stays a gap. Its reason ("share no conformed dimension") is in `limitations.multi_fact_views.refused`; when the measure is in no view, the reason is also in its review reason. The reason names a fact that joins no dimension table at all. It also says when the facts all join one table but on different columns of it (one on the date, one on the period): a combined view has one key per join, so that case is still refused.
 - On the view, some measures go to its untranslated list with the reason:
   - a measure that reads a measure name two facts define differently;
   - an aggregate that reads no fact column (a `COUNT(*)` written by the combining measure itself);
@@ -406,6 +413,7 @@ The output lists each view's facts, measures and untranslated measures under `li
 **Verified.**
 
 - Offline: `tests/unit/services/tools/metric_view_utils/test_multi_fact_views.py` runs a made-up two-fact model with option on. The model has a shared calendar and company, a dimension only one fact has, a sum, a ratio, a distinct count, a selection over both facts, and a fact with no shared dimension. The test executes the view on SQLite and compares each measure with a value computed by hand.
+- Offline: `test_multi_fact_dimensions.py` runs a made-up model with three facts, a calendar with measures of its own and wrappers homed on the calendar: a sum over three facts, a `SWITCH` over three facts' measures with a selector parameter, prior-year branches (`[Sales PY] - [Refunds PY]` and a selector over them), and a ratio to `MAX(Calendar[month])`. All of them translate on one combined view, the calendar keeps its view, and a fact that shares nothing is still refused. Not yet run on a SQL warehouse.
 - Benchmark, `synthetic_retail` with the option on: `Return Rate` and `Net Sales After Returns` newly translate, 22 → 24 business measures. Both have the stated difference "by channel the part of Returns is blank".
 - Live on 2026-12-10, `synthetic_retail` in a scratch schema on a SQL warehouse:
   - `Return Rate` by year and region and `Net Sales After Returns` by month equal hand-written SQL on the same rows;

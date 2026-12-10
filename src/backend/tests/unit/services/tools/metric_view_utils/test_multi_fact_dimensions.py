@@ -1,0 +1,368 @@
+"""Option ``multi_fact_views``: a dimension with a view of its own still conforms the facts.
+
+A calendar gets a view when measures are homed on it. Read as a fact, it "shared no conformed
+dimension" with the facts it filters, and every measure that read it was refused. The made-up
+model (``multi_fact_calendar_model``) has three facts on a shared calendar and company, a
+calendar with measures of its own, and wrapper measures of the shapes a report files on the
+date table: a sum over three facts, a ``SWITCH`` over measures of several facts with a
+selector, prior-year branches. Stock relates to nothing the others do.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from collections import defaultdict
+from typing import Any
+
+import pytest
+import yaml
+
+from src.services.tools.metric_view_utils.multi_fact_builder import (
+    _same_table_other_key,
+)
+from src.services.tools.metric_view_utils.multi_fact_dimensions import (
+    date_tables,
+    one_side_tables,
+)
+from src.services.tools.metric_view_utils.prior_year import MARK
+from tests.unit.services.tools.metric_view_utils import (
+    multi_fact_calendar_model as model,
+)
+
+VIEW = "multi_fact_returns_sales_targets"
+ON = {"multi_fact_views": "conformed"}
+_WRAPPERS = (
+    "Net Sales",
+    "Total Activity",
+    "KPI Value",
+    "Net Sales PY",
+    "KPI PY",
+    "Net Sales per Month",
+    "Return Rate",
+)
+
+
+@pytest.fixture(scope="module")
+def answer_on() -> dict[str, Any]:
+    return model.generate(ON)
+
+
+@pytest.fixture(scope="module")
+def answer_off() -> dict[str, Any]:
+    return model.generate({})
+
+
+@pytest.fixture(scope="module")
+def view(answer_on: dict[str, Any]) -> dict[str, Any]:
+    return yaml.safe_load(answer_on["yaml"][VIEW])
+
+
+def _measures(view: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {m["name"]: m for m in view["measures"]}
+
+
+def _rows(answer: dict[str, Any], key: str) -> dict[str, dict[str, Any]]:
+    return {r["original_name"]: r for r in answer["resolved_measures_by_table"][key]}
+
+
+# ── The grouping ──────────────────────────────────────────────────────────
+
+
+def test_the_calendar_is_a_dimension_not_a_fact(answer_on: dict[str, Any]) -> None:
+    info = answer_on["limitations"]["multi_fact_views"]
+    assert set(info["views"]) == {VIEW}
+    assert info["views"][VIEW]["facts"] == ["Returns", "Sales", "Targets"]
+    assert info["dimensions"] == {
+        "Calendar": "a date table (time intelligence reads it)"
+    }
+
+
+def test_the_calendar_keeps_its_own_view(
+    answer_on: dict[str, Any], answer_off: dict[str, Any]
+) -> None:
+    for key in ("Calendar", "Sales", "Returns", "Targets"):
+        assert answer_on["yaml"][key] == answer_off["yaml"][key], key
+    calendar = _measures(yaml.safe_load(answer_on["yaml"]["Calendar"]))
+    assert calendar["calendar_days"]["expr"] == "COUNT(*)"
+
+
+def test_the_cross_fact_measures_translate(answer_on: dict[str, Any]) -> None:
+    info = answer_on["limitations"]["multi_fact_views"]["views"][VIEW]
+    assert set(_WRAPPERS) <= set(info["measures"])
+    assert info["untranslated"] == {}
+    rows = _rows(answer_on, VIEW)
+    for name in _WRAPPERS:
+        assert rows[name]["sql_expr"], name
+
+
+def test_measures_homed_on_the_calendar_move_to_the_facts_view(
+    answer_on: dict[str, Any],
+) -> None:
+    """They read facts, so they are the facts' measures: the combined view has them, the
+    calendar's view still lists them as untranslated with its own reason."""
+    calendar = {r["original_name"] for r in _rows(answer_on, "Calendar").values()}
+    assert not calendar & {"Net Sales", "Total Activity", "KPI Value"}
+    assert {"Net Sales", "Total Activity", "KPI Value"} <= set(_rows(answer_on, VIEW))
+
+
+def test_facts_that_share_nothing_are_still_refused(answer_on: dict[str, Any]) -> None:
+    refused = answer_on["limitations"]["multi_fact_views"]["refused"]
+    assert set(refused) == {"Stock per Sale"}
+    assert "the facts it reads (Sales, Stock) share no conformed dimension" in (
+        refused["Stock per Sale"]
+    )
+
+
+def test_a_fact_with_no_join_is_named_in_the_reason() -> None:
+    measures = [m for m in model.MEASURES if m[0] in ("Sales Amount", "Stock Qty")]
+    measures.append(("Stock per Sale", "DIVIDE([Stock Qty], [Sales Amount])", "Sales"))
+    rels = [r for r in model.RELATIONSHIPS if r[0] != "Stock"]
+    answer = model.multi_fact_model.generate(
+        {**ON, "disconnected_totals": False},  # else Stock's total is a constant column
+        schema=model.SCHEMA_NAME,
+        measures_in=measures,
+        sql=model.SQL,
+        relationships=rels,
+    )
+    reason = answer["limitations"]["multi_fact_views"]["refused"]["Stock per Sale"]
+    assert reason.endswith("; Stock joins no dimension table")
+
+
+def test_without_time_intelligence_the_relationships_say_it() -> None:
+    plain = [m for m in model.MEASURES if "PY" not in m[0]]
+    answer = model.generate(ON, measures=plain)
+    info = answer["limitations"]["multi_fact_views"]
+    assert info["dimensions"] == {
+        "Calendar": "the one side of the relationships from Returns, Sales, Targets"
+    }
+    assert "Net Sales per Month" in info["views"][VIEW]["measures"]
+
+
+# ── The YAML ──────────────────────────────────────────────────────────────
+
+
+def test_wrapper_shapes(view: dict[str, Any]) -> None:
+    m = _measures(view)
+    assert m["total_activity"]["expr"].count("MEASURE(") >= 3
+    assert m["kpi_value"]["expr"] == (
+        "CASE kpi_pick_kpi WHEN 'Sales' THEN MEASURE(sales_amount) WHEN 'Returns' THEN "
+        "MEASURE(refunds) WHEN 'Target' THEN MEASURE(target_value) "
+        "ELSE MEASURE(sales_amount) END"
+    )
+    assert any(p["name"] == "kpi_pick_kpi" for p in view["parameters"])
+    # Prior-year branches: each fact's prior year is a window on the calendar's month.
+    for name in ("sales_py", "refunds_py"):
+        window = m[name]["window"][0]
+        assert (window["order"], window["offset"]) == ("date_key_month", "-1 year")
+    assert "MEASURE(sales_py)" in m["net_sales_py"]["expr"]
+    assert "MEASURE(refunds_py)" in m["net_sales_py"]["expr"]
+    assert m["kpi_py"]["expr"].startswith(
+        "CASE kpi_pick_kpi WHEN 'Sales' THEN MEASURE(sales_py)"
+    )
+
+
+def test_an_aggregate_of_the_calendar_reads_every_fact(
+    view: dict[str, Any], answer_on: dict[str, Any]
+) -> None:
+    m = _measures(view)
+    assert m["last_month"]["expr"] == "MAX(calendar.month)"
+    rows = _rows(answer_on, VIEW)
+    for name in ("Last Month", "Net Sales per Month"):
+        assert "aggregates calendar values of the facts' rows" in (
+            rows[name]["stated_difference"]
+        ), name
+    assert "calendar" not in rows["Net Sales"]["stated_difference"]
+
+
+# ── Executed on SQLite, compared with Power BI's values ───────────────────
+
+
+def _connect() -> sqlite3.Connection:
+    con = sqlite3.connect(":memory:")
+    for table, cols in model.TABLES.items():
+        con.execute(f"CREATE TABLE {table} ({', '.join(cols)})")
+        holes = ", ".join("?" for _ in cols)
+        con.executemany(f"INSERT INTO {table} VALUES ({holes})", model.ROWS[table])
+    return con
+
+
+def _local(sql: str) -> str:
+    sql = re.sub(rf"`main`\.`{model.SCHEMA_NAME}`\.`(\w+)`", r"\1", sql)
+    return re.sub(rf"\bmain\.{model.SCHEMA_NAME}\.(\w+)", r"\1", sql)
+
+
+def _expand(name: str, measures: dict[str, dict[str, Any]]) -> str:
+    return re.sub(
+        r"MEASURE\((\w+)\)",
+        lambda m: f"({_expand(m.group(1), measures)})",
+        measures[name]["expr"],
+    )
+
+
+def _query(
+    view: dict[str, Any], measure: str, by: list[str], kpi: str | None = None
+) -> dict[tuple, Any]:
+    dims = {d["name"]: d["expr"] for d in view["dimensions"]}
+    expr = _expand(measure, _measures(view))
+    if kpi is not None:
+        expr = re.sub(r"\bkpi_pick_kpi\b", f"'{kpi}'", expr)
+    joins = " ".join(
+        f"LEFT JOIN {_local(j['source'])} AS {j['name']} ON {j['on']}"
+        for j in view["joins"]
+    )
+    select = [f"{dims[d]} AS {d}" for d in by] + [f"{expr} AS value"]
+    sql = (
+        f"SELECT {', '.join(select)} FROM ({_local(view['source'])}) AS source {joins}"
+    )
+    if by:
+        sql += " GROUP BY " + ", ".join(dims[d] for d in by)
+    return {tuple(r[:-1]): r[-1] for r in _connect().execute(sql).fetchall()}
+
+
+def _by(table: str, key: int, value: int) -> dict[Any, float]:
+    out: dict[Any, float] = defaultdict(float)
+    for row in model.ROWS[table]:
+        out[row[key]] += row[value]
+    return dict(out)
+
+
+def test_sum_of_three_facts_by_company(view: dict[str, Any]) -> None:
+    names = dict(model.ROWS["company"])
+    expected: dict[tuple, float] = defaultdict(float)
+    for table, col in (("sales", 2), ("returns", 2), ("targets", 2)):
+        for code, value in _by(table, 1, col).items():
+            expected[(names[code],)] += value
+    assert _query(view, "total_activity", ["company_name"]) == pytest.approx(
+        dict(expected)
+    )
+
+
+def test_net_sales_by_year(view: dict[str, Any]) -> None:
+    sales = defaultdict(float)
+    for d, _c, v in model.ROWS["sales"]:
+        sales[int(d[:4])] += v
+    refunds = defaultdict(float)
+    for d, _c, v in model.ROWS["returns"]:
+        refunds[int(d[:4])] += v
+    got = _query(view, "net_sales", ["year"])
+    assert got == pytest.approx({(y,): sales[y] - refunds[y] for y in (2023, 2024)})
+
+
+def test_the_selector_picks_its_facts_branch(view: dict[str, Any]) -> None:
+    by_company = {"Target": _by("targets", 1, 2), "Returns": _by("returns", 1, 2)}
+    for kpi, expected in by_company.items():
+        got = _query(view, "kpi_value", ["company_code"], kpi)
+        assert {k[0]: v for k, v in got.items() if v is not None} == pytest.approx(
+            expected
+        ), kpi
+
+
+def test_net_sales_per_month_by_year(view: dict[str, Any]) -> None:
+    """Every month of the calendar has a fact row here, so MAX(month) is Power BI's."""
+    got = _query(view, "net_sales_per_month", ["year"])
+    assert got[(2024,)] == pytest.approx((220.0 - 7.0) / 2)
+    assert got[(2023,)] == pytest.approx((30.0 - 1.0) / 2)
+
+
+# ── The rules, on their own ───────────────────────────────────────────────
+
+
+def _rel(many: str, one: str, active: bool = True) -> dict[str, Any]:
+    return {
+        "from_table": many,
+        "to_table": one,
+        "from_cardinality": "Many",
+        "to_cardinality": "One",
+        "is_active": active,
+    }
+
+
+def test_date_tables_from_the_config_and_the_dax() -> None:
+    # The fiscal-calendar guess is not a signal: it also matches facts.
+    config = {"date_tables": ["Dates"], "fiscal_calendar_tables": {"Fiscal": ["x"]}}
+    mapping = [
+        {"dax_expression": "TOTALYTD(SUM(Sales[amount]), 'Day Table'[Date])"},
+        {"dax_expression": "[x]", MARK: {"dax": "", "calendar": "Weeks"}},
+        {"dax_expression": "CALCULATE([S], DATEADD(Periods[d], -1, YEAR))"},
+        {"dax_expression": "SUM(Sales[amount])"},
+    ]
+    found = date_tables(config, mapping)
+    assert set(found) == {"Dates", "Day Table", "Weeks", "Periods"}
+    assert found["Dates"] == "Power BI marks it as a date table"
+
+
+def test_a_facts_own_date_column_does_not_make_it_a_date_table() -> None:
+    """``SAMEPERIODLASTYEAR(Sales[order_date])`` is valid DAX on a fact's column; a table
+    that is the many side of a relationship is not taken as a date table for it."""
+    from types import SimpleNamespace
+
+    from src.services.tools.metric_view_utils.multi_fact_dimensions import (
+        conformed_dimensions,
+    )
+
+    pipeline = SimpleNamespace(
+        config={},
+        mapping=[{"dax_expression": "SAMEPERIODLASTYEAR(Sales[order_date])"}],
+        _model_relationships=[_rel("Sales", "Company"), _rel("Returns", "Company")],
+    )
+    assert conformed_dimensions(pipeline, {"Sales", "Returns"}) == {}
+    pipeline.config = {"date_tables": ["Sales"]}  # marked in Power BI: trusted
+    assert conformed_dimensions(pipeline, {"Sales"}) == {
+        "Sales": "a date table (Power BI marks it as a date table)"
+    }
+
+
+def test_marked_date_tables_from_the_tmdl() -> None:
+    from src.services.tools.metric_view_utils.tmdl_enrichment import (
+        extract_date_tables_from_tmdl,
+    )
+
+    def part(name: str, body: str) -> dict[str, str]:
+        return {"path": f"definition/tables/{name}.tmdl", "payload": body}
+
+    parts = [
+        part("Dates", "table Dates\n\tdataCategory: Time\n\n\tcolumn Date\n"),
+        # A column's data category is not the table's.
+        part("Geo", "table Geo\n\tcolumn City\n\t\tdataCategory: Time\n"),
+        part("Fiscal", "table 'Fiscal Weeks'\n\tlineageTag: x\n\tdataCategory: Time\n"),
+        part("Auto", "table LocalDateTable_1\n\tdataCategory: Time\n"),
+        {"path": "definition/model.tmdl", "payload": "dataCategory: Time"},
+    ]
+    assert extract_date_tables_from_tmdl(parts) == ["Dates", "Fiscal Weeks"]
+
+
+def test_one_side_tables() -> None:
+    views = {"Lines", "Header", "Calendar", "Product", "Budget"}
+    rels = [
+        _rel("Lines", "Header"),
+        _rel("Header", "Customer"),  # the header is a many side: it stays a fact
+        _rel("Lines", "Calendar"),
+        _rel("Header", "Calendar"),
+        _rel("Calendar", "LocalDateTable_1"),  # an automatic date table does not count
+        _rel("Lines", "Product"),
+        _rel("Product", "Category"),  # a snowflake level: Product stays a fact
+        _rel("Budget", "Calendar", active=False),
+    ]
+    assert one_side_tables(rels, views, set()) == {"Calendar": ["Header", "Lines"]}
+    # One-to-many written the other way round is the same relationship.
+    flipped = [
+        {
+            "from_table": "Calendar",
+            "to_table": "Lines",
+            "from_cardinality": "One",
+            "to_cardinality": "Many",
+        }
+    ]
+    assert one_side_tables(flipped, views, set()) == {"Calendar": ["Lines"]}
+
+
+def test_facts_on_one_table_by_different_columns_are_named() -> None:
+    identities = {
+        "A": {("main.s.cal", "source.{0} = {dim}.period", "[]")},
+        "B": {("main.s.cal", "source.{0} = {dim}.date", "[]")},
+    }
+    assert "they all join main.s.cal, but on different columns" in (
+        _same_table_other_key({"A", "B"}, identities)
+    )
+    assert _same_table_other_key({"A"}, {"A": set()}) == ""

@@ -67,7 +67,6 @@ from .multi_fact_builder import (
     Layout,
     _Builder,
     _Copy,
-    _fact_views,
     _Group,
     _groups,
     _Join,
@@ -76,6 +75,7 @@ from .multi_fact_builder import (
     _snake,
     _translate_group,
     enabled,
+    facts_and_dimensions,
     mode,
 )
 from .multi_fact_sql import (
@@ -221,6 +221,19 @@ def _difference(facts: set[str], reach: Mapping[str, set[str]]) -> str:
     )
 
 
+def _dimension_rows(aliases: set[str] | None) -> str:
+    """The stated difference of a measure that aggregates a conformed dimension's columns
+    itself (``MAX(calendar.month)``): it reads them on the facts' rows."""
+    if not aliases:
+        return ""
+    names = ", ".join(sorted(aliases))
+    return (
+        f"multi-fact view: it aggregates {names} values of the facts' rows (any of them), "
+        f"where Power BI reads the rows of {names} in the filter: a row of {names} that no "
+        "fact has is left out"
+    )
+
+
 # ── Assembly ───────────────────────────────────────────────────────────────
 
 
@@ -340,7 +353,14 @@ def _build(
         own = next(iter(entry.facts)) if len(entry.facts) == 1 else None
         if own is not None:
             _rename_windows(m, b.dim_renames.get(own, {}))
-        diff = _difference(entry.facts or set(group.facts), reach)
+        diff = "; ".join(
+            x
+            for x in (
+                _difference(entry.facts or set(group.facts), reach),
+                _dimension_rows(b.dimension_aggregates.get(m.measure_name)),
+            )
+            if x
+        )
         if diff:
             m.stated_difference = "; ".join(x for x in (m.stated_difference, diff) if x)
         measures.append(m)
@@ -384,7 +404,7 @@ def plan(pipeline: MetricViewPipeline) -> None:
     pipeline.multi_fact_layouts = {}
     if not enabled(pipeline.config):
         return
-    facts = _fact_views(pipeline)
+    facts, dimensions = facts_and_dimensions(pipeline)
     groups, refused = _groups(pipeline, facts)
     # A refused measure a fact's view keeps as untranslated keeps that view's reason (the
     # facts' views are not changed); the run's limitations say why it got no combined view.
@@ -417,6 +437,8 @@ def plan(pipeline: MetricViewPipeline) -> None:
         pipeline._limitations["multi_fact_views"] = {
             "views": views,
             "refused": dict(refused),
+            # Tables with a view of their own read as dimensions, not facts, by the grouping.
+            "dimensions": dict(sorted(dimensions.items())),
         }
 
 

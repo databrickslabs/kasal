@@ -880,8 +880,15 @@ class PipelineConfigGeneratorTool(BaseTool):
                     detect_fiscal_calendar_tables,
                     extract_calculated_columns_from_tmdl,
                     extract_column_kinds_from_tmdl,
+                    extract_date_tables_from_tmdl,
                     harvest_measure_metadata_from_tmdl,
                 )
+
+                # Marked date tables (dataCategory: Time): dimensions, not facts, to the
+                # multi-fact grouping (multi_fact_dimensions.py).
+                date_tables = extract_date_tables_from_tmdl(run.tmdl_parts)
+                if date_tables:
+                    config["date_tables"] = date_tables
 
                 run.calculated_columns = extract_calculated_columns_from_tmdl(
                     run.tmdl_parts

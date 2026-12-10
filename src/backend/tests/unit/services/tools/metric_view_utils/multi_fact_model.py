@@ -105,8 +105,13 @@ _RELATIONSHIPS = [
 ]
 
 
-def definition(config: dict[str, Any] | None = None) -> dict[str, str]:
-    """The generator's JSON inputs for the model."""
+def definition(
+    config: dict[str, Any] | None = None,
+    measures_in: list[tuple[str, str, str]] | None = None,
+    sql: dict[str, str] | None = None,
+    relationships: list[tuple[str, str, str, str]] | None = None,
+) -> dict[str, str]:
+    """The generator's JSON inputs for the model (or for another made-up model's parts)."""
     measures = [
         {
             "measure_name": name.lower().replace(" ", "_"),
@@ -114,11 +119,11 @@ def definition(config: dict[str, Any] | None = None) -> dict[str, str]:
             "dax_expression": dax,
             "proposed_allocation": home,
         }
-        for name, dax, home in MEASURES
+        for name, dax, home in (MEASURES if measures_in is None else measures_in)
     ]
     mquery = [
-        {"table_name": t, "transpiled_sql": sql, "validation_passed": "Yes"}
-        for t, sql in _SQL.items()
+        {"table_name": t, "transpiled_sql": q, "validation_passed": "Yes"}
+        for t, q in (_SQL if sql is None else sql).items()
     ]
     rels = [
         {
@@ -130,7 +135,7 @@ def definition(config: dict[str, Any] | None = None) -> dict[str, str]:
             "to_cardinality": "One",
             "is_active": True,
         }
-        for a, ac, b, bc in _RELATIONSHIPS
+        for a, ac, b, bc in (_RELATIONSHIPS if relationships is None else relationships)
     ]
     return {
         "measures_json": json.dumps(measures),
@@ -140,8 +145,13 @@ def definition(config: dict[str, Any] | None = None) -> dict[str, str]:
     }
 
 
-def generate(config: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The generator's answer on the model (deterministic path, nothing stored)."""
+def generate(
+    config: dict[str, Any] | None = None,
+    schema: str = "mf_test",
+    **parts: Any,
+) -> dict[str, Any]:
+    """The generator's answer on the model (deterministic path, nothing stored); ``parts``
+    are ``definition``'s, for another made-up model."""
     from src.services.tools.uc_metric_view_generator_tool import (
         UCMetricViewGeneratorTool,
     )
@@ -150,9 +160,9 @@ def generate(config: dict[str, Any] | None = None) -> dict[str, Any]:
         UCMetricViewGeneratorTool, "_save_dax_to_conversion_history", AsyncMock()
     ):
         raw = UCMetricViewGeneratorTool()._run(
-            **definition(config),
+            **definition(config, **parts),
             catalog="main",
-            schema_name="mf_test",
+            schema_name=schema,
             use_llm_fallback=False,
         )
     return json.loads(raw)
