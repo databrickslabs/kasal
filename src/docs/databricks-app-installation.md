@@ -100,11 +100,24 @@ refreshes remain at INFO under `Refreshing service principal OAuth token`.
 
 Complete these once with an administrator, before starting Kasal:
 
-1. In the selected Lakebase database, enable pgvector as its owner:
+1. In the selected Lakebase database, enable pgvector as its owner, in
+   `public`, where every installation finds it:
 
    ```sql
-   CREATE EXTENSION IF NOT EXISTS vector;
+   CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
    ```
+
+   A plain `CREATE EXTENSION vector` installs into the session's current schema,
+   which is not always `public`. To see where it is, and to move it:
+
+   ```sql
+   SELECT extnamespace::regnamespace FROM pg_extension WHERE extname = 'vector';
+   ALTER EXTENSION vector SET SCHEMA public;  -- as the extension's owner
+   ```
+
+   Kasal uses pgvector wherever it is, as long as the app may use that schema.
+   If it may not, startup stops and names both fixes: move the extension, or
+   grant the app `USAGE` on its schema.
 
    The app's resource grant permits schemas and tables, but does not grant the
    superuser capability required to install this extension. Kasal creates its

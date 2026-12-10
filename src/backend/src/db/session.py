@@ -20,6 +20,9 @@ from src.db.self_heal import (  # re-exported: main.py + Lakebase import it from
     run_schema_self_heal,
 )
 
+#: In public, not the session's first schema (see db/installation_schema.py).
+_CREATE_PGVECTOR = "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public"
+
 # SQL identifier validation to prevent injection in dynamic SQL
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -905,9 +908,7 @@ async def init_db() -> None:
                         extension_exists = result.fetchone() is not None
                         if not extension_exists:
                             logger.info("Installing pgvector extension...")
-                            await conn.execute(
-                                text("CREATE EXTENSION IF NOT EXISTS vector")
-                            )
+                            await conn.execute(text(_CREATE_PGVECTOR))
                             await conn.commit()
                             logger.info("pgvector extension installed successfully")
                         else:

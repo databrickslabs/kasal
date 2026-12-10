@@ -19,8 +19,9 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from src.core.base_service import BaseService
-from src.core.databricks_app import database_schema
+from src.core.databricks_app import database_schema, pgvector_schema
 from src.db.base import Base
+from src.db.installation_schema import installation_search_path, search_path_setting
 from src.services.databricks.lakebase.installation_guard import (
     SCHEMA_DROP_REFUSED,
     refuse_when_installation_managed,
@@ -372,7 +373,7 @@ class LakebaseSchemaService(BaseService):
 
                 # Set kasal as the default schema for this connection
                 await conn.execute(
-                    text(f"SET search_path TO {database_schema()}, public")
+                    text(f"SET search_path TO {installation_search_path()}")
                 )
                 logger.info("Set kasal schema as default search path")
 
@@ -477,7 +478,7 @@ class LakebaseSchemaService(BaseService):
             # resolve the unqualified `vector(1024)` column type and CREATE TABLE
             # fails with 'type "vector" does not exist' even when the extension
             # IS enabled. The async paths already use `kasal, public`.
-            conn.execute(text(f"SET search_path TO {database_schema()}, public"))
+            conn.execute(text(f"SET search_path TO {installation_search_path()}"))
             for name in table_names:
                 # Each CREATE runs in its OWN savepoint. Without this, one failed
                 # statement poisons the shared transaction and every LATER table in
@@ -603,7 +604,7 @@ class LakebaseSchemaService(BaseService):
             # Include public so the pgvector `vector` type (installed in public by
             # CREATE EXTENSION) resolves when adding the embedding column below —
             # see the note in _create_tables_batch_sync.
-            conn.execute(text(f"SET search_path TO {database_schema()}, public"))
+            conn.execute(text(f"SET search_path TO {installation_search_path()}"))
             conn.execute(text(create_sql))
             if table_name == "documentation_embeddings":
                 # Adds the embedding column + HNSW index IF pgvector is present.
@@ -750,7 +751,11 @@ class LakebaseSchemaService(BaseService):
             safe_schema = _validate_identifier(
                 schema or database_schema(), "schema name"
             )
-            await connection.execute(text(f"SET search_path TO {safe_schema}, public"))
+            await connection.execute(
+                text(
+                    f"SET search_path TO {search_path_setting(safe_schema, pgvector_schema())}"
+                )
+            )
             logger.debug(f"Set search path to {schema}")
         except Exception as e:
             logger.error(f"Error setting search path: {e}")

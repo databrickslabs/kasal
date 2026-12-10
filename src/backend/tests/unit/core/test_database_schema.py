@@ -32,8 +32,9 @@ def _expected(workspace_id: str, client_id: str) -> str:
 def _no_pinned_schema(monkeypatch):
     """A schema pinned by another test (or the shell) must not leak in, and one
     pinned here must not leak out: setenv first so teardown restores "unset"."""
-    monkeypatch.setenv("KASAL_DB_SCHEMA", "unused")
-    monkeypatch.delenv("KASAL_DB_SCHEMA")
+    for name in ("KASAL_DB_SCHEMA", "KASAL_DB_PGVECTOR_SCHEMA"):
+        monkeypatch.setenv(name, "unused")
+        monkeypatch.delenv(name)
 
 
 def test_outside_databricks_apps_it_is_the_kasal_schema():
@@ -95,3 +96,23 @@ def test_pinning_a_schema_makes_every_later_lookup_and_child_process_agree(
 def test_pinning_refuses_a_name_that_is_not_a_plain_identifier():
     with pytest.raises(ValueError, match="KASAL_DB_SCHEMA"):
         app.pin_database_schema("bad name")
+
+
+def test_pgvector_is_expected_in_public_unless_startup_found_it_elsewhere():
+    assert app.pgvector_schema({}) == "public"
+    assert app.pgvector_schema({"KASAL_DB_PGVECTOR_SCHEMA": "kasal"}) == "kasal"
+
+
+def test_pinning_the_pgvector_schema_reaches_child_processes(monkeypatch):
+    for key, value in _APP.items():
+        monkeypatch.setenv(key, value)
+
+    app.pin_pgvector_schema("kasal")
+
+    assert app.pgvector_schema() == "kasal"
+    assert app.child_environment()["KASAL_DB_PGVECTOR_SCHEMA"] == "kasal"
+
+
+def test_a_pgvector_schema_that_is_not_a_plain_identifier_is_refused():
+    with pytest.raises(ValueError, match="KASAL_DB_PGVECTOR_SCHEMA"):
+        app.pgvector_schema({"KASAL_DB_PGVECTOR_SCHEMA": "Kasal; drop"})

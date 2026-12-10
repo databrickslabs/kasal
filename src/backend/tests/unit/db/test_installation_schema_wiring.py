@@ -26,12 +26,49 @@ _APP = {
 @pytest.fixture(autouse=True)
 def _schema_env(monkeypatch):
     """setenv before delenv, so whatever a test pins is undone at teardown."""
-    monkeypatch.setenv("KASAL_DB_SCHEMA", "unused")
-    monkeypatch.delenv("KASAL_DB_SCHEMA")
+    for name in ("KASAL_DB_SCHEMA", "KASAL_DB_PGVECTOR_SCHEMA"):
+        monkeypatch.setenv(name, "unused")
+        monkeypatch.delenv(name)
     return monkeypatch
 
 
 # ---------------------------------------------------------------- engines
+
+
+def test_the_search_path_is_the_installation_then_public_then_pgvector():
+    from src.db.installation_schema import search_path_setting
+
+    assert search_path_setting("kasal_a") == "kasal_a, public"
+    assert search_path_setting("kasal_a", "public") == "kasal_a, public"
+    assert search_path_setting("kasal_a", "kasal_a") == "kasal_a, public"
+    # Last, so a table there can never stand in for the installation's own.
+    assert search_path_setting("kasal_a", "kasal") == "kasal_a, public, kasal"
+
+
+async def test_the_lakebase_engine_also_searches_where_pgvector_lives(monkeypatch):
+    from src.db.lakebase_session import LakebaseSessionFactory
+
+    monkeypatch.setenv("KASAL_DB_SCHEMA", "kasal_abc")
+    monkeypatch.setenv("KASAL_DB_PGVECTOR_SCHEMA", "kasal")
+    factory = LakebaseSessionFactory("test-instance")
+    with (
+        patch.object(
+            factory,
+            "get_connection_string",
+            new_callable=AsyncMock,
+            return_value="postgresql+asyncpg://u:p@h/d",
+        ),
+        patch(
+            "src.db.lakebase_session.create_async_engine", return_value=MagicMock()
+        ) as cae,
+        patch("src.db.lakebase_session.async_sessionmaker"),
+        patch("src.db.lakebase_session.event"),
+        patch("src.db.lakebase_session.asyncio.create_task"),
+    ):
+        await factory.create_engine()
+
+    settings = cae.call_args.kwargs["connect_args"]["server_settings"]
+    assert settings["search_path"] == "kasal_abc, public, kasal"
 
 
 async def test_the_lakebase_engine_searches_the_installation_schema_first(monkeypatch):
@@ -136,9 +173,9 @@ async def test_the_memory_table_lives_in_the_installation_schema(monkeypatch):
 
 
 class _FakeFactory:
-    """A Lakebase factory whose engines remember the schema they were built for."""
+    """A Lakebase factory whose engines remember the schemas they were built for."""
 
-    built_for: list[str] = []
+    built_for: list[tuple[str, str]] = []
 
     def __init__(self, instance_name):
         self.instance_name = instance_name
@@ -146,7 +183,9 @@ class _FakeFactory:
         self._session_factory = MagicMock()
 
     async def create_engine(self):
-        _FakeFactory.built_for.append(database_schema())
+        _FakeFactory.built_for.append(
+            (database_schema(), databricks_app.pgvector_schema())
+        )
         conn = MagicMock()
         conn.execute = AsyncMock(return_value=SimpleNamespace(scalar=lambda: 1))
         engine = MagicMock()
@@ -158,7 +197,7 @@ class _FakeFactory:
         return None
 
 
-async def _boot(monkeypatch, chosen: str) -> AsyncMock:
+async def _boot(monkeypatch, chosen: str, pgvector: str = "public") -> AsyncMock:
     """Run the Lakebase startup with the database parts faked out."""
     from src.db import app_resource, lakebase_session
 
@@ -176,6 +215,10 @@ async def _boot(monkeypatch, chosen: str) -> AsyncMock:
             "src.db.installation_schema.choose_installation_schema",
             AsyncMock(return_value=chosen),
         ),
+        patch(
+            "src.db.installation_schema.ensure_pgvector",
+            AsyncMock(return_value=pgvector),
+        ),
         patch("src.db.installation_schema.initialize_installation_tables", tables),
         patch("src.utils.databricks_app_keys.initialize_app_keys", AsyncMock()),
         patch("src.db.session.async_session_factory.activate_lakebase"),
@@ -190,7 +233,7 @@ async def test_startup_keeps_an_installation_in_the_kasal_schema_it_owns(monkeyp
 
     assert databricks_app.database_schema() == "kasal"
     # The first engine was built for the default name, so it is rebuilt.
-    assert _FakeFactory.built_for[-1] == "kasal"
+    assert _FakeFactory.built_for[-1] == ("kasal", "public")
     assert tables.await_args.args[1] == "kasal"
 
 
@@ -199,6 +242,33 @@ async def test_startup_pins_the_installation_schema_for_children(monkeypatch):
 
     tables = await _boot(monkeypatch, chosen=own)
 
-    assert _FakeFactory.built_for == [own]  # no rebuild needed
+    assert _FakeFactory.built_for == [(own, "public")]  # no rebuild needed
     assert tables.await_args.args[1] == own
     assert databricks_app.child_environment()["KASAL_DB_SCHEMA"] == own
+
+
+async def test_startup_rebuilds_its_engine_when_pgvector_lives_elsewhere(monkeypatch):
+    own = databricks_app.default_database_schema(_APP)
+
+    await _boot(monkeypatch, chosen=own, pgvector="kasal")
+
+    assert databricks_app.pgvector_schema() == "kasal"
+    assert _FakeFactory.built_for == [(own, "public"), (own, "kasal")]
+    assert databricks_app.child_environment()["KASAL_DB_PGVECTOR_SCHEMA"] == "kasal"
+
+
+# ---------------------------------------------------------------- grants
+
+
+def test_the_lakebase_setup_grants_on_the_installation_schema(monkeypatch):
+    from src.services.databricks.lakebase.permission import LakebasePermissionService
+
+    monkeypatch.setenv("KASAL_DB_SCHEMA", "team_kasal")
+    conn = MagicMock()
+
+    LakebasePermissionService().grant_all_permissions_sync(conn, "user@example.com")
+
+    statements = [str(call.args[0]) for call in conn.execute.call_args_list]
+    assert any("GRANT ALL ON SCHEMA team_kasal" in s for s in statements)
+    assert any("IN SCHEMA team_kasal" in s for s in statements)
+    assert not any("SCHEMA kasal " in s for s in statements)

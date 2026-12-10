@@ -31,10 +31,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from src.core.databricks_app import database_schema
 from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
 from src.core.logger import LoggerManager
-from src.db.installation_schema import search_path_setting
+from src.db.installation_schema import installation_search_path
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
 
 logger_manager = LoggerManager.get_instance()
@@ -496,7 +495,7 @@ class LakebaseSessionFactory:
                         # This installation's own schema first, then public,
                         # where pgvector's type and opclass live (see
                         # db/installation_schema.py).
-                        "search_path": search_path_setting(database_schema()),
+                        "search_path": installation_search_path(),
                         "application_name": get_application_name(),  # Kasal/0.1.0
                     },
                 },

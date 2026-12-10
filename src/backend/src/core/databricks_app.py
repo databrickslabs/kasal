@@ -247,10 +247,14 @@ LEGACY_DATABASE_SCHEMA = "kasal"
 _SCHEMA_NAME = re.compile(r"(?!pg_)[a-z_][a-z0-9_]{0,62}")
 
 
-def _checked_schema(name: str) -> str:
+#: Where pgvector belongs: every installation's search path includes it.
+PGVECTOR_HOME = "public"
+
+
+def _checked_schema(name: str, variable: str = "KASAL_DB_SCHEMA") -> str:
     if not _SCHEMA_NAME.fullmatch(name):
         raise ValueError(
-            f"KASAL_DB_SCHEMA must be a lower-case PostgreSQL identifier "
+            f"{variable} must be a lower-case PostgreSQL identifier "
             f"(letters, digits, underscores; at most 63; not pg_*), got {name!r}"
         )
     return name
@@ -290,6 +294,23 @@ def database_schema(env: Optional[Mapping[str, str]] = None) -> str:
 def pin_database_schema(name: str) -> None:
     """Use ``name`` from now on, here and in every child process started later."""
     os.environ["KASAL_DB_SCHEMA"] = _checked_schema(name)
+
+
+def pgvector_schema(env: Optional[Mapping[str, str]] = None) -> str:
+    """The schema holding pgvector's type and operator classes: ``public``,
+    unless startup found it elsewhere (``KASAL_DB_PGVECTOR_SCHEMA``)."""
+    env = os.environ if env is None else env
+    found = (env.get("KASAL_DB_PGVECTOR_SCHEMA") or "").strip()
+    return (
+        _checked_schema(found, "KASAL_DB_PGVECTOR_SCHEMA") if found else PGVECTOR_HOME
+    )
+
+
+def pin_pgvector_schema(name: str) -> None:
+    """Where startup found pgvector, for every later engine and child process."""
+    os.environ["KASAL_DB_PGVECTOR_SCHEMA"] = _checked_schema(
+        name, "KASAL_DB_PGVECTOR_SCHEMA"
+    )
 
 
 # ---------------------------------------------------------------------------

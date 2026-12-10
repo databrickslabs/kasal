@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from src.core.base_service import BaseService
+from src.core.databricks_app import database_schema
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,9 @@ class LakebasePermissionService(BaseService):
         try:
             safe_role = _quote_pg_role(user_email)
             # Grant all privileges on kasal schema
-            connection.execute(text(f"GRANT ALL ON SCHEMA kasal TO {safe_role}"))
+            connection.execute(
+                text(f"GRANT ALL ON SCHEMA {database_schema()} TO {safe_role}")
+            )
             # Grant all privileges on public schema
             connection.execute(text(f"GRANT ALL ON SCHEMA public TO {safe_role}"))
             logger.info(f"Granted schema permissions to {user_email}")
@@ -110,14 +113,14 @@ class LakebasePermissionService(BaseService):
             # Set default privileges for tables
             connection.execute(
                 text(
-                    f"ALTER DEFAULT PRIVILEGES IN SCHEMA kasal "
+                    f"ALTER DEFAULT PRIVILEGES IN SCHEMA {database_schema()} "
                     f"GRANT ALL ON TABLES TO {safe_role}"
                 )
             )
             # Set default privileges for sequences
             connection.execute(
                 text(
-                    f"ALTER DEFAULT PRIVILEGES IN SCHEMA kasal "
+                    f"ALTER DEFAULT PRIVILEGES IN SCHEMA {database_schema()} "
                     f"GRANT ALL ON SEQUENCES TO {safe_role}"
                 )
             )

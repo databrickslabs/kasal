@@ -25,8 +25,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from src.core.databricks_app import (
     LEGACY_DATABASE_SCHEMA,
+    PGVECTOR_HOME,
     DatabricksAppInstallation,
     database_schema,
+    pgvector_schema,
 )
 
 if TYPE_CHECKING:  # the self_heal package imports every heal step; keep it lazy
@@ -41,13 +43,88 @@ class InstallationSchemaError(RuntimeError):
     """This installation cannot build in its schema. The message says what to do."""
 
 
-def search_path_setting(schema: str) -> str:
+def search_path_setting(schema: str, pgvector: str = PGVECTOR_HOME) -> str:
     """The installation's schema first, so unqualified DDL lands there.
 
-    ``public`` stays on the path, after it, because pgvector's ``vector`` type and
-    operator classes live there.
+    ``public`` follows, where pgvector's ``vector`` type and operator classes
+    belong. When an older release installed pgvector elsewhere (see
+    :func:`ensure_pgvector`), that schema comes last, so a table in it can never
+    stand in for one of the installation's own.
     """
-    return f"{schema}, public"
+    order = [schema, PGVECTOR_HOME, pgvector]
+    return ", ".join(dict.fromkeys(order))
+
+
+def installation_search_path() -> str:
+    """:func:`search_path_setting` for the schemas this process has pinned."""
+    return search_path_setting(database_schema(), pgvector_schema())
+
+
+async def _pgvector_home(conn: AsyncConnection) -> tuple[str, str, str] | None:
+    """(schema, extension owner, schema owner) of pgvector, or None if absent."""
+    row = (
+        await conn.execute(
+            text(
+                "SELECT n.nspname, pg_get_userbyid(e.extowner), "
+                "pg_get_userbyid(n.nspowner) FROM pg_extension e "
+                "JOIN pg_namespace n ON n.oid = e.extnamespace "
+                "WHERE e.extname = 'vector'"
+            )
+        )
+    ).first()
+    return (row[0], row[1], row[2]) if row else None
+
+
+async def ensure_pgvector(conn: AsyncConnection) -> str:
+    """Make pgvector usable for this role and return the schema it lives in.
+
+    A plain ``CREATE EXTENSION vector`` installs into the session's CURRENT
+    schema, the first on its search path, so a session searching ``kasal`` once
+    put pgvector there. Kasal therefore installs it ``WITH SCHEMA public``, and
+    finds it wherever an earlier release left it. pgvector is not a trusted
+    extension: when this role may not install it, or may not use the schema it
+    is in, startup stops with the statement that fixes it.
+    """
+    found = await _pgvector_home(conn)
+    if found is None:
+        statement = f"CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA {PGVECTOR_HOME}"
+        try:
+            async with conn.begin_nested():
+                await conn.execute(text(statement))
+        except DBAPIError as error:
+            database, role = await _who(conn)
+            raise InstallationSchemaError(
+                f"pgvector is not installed in database {database}, and role "
+                f"{role} may not install it (it needs a superuser such as "
+                f"databricks_superuser). Have the database owner run once: "
+                f"{statement};"
+            ) from error
+        logger.info("Installed pgvector in schema %s", PGVECTOR_HOME)
+        return PGVECTOR_HOME
+    home, extension_owner, schema_owner = found
+    usable = await conn.scalar(
+        text("SELECT has_schema_privilege(current_user, :s, 'USAGE')"), {"s": home}
+    )
+    if not usable:
+        _, role = await _who(conn)
+        raise InstallationSchemaError(
+            f"pgvector is installed in schema {home}, which role {role} may not "
+            f"use. Either have the extension's owner ({extension_owner}) move it "
+            f"to {PGVECTOR_HOME}, where every installation finds it: ALTER "
+            f"EXTENSION vector SET SCHEMA {PGVECTOR_HOME}; or have the owner of "
+            f'{home} ({schema_owner}) run: GRANT USAGE ON SCHEMA {home} TO "{role}";'
+        )
+    if home != PGVECTOR_HOME:
+        logger.warning(
+            "pgvector is installed in schema %s, not %s; this installation "
+            "searches %s for it. To keep it where every installation finds it, "
+            "its owner can run: ALTER EXTENSION vector SET SCHEMA %s;",
+            home,
+            PGVECTOR_HOME,
+            home,
+            PGVECTOR_HOME,
+        )
+    return str(home)
 
 
 def lakebase_endpoint_engine(endpoint: str, pg_user: str, token: str) -> AsyncEngine:

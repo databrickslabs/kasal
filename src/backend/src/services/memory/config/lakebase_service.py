@@ -17,6 +17,9 @@ from src.services.memory.storage.lakebase_graph import validate_table_name
 
 logger = LoggerManager.get_instance().system
 
+#: In public, not the session's first schema (see db/installation_schema.py).
+_CREATE_EXTENSION = "CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA public"
+
 # pgvector ("vector") is NOT a trusted PostgreSQL extension, so CREATE EXTENSION
 # requires the databricks_superuser role. A deployed Databricks App's service
 # principal only has CONNECT/CREATE/DML on the database (not superuser), so it
@@ -151,7 +154,7 @@ class LakebaseMemoryService:
                         try:
                             await session.execute(text("SAVEPOINT ext_attempt"))
                             await session.execute(
-                                text(f"CREATE EXTENSION IF NOT EXISTS {ext_name}")
+                                text(_CREATE_EXTENSION.format(ext_name))
                             )
                             await session.execute(text("RELEASE SAVEPOINT ext_attempt"))
                             pgvector_enabled = True

@@ -30,6 +30,7 @@ import src.db.all_models  # noqa: F401 — register every table on Base.metadata
 from src.db.installation_schema import (
     InstallationSchemaError,
     choose_installation_schema,
+    ensure_pgvector,
     initialize_installation_tables,
     prepare_installation_schema,
     search_path_setting,
@@ -74,13 +75,17 @@ class _Database:
         return role
 
     @asynccontextmanager
-    async def engine_as(self, role: str, schema: str) -> AsyncIterator[AsyncEngine]:
+    async def engine_as(
+        self, role: str, schema: str, pgvector: str = "public"
+    ) -> AsyncIterator[AsyncEngine]:
         """Connections as ``role`` with Kasal's search path for ``schema``."""
         engine = create_async_engine(
             self.url.set(username=role, password=_PASSWORD),
             poolclass=NullPool,
             connect_args={
-                "server_settings": {"search_path": search_path_setting(schema)}
+                "server_settings": {
+                    "search_path": search_path_setting(schema, pgvector)
+                }
             },
         )
         try:
@@ -111,8 +116,8 @@ class _Database:
             return {row[0] for row in rows}
 
 
-@pytest.fixture
-async def db() -> AsyncIterator[_Database]:
+@asynccontextmanager
+async def _fresh_database(*, pgvector: bool) -> AsyncIterator[_Database]:
     if not _PG_URL:
         pytest.skip("KASAL_TEST_POSTGRES_URL is not set; no PostgreSQL to test on")
     admin = create_async_engine(
@@ -127,7 +132,8 @@ async def db() -> AsyncIterator[_Database]:
     async with setup.connect() as conn:
         # As on Lakebase: an administrator installs pgvector once per database,
         # and ordinary roles may not create objects in public.
-        await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
+        if pgvector:
+            await conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
         await conn.exec_driver_sql("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
     database = _Database(admin, setup, url, tag)
     try:
@@ -141,16 +147,35 @@ async def db() -> AsyncIterator[_Database]:
         await admin.dispose()
 
 
+@pytest.fixture
+async def db() -> AsyncIterator[_Database]:
+    """pgvector installed in public by an administrator, as usual."""
+    async with _fresh_database(pgvector=True) as database:
+        yield database
+
+
+@pytest.fixture
+async def bare_db() -> AsyncIterator[_Database]:
+    """No pgvector yet: each test installs it where it needs it, or not at all."""
+    async with _fresh_database(pgvector=False) as database:
+        yield database
+
+
 async def _start(
     db: _Database, role: str, schema: str, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[tuple, dict]:
-    """What an installation does at startup: its tables, then its memory table.
+    """What an installation does at startup: pgvector, its tables, its memory table.
 
-    Startup pins the chosen schema in ``KASAL_DB_SCHEMA`` so every later lookup
-    agrees with it; the memory service reads it from there.
+    Startup pins the chosen schema in ``KASAL_DB_SCHEMA`` and pgvector's in
+    ``KASAL_DB_PGVECTOR_SCHEMA``, so every later lookup agrees with them; the
+    memory service reads them from there.
     """
+    async with db.engine_as(role, schema) as probe_engine:
+        async with probe_engine.begin() as conn:
+            pgvector = await ensure_pgvector(conn)
     monkeypatch.setenv("KASAL_DB_SCHEMA", schema)
-    async with db.engine_as(role, schema) as engine:
+    monkeypatch.setenv("KASAL_DB_PGVECTOR_SCHEMA", pgvector)
+    async with db.engine_as(role, schema, pgvector) as engine:
         async with engine.begin() as conn:
             gaps = await initialize_installation_tables(conn, schema)
 
@@ -281,3 +306,80 @@ async def test_kasal_tables_left_in_public_do_not_stand_in_for_its_own(db, monke
     assert memory["success"], memory["message"]
     assert "agents" in await db.tables("kasal_own")
     assert await db.owners("kasal_own") == {role}
+
+
+# ---------------------------------------------------------------- pgvector
+
+
+async def _install_pgvector_in(db: _Database, schema: str, owner: str) -> None:
+    """What an older release did: CREATE EXTENSION from a session whose search
+    path began with ``kasal``, so pgvector landed there instead of in public."""
+    async with db.inspect.connect() as conn:
+        await conn.exec_driver_sql(f"CREATE SCHEMA {schema} AUTHORIZATION {owner}")
+        await conn.exec_driver_sql(f"CREATE EXTENSION vector WITH SCHEMA {schema}")
+
+
+async def test_pgvector_in_another_schema_the_app_may_use_is_found(
+    bare_db, monkeypatch
+):
+    first, second = await bare_db.role("a"), await bare_db.role("b")
+    await _install_pgvector_in(bare_db, "kasal", first)
+    async with bare_db.inspect.connect() as conn:
+        await conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA kasal TO {second}")
+
+    gaps, memory = await _start(bare_db, second, "kasal_second", monkeypatch)
+
+    assert gaps == ()
+    assert memory["success"], memory["message"]
+    assert {"documentation_embeddings", "crew_memory"} <= await bare_db.tables(
+        "kasal_second"
+    )
+    assert await bare_db.owners("kasal_second") == {second}
+
+
+async def test_pgvector_in_a_schema_the_app_cannot_use_is_refused_with_the_fix(
+    bare_db, monkeypatch
+):
+    first, second = await bare_db.role("a"), await bare_db.role("b")
+    await _install_pgvector_in(bare_db, "kasal", first)
+
+    with pytest.raises(InstallationSchemaError) as refused:
+        await _start(bare_db, second, "kasal_second", monkeypatch)
+
+    message = str(refused.value)
+    assert "ALTER EXTENSION vector SET SCHEMA public;" in message
+    assert f'GRANT USAGE ON SCHEMA kasal TO "{second}";' in message
+
+
+async def test_missing_pgvector_the_app_cannot_install_names_the_command(
+    bare_db, monkeypatch
+):
+    role = await bare_db.role("a")
+
+    with pytest.raises(
+        InstallationSchemaError,
+        match="CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;",
+    ):
+        await _start(bare_db, role, "kasal_a", monkeypatch)
+
+
+async def test_missing_pgvector_goes_in_public_whatever_the_search_path(bare_db):
+    """A role that may install it (here the administrator) puts it in public, not
+    in the first schema its session happens to search."""
+    admin = create_async_engine(bare_db.url, poolclass=NullPool)
+    try:
+        async with admin.begin() as conn:
+            await conn.exec_driver_sql("CREATE SCHEMA kasal_admin")
+            await conn.exec_driver_sql("SET LOCAL search_path TO kasal_admin, public")
+            installed = await ensure_pgvector(conn)
+            home = await conn.scalar(
+                text(
+                    "SELECT extnamespace::regnamespace::text FROM pg_extension "
+                    "WHERE extname = 'vector'"
+                )
+            )
+    finally:
+        await admin.dispose()
+
+    assert installed == "public"
+    assert home == "public"

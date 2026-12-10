@@ -102,11 +102,13 @@ attached and does not move data from another database.
 The database owner must have enabled pgvector once:
 
 ```sql
-CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 ```
 
 If it is missing and the app cannot install it, startup stops and asks the owner
-to run that statement.
+to run that statement. An earlier release may have installed it in the `kasal`
+schema instead: if the app may not use that schema, startup stops and asks the
+extension's owner to run `ALTER EXTENSION vector SET SCHEMA public;`.
 
 ## Deploy this release
 

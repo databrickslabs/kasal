@@ -180,23 +180,23 @@ async def _created_engine(factory: "LakebaseSessionFactory") -> "AsyncEngine":
 async def initialize_resource_database() -> None:
     """Initialize only the assigned database, before any seeding or requests.
 
-    The installation's tables go in its own schema (``db/installation_schema.py``):
-    chosen on a first connection, pinned for every later engine and child process,
-    and the engine rebuilt when the choice differs from the schema it was built for.
+    The installation's tables go in its own schema (``db/installation_schema.py``).
+    On a first connection Kasal chooses that schema and makes pgvector usable;
+    both are pinned for every later engine and child process, and the engine is
+    rebuilt when its search path differs from the one it was built with.
     """
-    from sqlalchemy import text
-
     from src.core.databricks_app import (
         configured_database_schema,
-        database_schema,
         default_database_schema,
         pin_database_schema,
+        pin_pgvector_schema,
     )
     from src.db.installation_schema import (
         choose_installation_schema,
+        ensure_pgvector,
         initialize_installation_tables,
+        installation_search_path,
     )
-    from src.db.lakebase_ddl import enable_pgvector_async
     from src.db.lakebase_session import LakebaseSessionFactory
     from src.db.lakebase_state import mark_lakebase_activated
     from src.db.session import async_session_factory
@@ -206,26 +206,25 @@ async def initialize_resource_database() -> None:
         raise ValueError("Attach a Lakebase database resource before deploying Kasal")
     factory = LakebaseSessionFactory(resource.endpoint or resource.host)
     try:
-        built_for = database_schema()
+        built_with = installation_search_path()
         engine = await _created_engine(factory)
-        async with engine.connect() as probe:
+        async with engine.begin() as probe:
             schema = await choose_installation_schema(
                 probe,
                 configured=configured_database_schema(),
                 default=default_database_schema(),
             )
+            pgvector = await ensure_pgvector(probe)
         pin_database_schema(schema)
-        if schema != built_for:
-            engine = await _created_engine(factory)  # search path follows the pin
-        logger.info("This installation's tables are in schema %s", schema)
+        pin_pgvector_schema(pgvector)
+        if installation_search_path() != built_with:
+            engine = await _created_engine(factory)  # search path follows the pins
+        logger.info(
+            "This installation's tables are in schema %s (search path %s)",
+            schema,
+            installation_search_path(),
+        )
         async with engine.begin() as connection:
-            vector = await connection.execute(
-                text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
-            )
-            if vector.scalar() != 1 and not await enable_pgvector_async(connection):
-                raise RuntimeError(
-                    "Prepare the selected Lakebase database before deployment: its owner must run CREATE EXTENSION IF NOT EXISTS vector"
-                )
             await initialize_installation_tables(connection, schema)
         # Persist keys with the app identity before any seeder or request can
         # write credentials. The transaction serializes competing startups.

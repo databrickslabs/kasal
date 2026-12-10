@@ -126,7 +126,8 @@ async def enable_pgvector_async(conn: AsyncConnection) -> bool:
     """
     return await _run_isolated_async(
         conn,
-        "CREATE EXTENSION IF NOT EXISTS vector",
+        # In public, not the session's first schema (db/installation_schema.py).
+        "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public",
         "pgvector extension ensured (CREATE EXTENSION IF NOT EXISTS vector)",
         "Could not enable pgvector (embedding columns will be skipped)",
     )
@@ -136,7 +137,8 @@ def enable_pgvector_sync(conn: Connection) -> bool:
     """``CREATE EXTENSION IF NOT EXISTS vector`` on a sync connection. Best-effort."""
     return _run_isolated_sync(
         conn,
-        "CREATE EXTENSION IF NOT EXISTS vector",
+        # In public, not the session's first schema (db/installation_schema.py).
+        "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public",
         "pgvector extension ensured (CREATE EXTENSION IF NOT EXISTS vector)",
         "Could not enable pgvector (embedding columns will be skipped)",
     )
