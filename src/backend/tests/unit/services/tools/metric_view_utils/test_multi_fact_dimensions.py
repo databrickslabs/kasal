@@ -90,8 +90,8 @@ def test_the_calendar_keeps_its_own_view(
 def test_the_cross_fact_measures_translate(answer_on: dict[str, Any]) -> None:
     info = answer_on["limitations"]["multi_fact_views"]["views"][VIEW]
     assert set(_WRAPPERS) <= set(info["measures"])
-    # The one filtered on the daily calendar itself is no grand total (see below).
-    assert set(info["untranslated"]) == {"Net Sales per January Day"}
+    # The one whose daily filter calls TODAY() is no constant (see below).
+    assert set(info["untranslated"]) == {"Net Sales per Day To Date"}
     rows = _rows(answer_on, VIEW)
     for name in _WRAPPERS:
         assert rows[name]["sql_expr"], name
@@ -150,9 +150,9 @@ def test_its_aggregates_are_totals_of_the_union(
 ) -> None:
     source = view["source"]
     # The union is wrapped once: each total is one column, on every arm's rows.
-    assert source.count("AS _kasal_total_daily_rows_countrows") == 1
+    assert len(re.findall(r"AS _kasal_total_daily_rows_countrows\b", source)) == 1
     assert "(SELECT NULLIF(COUNT(*), 0) FROM (" in source
-    assert "SELECT day, month FROM main.mf_cal.daily" in source
+    assert "SELECT day, month, date_flag FROM main.mf_cal.daily" in source
     m = _measures(view)
     # No fact tag: MAX over any rows is the total.
     assert (
@@ -166,19 +166,65 @@ def test_its_aggregates_are_totals_of_the_union(
         assert rows[name]["stated_difference"] == "", name
 
 
-def test_a_filter_on_the_disconnected_table_is_left_to_the_translator(
+def test_a_filter_on_the_tables_own_columns_is_a_filtered_total(
+    view: dict[str, Any], answer_on: dict[str, Any]
+) -> None:
+    info = answer_on["limitations"]["multi_fact_views"]["views"][VIEW]
+    for name in (
+        "Net Sales per January Day",
+        "Current Month",
+        "Net Sales x Current Month",
+        "Net Sales per Flagged Day",
+    ):
+        assert name in info["measures"], name
+    m = _measures(view)
+    assert re.fullmatch(
+        r"MAX\(source\._kasal_total_daily_month_max_f\w{8}\)",
+        m["current_month"]["expr"],
+    )
+    # DAX text comparison: no regard to case, never NULL, no implicit cast.
+    assert (
+        "WHERE COALESCE(LOWER(CAST(_kt_t.`date_flag` AS STRING)) = 'current date', FALSE)"
+        in view["source"]
+    )
+    rows = _rows(answer_on, VIEW)
+    assert rows["Net Sales x Current Month"]["stated_difference"] == ""
+
+
+def test_a_filter_that_depends_on_the_query_is_refused(
     answer_on: dict[str, Any],
 ) -> None:
     info = answer_on["limitations"]["multi_fact_views"]["views"][VIEW]
-    assert info["untranslated"]["Net Sales per January Day"]
-    assert "Net Sales per January Day" not in info["measures"]
+    reason = info["untranslated"]["Net Sales per Day To Date"]
+    assert "the total over Daily is not a constant: its filter calls TODAY()" in reason
+    single = answer_on["limitations"]["disconnected_totals_refused"]
+    assert "calls TODAY()" in single["Sales per Day To Date"]
+
+
+def test_a_filtered_total_on_a_single_facts_view(answer_on: dict[str, Any]) -> None:
+    sales = yaml.safe_load(answer_on["yaml"]["Sales"])
+    m = _measures(sales)
+    assert "MAX(source._kasal_total_daily_month_max_f" in (
+        m["sales_per_current_month"]["expr"]
+    )
+    assert (
+        "_kt_t WHERE COALESCE(LOWER(CAST(_kt_t.`date_flag` AS STRING))"
+        in sales["source"]
+    )
+    expected = sum(r[2] for r in model.ROWS["sales"]) / 3
+    assert _query(sales, "sales_per_current_month", [])[()] == pytest.approx(expected)
 
 
 def test_read_mode_reads_the_totals_from_the_source_view() -> None:
     answer = model.generate({**ON, "read_from_source_layer": True})
     source = yaml.safe_load(answer["yaml"][VIEW])["source"]
     assert "SELECT * FROM main.mf_cal.src_daily" in source
-    assert "FROM `main`.`mf_cal`.`src_sales` AS f" in source
+    # Sales' own view reads a query now (its own total); its arm reads that query.
+    assert "main.mf_cal.src_sales" in source
+    assert "FROM `main`.`mf_cal`.`src_returns` AS f" in source
+    assert ") _kt_t WHERE COALESCE(LOWER(CAST(_kt_t.`date_flag` AS STRING))" in source
+    sales = yaml.safe_load(answer["yaml"]["Sales"])["source"]
+    assert "src_daily" in sales and "_kt_t WHERE" in sales
 
 
 def test_rewrite_rules() -> None:
@@ -206,11 +252,20 @@ def test_rewrite_rules() -> None:
         )
     }
     tm = _Model([], infos, rels)
-    out, totals = rewrite("DIVIDE([X], COUNTROWS(Daily))", {"Daily"}, tm, "v")
+    out, totals, refused = rewrite("DIVIDE([X], COUNTROWS(Daily))", {"Daily"}, tm, "v")
     assert out == "DIVIDE([X], MAX(v[_kasal_total_daily_rows_countrows]))"
-    assert [t.function for t in totals] == ["COUNTROWS"]
+    assert [t.function for t in totals] == ["COUNTROWS"] and refused == ""
     filtered = "CALCULATE(COUNTROWS(Daily), Daily[month] = 1)"
-    assert rewrite(filtered, {"Daily"}, tm, "v") == (filtered, [])
+    out, totals, refused = rewrite(filtered, {"Daily"}, tm, "v")
+    assert out.startswith("MAX(v[_kasal_total_daily_rows_countrows_f")
+    assert totals[0].where == "COALESCE(TRY_CAST(_kt_t.`month` AS DOUBLE) = 1, FALSE)"
+    other = "CALCULATE(COUNTROWS(Daily), Daily[month] = Sales[m])"
+    out, totals, refused = rewrite(other, {"Daily"}, tm, "v")
+    assert (out, totals) == (other, [])
+    assert refused == (
+        "the total over Daily is not a constant: its filter compares with the column "
+        "Sales[m]"
+    )
 
 
 def test_without_time_intelligence_the_relationships_say_it() -> None:
@@ -272,8 +327,11 @@ def _connect() -> sqlite3.Connection:
 
 
 def _local(sql: str) -> str:
+    """Unity Catalog names as the SQLite tables, and Spark's casts in SQLite's words."""
     sql = re.sub(rf"`main`\.`{model.SCHEMA_NAME}`\.`(\w+)`", r"\1", sql)
-    return re.sub(rf"\bmain\.{model.SCHEMA_NAME}\.(\w+)", r"\1", sql)
+    sql = re.sub(rf"\bmain\.{model.SCHEMA_NAME}\.(\w+)", r"\1", sql)
+    sql = re.sub(r"\bTRY_CAST\((.+?) AS DOUBLE\)", r"CAST(\1 AS REAL)", sql)
+    return sql.replace(" AS STRING)", " AS TEXT)")
 
 
 def _expand(name: str, measures: dict[str, dict[str, Any]]) -> str:
@@ -366,8 +424,30 @@ def test_a_disconnected_total_by_year_equals_dax(view: dict[str, Any]) -> None:
     assert set(by_month.values()) == {_daily_days()}
 
 
+def test_filtered_totals_equal_dax(view: dict[str, Any]) -> None:
+    """Counted by hand on the daily rows: the flag "" and NULL are BLANK in DAX."""
+    january = sum(1 for _d, m, _f in model.ROWS["daily"] if m == 1)
+    got = _query(view, "net_sales_per_january_day", ["year"])
+    assert got[(2024,)] == pytest.approx((220.0 - 7.0) / january)
+    assert _query(view, "net_sales_x_current_month", ["year"]) == pytest.approx(
+        {(2023,): 29.0 * 3, (2024,): 213.0 * 3}
+    )
+    for name, expected in (
+        (
+            "late_flagged_days",
+            2,
+        ),  # "Current Date" and "Yesterday", case aside, month <> 1
+        ("not_current_days", 6),  # the NULL flag is BLANK <> "Current Date"
+        ("blank_flag_days", 5),  # four "" and one NULL
+        ("days_from_february", 5),
+    ):
+        assert _query(view, name, [])[()] == expected, name
+    total = _query(view, "net_sales_per_flagged_day", [])[()]
+    assert total == pytest.approx((250.0 - 8.0) / 18)
+
+
 def test_a_disconnected_max_by_company_equals_dax(view: dict[str, Any]) -> None:
-    latest = max(m for _d, m in model.ROWS["daily"])
+    latest = max(m for _d, m, _f in model.ROWS["daily"])
     names = dict(model.ROWS["company"])
     expected: dict[tuple, float] = defaultdict(float)
     for table in ("sales", "returns"):

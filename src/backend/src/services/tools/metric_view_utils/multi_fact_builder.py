@@ -214,6 +214,7 @@ class _Group:
     rows: list[dict]
     disconnected: set[str] = field(default_factory=set)  # read as totals
     totals: dict[str, dict[str, str]] = field(default_factory=dict)  # column -> total
+    total_refusals: dict[str, str] = field(default_factory=dict)  # measure -> reason
 
 
 @dataclass
@@ -639,10 +640,12 @@ def _translate_group(
     for row in rows:
         dax = _rewrite_qualifiers(_dax(row), group.facts, group.key)
         if group.disconnected:
-            dax, totals = _rewrite_totals(
+            dax, totals, refused = _rewrite_totals(
                 dax, group.disconnected, totals_model, group.key
             )
             group.totals.update({t.name: t.as_dict() for t in totals})
+            if refused:
+                group.total_refusals[_pbi_name(row)] = refused
         row["dax_expression"] = dax
         row["proposed_allocation"] = group.key
     known = {f: _known_columns(pipeline, f) for f in group.facts}

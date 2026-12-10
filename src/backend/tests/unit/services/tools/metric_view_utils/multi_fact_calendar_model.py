@@ -26,7 +26,7 @@ TABLES = {
     "warehouse": ["warehouse_id", "warehouse_name"],
     "calendar": ["date_key", "year", "month"],
     "company": ["company_code", "company_name"],
-    "daily": ["day", "month"],
+    "daily": ["day", "month", "date_flag"],
 }
 
 _DATES = [f"{y}-{m:02d}-01" for y in (2023, 2024) for m in (1, 2)]
@@ -53,8 +53,9 @@ ROWS: dict[str, list[tuple[Any, ...]]] = {
     "warehouse": [("W1", "Main")],
     "calendar": [(d, int(d[:4]), int(d[5:7])) for d in _DATES],
     "company": [("C1", "North"), ("C2", "South")],
-    "daily": [(f"2024-0{m}-{d:02d}", m) for m in (1, 2, 3) for d in (1, 2)]
-    + [("2024-03-03", 3)],
+    "daily": [(f"2024-0{m}-{d:02d}", m, "") for m in (1, 2) for d in (1, 2)]
+    + [("2024-03-01", 3, None), ("2024-03-02", 3, "Yesterday")]
+    + [("2024-03-03", 3, "Current Date")],
 }
 
 _KPI = (
@@ -104,11 +105,57 @@ MEASURES = [
         "([Sales Amount] + [Refunds]) * [Latest Daily Month]",
         "Calendar",
     ),
-    # Filtered on the daily calendar itself: not a grand total, left to the translator.
+    # Filtered on the daily calendar's own columns: still one number in every cell.
     (
         "Net Sales per January Day",
         "DIVIDE([Net Sales], CALCULATE(COUNTROWS(Daily), Daily[month] = 1))",
         "Calendar",
+    ),
+    (
+        "Current Month",
+        'CALCULATE(MAX(Daily[month]), Daily[date_flag] = "Current Date")',
+        "Daily",
+    ),
+    ("Net Sales x Current Month", "[Net Sales] * [Current Month]", "Calendar"),
+    (
+        "Late Flagged Days",
+        'CALCULATE(COUNTROWS(Daily), Daily[date_flag] IN {"current date", "YESTERDAY"} '
+        "&& Daily[month] <> 1)",
+        "Daily",
+    ),
+    (
+        "Not Current Days",
+        'CALCULATE(COUNTROWS(Daily), Daily[date_flag] <> "Current Date")',
+        "Daily",
+    ),
+    ("Blank Flag Days", 'CALCULATE(COUNTROWS(Daily), Daily[date_flag] = "")', "Daily"),
+    (
+        "Days From February",
+        "CALCULATE(COUNTROWS(Daily), FILTER(ALL(Daily), Daily[month] >= 2))",
+        "Daily",
+    ),
+    (
+        "Net Sales per Flagged Day",
+        "DIVIDE([Net Sales], [Late Flagged Days] + [Not Current Days] + [Blank Flag Days] "
+        "+ [Days From February])",
+        "Calendar",
+    ),
+    # A filter that depends on the query (TODAY()) is no constant: refused with the reason.
+    (
+        "Net Sales per Day To Date",
+        "DIVIDE([Net Sales], CALCULATE(COUNTROWS(Daily), Daily[day] <= TODAY()))",
+        "Calendar",
+    ),
+    # On a single fact's view (disconnected_totals).
+    (
+        "Sales per Current Month",
+        'DIVIDE([Sales Amount], CALCULATE(MAX(Daily[month]), Daily[date_flag] = "Current Date"))',
+        "Sales",
+    ),
+    (
+        "Sales per Day To Date",
+        "DIVIDE([Sales Amount], CALCULATE(COUNTROWS(Daily), Daily[day] <= TODAY()))",
+        "Sales",
     ),
     # Facts that share nothing: Stock relates only to Warehouse.
     ("Stock per Sale", "DIVIDE([Stock Qty], [Sales Amount])", "Sales"),
@@ -126,7 +173,7 @@ SQL = {
     "Warehouse": f"SELECT warehouse_id, warehouse_name FROM {SCHEMA}.warehouse",
     "Calendar": f"SELECT date_key, year, month FROM {SCHEMA}.calendar",
     "Company": f"SELECT company_code, company_name FROM {SCHEMA}.company",
-    "Daily": f"SELECT day, month FROM {SCHEMA}.daily",
+    "Daily": f"SELECT day, month, date_flag FROM {SCHEMA}.daily",
 }
 
 RELATIONSHIPS = [

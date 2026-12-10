@@ -21,6 +21,15 @@ aggregate over the source's rows (``docs.databricks.com/.../metric-views``), and
 read with ``MAX`` is one. ``MAX`` over any group of rows gives the total, so the value is the same in
 every cell, as in Power BI.
 
+An aggregate CALCULATE filters on that table's own columns only
+(``CALCULATE(MAX(Daily[month]), Daily[flag] = "Current Date")``) is a constant too: the total
+gets that ``WHERE`` (``disconnected_filters``). A filter that reads another table, a measure or
+a function (``TODAY()``) is refused: the measure is left as written and the reason is listed under
+``limitations["disconnected_totals_refused"]`` and added to its untranslated reason.
+
+A relationship to Power BI's automatic date table (``LocalDateTable_*``) relates the table to
+nothing else, so it is ignored here.
+
 Only when the model's relationships describe the measure's other tables and none of them reaches
 the aggregated table over any relationship (active or not, either direction). When one does, the
 measure stays a cross-fact gap: there the total does depend on the query's filters. Skipped with
@@ -38,12 +47,16 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from .data_classes import MetricViewSpec, TableInfo
+from .disconnected_filters import Refused, calculate_calls, suffix, where_sql
 from .measure_allocator import measure_home, move_measure_home
 from .source_template import Names, wrap_fact_source
 from .utils import to_snake_case
-from .yaml_scalars import uc_yaml_name
+from .yaml_scalars import is_pbi_auto_date_table, uc_yaml_name
 
 MARK = "_disconnected_total"
+#: Mapping-row key: why a total filtered on its own table is not a constant (a filter that
+#: reads another table, a measure or a function); read by ``add_totals``.
+REFUSED = "_disconnected_total_refused"
 COLUMN_PREFIX = "_kasal_total_"
 _PRIOR_YEAR_MARK = "_prior_year"  # prior_year.MARK: that pass restores the DAX itself
 _SOURCE = "_kt_src"
@@ -71,14 +84,63 @@ class Total:
     column: str | None
     function: str
     name: str
+    where: str = ""  # the table's own CALCULATE filter, as SQL over its rows
 
     def as_dict(self) -> dict[str, str]:
-        return {
+        out = {
             "table": self.table,
             "column": self.column or "",
             "function": self.function,
             "column_name": self.name,
         }
+        if self.where:
+            out["where"] = self.where
+        return out
+
+
+@dataclass(frozen=True)
+class _Call:
+    """An aggregate over one table in a DAX text: a plain ``MAX(T[c])`` or a
+    ``CALCULATE(MAX(T[c]), <filters on T>)`` (``disconnected_filters``)."""
+
+    begin: int
+    stop: int
+    aggregate: re.Match
+    table: str  # key
+    filters: tuple[str, ...] = ()
+
+    def start(self) -> int:
+        return self.begin
+
+    def end(self) -> int:
+        return self.stop
+
+
+def _mentions(text: str, table: str) -> bool:
+    found = {_key(_table_name(m)) for m in _QUALIFIED.finditer(_STRING.sub('""', text))}
+    words = {
+        _key(m.group(1) or m.group(2)) for m in _WORD.finditer(_STRING.sub('""', text))
+    }
+    return table in found or table in words
+
+
+def _calls(text: str) -> list[_Call]:
+    """The aggregates of ``text``: each CALCULATE whose first argument is one aggregate over a
+    table and whose filters name that table is one call (filters and all); every other
+    aggregate is a plain call."""
+    calls: list[_Call] = []
+    for c in calculate_calls(text):
+        agg = _AGGREGATE.fullmatch(c.first.strip())
+        if agg is None or not _valid(agg):
+            continue
+        table = _aggregated_table(agg)
+        if c.filters and any(_mentions(f, table) for f in c.filters):
+            if not any(o.begin <= c.start < o.stop for o in calls):
+                calls.append(_Call(c.start, c.end, agg, table, tuple(c.filters)))
+    for m in _AGGREGATE.finditer(text):
+        if _valid(m) and not any(o.begin <= m.start() < o.stop for o in calls):
+            calls.append(_Call(m.start(), m.end(), m, _aggregated_table(m)))
+    return sorted(calls, key=lambda c: c.begin)
 
 
 def enabled(config: Mapping[str, object] | None) -> bool:
@@ -101,7 +163,10 @@ def _components(relationships: Iterable[Mapping]) -> dict[str, int]:
         return table
 
     for rel in relationships:
-        a, b = _key(rel.get("from_table")), _key(rel.get("to_table"))
+        raw_a, raw_b = str(rel.get("from_table") or ""), str(rel.get("to_table") or "")
+        if is_pbi_auto_date_table(raw_a) or is_pbi_auto_date_table(raw_b):
+            continue  # Power BI's automatic date table relates the table to nothing else
+        a, b = _key(raw_a), _key(raw_b)
         if a and b:
             parent[find(a)] = find(b)
     roots: dict[str, int] = {}
@@ -161,9 +226,13 @@ class _Model:
         return mine is not None and any(self.components.get(o) == mine for o in others)
 
 
-def _single_aggregate(dax: str) -> re.Match | None:
-    match = _AGGREGATE.fullmatch(dax.strip())
-    return match if match is not None and _valid(match) else None
+def _single_aggregate(dax: str) -> _Call | None:
+    """The one aggregate (plain or filtered on its own table) that ``dax`` is, else None."""
+    text = dax.strip()
+    calls = _calls(text)
+    if len(calls) == 1 and calls[0].begin == 0 and calls[0].stop == len(text):
+        return calls[0]
+    return None
 
 
 def _valid(match: re.Match) -> bool:
@@ -209,20 +278,46 @@ def _total_sql(total: Total, alias: str) -> str:
     return f"{'AVG' if function == 'AVERAGE' else function}({column})"
 
 
-def _total_for(match: re.Match, model: _Model) -> Total | None:
-    table = model.tables.get(_aggregated_table(match))
+def total_refusal(call: _Call, model: _Model) -> str:
+    """Why a filtered total cannot be written ("" when it can, or when it is plain)."""
+    table = model.tables.get(call.table)
+    if not call.filters or table is None:
+        return ""
+    info = model.infos[table]
+    try:
+        where_sql(
+            list(call.filters), table, lambda c: _physical_column(info, c), _TABLE
+        )
+    except Refused as refused:
+        return f"the total over {table} is not a constant: {refused}"
+    return ""
+
+
+def _total_for(call: _Call, model: _Model) -> Total | None:
+    match = call.aggregate
+    table = model.tables.get(call.table)
     if table is None or table_query(model.infos[table]) is None:
         return None
+    info = model.infos[table]
     function = match.group(1).upper()
     column = None
     if match.group(4) is not None:
-        column = _physical_column(model.infos[table], match.group(4))
+        column = _physical_column(info, match.group(4))
         if column is None:
             return None
-    name = COLUMN_PREFIX + "_".join(
-        to_snake_case(part) for part in (table, column or "rows", function.lower())
+    where = ""
+    if call.filters:
+        try:
+            where = where_sql(
+                list(call.filters), table, lambda c: _physical_column(info, c), _TABLE
+            )
+        except Refused:
+            return None
+    parts = [table, column or "rows", function.lower()] + (
+        [suffix(where)] if where else []
     )
-    return Total(table, column, function, name)
+    name = COLUMN_PREFIX + "_".join(to_snake_case(part) for part in parts)
+    return Total(table, column, function, name, where)
 
 
 def _home(entry: dict, others: set[str], model: _Model) -> str | None:
@@ -243,13 +338,14 @@ def _expand(dax: str, model: _Model, tables: set[str] | None) -> str:
     out = dax
     for m in reversed(list(_BARE_MEASURE.finditer(dax))):
         target = model.by_name.get(_key(m.group(1)))
-        call = _single_aggregate(str((target or {}).get("dax_expression") or ""))
-        if call is not None and (tables is None or _aggregated_table(call) in tables):
-            out = out[: m.start()] + f"({call.group(0).strip()})" + out[m.end() :]
+        body = str((target or {}).get("dax_expression") or "").strip()
+        call = _single_aggregate(body)
+        if call is not None and (tables is None or call.table in tables):
+            out = out[: m.start()] + f"({body})" + out[m.end() :]
     return out
 
 
-def _without(text: str, calls: list[re.Match]) -> str:
+def _without(text: str, calls: list) -> str:
     for m in sorted(calls, key=lambda c: c.start(), reverse=True):
         text = text[: m.start()] + "0" + text[m.end() :]
     return text
@@ -257,11 +353,11 @@ def _without(text: str, calls: list[re.Match]) -> str:
 
 def _disconnected(expanded: str, model: _Model) -> set[str]:
     """The tables whose aggregates in ``expanded`` do not reach the measure's other tables."""
-    calls = [m for m in _AGGREGATE.finditer(expanded) if _valid(m)]
+    calls = _calls(expanded)
     chosen: set[str] = set()
-    for table in sorted({_aggregated_table(m) for m in calls} & set(model.tables)):
+    for table in sorted({c.table for c in calls} & set(model.tables)):
         others = model.tables_of(
-            _without(expanded, [m for m in calls if _aggregated_table(m) == table])
+            _without(expanded, [c for c in calls if c.table == table])
         )
         if not others or table in others or model.reaches(table, others):
             continue
@@ -279,11 +375,7 @@ def _rewrite(entry: dict, model: _Model) -> tuple[str, list[Total], str] | None:
     if not chosen:
         return None
     expanded = _expand(dax, model, chosen)
-    all_own = [
-        m
-        for m in _AGGREGATE.finditer(expanded)
-        if _valid(m) and _aggregated_table(m) in chosen
-    ]
+    all_own = [c for c in _calls(expanded) if c.table in chosen]
     others = model.tables_of(_without(expanded, all_own))
     home = _home(entry, others, model)
     if home is None:
@@ -298,6 +390,19 @@ def _rewrite(entry: dict, model: _Model) -> tuple[str, list[Total], str] | None:
         totals.append(total)
         out = out[: m.start()] + f"MAX({ref}[{total.name}])" + out[m.end() :]
     return out, list(reversed(totals)), home
+
+
+def _refusal(entry: dict, model: _Model) -> str:
+    """Why the measure's total over a disconnected table, filtered on that table, is not
+    written ("" when there is no such total)."""
+    expanded = _expand(str(entry.get("dax_expression") or ""), model, None)
+    chosen = _disconnected(expanded, model)
+    for call in _calls(expanded):
+        if call.table in chosen:
+            reason = total_refusal(call, model)
+            if reason:
+                return reason
+    return ""
 
 
 def take_out(
@@ -317,6 +422,9 @@ def take_out(
             continue
         found = _rewrite(entry, model)
         if found is None:
+            reason = _refusal(entry, model)
+            if reason:
+                entry[REFUSED] = reason
             continue
         dax, totals, home = found
         entry[MARK] = {
@@ -349,11 +457,16 @@ def _total_query(
     if query is None:
         return None
     shaped = Total(
-        total["table"], total["column"] or None, total["function"], total["column_name"]
+        total["table"],
+        total["column"] or None,
+        total["function"],
+        total["column_name"],
+        str(total.get("where") or ""),
     )
+    where = f" WHERE {shaped.where}" if shaped.where else ""
     return (
         lambda names: f"SELECT {_total_sql(shaped, _TABLE)} FROM (\n"
-        f"{names.table(shaped.table, query)}\n) {_TABLE}"
+        f"{names.table(shaped.table, query)}\n) {_TABLE}{where}"
     )
 
 
@@ -387,6 +500,23 @@ def add_totals(
         for field in ("original_name", "measure_name")
         if entry.get(field)
     }
+    refused_named = {
+        str(entry.get("original_name") or entry.get("measure_name") or ""): str(
+            entry.pop(REFUSED)
+        )
+        for entry in mapping
+        if REFUSED in entry
+    }
+    refused = {_key(name): reason for name, reason in refused_named.items()}
+    if refused:
+        limitations["disconnected_totals_refused"] = dict(sorted(refused_named.items()))
+        for spec in specs.values():
+            for measure in spec.untranslatable:
+                reason = refused.get(_key(measure.original_name))
+                if reason and reason not in (measure.skip_reason or ""):
+                    measure.skip_reason = "; ".join(
+                        x for x in (measure.skip_reason, reason) if x
+                    )
     if not marked:
         return []
     changed: list[str] = []

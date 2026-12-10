@@ -140,16 +140,51 @@ def test_a_table_with_a_relationship_path_stays_a_gap(relationships):
     assert rows == original
 
 
+def test_a_total_filtered_on_its_own_table_is_a_column_with_that_where():
+    """The CALCULATE filter only restricts the unrelated table's rows: still a constant."""
+    dax = 'DIVIDE([Revenue], CALCULATE(SUM(Budget[planned]), Budget[region] = "N"))'
+    rows = mapping(entry("Vs Plan", dax))
+    assert take_out(rows, TABLES, RELATIONSHIPS, {}) == ["Vs Plan"]
+    (total,) = rows[2][MARK]["totals"]
+    assert total["column_name"].startswith(f"{COLUMN}_f")
+    assert total["where"] == (
+        "COALESCE(LOWER(CAST(_kt_t.`region` AS STRING)) = 'n', FALSE)"
+    )
+    assert rows[2]["dax_expression"] == (
+        f"DIVIDE([Revenue], MAX(Orders[{total['column_name']}]))"
+    )
+
+
 @pytest.mark.parametrize(
-    "dax",
+    ("dax", "reason"),
     [
-        # The table is read by more than the total: its rows are filtered.
-        'DIVIDE([Revenue], CALCULATE(SUM(Budget[planned]), Budget[region] = "N"))',
-        # A column the table does not have.
-        "DIVIDE([Revenue], SUM(Budget[missing]))",
+        # A filter that reads another table, a measure, or depends on the query.
+        (
+            'DIVIDE([Revenue], CALCULATE(SUM(Budget[planned]), Budget[region] = "N", '
+            'Shop[region] = "N"))',
+            "reads Shop, another table",
+        ),
+        (
+            "DIVIDE([Revenue], CALCULATE(SUM(Budget[planned]), Budget[planned] > [Revenue]))",
+            # [Revenue] is one aggregate, so it is written out before the filter is read.
+            "compares with an expression",
+        ),
+        (
+            "DIVIDE([Revenue], CALCULATE(SUM(Budget[planned]), "
+            "Budget[region] = SELECTEDVALUE(Shop[region])))",
+            "calls SELECTEDVALUE()",
+        ),
     ],
 )
-def test_other_uses_of_the_table_are_left_as_written(dax):
+def test_a_filter_that_is_not_the_tables_own_is_refused_with_the_reason(dax, reason):
+    rows = mapping(entry("Vs Plan", dax))
+    assert take_out(rows, TABLES, RELATIONSHIPS, {}) == []
+    assert rows[2]["dax_expression"] == dax
+    assert reason in rows[2]["_disconnected_total_refused"]
+
+
+def test_a_column_the_table_does_not_have_is_left_as_written():
+    dax = "DIVIDE([Revenue], SUM(Budget[missing]))"
     rows = mapping(entry("Vs Plan", dax))
     assert take_out(rows, TABLES, RELATIONSHIPS, {}) == []
     assert rows[2]["dax_expression"] == dax

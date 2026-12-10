@@ -17,9 +17,11 @@ so every row of every arm carries the same value, and the aggregate is not restr
 fact's rows (no ``kasal_fact`` filter: ``MAX`` over any group of rows is the total). That is
 Power BI's value wherever the view has a row, with no stated difference.
 
-Rewritten only where it is exact: an aggregate is replaced only when the measure, without those
-aggregates, names the table no more (a ``CALCULATE(MAX(T[x]), T[flag] = "y")`` keeps its filter on
-the table, so it is left for the translator, which refuses it with its reason). Pure.
+An aggregate CALCULATE filters on the table's own columns only
+(``CALCULATE(MAX(T[x]), T[flag] = "y")``) is a constant as well: its total has that ``WHERE``
+(``disconnected_filters``). Rewritten only where it is exact: an aggregate is replaced only when
+the measure, without those aggregates, names the table no more, and a filter that reads another
+table, a measure or a function is refused with the reason (``rewrite``'s third value). Pure.
 """
 
 from __future__ import annotations
@@ -28,16 +30,15 @@ from collections.abc import Callable, Iterable, Mapping
 
 from .data_classes import TableInfo
 from .disconnected_totals import (
-    _AGGREGATE,
     Total,
-    _aggregated_table,
+    _calls,
     _key,
     _Model,
     _total_for,
     _total_query,
-    _valid,
     _without,
     compose_source,
+    total_refusal,
 )
 from .source_template import Names
 
@@ -47,28 +48,30 @@ def rewrite(
     disconnected: Iterable[str],
     model: _Model,
     view: str,
-) -> tuple[str, list[Total]]:
+) -> tuple[str, list[Total], str]:
     """``dax`` with each aggregate over a disconnected table read as the view's total column
-    (``MAX(<view>[<column>])``), and the totals. Unchanged when nothing can be rewritten.
+    (``MAX(<view>[<column>])``), the totals, and why a total filtered on its own table was
+    not written ("" when none was refused). Unchanged when nothing can be rewritten.
     """
     wanted = {_key(t) for t in disconnected}
-    calls = [m for m in _AGGREGATE.finditer(dax) if _valid(m)]
-    out, totals = dax, []
-    for table in sorted({_aggregated_table(m) for m in calls} & wanted):
-        own = [m for m in _AGGREGATE.finditer(out) if _valid(m)]
-        own = [m for m in own if _aggregated_table(m) == table]
+    out, totals, refused = dax, [], ""
+    for table in sorted({c.table for c in _calls(dax)} & wanted):
+        own = [c for c in _calls(out) if c.table == table]
         if table in model.tables_of(_without(out, own)):
-            continue  # the measure reads the table otherwise too (a filter on it)
-        found = [_total_for(m, model) for m in own]
+            continue  # the measure reads the table otherwise too
+        found = [_total_for(c, model) for c in own]
         if any(t is None for t in found):
+            refused = refused or next(
+                (r for r in (total_refusal(c, model) for c in own) if r), ""
+            )
             continue
-        for m, total in sorted(
+        for call, total in sorted(
             zip(own, found), key=lambda pair: pair[0].start(), reverse=True
         ):
             assert total is not None
-            out = out[: m.start()] + f"MAX({view}[{total.name}])" + out[m.end() :]
+            out = out[: call.start()] + f"MAX({view}[{total.name}])" + out[call.end() :]
             totals.append(total)
-    return out, totals
+    return out, totals, refused
 
 
 def as_dicts(totals: Iterable[Total]) -> dict[str, dict[str, str]]:

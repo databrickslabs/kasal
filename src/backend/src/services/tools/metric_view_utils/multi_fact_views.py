@@ -50,6 +50,7 @@ could be a field.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
@@ -343,6 +344,25 @@ def _combining(b: _Builder, processed: MetricViewSpec) -> list[TranslationResult
     return gaps
 
 
+def _add_total_refusals(
+    gaps: list[TranslationResult], refusals: Mapping[str, str]
+) -> None:
+    """Each untranslated measure that is, or reads, a measure whose disconnected total was
+    refused gets that reason too (``multi_fact_totals.rewrite``)."""
+    for gap in gaps:
+        reads = {gap.original_name} | set(
+            re.findall(r"(?<![\w'\]])\[([^\]]+)\]", str(gap.dax_expression or ""))
+        )
+        for name in sorted(reads & set(refusals)):
+            reason = (
+                refusals[name]
+                if name == gap.original_name
+                else (f"it reads [{name}]: {refusals[name]}")
+            )
+            if reason not in (gap.skip_reason or ""):
+                gap.skip_reason = "; ".join(x for x in (gap.skip_reason, reason) if x)
+
+
 def _copy(measure: TranslationResult) -> _Copy:
     return _Copy(measure, set())
 
@@ -353,6 +373,7 @@ def _build(
     b = _Builder(pipeline, group)
     processed = _translate_group(pipeline, group, [j.join for j in b.joins])
     gaps = _combining(b, processed)
+    _add_total_refusals(gaps, group.total_refusals)
     if not b.copies:
         return None
     dims, reach = _dimensions(b)
