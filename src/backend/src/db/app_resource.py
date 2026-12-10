@@ -4,11 +4,16 @@ import asyncio
 import logging
 import re
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.engine import URL
 
 from src.core.databricks_app import DatabricksAppInstallation, LakebaseAppResource
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+    from src.db.lakebase_session import LakebaseSessionFactory
 
 logger = logging.getLogger(__name__)
 
@@ -143,14 +148,12 @@ async def resource_token(client: Any, resource: LakebaseAppResource) -> str:
 def check_sqlite_fallback(required: bool) -> None:
     """Refuse, or warn about, a Databricks App starting without a Lakebase resource."""
     if required:
-        raise RuntimeError(
-            "Attach the 'lakebase' database resource before deploying Kasal"
-        )
+        raise RuntimeError("Attach a Lakebase database resource before deploying Kasal")
     logger.warning(
-        "No 'lakebase' database resource is attached: Kasal is using the app "
+        "No Lakebase database resource is attached: Kasal is using the app "
         "container's SQLite file, which is not guaranteed to survive a restart or "
         "redeploy. "
-        "Attach a Lakebase Database resource named 'lakebase' to keep data, or set "
+        "Attach a Lakebase Database resource (key 'postgres') to keep data, or set "
         "KASAL_REQUIRE_LAKEBASE_RESOURCE=true in app.yaml to refuse to start without one."
     )
 
@@ -166,25 +169,55 @@ def resource_url(resource: LakebaseAppResource) -> str:
     ).render_as_string(hide_password=False)
 
 
+async def _created_engine(factory: "LakebaseSessionFactory") -> "AsyncEngine":
+    """(Re)build the factory's engine and return it."""
+    await factory.create_engine()
+    if factory._engine is None:
+        raise RuntimeError("Lakebase engine was not created")
+    return factory._engine
+
+
 async def initialize_resource_database() -> None:
-    """Initialize only the assigned database, before any seeding or requests."""
+    """Initialize only the assigned database, before any seeding or requests.
+
+    The installation's tables go in its own schema (``db/installation_schema.py``):
+    chosen on a first connection, pinned for every later engine and child process,
+    and the engine rebuilt when the choice differs from the schema it was built for.
+    """
     from sqlalchemy import text
 
-    from src.db.all_models import Base
+    from src.core.databricks_app import (
+        configured_database_schema,
+        database_schema,
+        default_database_schema,
+        pin_database_schema,
+    )
+    from src.db.installation_schema import (
+        choose_installation_schema,
+        initialize_installation_tables,
+    )
     from src.db.lakebase_ddl import enable_pgvector_async
     from src.db.lakebase_session import LakebaseSessionFactory
     from src.db.lakebase_state import mark_lakebase_activated
-    from src.db.session import async_session_factory, run_schema_self_heal
+    from src.db.session import async_session_factory
 
     resource = LakebaseAppResource.from_env()
     if resource is None:
         raise ValueError("Attach a Lakebase database resource before deploying Kasal")
     factory = LakebaseSessionFactory(resource.endpoint or resource.host)
     try:
-        await factory.create_engine()
-        engine = factory._engine
-        if engine is None:
-            raise RuntimeError("Lakebase engine was not created")
+        built_for = database_schema()
+        engine = await _created_engine(factory)
+        async with engine.connect() as probe:
+            schema = await choose_installation_schema(
+                probe,
+                configured=configured_database_schema(),
+                default=default_database_schema(),
+            )
+        pin_database_schema(schema)
+        if schema != built_for:
+            engine = await _created_engine(factory)  # search path follows the pin
+        logger.info("This installation's tables are in schema %s", schema)
         async with engine.begin() as connection:
             vector = await connection.execute(
                 text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
@@ -193,9 +226,7 @@ async def initialize_resource_database() -> None:
                 raise RuntimeError(
                     "Prepare the selected Lakebase database before deployment: its owner must run CREATE EXTENSION IF NOT EXISTS vector"
                 )
-            await connection.execute(text("CREATE SCHEMA IF NOT EXISTS kasal"))
-            await connection.run_sync(Base.metadata.create_all)
-            await run_schema_self_heal(connection)
+            await initialize_installation_tables(connection, schema)
         # Persist keys with the app identity before any seeder or request can
         # write credentials. The transaction serializes competing startups.
         from src.utils.databricks_app_keys import initialize_app_keys

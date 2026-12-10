@@ -314,7 +314,7 @@
   "src/services/databricks/lakebase/migration.py::Any": 4,
   "src/services/databricks/lakebase/preflight.py::Any": 8,
   "src/services/databricks/lakebase/schema.py::Any": 3,
-  "src/services/databricks/lakebase/service.py::Any": 24,
+  "src/services/databricks/lakebase/service.py::Any": 23,
   "src/services/databricks/lakebase/service.py::cast": 4,
   "src/services/databricks/lakebase/service.py::type-ignore": 5,
   "src/services/databricks/volumes/base.py::Any": 6,

@@ -16,8 +16,10 @@ resource_specs:
     serving_endpoint_spec:
       permission: CAN_QUERY
 # The public Marketplace AppManifest resource_specs schema does not yet expose
-# a database/postgres spec. Add a Database app resource with key "lakebase" and
-# permission CAN_CONNECT_AND_CREATE in the installation's resource selection.
+# a database/postgres spec. Add a Database app resource with key "postgres" (the
+# Apps UI default) and permission CAN_CONNECT_AND_CREATE in the installation's
+# resource selection. The serving endpoint above must be a Model serving
+# endpoint (CAN_QUERY), not a Unity Gateway model service.
 # Without it Kasal runs on the container's SQLite file; set
 # KASAL_REQUIRE_LAKEBASE_RESOURCE to 'true' in app.yaml to refuse that.
 # Keep user_api_scopes equal to get_desired_oauth_scopes() in src/deploy.py, in the

@@ -3,7 +3,7 @@
 Move an existing Kasal v1.3.0 Databricks App to this release and keep its data.
 
 This release changes how a hosted Kasal finds its database. A v1.3.0 app will not
-start on it until you attach the database it already uses as the app's `lakebase`
+start on it until you attach the database it already uses as the app's `postgres`
 resource. The rest of the upgrade (new tables, new columns, data fixes) runs by
 itself on the first start.
 
@@ -11,7 +11,7 @@ itself on the first start.
 - [What changes](#what-changes)
 - [Find where your data lives](#find-where-your-data-lives)
 - [Back up before upgrading](#back-up-before-upgrading)
-- [Attach the database as the lakebase resource](#attach-the-database-as-the-lakebase-resource)
+- [Attach the database as the postgres resource](#attach-the-database-as-the-postgres-resource)
 - [Deploy this release](#deploy-this-release)
 - [What happens on the first start](#what-happens-on-the-first-start)
 - [What to check after the upgrade](#what-to-check-after-the-upgrade)
@@ -31,14 +31,21 @@ itself on the first start.
 
 ## What changes
 
-- **Attach a `lakebase` Database resource to keep your data.** `src/app.yaml`
-  binds `KASAL_LAKEBASE_RESOURCE` to a resource named `lakebase`. Without it,
+- **Attach a `postgres` Database resource to keep your data.** `src/app.yaml`
+  binds `KASAL_LAKEBASE_RESOURCE` to a resource with the key `postgres`, the
+  name the Apps UI gives a Database resource (earlier releases used `lakebase`:
+  rename that key). Without it,
   Kasal starts on the container's SQLite file and logs a warning, so an upgraded
   app with no resource comes up empty. If a Database resource is attached,
   `src/deploy.py` refuses to deploy unless it is the only one and is named
-  `lakebase`. To make the resource mandatory, uncomment
+  `postgres`. To make the resource mandatory, uncomment
   `KASAL_REQUIRE_LAKEBASE_RESOURCE` in `src/app.yaml`: the app then stops at
-  startup with `Attach the 'lakebase' database resource before deploying Kasal`.
+  startup with `Attach a Lakebase database resource before deploying Kasal`.
+- **Each installation has its own schema.** An upgraded app keeps using the
+  `kasal` schema when its service principal owns it. If another principal owns
+  `kasal`, the app starts in a new, empty schema of its own and logs
+  `Schema kasal belongs to role …`; see [What to check after the upgrade](#what-to-check-after-the-upgrade).
+  Details: [Database schema per installation](./databricks-app-installation.md#database-schema-per-installation).
 - **The installation owns the database.** Kasal reads the connection from the
   resource. The Lakebase connection form in **Configuration → Database
   Management** is hidden, saving a manual Lakebase configuration returns 400, and
@@ -76,14 +83,14 @@ Take the backup while the app still runs v1.3.0.
   to write the database file to a Unity Catalog volume before you migrate it to
   Lakebase as described in the previous section.
 
-## Attach the database as the lakebase resource
+## Attach the database as the postgres resource
 
 In the app's settings in Databricks Apps, add a resource:
 
 | Field | Value |
 | --- | --- |
 | Type | Database |
-| Resource key | `lakebase` |
+| Resource key | `postgres` |
 | Instance and database | The instance you found above, database `databricks_postgres` |
 | Permission | Can connect and create |
 
@@ -141,13 +148,14 @@ In the app's logs, from the first start:
   `Schema self-heal step <name> failed and was rolled back, continuing: <error>`,
   with the cause. Features that read the affected tables may fail until it is
   fixed.
-- `Attach the 'lakebase' database resource before deploying Kasal`: the Database
-  resource is missing or not named `lakebase`.
+- `Attach a Lakebase database resource before deploying Kasal`: the Database
+  resource is missing.
 
-The most common cause of a skipped step is `must be owner of table`: the tables
-were created by a different principal, typically after the app was deleted and
-re-created. Ask the instance owner to give the tables back to the app's service
-principal, then restart the app.
+When the app was deleted and re-created, a different principal owns the
+`kasal` schema and its tables, so the new app starts in an empty schema of its
+own and logs `Schema kasal belongs to role …`. Ask the instance owner to give
+the schema and its tables to the app's service principal, then restart the app:
+it then keeps using `kasal` with your data.
 
 The same result is available without the logs. `GET /api/v1/health/db` includes
 a `schema_heal` object:

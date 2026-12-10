@@ -2,10 +2,10 @@
 Lakebase Schema Service for managing database schema operations.
 
 This service handles:
-- Schema creation (CREATE SCHEMA IF NOT EXISTS kasal)
-- Schema deletion (DROP SCHEMA IF EXISTS kasal CASCADE)
+- Schema creation (CREATE SCHEMA IF NOT EXISTS <installation schema>)
+- Schema deletion (DROP SCHEMA IF EXISTS <installation schema> CASCADE)
 - Table creation from SQLAlchemy metadata
-- Search path configuration (SET search_path TO kasal)
+- Search path configuration (SET search_path TO <installation schema>, public)
 - Special handling for tables with vector columns (documentation_embeddings)
 """
 
@@ -19,6 +19,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from src.core.base_service import BaseService
+from src.core.databricks_app import database_schema
 from src.db.base import Base
 from src.services.databricks.lakebase.installation_guard import (
     SCHEMA_DROP_REFUSED,
@@ -195,14 +196,18 @@ class LakebaseSchemaService(BaseService):
                 try:
                     async with engine.begin() as conn:
                         await conn.execute(
-                            text(f"ALTER SCHEMA kasal OWNER TO {safe_role}")
+                            text(
+                                f"ALTER SCHEMA {database_schema()} OWNER TO {safe_role}"
+                            )
                         )
                 except Exception:
                     pass  # Schema may not exist yet
                 try:
                     async with engine.begin() as conn:
                         logger.info("Dropping existing kasal schema (if exists)...")
-                        await conn.execute(text("DROP SCHEMA IF EXISTS kasal CASCADE"))
+                        await conn.execute(
+                            text(f"DROP SCHEMA IF EXISTS {database_schema()} CASCADE")
+                        )
                         logger.info("Dropped kasal schema")
                 except Exception as drop_error:
                     logger.warning(f"Could not drop schema: {drop_error}")
@@ -212,13 +217,15 @@ class LakebaseSchemaService(BaseService):
             # Create schema in a fresh transaction
             async with engine.begin() as conn:
                 # Create kasal schema if it doesn't exist
-                await conn.execute(text("CREATE SCHEMA IF NOT EXISTS kasal"))
+                await conn.execute(
+                    text(f"CREATE SCHEMA IF NOT EXISTS {database_schema()}")
+                )
                 logger.info("Created kasal schema in Lakebase")
 
                 # Grant schema permissions
                 try:
                     await conn.execute(
-                        text(f"GRANT ALL ON SCHEMA kasal TO {safe_role}")
+                        text(f"GRANT ALL ON SCHEMA {database_schema()} TO {safe_role}")
                     )
                     await conn.execute(
                         text(f"GRANT ALL ON SCHEMA public TO {safe_role}")
@@ -234,13 +241,13 @@ class LakebaseSchemaService(BaseService):
                 try:
                     await conn.execute(
                         text(
-                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA kasal "
+                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA {database_schema()} "
                             f"GRANT ALL ON TABLES TO {safe_role}"
                         )
                     )
                     await conn.execute(
                         text(
-                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA kasal "
+                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA {database_schema()} "
                             f"GRANT ALL ON SEQUENCES TO {safe_role}"
                         )
                     )
@@ -266,13 +273,15 @@ class LakebaseSchemaService(BaseService):
         safe_role = _quote_pg_role(user_email)
         try:
             with engine.begin() as conn:
-                conn.execute(text(f"ALTER SCHEMA kasal OWNER TO {safe_role}"))
+                conn.execute(
+                    text(f"ALTER SCHEMA {database_schema()} OWNER TO {safe_role}")
+                )
         except Exception:
             pass  # Schema may not exist yet
         try:
             with engine.begin() as conn:
                 logger.info("Dropping existing kasal schema (if exists)...")
-                conn.execute(text("DROP SCHEMA IF EXISTS kasal CASCADE"))
+                conn.execute(text(f"DROP SCHEMA IF EXISTS {database_schema()} CASCADE"))
                 logger.info("Dropped kasal schema")
         except Exception as drop_error:
             logger.warning(f"Could not drop schema: {drop_error}")
@@ -304,21 +313,23 @@ class LakebaseSchemaService(BaseService):
             # Create schema in a fresh transaction
             with engine.begin() as conn:
                 # Create kasal schema if it doesn't exist
-                conn.execute(text("CREATE SCHEMA IF NOT EXISTS kasal"))
+                conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {database_schema()}"))
                 logger.info("Created kasal schema")
 
                 # Grant schema permissions
                 try:
-                    conn.execute(text(f"GRANT ALL ON SCHEMA kasal TO {safe_role}"))
+                    conn.execute(
+                        text(f"GRANT ALL ON SCHEMA {database_schema()} TO {safe_role}")
+                    )
                     conn.execute(
                         text(
-                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA kasal "
+                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA {database_schema()} "
                             f"GRANT ALL ON TABLES TO {safe_role}"
                         )
                     )
                     conn.execute(
                         text(
-                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA kasal "
+                            f"ALTER DEFAULT PRIVILEGES IN SCHEMA {database_schema()} "
                             f"GRANT ALL ON SEQUENCES TO {safe_role}"
                         )
                     )
@@ -360,7 +371,9 @@ class LakebaseSchemaService(BaseService):
                 pgvector_ready = await enable_pgvector_async(conn)
 
                 # Set kasal as the default schema for this connection
-                await conn.execute(text("SET search_path TO kasal, public"))
+                await conn.execute(
+                    text(f"SET search_path TO {database_schema()}, public")
+                )
                 logger.info("Set kasal schema as default search path")
 
                 # Tables with vector columns that need special handling. When
@@ -464,7 +477,7 @@ class LakebaseSchemaService(BaseService):
             # resolve the unqualified `vector(1024)` column type and CREATE TABLE
             # fails with 'type "vector" does not exist' even when the extension
             # IS enabled. The async paths already use `kasal, public`.
-            conn.execute(text("SET search_path TO kasal, public"))
+            conn.execute(text(f"SET search_path TO {database_schema()}, public"))
             for name in table_names:
                 # Each CREATE runs in its OWN savepoint. Without this, one failed
                 # statement poisons the shared transaction and every LATER table in
@@ -590,7 +603,7 @@ class LakebaseSchemaService(BaseService):
             # Include public so the pgvector `vector` type (installed in public by
             # CREATE EXTENSION) resolves when adding the embedding column below —
             # see the note in _create_tables_batch_sync.
-            conn.execute(text("SET search_path TO kasal, public"))
+            conn.execute(text(f"SET search_path TO {database_schema()}, public"))
             conn.execute(text(create_sql))
             if table_name == "documentation_embeddings":
                 # Adds the embedding column + HNSW index IF pgvector is present.
@@ -719,21 +732,24 @@ class LakebaseSchemaService(BaseService):
             raise
 
     async def set_search_path_async(
-        self, connection: AsyncConnection, schema: str = "kasal"
+        self, connection: AsyncConnection, schema: Optional[str] = None
     ) -> None:
         """
         Set the search path for a database connection (async version).
 
         Args:
             connection: Async database connection
-            schema: Schema name to set as search path (default: kasal)
+            schema: Schema name to set as search path (default: this
+                installation's schema, ``core/databricks_app.database_schema``)
 
         Raises:
             ValueError: If schema name is not a valid identifier
             Exception: If setting search path fails
         """
         try:
-            safe_schema = _validate_identifier(schema, "schema name")
+            safe_schema = _validate_identifier(
+                schema or database_schema(), "schema name"
+            )
             await connection.execute(text(f"SET search_path TO {safe_schema}, public"))
             logger.debug(f"Set search path to {schema}")
         except Exception as e:

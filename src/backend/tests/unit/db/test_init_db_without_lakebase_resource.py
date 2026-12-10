@@ -31,7 +31,7 @@ async def test_init_db_falls_back_to_sqlite_when_not_required(monkeypatch, caplo
     with in_app, no_resource, reload, caplog.at_level(logging.WARNING):
         with pytest.raises(_ReachedSqlitePath):
             await init_db()
-    assert "No 'lakebase' database resource is attached" in caplog.text
+    assert "No Lakebase database resource is attached" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -41,12 +41,12 @@ async def test_init_db_refuses_when_required(monkeypatch):
     from src.db.session import init_db
 
     with in_app, no_resource, reload:
-        with pytest.raises(RuntimeError, match="Attach the 'lakebase'"):
+        with pytest.raises(RuntimeError, match="Attach a Lakebase database resource"):
             await init_db()
 
 
 def test_check_sqlite_fallback_raises_when_required():
-    with pytest.raises(RuntimeError, match="Attach the 'lakebase'"):
+    with pytest.raises(RuntimeError, match="Attach a Lakebase database resource"):
         check_sqlite_fallback(True)
 
 

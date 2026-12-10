@@ -31,8 +31,10 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from src.core.databricks_app import database_schema
 from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
 from src.core.logger import LoggerManager
+from src.db.installation_schema import search_path_setting
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
 
 logger_manager = LoggerManager.get_instance()
@@ -491,11 +493,10 @@ class LakebaseSessionFactory:
                     "ssl": "require",
                     "server_settings": {
                         "jit": "off",
-                        # 'public' MUST stay on the path: the pgvector 'vector'
-                        # type and the vector_cosine_ops opclass live in public,
-                        # so HNSW indexes and the embedding column only resolve
-                        # when public is searchable alongside the kasal schema.
-                        "search_path": "kasal, public",
+                        # This installation's own schema first, then public,
+                        # where pgvector's type and opclass live (see
+                        # db/installation_schema.py).
+                        "search_path": search_path_setting(database_schema()),
                         "application_name": get_application_name(),  # Kasal/0.1.0
                     },
                 },

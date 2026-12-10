@@ -17,6 +17,8 @@ from typing import AsyncGenerator, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.databricks_app import database_schema
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,10 +83,10 @@ _KNOWLEDGE_ALTER_SQL = {
 _KNOWLEDGE_REQUIRED_COLS = ("embedding", "group_id", "file_path", "created_by")
 
 _KNOWLEDGE_OWNERSHIP_HINT = (
-    "The Lakebase table kasal.knowledge_embeddings is missing pgvector columns "
+    "The Lakebase table {schema}.knowledge_embeddings is missing pgvector columns "
     "{missing} and this connection is not its owner, so it cannot be altered. "
     "Have a role that owns it run:\n"
-    "  DROP TABLE kasal.knowledge_embeddings;  -- the app will recreate it\n"
+    "  DROP TABLE {schema}.knowledge_embeddings;  -- the app will recreate it\n"
     "or add the columns explicitly."
 )
 
@@ -127,7 +129,9 @@ async def ensure_lakebase_doc_table(session: AsyncSession) -> None:
         for idx in _KNOWLEDGE_INDEX_SQL:
             await session.execute(text(idx))
     except Exception as e:
-        raise RuntimeError(_KNOWLEDGE_OWNERSHIP_HINT.format(missing=missing)) from e
+        raise RuntimeError(
+            _KNOWLEDGE_OWNERSHIP_HINT.format(missing=missing, schema=database_schema())
+        ) from e
 
 
 async def resolve_lakebase_instance(

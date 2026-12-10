@@ -42,8 +42,14 @@ from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from src.config.settings import settings  # noqa: E402
 from src.core.base_service import BaseService  # noqa: E402
-from src.core.databricks_app import lakebase_instance_from_config  # noqa: E402
+from src.core.databricks_app import (  # noqa: E402
+    database_schema,
+    lakebase_instance_from_config,
+)
 from src.core.logger import LoggerManager  # noqa: E402
+from src.db.installation_schema import (  # noqa: E402
+    lakebase_endpoint_engine as _make_async_lakebase_engine,
+)
 from src.models.database_config import LakebaseConfig  # noqa: E402
 from src.repositories.database_config_repository import (  # noqa: E402
     DatabaseConfigRepository,
@@ -66,25 +72,6 @@ from src.services.databricks.lakebase.schema import LakebaseSchemaService  # noq
 
 logger_manager = LoggerManager.get_instance()
 logger = logging.getLogger(__name__)
-
-
-def _make_async_lakebase_engine(endpoint: str, pg_user: str, token: str) -> Any:
-    """Async engine for a Lakebase endpoint, scoped to the ``kasal`` schema.
-
-    ``search_path`` is set on the connection rather than qualifying every
-    statement, so unqualified DDL (which is what the schema self-heal and the
-    seeders emit) lands in ``kasal`` and not ``public``.
-    """
-    from sqlalchemy.ext.asyncio import create_async_engine as _create_async_engine
-
-    return _create_async_engine(
-        f"postgresql+asyncpg://{pg_user}:{token}@{endpoint}:5432/databricks_postgres",
-        echo=False,
-        connect_args={
-            "ssl": "require",
-            "server_settings": {"jit": "off", "search_path": "kasal"},
-        },
-    )
 
 
 class LakebaseService(BaseService):
@@ -708,12 +695,12 @@ class LakebaseService(BaseService):
                     )
                     tables = [row[0] for row in result]
                 elif source_db_type == "postgresql":
-                    # For PostgreSQL source, check both kasal and public schemas
+                    # For PostgreSQL source, check this installation's schema and public
                     result = await self.session.execute(text("""
                             SELECT tablename FROM pg_tables
-                            WHERE schemaname IN ('kasal', 'public')
+                            WHERE schemaname IN (:schema, 'public')
                             AND tablename NOT LIKE 'alembic_%'
-                        """))
+                        """).bindparams(schema=database_schema()))
                     tables = [row[0] for row in result]
                 else:
                     logger.error(f"Unknown source database type: {source_db_type}")
@@ -1063,7 +1050,7 @@ class LakebaseService(BaseService):
                     "message": f"✅ Granted schema permissions to {user_email}",
                 }
 
-                conn.execute(text("SET search_path TO kasal"))
+                conn.execute(text(f"SET search_path TO {database_schema()}"))
                 yield {
                     "type": "success",
                     "message": "✅ Set kasal schema as default search path",
@@ -1799,27 +1786,21 @@ class LakebaseService(BaseService):
                 result = await session.execute(text("SELECT version()"))
                 version = result.scalar()
 
-                # Check if kasal schema exists
+                # Tables in this installation's schema if it exists, else in public
+                schema = database_schema()
                 schema_result = await session.execute(
                     text(
-                        "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'kasal'"
-                    )
+                        "SELECT schema_name FROM information_schema.schemata WHERE schema_name = :s"
+                    ),
+                    {"s": schema},
                 )
                 has_kasal_schema = schema_result.scalar() is not None
-
-                # Get table count from kasal schema if it exists, otherwise from public
-                if has_kasal_schema:
-                    table_result = await session.execute(
-                        text(
-                            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'kasal'"
-                        )
-                    )
-                else:
-                    table_result = await session.execute(
-                        text(
-                            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'"
-                        )
-                    )
+                table_result = await session.execute(
+                    text(
+                        "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = :s"
+                    ),
+                    {"s": schema if has_kasal_schema else "public"},
+                )
                 table_count = table_result.scalar()
 
                 # Determine migration status based on schema and table presence

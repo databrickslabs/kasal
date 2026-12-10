@@ -1,0 +1,222 @@
+"""Each installation in a PostgreSQL schema of its own, owned by its own role.
+
+Every Databricks App connects to Lakebase as its own service principal, and
+PostgreSQL lets only an object's OWNER alter or index it: no GRANT (and no
+Lakebase system role) confers that. With several installations in one shared
+``kasal`` schema, the second could not add a column to a table the first had
+created, its schema repair failed with ``must be owner of table`` and startup
+exited. An installation therefore builds in its own schema
+(``core/databricks_app.py`` names it), where it owns everything it creates.
+
+That needs only what every PostgreSQL grants an app role that "can connect and
+create": CREATE on the database, to create a schema. It needs no superuser, no
+``SET ROLE``, and no CREATE on ``public``, so it behaves the same on Lakebase
+Provisioned, Lakebase Autoscaling and any other PostgreSQL.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING
+
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from src.core.databricks_app import (
+    LEGACY_DATABASE_SCHEMA,
+    DatabricksAppInstallation,
+    database_schema,
+)
+
+if TYPE_CHECKING:  # the self_heal package imports every heal step; keep it lazy
+    from src.db.self_heal.report import HealGap
+
+logger = logging.getLogger(__name__)
+
+_INSUFFICIENT_PRIVILEGE = "42501"
+
+
+class InstallationSchemaError(RuntimeError):
+    """This installation cannot build in its schema. The message says what to do."""
+
+
+def search_path_setting(schema: str) -> str:
+    """The installation's schema first, so unqualified DDL lands there.
+
+    ``public`` stays on the path, after it, because pgvector's ``vector`` type and
+    operator classes live there.
+    """
+    return f"{schema}, public"
+
+
+def lakebase_endpoint_engine(endpoint: str, pg_user: str, token: str) -> AsyncEngine:
+    """Async engine for a Lakebase endpoint, scoped to this installation's schema.
+
+    ``search_path`` is set on the connection rather than qualifying every
+    statement, so unqualified DDL (which is what the schema self-heal and the
+    seeders emit) lands in the installation's schema and not ``public``. Only
+    that schema is on the path, so tables an older release left in ``public``
+    cannot stand in for the installation's own.
+    """
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    return create_async_engine(
+        f"postgresql+asyncpg://{pg_user}:{token}@{endpoint}:5432/databricks_postgres",
+        echo=False,
+        connect_args={
+            "ssl": "require",
+            "server_settings": {
+                "jit": "off",
+                "search_path": database_schema(),
+            },
+        },
+    )
+
+
+async def _owner(conn: AsyncConnection, schema: str) -> tuple[str, bool, bool] | None:
+    """(owner, owned by this role, usable as owner by this role), or None."""
+    row = (
+        await conn.execute(
+            text(
+                "SELECT pg_get_userbyid(nspowner), "
+                "pg_get_userbyid(nspowner) = current_user, "
+                "pg_has_role(current_user, nspowner, 'USAGE') "
+                "FROM pg_namespace WHERE nspname = :schema"
+            ),
+            {"schema": schema},
+        )
+    ).first()
+    return (row[0], bool(row[1]), bool(row[2])) if row else None
+
+
+async def choose_installation_schema(
+    conn: AsyncConnection, *, configured: str | None, default: str
+) -> str:
+    """The schema this installation uses.
+
+    ``KASAL_DB_SCHEMA`` when set. Otherwise the installation's own schema, except
+    when this role already owns the ``kasal`` schema: an installation from before
+    schemas were per installation keeps its data where it is.
+    """
+    if configured:
+        return configured
+    if default == LEGACY_DATABASE_SCHEMA:
+        return default
+    legacy = await _owner(conn, LEGACY_DATABASE_SCHEMA)
+    if legacy is None:
+        return default
+    owner, mine, _ = legacy
+    if mine:
+        logger.info(
+            "This installation owns the %s schema from an earlier release; "
+            "it keeps using it",
+            LEGACY_DATABASE_SCHEMA,
+        )
+        return LEGACY_DATABASE_SCHEMA
+    _, role = await _who(conn)
+    logger.warning(
+        "Schema %s belongs to role %s, not to this installation (role %s), which "
+        "uses its own schema %s instead; the data in %s is left as it is. If %s "
+        "holds this installation's data from an earlier release (for example the "
+        "app was re-created), have its owner give the schema and its tables to "
+        "role %s and restart: Kasal then keeps using %s.",
+        LEGACY_DATABASE_SCHEMA,
+        owner,
+        role,
+        default,
+        LEGACY_DATABASE_SCHEMA,
+        LEGACY_DATABASE_SCHEMA,
+        role,
+        LEGACY_DATABASE_SCHEMA,
+    )
+    return default
+
+
+def _sqlstate(error: DBAPIError) -> str | None:
+    orig = error.orig
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+
+
+async def _who(conn: AsyncConnection) -> tuple[str, str]:
+    row = (await conn.execute(text("SELECT current_database(), current_user"))).one()
+    return row[0], row[1]
+
+
+async def _comment(conn: AsyncConnection, schema: str) -> None:
+    """Label the schema with its app, since its name is a hash. Best-effort."""
+    installation = DatabricksAppInstallation.from_env()
+    if not installation.hosted:
+        return
+    label = (
+        f"Kasal installation: Databricks App {installation.app_name}, "
+        f"workspace {installation.workspace_id}"
+    ).replace("'", "''")
+    try:
+        async with conn.begin_nested():
+            await conn.execute(text(f"COMMENT ON SCHEMA {schema} IS '{label}'"))
+    except DBAPIError as error:
+        logger.info("Could not label schema %s: %s", schema, error.orig)
+
+
+async def prepare_installation_schema(conn: AsyncConnection, schema: str) -> None:
+    """Create ``schema`` if needed, and make sure this role can build in it.
+
+    ``schema`` is a checked identifier (``core/databricks_app.py``), so it is
+    safe to put in the statement. Raises :class:`InstallationSchemaError` with
+    the fix when the role may not create schemas, or when the schema belongs to
+    a role whose tables this one cannot alter.
+    """
+    try:
+        async with conn.begin_nested():
+            await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+    except DBAPIError as error:
+        if _sqlstate(error) != _INSUFFICIENT_PRIVILEGE:
+            raise
+        database, role = await _who(conn)
+        raise InstallationSchemaError(
+            f"Role {role} may not create schemas in database {database}. Give the "
+            f"app's Database resource the 'Can connect and create' permission, or "
+            f'have the database owner run: GRANT CREATE ON DATABASE "{database}" '
+            f'TO "{role}";'
+        ) from error
+    owner = await _owner(conn, schema)
+    if owner is not None and not owner[2]:
+        _, role = await _who(conn)
+        raise InstallationSchemaError(
+            f"Schema {schema} belongs to role {owner[0]}, so role {role} cannot "
+            f"change its tables (PostgreSQL lets only an object's owner alter it). "
+            f"Leave KASAL_DB_SCHEMA unset so this installation uses a schema of "
+            f"its own, or have an administrator make {role} the owner of {schema} "
+            f"and everything in it."
+        )
+    await _comment(conn, schema)
+
+
+async def initialize_installation_tables(
+    conn: AsyncConnection, schema: str
+) -> tuple[HealGap, ...]:
+    """Startup's table work for one installation, in the caller's transaction.
+
+    The connection's search path must start with ``schema``
+    (:func:`search_path_setting`): the schema repair emits unqualified DDL.
+    Returns the repair steps that did not apply.
+    """
+    from src.db.all_models import Base
+    from src.db.session import run_schema_self_heal
+
+    # Replicas of one installation start together: one at a time builds the
+    # schema. Held until the caller's transaction ends.
+    await conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:schema))"), {"schema": schema}
+    )
+    await prepare_installation_schema(conn, schema)
+    # Create and look for tables IN the schema. Left unqualified, create_all
+    # treats a same-named table visible further down the search path (public,
+    # where older releases kept theirs) as already there and skips its own.
+    await conn.run_sync(
+        lambda sync: Base.metadata.create_all(
+            sync.execution_options(schema_translate_map={None: schema})
+        )
+    )
+    return await run_schema_self_heal(conn)

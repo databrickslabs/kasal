@@ -223,6 +223,76 @@ def lakebase_instance_from_config(config: Optional[Mapping[str, object]]) -> str
 
 
 # ---------------------------------------------------------------------------
+# Which PostgreSQL schema holds this installation's tables.
+#
+# Every Databricks App connects as its own service principal, and PostgreSQL
+# lets only an object's OWNER alter or index it; no GRANT confers that. When
+# installations shared one ``kasal`` schema, the second could not add a column
+# to a table the first had created ("must be owner of table") and its startup
+# failed. So each installation gets a schema of its own, named after the
+# identity that creates (and therefore owns) it — the same identity its
+# encryption material is scoped to (``utils/databricks_app_keys.py``).
+#
+# Startup decides the schema once (``db/installation_schema.py``) and pins it in
+# ``KASAL_DB_SCHEMA``; engines, children (``KASAL_*`` is inherited) and every
+# query that names the schema read it back through :func:`database_schema`.
+# ---------------------------------------------------------------------------
+
+#: Where Kasal kept its tables before installations had a schema each, and
+#: still the schema outside Databricks Apps.
+LEGACY_DATABASE_SCHEMA = "kasal"
+
+#: Lower-case, unquoted PostgreSQL identifier (at most 63 bytes), not ``pg_*``.
+#: Only such names are accepted, so a schema name is always safe to put in SQL.
+_SCHEMA_NAME = re.compile(r"(?!pg_)[a-z_][a-z0-9_]{0,62}")
+
+
+def _checked_schema(name: str) -> str:
+    if not _SCHEMA_NAME.fullmatch(name):
+        raise ValueError(
+            f"KASAL_DB_SCHEMA must be a lower-case PostgreSQL identifier "
+            f"(letters, digits, underscores; at most 63; not pg_*), got {name!r}"
+        )
+    return name
+
+
+def configured_database_schema(
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """The schema set in ``KASAL_DB_SCHEMA`` (validated), or None."""
+    env = os.environ if env is None else env
+    configured = (env.get("KASAL_DB_SCHEMA") or "").strip()
+    return _checked_schema(configured) if configured else None
+
+
+def default_database_schema(env: Optional[Mapping[str, str]] = None) -> str:
+    """``kasal_<16 hex>`` for a Databricks App identity, else ``kasal``.
+
+    Derived from the workspace and the app's service principal, so it is stable
+    for the life of an installation and differs between installations.
+    """
+    env = os.environ if env is None else env
+    installation = DatabricksAppInstallation.from_env(env)
+    client_id = (env.get("DATABRICKS_CLIENT_ID") or "").strip()
+    if not installation.hosted or not client_id:
+        return LEGACY_DATABASE_SCHEMA
+    digest = hashlib.sha256(
+        f"{installation.workspace_id}:{client_id}".encode()
+    ).hexdigest()
+    return f"{LEGACY_DATABASE_SCHEMA}_{digest[:16]}"
+
+
+def database_schema(env: Optional[Mapping[str, str]] = None) -> str:
+    """The schema this process uses: the configured or pinned one, else the default."""
+    return configured_database_schema(env) or default_database_schema(env)
+
+
+def pin_database_schema(name: str) -> None:
+    """Use ``name`` from now on, here and in every child process started later."""
+    os.environ["KASAL_DB_SCHEMA"] = _checked_schema(name)
+
+
+# ---------------------------------------------------------------------------
 # What a child process may inherit.
 #
 # Crew/flow subprocesses and the MCP tool helper are Kasal code running for ONE

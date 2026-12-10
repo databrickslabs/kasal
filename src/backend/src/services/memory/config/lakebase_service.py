@@ -7,6 +7,7 @@ for the Lakebase pgvector memory backend.
 
 from typing import Any, Dict, Optional
 
+from src.core.databricks_app import database_schema
 from src.core.logger import LoggerManager
 from src.db.lakebase_session import get_lakebase_session
 
@@ -30,7 +31,7 @@ PGVECTOR_ADMIN_INSTRUCTIONS = (
     "Connect to the instance (Databricks SQL editor, psql, or any client) as the "
     "owner and run:\n\n"
     "    CREATE EXTENSION IF NOT EXISTS vector;\n\n"
-    "Then click 'Initialize Tables' again — the app will create the kasal schema, "
+    "Then click 'Initialize Tables' again — the app will create its schema, "
     "the memory table, and its indexes automatically."
 )
 
@@ -171,17 +172,17 @@ class LakebaseMemoryService:
                         "tables": results,
                     }
 
-                # Ensure the kasal schema exists before creating tables in it.
-                # The app's service principal has CREATE on the database, so it
-                # can create the schema itself (unlike the extension above).
-                # check_tables_initialized() queries table_schema='kasal', so the
-                # table MUST live in kasal — qualify all DDL explicitly rather
-                # than relying solely on search_path.
-                await session.execute(text("CREATE SCHEMA IF NOT EXISTS kasal"))
+                # Ensure this installation's schema exists before creating tables
+                # in it; the app's service principal may create schemas (unlike
+                # the extension above). check_tables_initialized() looks in the
+                # same schema, so qualify all DDL rather than rely on search_path.
+                await session.execute(
+                    text(f"CREATE SCHEMA IF NOT EXISTS {database_schema()}")
+                )
 
                 for memory_type, table_name in tables.items():
                     try:
-                        qualified_table = f"kasal.{table_name}"
+                        qualified_table = f"{database_schema()}.{table_name}"
                         # Unified memory schema. Most fields (scope,
                         # categories, importance, source, private) are kept
                         # inside the ``metadata`` JSONB column; session_id
@@ -278,7 +279,7 @@ class LakebaseMemoryService:
                         results[memory_type] = {
                             "success": True,
                             "table_name": table_name,
-                            "message": f"Table kasal.{table_name} initialized with HNSW + GIN indexes",
+                            "message": f"Table {qualified_table} initialized with HNSW + GIN indexes",
                         }
                         logger.info(
                             f"Initialized {memory_type} memory table: {table_name}"
@@ -332,11 +333,11 @@ class LakebaseMemoryService:
                         text("""
                             SELECT EXISTS (
                                 SELECT 1 FROM information_schema.tables
-                                WHERE table_schema = 'kasal'
+                                WHERE table_schema = :schema
                                   AND table_name = :table_name
                             )
                         """),
-                        {"table_name": table_name},
+                        {"schema": database_schema(), "table_name": table_name},
                     )
                     status[memory_type] = result.scalar() or False
 

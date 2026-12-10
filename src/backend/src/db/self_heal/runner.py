@@ -96,14 +96,13 @@ async def run_schema_self_heal(
     result does not stand in for the active database's.
     """
     with heal_pass(conn, record=record) as gaps:
-        # On Lakebase, act as the shared ``databricks_superuser`` role for the
-        # whole heal. Every identity on the instance (each app's SPN + the
-        # admins) is a member of it, so this bypasses table-ownership checks:
-        # without it, a table created by a DIFFERENT principal makes ADD COLUMN
-        # fail with "must be owner". It also lets us install pgvector below. Both
-        # are best-effort and savepoint-isolated: on a plain Postgres with no such
-        # role they no-op and the heal proceeds as the connecting role. Skipped
-        # on SQLite.
+        # Each installation owns the tables in its own schema
+        # (db/installation_schema.py), so the heal does not depend on more. Where
+        # the platform allows ``SET ROLE databricks_superuser`` (it is refused on
+        # Lakebase Autoscaling), acting as it also heals tables another principal
+        # created there, and lets us install pgvector below. Both are best-effort
+        # and savepoint-isolated: otherwise they no-op and the heal proceeds as
+        # the connecting role. Skipped on SQLite.
         if not _conn_is_sqlite(conn):
             from src.db.lakebase_ddl import (
                 enable_pgvector_async,

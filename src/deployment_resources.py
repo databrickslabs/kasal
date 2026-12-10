@@ -14,12 +14,25 @@ def _requires_lakebase(env: list) -> bool:
     )
 
 
+def _database_key(env: list) -> str | None:
+    """The resource key app.yaml binds the database to (the UI's default, ``postgres``)."""
+    return next(
+        (
+            row.get("valueFrom")
+            for row in env
+            if row.get("name") == "KASAL_LAKEBASE_RESOURCE"
+        ),
+        None,
+    )
+
+
 def validate_resources(client, app_name: str, app_yaml: Path) -> set[str]:
     """Validate assigned resources and return the environment names they bind.
 
     Only names whose resource is actually attached are returned, so a deploy
-    without the optional ``lakebase`` resource does not report
-    ``KASAL_LAKEBASE_RESOURCE`` as bound.
+    without the optional database resource does not report
+    ``KASAL_LAKEBASE_RESOURCE`` as bound. The database's key is read from
+    app.yaml, so the two cannot drift apart.
     """
     from databricks.sdk.errors import NotFound
 
@@ -37,7 +50,8 @@ def validate_resources(client, app_name: str, app_yaml: Path) -> set[str]:
         ) from exc
     resources = app.resources or []
     attached = {item.name for item in resources}
-    optional = set() if _requires_lakebase(env) else {"lakebase"}
+    database_key = _database_key(env)
+    optional = set() if _requires_lakebase(env) or not database_key else {database_key}
     missing = required - attached - optional
     if missing:
         raise ValueError(
@@ -46,10 +60,10 @@ def validate_resources(client, app_name: str, app_yaml: Path) -> set[str]:
             + ". See src/docs/databricks-app-installation.md."
         )
     databases = [item for item in resources if item.database or item.postgres]
-    if "lakebase" in required and (databases or "lakebase" not in optional):
-        if len(databases) != 1 or databases[0].name != "lakebase":
+    if database_key and (databases or database_key not in optional):
+        if len(databases) != 1 or databases[0].name != database_key:
             raise ValueError(
-                "Attach exactly one Database resource, named 'lakebase'. "
+                f"Attach exactly one Database resource, named '{database_key}'. "
                 "Databricks supplies PG connection settings for the first database only."
             )
     return {row["name"] for row in env if row.get("valueFrom") in attached}

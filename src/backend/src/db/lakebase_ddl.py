@@ -12,17 +12,17 @@ Two problems on a deployed Lakebase share ONE root cause and ONE fix:
 2. **``CREATE EXTENSION vector`` denied** — ``vector`` is not a trusted
    extension, so installing pgvector needs a superuser too.
 
-On Lakebase, every identity provisioned on the instance — each app's service
-principal AND the human admins — is a MEMBER of the ``databricks_superuser``
-role. A member can ``SET ROLE`` to it, and while acting as it can ALTER any
-table and create extensions, regardless of who owns what. Nothing is reassigned
-away from anyone: ownership stays shared, every member keeps full control, and
-all the apps on the instance can heal the schema.
+Problem 1 is solved structurally, not here: each installation builds in a
+schema of its own and so owns every table it alters
+(``db/installation_schema.py``). Nothing depends on what follows.
 
-So: before running DDL, ``SET ROLE databricks_superuser`` (best-effort), enable
-pgvector, and create/alter as the shared role. On a plain BYO-Postgres with no
-such role this is a no-op that logs and continues — behaviour is exactly what it
-was before, so nothing regresses.
+Where the platform allows it, ``SET ROLE databricks_superuser`` (best-effort)
+before DDL still lets an installation heal tables in its schema that another
+principal created, and install pgvector. It is NOT guaranteed: on Lakebase
+Autoscaling membership grants read and write on data (``pg_read_all_data`` /
+``pg_write_all_data``) but ``SET ROLE`` to it is refused ("permission denied to
+set role") and membership does not confer ownership. On a plain BYO-Postgres
+with no such role it is a no-op that logs and continues.
 """
 
 import logging

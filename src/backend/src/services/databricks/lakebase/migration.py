@@ -17,6 +17,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.core.base_service import BaseService
+from src.core.databricks_app import database_schema
 from src.db.base import Base
 
 logger = logging.getLogger(__name__)
@@ -263,9 +264,9 @@ class LakebaseMigrationService(BaseService):
                 # For PostgreSQL source, check both kasal and public schemas
                 result = await session.execute(text("""
                         SELECT tablename FROM pg_tables
-                        WHERE schemaname IN ('kasal', 'public')
+                        WHERE schemaname IN (:schema, 'public')
                         AND tablename NOT LIKE 'alembic_%'
-                    """))
+                    """).bindparams(schema=database_schema()))
                 tables = [row[0] for row in result]
 
             logger.info(f"Found {len(tables)} tables in source database")
@@ -301,8 +302,8 @@ class LakebaseMigrationService(BaseService):
                 with engine.begin() as conn:
                     result = conn.execute(
                         text(
-                            "SELECT tablename FROM pg_tables WHERE schemaname IN ('kasal', 'public') ORDER BY tablename"
-                        )
+                            "SELECT tablename FROM pg_tables WHERE schemaname IN (:schema, 'public') ORDER BY tablename"
+                        ).bindparams(schema=database_schema())
                     )
                     tables = [row[0] for row in result]
 
@@ -710,7 +711,7 @@ class LakebaseMigrationService(BaseService):
             batch_size = 200
             total_inserted = 0
             with lakebase_engine.connect() as lakebase_conn:
-                lakebase_conn.execute(text("SET search_path TO kasal"))
+                lakebase_conn.execute(text(f"SET search_path TO {database_schema()}"))
                 lakebase_conn.commit()
 
                 # Only insert columns that ALSO exist in the Lakebase target —
@@ -723,9 +724,9 @@ class LakebaseMigrationService(BaseService):
                     tcol = lakebase_conn.execute(
                         text(
                             "SELECT column_name FROM information_schema.columns "
-                            "WHERE table_schema = 'kasal' AND table_name = :t"
+                            "WHERE table_schema = :s AND table_name = :t"
                         ),
-                        {"t": table_name},
+                        {"s": database_schema(), "t": table_name},
                     )
                     target_columns = {r[0] for r in tcol.fetchall()}
                     if target_columns:
@@ -820,15 +821,14 @@ class LakebaseMigrationService(BaseService):
         results: List[Tuple[str, bool, Optional[str]]] = []
         try:
             with lakebase_engine.connect() as conn:
-                conn.execute(text("SET search_path TO kasal"))
+                conn.execute(text(f"SET search_path TO {database_schema()}"))
                 conn.commit()
 
                 # Find all sequences owned by columns in the kasal schema
                 seq_rows = conn.execute(
                     text(
-                        "SELECT sequencename FROM pg_sequences "
-                        "WHERE schemaname = 'kasal'"
-                    )
+                        "SELECT sequencename FROM pg_sequences " "WHERE schemaname = :s"
+                    ).bindparams(s=database_schema())
                 ).fetchall()
 
                 if not seq_rows:
@@ -858,14 +858,14 @@ class LakebaseMigrationService(BaseService):
                         if row and row > 0:
                             conn.execute(
                                 text(
-                                    f'SELECT setval(\'"kasal"."{safe_seq}"\', {int(row)})'  # sequence validated; int value — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                                    f'SELECT setval(\'"{database_schema()}"."{safe_seq}"\', {int(row)})'  # sequence validated; int value — nosemgrep: tmp.databricks.sql-injection.fstring-select
                                 )
                             )
                             logger.info(f"  ✓ Reset sequence {seq_name} to {row}")
                         else:
                             conn.execute(
                                 text(
-                                    f'SELECT setval(\'"kasal"."{safe_seq}"\', 1, false)'  # sequence validated — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                                    f'SELECT setval(\'"{database_schema()}"."{safe_seq}"\', 1, false)'  # sequence validated — nosemgrep: tmp.databricks.sql-injection.fstring-select
                                 )
                             )
                             logger.info(

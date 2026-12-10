@@ -13,10 +13,10 @@ runtime bindings are in `src/app.yaml`.
 | --- | --- | --- |
 | `sql-warehouse` | SQL warehouse for trace queries and SQL operations | Can use |
 | `volume` | Existing UC volume for generated files; its parent catalog/schema is used for new trace tables | Can read and write |
-| `serving-endpoint` | Ready, chat-capable serving endpoint supporting tool calls | Can query |
-| `lakebase` (optional) | Lakebase project, branch and database | Can connect and create |
+| `serving-endpoint` | Ready, chat-capable **Model serving endpoint** supporting tool calls (not a Unity Gateway model service) | Can query |
+| `postgres` (optional) | Lakebase project, branch and database | Can connect and create |
 
-**Without `lakebase`**, Kasal starts on the app container's SQLite file and logs
+**Without `postgres`**, Kasal starts on the app container's SQLite file and logs
 a warning. That file is not guaranteed to survive a restart or redeploy, so use
 it for trials only. To make the resource mandatory, uncomment
 `KASAL_REQUIRE_LAKEBASE_RESOURCE` in `src/app.yaml`: `src/deploy.py` then
@@ -24,7 +24,8 @@ refuses to deploy without it, and the app refuses to start.
 
 **Lakebase Marketplace limitation:** the public AppManifest schema currently
 has no database/postgres `resource_specs` field. Attach a native **Database**
-resource named `lakebase` in Databricks App resources before deployment. Do not
+resource with the key `postgres` (the name the Apps UI gives it) in Databricks
+App resources before deployment. Do not
 add an unsupported manifest field. Attach exactly one database: Databricks
 injects `PGHOST`, `PGDATABASE`, `PGUSER` and `PGPORT` for the first database only.
 New installations should use Lakebase Autoscaling. Keep an existing
@@ -110,6 +111,11 @@ Complete these once with an administrator, before starting Kasal:
    schema, application tables and memory tables at startup. Knowledge embeddings
    use the same database; raw uploads are temporary and are deleted after ingestion.
 
+   That is the only database preparation. The app needs **Can connect and
+   create** on the database and nothing more: no `databricks_superuser`, no
+   `CREATEDB`, `CREATEROLE` or `BYPASSRLS`, and no privileges on `public`. See
+   [Database schema per installation](#database-schema-per-installation).
+
 2. Use a volume in a private Unity Catalog schema. Kasal derives the trace
    namespace from its path: `/Volumes/catalog/schema/volume` supplies `catalog`
    and `schema`. Grant the app principal `USE CATALOG`, `USE SCHEMA` and
@@ -144,6 +150,28 @@ The CLI deploy command validates required resource keys before building or
 uploading. For a new CLI installation, create the app and attach these resources
 first. Marketplace declares the three supported resource requirements; the native
 Lakebase attachment remains a separate step until that manifest schema supports it.
+
+## Database schema per installation
+
+Each installation keeps its tables in a PostgreSQL schema of its own, named
+`kasal_<16 hex characters>` after its workspace and the app's service
+principal, and labelled with the app's name (`COMMENT ON SCHEMA`). The app
+creates that schema at startup and owns everything in it, so several Kasal
+installations can share one Lakebase database without touching each other's
+tables. PostgreSQL lets only an object's owner alter it, so before this, a
+second installation on the same database failed at startup with `must be owner
+of table`.
+
+- **Upgrading:** an installation that already owns the `kasal` schema keeps
+  using it, with its data. If `kasal` belongs to another identity, the
+  installation starts in its own schema, leaves `kasal` untouched and logs who
+  owns it.
+- **A fixed name:** set `KASAL_DB_SCHEMA` (a lower-case identifier) to choose
+  the schema. Startup refuses, with the fix in the message, a schema owned by a
+  role this app cannot act as, and a database where it may not create schemas.
+- **Sharing data between installations** is not supported: each installation
+  also encrypts stored secrets with its own key.
+- **Outside Databricks Apps** the schema is `kasal`, as before.
 
 ## Defaults and isolation
 

@@ -80,5 +80,5 @@ def test_two_databases_are_rejected(tmp_path):
 def test_shipped_app_yaml_does_not_require_lakebase():
     """src/app.yaml keeps the strict flag opt-in (commented out)."""
     env = yaml.safe_load(APP_YAML.read_text())["env"]
-    assert "lakebase" in {row.get("valueFrom") for row in env}
+    assert "postgres" in {row.get("valueFrom") for row in env}
     assert "KASAL_REQUIRE_LAKEBASE_RESOURCE" not in {row["name"] for row in env}

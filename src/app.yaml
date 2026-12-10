@@ -10,7 +10,8 @@ env:
   - name: FRONTEND_STATIC_DIR
     value: './frontend_static'
   # Marketplace resource keys are declared in manifest.yaml; the native
-  # lakebase resource is attached separately (see the installation guide).
+  # Database (Lakebase) resource is attached separately (see the installation
+  # guide). Its key is 'postgres', the name the Apps UI gives it.
   - name: KASAL_SQL_WAREHOUSE_ID
     valueFrom: sql-warehouse
   - name: MLFLOW_TRACING_SQL_WAREHOUSE_ID
@@ -19,10 +20,10 @@ env:
     valueFrom: volume
   - name: KASAL_DEFAULT_MODEL
     valueFrom: serving-endpoint
-  # Optional: without a 'lakebase' resource Kasal runs on the container's
+  # Optional: without a 'postgres' resource Kasal runs on the container's
   # SQLite file. Uncomment to refuse to deploy or start without one.
   - name: KASAL_LAKEBASE_RESOURCE
-    valueFrom: lakebase
+    valueFrom: postgres
   # - name: KASAL_REQUIRE_LAKEBASE_RESOURCE
   #   value: 'true'
 
