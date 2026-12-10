@@ -224,7 +224,13 @@ def build_review_list(
     """Rows of the review list from a verify-numbers output (``yaml``, ``reconciliation``,
     ``pbi_ucmv_mapping``, ``cycles``, ``untranslatable_items``), most urgent status first.
     """
-    yaml_by_view = as_map(output.get("yaml"))
+    # A view the warehouse refused is not in ``yaml`` (``deploy_refused`` keeps its YAML).
+    refused = {
+        str(view): as_map(entry).get("yaml")
+        for view, entry in as_map(output.get("deploy_refused")).items()
+        if as_map(entry).get("yaml")
+    }
+    yaml_by_view = {**refused, **as_map(output.get("yaml"))}
     compared = as_map(as_map(output.get("reconciliation")).get("views"))
     mappings = as_map(output.get("pbi_ucmv_mapping"))
     last = (

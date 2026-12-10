@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import approximations, stated_differences, window_specs
+from . import approximations, measure_value_type, stated_differences, window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 from .drift.fingerprint import dax_fingerprint
 from .metadata_generator import MetadataGenerator
@@ -57,15 +57,39 @@ def _measure_format(
     name: str,
     expr: str,
     original: str = "",
+    dax: str = "",
+    text_names: frozenset[str] = frozenset(),
 ) -> tuple[dict, dict | None]:
-    """Resolve ``(meta, format)``: an explicit per-measure override wins."""
+    """Resolve ``(meta, format)``: an explicit per-measure override wins. A measure whose value
+    is text gets no format (``measure_value_type``): Unity Catalog refuses a numeric format on
+    a STRING column, and with it the whole view."""
     meta = (
         meta_gen.get_measure_meta(name, sql_expr=expr, pbi_name=original)
         if meta_gen is not None
         else {}
     )
-    fmt = m_override.get("format") or meta.get("format")
+    fmt, dropped = measure_value_type.compatible_format(
+        m_override.get("format") or meta.get("format"), expr, dax, text_names
+    )
+    if dropped:
+        logger.info("[UCMV] %s: no display format, the value is text", name)
     return meta, fmt
+
+
+def text_measure_names(measures: list[TranslationResult]) -> frozenset[str]:
+    """Lower-case names of the measures whose value is text, also through ``MEASURE()``."""
+    names: set[str] = set()
+    for _ in range(4):
+        found = {
+            m.measure_name.lower()
+            for m in measures
+            if m.sql_expr
+            and measure_value_type.text_valued(m.sql_expr, m.dax_expression, names)
+        }
+        if found == names:
+            break
+        names = found
+    return frozenset(names)
 
 
 def render_base_measures(
@@ -100,7 +124,12 @@ def render_base_measures(
         comment += _indirect_visual_usage_suffix(m)
         lines.append(f"    comment: {_yaml_val(comment)}")
         m_meta, fmt = _measure_format(
-            m_override, meta_gen, m.measure_name, expr, m.original_name
+            m_override,
+            meta_gen,
+            m.measure_name,
+            expr,
+            m.original_name,
+            m.dax_expression or "",
         )
         display_name = m_override.get("display_name") or m_meta.get("display_name", "")
         if display_name:
@@ -195,12 +224,14 @@ def render_dax_measures(
 ) -> None:
     """Append the DAX-translated measure entries (one section header + measures). ``spec`` is
     the view the measures belong to: a measure whose CALCULATE filter replaces a dimension of
-    it is caveated (``replacing_filters``), and ``findings`` receives each such measure."""
+    it is caveated (``replacing_filters``), and ``findings`` receives each such measure.
+    """
     lines.append(
         f"  # \u2500\u2500\u2500 DAX-Translated Measures ({len(dax_measures)}) "
         + "\u2500" * (50 - len(str(len(dax_measures))))
     )
     lines.append("")
+    text_names = text_measure_names(dax_measures)
     for m in dax_measures:
         if not m.sql_expr:
             continue  # safety: skip measures with no SQL
@@ -231,6 +262,18 @@ def render_dax_measures(
         lines.extend(_window_lines(m.window_spec))
         # Comment and metadata from per-table overrides or auto-generated
         m_override = measure_overrides.get(m.measure_name, {})
+        m_meta, fmt = _measure_format(
+            m_override,
+            meta_gen,
+            m.measure_name,
+            expr,
+            m.original_name,
+            m.dax_expression or "",
+            text_names,
+        )
+        format_dropped = fmt is None and bool(
+            m_override.get("format") or m_meta.get("format")
+        )
         dax_comment = m_override.get("comment", "")
         if not dax_comment:
             if m.original_name != m.measure_name:
@@ -249,8 +292,14 @@ def render_dax_measures(
             dax_comment += m.what_if_note
             dax_comment += stated_differences.comment_suffix(m)
             # A KEEPFILTERS intersects the query's filter: the aggregate's predicate is the measure.
-            found = None if m.keep_filters or not spec else replacing_filter(spec, m.dax_expression or "")
-            if found is not None and window_specs.covers_all(m.window_spec, found.dimensions):
+            found = (
+                None
+                if m.keep_filters or not spec
+                else replacing_filter(spec, m.dax_expression or "")
+            )
+            if found is not None and window_specs.covers_all(
+                m.window_spec, found.dimensions
+            ):
                 found = None  # placed by a window over the dimension (context_removal)
             if found is not None:
                 dax_comment += caveat_text(found)
@@ -259,12 +308,10 @@ def render_dax_measures(
         dax_comment += _usage_suffix(m.referenced_by)
         dax_comment += _visual_usage_suffix(m)
         dax_comment += _indirect_visual_usage_suffix(m)
+        if format_dropped:
+            dax_comment += measure_value_type.NOTE
         if dax_comment:
             lines.append(f"    comment: {_yaml_val(dax_comment)}")
-        # Display name
-        m_meta, fmt = _measure_format(
-            m_override, meta_gen, m.measure_name, expr, m.original_name
-        )
         dax_display = m_override.get("display_name", "")
         if not dax_display:
             dax_display = m_meta.get("display_name", "")
@@ -316,7 +363,9 @@ def render_switch_measures(
         lines.append(
             f"    comment: {_yaml_val(m.skip_reason + _usage_suffix(m.referenced_by) + _visual_usage_suffix(m) + _indirect_visual_usage_suffix(m))}"
         )
-        _, fmt = _measure_format({}, meta_gen, m.measure_name, expr, m.original_name)
+        _, fmt = _measure_format(
+            {}, meta_gen, m.measure_name, expr, m.original_name, m.dax_expression or ""
+        )
         _format_block(lines, fmt)
         lines.append("")
 
@@ -347,7 +396,9 @@ def render_implicit_measures(
         lines.append(
             f"    comment: {_yaml_val(m.skip_reason + _usage_suffix(m.referenced_by) + _visual_usage_suffix(m) + _indirect_visual_usage_suffix(m))}"
         )
-        _, fmt = _measure_format({}, meta_gen, m.measure_name, expr, m.original_name)
+        _, fmt = _measure_format(
+            {}, meta_gen, m.measure_name, expr, m.original_name, m.dax_expression or ""
+        )
         _format_block(lines, fmt)
         lines.append("")
 

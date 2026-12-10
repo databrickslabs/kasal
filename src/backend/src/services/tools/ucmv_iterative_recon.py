@@ -31,6 +31,10 @@ from src.services.tools.metric_view_utils.raw_fields import (
 from src.services.tools.metric_view_utils.reconciliation import (
     run_reconciliation_loop,
 )
+from src.services.tools.metric_view_utils.reconciliation.loop import (
+    LoopResult,
+    refused_views,
+)
 from src.services.tools.metric_view_utils.reconciliation.review_list import (
     review_bar,
     with_review,
@@ -358,8 +362,9 @@ def run_iterative_ucmv_generation(
         "best_pct": result.best_pct,
         "best_by_view": result.best_by_view,
         "cycles": [dataclasses.asdict(c) for c in result.cycles],
-        "yaml": result.final_yaml,
         "reconciliation": result.final_reconciliation,
+        # The final YAML, without the views the warehouse refused (``deploy_refused``).
+        **refused_output(result),
         # The source views' columns as read from the warehouse (absent without read mode).
         "source_columns_probe": probe_state.get("report"),
     }
@@ -368,6 +373,7 @@ def run_iterative_ucmv_generation(
     if approximated is not None:
         output["approximations_reconciled"] = approximated
     problems = run_problems(as_map(source_layer.get("report")), result.stop_reason)
+    problems += refused_problems(as_map(output.get("deploy_refused")))
     if problems:
         # A headless run lists these under tool_warnings (kasal.sdk.tool_flags).
         output["warnings"] = [*as_list(output.get("warnings")), *problems]
@@ -376,6 +382,42 @@ def run_iterative_ucmv_generation(
 
 
 _MAX_NAMES_IN_WARNING = 5
+
+
+def refused_output(result: LoopResult) -> dict[str, object]:
+    """The answer's ``yaml`` without the views that did not deploy, healing included
+    (``refused_views``), and those views under ``deploy_refused`` with their error. The run's
+    files and a later deploy step then get what the loop deployed, not a view the warehouse
+    already refused."""
+    final_yaml = dict(result.final_yaml or {})
+    refused = refused_views(result)
+    if not refused:
+        return {"yaml": final_yaml}
+    return {
+        "yaml": {k: v for k, v in final_yaml.items() if k not in refused},
+        # The refused YAML stays readable here (the review list names its measures), apart
+        # from the definitions.
+        "deploy_refused": {
+            k: {"error": v, "yaml": final_yaml.get(k)}
+            for k, v in sorted(refused.items())
+        },
+    }
+
+
+def refused_problems(refused: Mapping[str, object]) -> list[str]:
+    """The warning for the refused views, by name."""
+    if not refused:
+        return []
+    names = sorted(str(k) for k in refused)
+    shown = ", ".join(names[:_MAX_NAMES_IN_WARNING])
+    more = len(names) - _MAX_NAMES_IN_WARNING
+    return [
+        f"deploy: {len(names)} metric view(s) refused by the warehouse and not healed ({shown}"
+        + (f" and {more} more" if more > 0 else "")
+        + "); they are left out of the definitions, each error is in deploy_refused"
+    ]
+
+
 _NOTHING_COMPARED = {
     "deploy_failed": "no metric view was deployed, so nothing was compared with Power BI",
     "no_recon": "no cell was compared with Power BI",

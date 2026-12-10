@@ -69,7 +69,12 @@ async def save_dax_to_conversion_history(
         # even though views ARE generated (measures arrive via config_json /
         # task context). Count the actual views produced so the diagnostic
         # reflects success instead of a misleading "0 measures".
-        view_count = len(yaml_output) if isinstance(yaml_output, dict) else 0
+        # An empty definition is a view removed from the run (a refused deploy), not one built.
+        view_count = (
+            sum(1 for text in yaml_output.values() if text)
+            if isinstance(yaml_output, dict)
+            else 0
+        )
         # measure_count reflects extracted DAX when present, else views built.
         measure_count = raw_dax_count or view_count
         history_execution_id = execution_id_for(tool)

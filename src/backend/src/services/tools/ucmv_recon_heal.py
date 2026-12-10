@@ -32,6 +32,11 @@ _DIMENSION_AT = re.compile(r"\[dimensions\.`?([^`\]]+?)`?\.expr\]")
 _UNRESOLVED = re.compile(r"with name `([^`]+)`(?:\.`([^`]+)`)? cannot be resolved")
 _FIELD = re.compile(r"No such struct field `([^`]+)` in ((?:`[^`]+`(?:,\s*)?)+)")
 _MISSING_TABLE = re.compile(r"The table or view ((?:`[^`]+`\.?)+) cannot be found")
+#: ``[COLUMN_FORMAT_INCOMPATIBLE_WITH_COLUMN_TYPE] Column 'x' has numeric format which is
+#: incompatible with column type STRING``: the format goes, the column stays.
+_FORMAT_AT = re.compile(
+    r"COLUMN_FORMAT_INCOMPATIBLE_WITH_COLUMN_TYPE\]?\s*Column\s+[`'\"]?([^`'\"\s]+)[`'\"]?"
+)
 _SUBQUERY_SOURCE = "__auto_generated_subquery_name_source"
 MAX_ROUNDS = 8
 _PERIOD_COLUMNS = frozenset(
@@ -43,7 +48,9 @@ def _norm(name: str) -> str:
     return ".".join(p.strip("`").lower() for p in str(name).split(".") if p.strip("`"))
 
 
-def _refs(expr: object, alias: str | None, column: str, bare_only: bool = False) -> bool:
+def _refs(
+    expr: object, alias: str | None, column: str, bare_only: bool = False
+) -> bool:
     # Without an alias Databricks names a bare identifier (a measure referenced by name),
     # so match it bare as well as after any alias. ``bare_only``: an unaliased error about the
     # fact's own column, where ``dim.<column>`` is a joined table's column that resolves.
@@ -203,7 +210,9 @@ class _View:
             self.spec["measures"] = kept
             self.removed += [f"measure {n} (reads a removed measure)" for n in dropped]
 
-    def drop_column(self, alias: str | None, column: str, bare_only: bool = False) -> int:
+    def drop_column(
+        self, alias: str | None, column: str, bare_only: bool = False
+    ) -> int:
         removed = 0
         for key, what in (("measures", "measure"), ("dimensions", "dimension")):
             removed += self.drop_items(
@@ -226,6 +235,9 @@ def heal_view(yaml_text: str, error: str) -> tuple[str | None, list[str]]:
     except yaml.YAMLError:
         return None, []
     view = _View(spec)
+    fmt = _FORMAT_AT.search(error)
+    if fmt:
+        return _without_format(view, fmt.group(1))
     measure = _MEASURE_AT.search(error)
     dimension = _DIMENSION_AT.search(error)
     if measure:
@@ -266,6 +278,25 @@ def heal_view(yaml_text: str, error: str) -> tuple[str | None, list[str]]:
     if not view.removed or not as_list(view.spec.get("measures")):
         return None, []
     return yaml.safe_dump(view.spec, sort_keys=False, allow_unicode=True), view.removed
+
+
+def _without_format(view: "_View", name: str) -> tuple[str | None, list[str]]:
+    """The YAML with the ``format`` of the measure or dimension ``name`` removed: its type is
+    not the format's (a text value with a number format). ``(None, [])`` when it has none.
+    """
+    for section in ("measures", "dimensions"):
+        items = view._items(section)
+        for item in items:
+            if str(item.get("name")).lower() == name.lower() and "format" in item:
+                item.pop("format")
+                view.spec[section] = items
+                what = section[:-1]
+                removed = [
+                    f"format of {what} {item.get('name')} (the value is not a number)"
+                ]
+                text = yaml.safe_dump(view.spec, sort_keys=False, allow_unicode=True)
+                return text, removed
+    return None, []
 
 
 _SOURCE_ERRORS = (

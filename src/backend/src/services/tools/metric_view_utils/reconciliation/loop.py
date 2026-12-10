@@ -68,6 +68,29 @@ class LoopResult:
     )
     best_cycle: int = 0
     best_pct: float = 0.0
+    # {view: error}: the deploy failures (after healing) of the cycle ``final_yaml`` is from.
+    final_failures: dict[str, str] = field(default_factory=dict)
+
+
+#: Failure keys that are not a metric view of ``final_yaml`` (a source view, an uncompared view).
+_NOT_A_VIEW_FAILURE = ("source_layer:", "mapping:")
+
+
+def refused_views(result: LoopResult) -> dict[str, str]:
+    """``{view: error}``: the views of ``final_yaml`` that failed to deploy, healing included, in
+    the cycle their YAML comes from. A deploy step would fail on them the same way, so they are
+    the run's refused views, not its definitions. A view whose best version was compared
+    (``best_by_view``) deployed. Empty when the loop stopped because nothing deployed: then the
+    YAML stays as it is, to fix and redeploy."""
+    if result.stop_reason == "deploy_failed":
+        return {}
+    return {
+        view: error
+        for view, error in result.final_failures.items()
+        if view in result.final_yaml
+        and view not in result.best_by_view
+        and not view.startswith(_NOT_A_VIEW_FAILURE)
+    }
 
 
 def _overall_pct(recon_report: RawMap) -> Optional[float]:
@@ -260,6 +283,7 @@ def run_reconciliation_loop(
             result.stop_reason = "no_recon"
             if not result.final_yaml:
                 result.final_yaml, result.final_reconciliation = yaml_specs, report
+                result.final_failures = failures
             break
 
         _keep_best_views(best_views, cycle, report, yaml_specs)
@@ -269,6 +293,7 @@ def run_reconciliation_loop(
             result.best_cycle = cycle
             result.final_yaml = yaml_specs
             result.final_reconciliation = report
+            result.final_failures = failures
 
         if pct >= target_pct:
             result.stop_reason = "target_reached"

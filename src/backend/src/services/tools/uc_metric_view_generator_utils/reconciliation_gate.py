@@ -64,10 +64,17 @@ def store_final_definitions(
     failed to deploy (``ucmv_recon_heal``) and deploys the healed definition; only its
     answer carried that one, so the run's files (``kasal.sdk.artifacts``, which reads the
     history first) and a deploy step after the run got the definition that had failed.
+    A view the loop could not deploy, healing included (``deploy_refused``), is stored empty:
+    an empty definition in a later row removes the earlier ones from the run's files.
     Fail-open: the answer still carries the definitions."""
     definitions = loop_out.get("yaml")
     save = getattr(tool, "_save_dax_to_conversion_history", None)
-    if not isinstance(definitions, Mapping) or not definitions or save is None:
+    refused = loop_out.get("deploy_refused")
+    refused_names = [str(k) for k in refused] if isinstance(refused, Mapping) else []
+    if not isinstance(definitions, Mapping) or save is None:
+        return
+    definitions = {**dict(definitions), **{name: "" for name in refused_names}}
+    if not definitions:
         return
     from src.services.tools.metric_view_utils.utils import run_async
 
@@ -84,7 +91,9 @@ def store_final_definitions(
                 catalog=get("catalog"),
                 schema=get("schema_name"),
                 untranslatable_items=list(items) if isinstance(items, list) else [],
-                pbi_ucmv_mapping=dict(mappings) if isinstance(mappings, Mapping) else {},
+                pbi_ucmv_mapping=(
+                    dict(mappings) if isinstance(mappings, Mapping) else {}
+                ),
             )
         )
     except Exception as error:  # storing is fail-open, as for a cycle
