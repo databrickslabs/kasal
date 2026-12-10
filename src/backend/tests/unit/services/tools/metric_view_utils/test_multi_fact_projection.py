@@ -79,10 +79,17 @@ def test_the_combined_view_writes_the_measure_in_the_other_case() -> None:
 def test_a_view_the_writer_cannot_write_is_not_generated_nor_listed() -> None:
     """With the spelling switched off (the defect), the writer drops every measure of the
     combined view: the view is not generated and not listed, and its measure has a reason.
+    Both spellings are off: the combined view's own and the writer's (which would heal it).
     """
-    with patch(
-        "src.services.tools.metric_view_utils.multi_fact_views.spell_all",
-        lambda dims, measures, order: (dims, measures),
+    with (
+        patch(
+            "src.services.tools.metric_view_utils.multi_fact_views.spell_all",
+            lambda dims, measures, order: (dims, measures),
+        ),
+        patch(
+            "src.services.tools.metric_view_utils.yaml_emitter.spell_spec_columns",
+            lambda spec, refs: None,
+        ),
     ):
         answer = _answer()
     assert not any(k.startswith("multi_fact_") for k in answer["yaml"])
