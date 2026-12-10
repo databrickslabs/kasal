@@ -173,7 +173,18 @@ def test_option_on_builds_the_source_the_join_and_the_measures():
         sql["discount_pct"]
         == "(1 - COALESCE(MEASURE(amount) / NULLIF(MEASURE(gross), 0), 0))"
     )
-    assert sql["amount_py"] == "MEASURE(amount)"
+    # The prior year reads the calendar's window at one month, the fact's otherwise
+    # (calendar_row_offsets); its helpers keep the window.
+    month = MONTH["expr"]
+    assert sql["amount_py"] == (
+        f"CASE WHEN MIN({month}) = MAX({month}) THEN MEASURE(amount_py_calendar_rows) "
+        "ELSE MEASURE(amount_py_fact_rows) END"
+    )
+    assert (
+        sql["amount_py_calendar_rows"]
+        == sql["amount_py_fact_rows"]
+        == "MEASURE(amount)"
+    )
     assert limitations["calendar_rows"] == [
         {
             "view": "Sales",
@@ -182,11 +193,15 @@ def test_option_on_builds_the_source_the_join_and_the_measures():
             "fact_column": "sold_on",
             "calendar_key": "day",
             "fact_row_dimension": FACT_ROW_DIMENSION,
+            "offset_windows_on_fact_rows": "amount_py",
         }
     ]
     # The dimension a query grouped by a dimension that is not the calendar's filters on (= 1).
-    assert spec.dimensions[-1]["name"] == FACT_ROW_DIMENSION
-    assert spec.dimensions[-1]["expr"] == f"COALESCE(source.{FACT_ROW}, 0)"
+    dims = {d["name"]: d["expr"] for d in spec.dimensions}
+    assert dims[FACT_ROW_DIMENSION] == f"COALESCE(source.{FACT_ROW}, 0)"
+    assert dims["kasal_fact_day_month"] == (
+        f"CASE WHEN source._kasal_fact_row = 1 THEN {month} END"
+    )
 
 
 def test_only_a_measure_that_is_not_blank_over_no_rows_states_the_difference():
@@ -194,7 +209,11 @@ def test_only_a_measure_that_is_not_blank_over_no_rows_states_the_difference():
     add_calendar_rows({"Sales": spec}, ON, {})
     stated = {m.measure_name: m.stated_difference for m in spec.measures}
     assert stated["discount_pct"] == DIFFERENCE
-    assert stated["amount"] == stated["orders"] == stated["amount_py"] == ""
+    assert stated["amount"] == stated["orders"] == ""
+    # The prior year keeps its window's difference, now that its window is in its helpers.
+    assert stated["amount_py"].startswith(
+        "prior year: correct only when grouped by day_month"
+    )
 
 
 def test_shows_over_no_rows_follows_measure_references():

@@ -55,8 +55,14 @@ def shifted_measures(spec: RawMap) -> tuple[set[str], str]:
     for measure in measures:
         for raw in as_list(measure.get("window")):
             window = as_map(raw)
-            if window.get("offset") is not None and window.get("order"):
-                order = str(window["order"])
+            order = str(window.get("order") or "")
+            # The fact-row window of a calendar-rows view (calendar_row_offsets) is a helper
+            # read only away from one period: never the order the comparison groups by.
+            if (
+                window.get("offset") is not None
+                and order
+                and not order.startswith("kasal_fact_")
+            ):
                 orders[order] += 1
                 by_order.setdefault(order, set()).add(str(measure.get("name")))
     if not orders:

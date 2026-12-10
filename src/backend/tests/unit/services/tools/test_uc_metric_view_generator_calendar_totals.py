@@ -286,7 +286,7 @@ def test_calendar_rows_give_every_calendar_month_with_blank_base_measures():
     )
     assert "stated difference: calendar rows" in measures["unit_gap_pct"]["comment"]
     # The prior year is the view's window, ordered by the calendar month the rows now cover.
-    assert measures["units_py"]["window"][0]["offset"] == "-1 year"
+    assert measures["units_py_calendar_rows"]["window"][0]["offset"] == "-1 year"
     assert answer["limitations"]["calendar_rows"][0]["status"] == "calendar rows added"
 
 

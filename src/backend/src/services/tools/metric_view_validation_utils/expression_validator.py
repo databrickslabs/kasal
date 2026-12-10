@@ -4,6 +4,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Set
 
+from .composed_verdicts import COMPOSED_DIFFERENCE, resolve_composed_verdicts
 from .constants import (
     DAX_TO_DB_AGG_MAP,
     STATUS_EQUIVALENT,
@@ -14,13 +15,12 @@ from .constants import (
 from .data_input_handler import DataInputHandler
 from .databricks_parser import UCMetricsViewParser
 from .dax_expression_parser import DAXExpressionParser
+from .measure_expression_tree import compare_shapes, composed_of_measures_only
 from .measure_fingerprint import (
     dax_fingerprint,
     sql_fingerprint,
     var_used_inside_calculate,
 )
-from .composed_verdicts import COMPOSED_DIFFERENCE, resolve_composed_verdicts
-from .measure_expression_tree import compare_shapes, composed_of_measures_only
 from .measure_references import (
     SELECTION_CONTEXT,
     dax_measure_names,
@@ -32,6 +32,7 @@ from .prior_year_check import (
     is_prior_year_dax,
     judge_prior_year,
     loose_name,
+    with_calendar_rows_window,
 )
 
 logger = logging.getLogger(__name__)
@@ -343,7 +344,10 @@ class ExpressionValidator:
         # A prior-year measure: the window must carry the DAX's one-year shift. The
         # window can settle the measure, or leave its un-shifted base to compare.
         databricks_expr = yaml_measure.get("expr")
-        judgement = judge_prior_year(yaml_measure, dax_expr)
+        judgement = judge_prior_year(
+            with_calendar_rows_window(yaml_measure, self.data_handler.get_yaml_measure),
+            dax_expr,
+        )
         if judgement is not None and judgement.status:
             return _judged_result(measure_name, judgement, databricks_expr, dax_expr)
         compare_dax = (
