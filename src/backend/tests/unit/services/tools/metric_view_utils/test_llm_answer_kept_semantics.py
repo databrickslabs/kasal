@@ -160,7 +160,8 @@ class TestWithDivideAlternate:
     def test_the_single_quotient_is_rewritten_as_the_rules_write_it(self):
         assert with_divide_alternate(RATIO, QUOTIENT) == (KEPT, None)
         assert KEPT == (
-            "CASE WHEN NULLIF(SUM(source.units), 0) IS NULL THEN 0 "
+            "CASE WHEN SUM(source.weight) IS NULL THEN NULL "
+            "WHEN NULLIF(SUM(source.units), 0) IS NULL THEN 0 "
             "ELSE SUM(source.weight) / NULLIF(SUM(source.units), 0) END"
         )
 
@@ -170,7 +171,8 @@ class TestWithDivideAlternate:
         rewritten, reason = with_divide_alternate(dax, sql)
         assert reason is None
         assert rewritten.startswith(
-            "CASE WHEN NULLIF(SUM(source.units), 0) IS NULL THEN 0"
+            "CASE WHEN (SUM(source.weight) - 1) IS NULL THEN NULL "
+            "WHEN NULLIF(SUM(source.units), 0) IS NULL THEN 0"
         )
 
     def test_a_quotient_inside_more_arithmetic_is_refused(self):

@@ -55,7 +55,8 @@ def test_ratio_over_measure_translated_later_is_resolved():
     assert resolved.measure_name == "kbi_pct"
     # DIVIDE(a, b, 0): the alternate result where the denominator is 0 or blank
     assert resolved.sql_expr == (
-        "CASE WHEN NULLIF(MEASURE(kbi_ordered), 0) IS NULL THEN 0 "
+        "CASE WHEN MEASURE(kbi_phc) IS NULL THEN NULL "
+        "WHEN NULLIF(MEASURE(kbi_ordered), 0) IS NULL THEN 0 "
         "ELSE MEASURE(kbi_phc) / NULLIF(MEASURE(kbi_ordered), 0) END"
     )
     assert resolved.category == "measure_arithmetic"

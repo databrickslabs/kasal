@@ -27,6 +27,7 @@ import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
+from .sql_division import divide_sql
 from .utils import to_snake_case
 
 if TYPE_CHECKING:
@@ -633,16 +634,20 @@ def translate_latest_week_ratio(
     match: dict, dax: str, table_key: str, translator: DaxTranslator
 ) -> tuple[str, str]:
     sum_cols = match["sum_cols"]
-    num_terms = [
-        f"COALESCE(SUM(source.{_snake_col(sum_cols[v])}), 0)" for v in match["num_vars"]
-    ]
+    sums = [f"SUM(source.{_snake_col(sum_cols[v])})" for v in match["num_vars"]]
+    num_terms = [f"COALESCE({s}, 0)" for s in sums]
     den_col = _snake_col(sum_cols[match["den_var"]])
     numerator = " + ".join(num_terms)
     if len(num_terms) > 1:
         numerator = f"({numerator})"
-    ratio = f"{numerator} / NULLIF(SUM(source.{den_col}), 0)"
     if match["zero_default"]:
-        ratio = f"COALESCE({ratio}, 0)"
+        # DAX ``A + B`` is blank only where every term is, and DIVIDE(blank, b, 0) is blank.
+        blank = sums[0] if len(sums) == 1 else f"COALESCE({', '.join(sums)})"
+        ratio = divide_sql(
+            numerator, f"SUM(source.{den_col})", "0", numerator_blank=blank
+        )
+    else:
+        ratio = f"{numerator} / NULLIF(SUM(source.{den_col}), 0)"
     wk = _snake_col(match["wk_col"])
     sentinel = f"__WINDOW__:order={wk};range=current;semiadditive=last"
     return ratio, sentinel

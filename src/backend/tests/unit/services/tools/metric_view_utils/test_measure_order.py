@@ -104,7 +104,8 @@ def test_a_division_keeps_its_operands_together_and_its_alternate_result():
     # the alternate applies to a zero or blank denominator, not to a blank numerator
     assert (
         _division("DIVIDE(MEASURE(a), MEASURE(b), 0)", "MEASURE(a)", "MEASURE(b)")
-        == "CASE WHEN NULLIF(MEASURE(b), 0) IS NULL THEN 0 ELSE MEASURE(a) / NULLIF(MEASURE(b), 0) END"
+        == "CASE WHEN MEASURE(a) IS NULL THEN NULL WHEN NULLIF(MEASURE(b), 0) IS NULL "
+        "THEN 0 ELSE MEASURE(a) / NULLIF(MEASURE(b), 0) END"
     )
     # a blank alternate is the default
     assert (

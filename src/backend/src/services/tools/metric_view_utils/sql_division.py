@@ -9,7 +9,7 @@ that cannot be zero
 Databricks SQL raises DIVIDE_BY_ZERO for ``a / 0`` under ANSI mode. So every quotient the
 generator emits divides by ``NULLIF(b, 0)``: a zero or NULL denominator gives NULL, which
 is the metric view's BLANK. A constant alternate result is applied with a ``CASE`` on the
-same ``NULLIF``. A non-constant alternate is not a DAX construct (the docs require a
+same ``NULLIF``, except where the numerator is blank: Power BI gives BLANK there. A non-constant alternate is not a DAX construct (the docs require a
 constant), so it is reported by the caller, not guessed here.
 
 Pure string functions: no I/O.
@@ -71,17 +71,32 @@ def operand(text: str) -> str:
     return f"({text})" if _OPERATOR_OUTSIDE.search(flat) else text
 
 
-def divide_sql(numerator: str, denominator: str, alternate: str | None = None) -> str:
+def divide_sql(
+    numerator: str,
+    denominator: str,
+    alternate: str | None = None,
+    *,
+    numerator_blank: str | None = None,
+) -> str:
     """SQL for ``numerator / denominator`` that is NULL on a zero or NULL denominator.
 
     ``alternate`` is the SQL of a constant returned instead of NULL (from
-    :func:`constant_alternate`); None means BLANK.
+    :func:`constant_alternate`); None means BLANK. A blank numerator gives BLANK, also with
+    an alternate and a zero or blank denominator: ``DIVIDE(a, b, 0)`` is BLANK where ``a``
+    and ``b`` are (measured in Power BI; https://dax.guide/divide/ says so, Microsoft's page
+    names only the denominator). ``numerator_blank``: the SQL that is NULL exactly where the
+    numerator is blank in DAX, when the numerator's SQL is never NULL (``COALESCE(SUM(a), 0)
+    + ...``); default the numerator itself.
     """
     num = operand(numerator)
     guarded = f"NULLIF({denominator.strip()}, 0)"
     if alternate is None:
         return f"{num} / {guarded}"
-    return f"CASE WHEN {guarded} IS NULL THEN {alternate} ELSE {num} / {guarded} END"
+    blank = operand(numerator_blank) if numerator_blank else num
+    return (
+        f"CASE WHEN {blank} IS NULL THEN NULL WHEN {guarded} IS NULL THEN {alternate} "
+        f"ELSE {num} / {guarded} END"
+    )
 
 
 def constant_alternate(text: str | None) -> tuple[bool, str | None]:

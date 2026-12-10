@@ -87,7 +87,8 @@ class TestDivideSql:
 
     def test_a_constant_alternate_applies_on_zero_or_blank_denominator(self):
         assert divide_sql("a", "b", "0") == (
-            "CASE WHEN NULLIF(b, 0) IS NULL THEN 0 ELSE a / NULLIF(b, 0) END"
+            "CASE WHEN a IS NULL THEN NULL WHEN NULLIF(b, 0) IS NULL THEN 0 "
+            "ELSE a / NULLIF(b, 0) END"
         )
 
     def test_operand_parenthesises_only_a_compound(self):
@@ -175,7 +176,8 @@ class TestDaxDivide:
         result = _translate("DIVIDE(SUM(Fact[a]), SUM(Fact[b]), 0)")
         assert result.is_translatable, result.skip_reason
         assert result.sql_expr == (
-            "CASE WHEN NULLIF(SUM(source.b), 0) IS NULL THEN 0 "
+            "CASE WHEN SUM(source.a) IS NULL THEN NULL "
+            "WHEN NULLIF(SUM(source.b), 0) IS NULL THEN 0 "
             "ELSE SUM(source.a) / NULLIF(SUM(source.b), 0) END"
         )
 
@@ -427,3 +429,46 @@ class TestPropertyOverValidSql:
     def test_is_idempotent(self, sql):
         once = null_safe_divisions(sql)
         assert null_safe_divisions(once) == once
+
+
+# ── DIVIDE(a, b, 0) evaluated (SQLite): what Power BI gives for each kind of row ──
+
+
+def _evaluate(sql: str, rows: list[tuple]) -> object:
+    import sqlite3
+
+    con = sqlite3.connect(":memory:")
+    try:
+        con.execute("CREATE TABLE source (a REAL, b REAL)")
+        con.executemany("INSERT INTO source VALUES (?, ?)", rows)
+        expr = sql.replace("source.", "")
+        return con.execute(f"SELECT {expr} FROM source").fetchone()[0]
+    finally:
+        con.close()
+
+
+class TestDivideWithAlternateValues:
+    SQL = _translate("DIVIDE(SUM(Fact[a]), SUM(Fact[b]), 0)").sql_expr
+
+    def test_a_blank_numerator_and_blank_denominator_are_blank(self):
+        # Power BI: blank (measured on a real model's grand total; dax.guide/divide).
+        assert _evaluate(self.SQL, [(None, None)]) is None
+
+    def test_a_blank_numerator_over_zero_is_blank(self):
+        assert _evaluate(self.SQL, [(None, 0)]) is None
+
+    @pytest.mark.parametrize("den", [0, None])
+    def test_a_value_over_zero_or_blank_is_the_alternate(self, den):
+        assert _evaluate(self.SQL, [(5, den)]) == 0
+
+    def test_two_values_are_the_quotient(self):
+        assert _evaluate(self.SQL, [(5, 2), (1, 2)]) == 1.5
+
+    def test_the_latest_week_ratio_is_blank_where_every_term_is(self):
+        num = "COALESCE(SUM(source.a), 0) + COALESCE(SUM(source.b), 0)"
+        sql = divide_sql(
+            num, "SUM(source.b)", "0", numerator_blank="COALESCE(SUM(source.a), SUM(source.b))"
+        )
+        assert _evaluate(sql, [(None, None)]) is None
+        assert _evaluate(sql, [(3, None)]) == 0  # 3 + blank over a blank denominator
+        assert _evaluate(sql, [(2, 2)]) == 2

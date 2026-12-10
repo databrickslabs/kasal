@@ -254,10 +254,17 @@ class TestLatestWeekSemiAdditive:
         r = _sql(translator, dax, table_key="SKU Active Or NotActive")
         assert r.is_translatable
         # Body matches CSV new_expr exactly (physical col names via to_snake_case).
+        # Body as the CSV new_expr, except where every numerator term is blank: DAX
+        # DIVIDE(blank, b, 0) is blank there (measured in Power BI), not 0.
+        num = (
+            "(COALESCE(SUM(source.inactive), 0) + "
+            "COALESCE(SUM(source.activity_last_6_months_no_dp_stock), 0))"
+        )
         assert r.sql_expr == (
-            "COALESCE((COALESCE(SUM(source.inactive), 0) + "
-            "COALESCE(SUM(source.activity_last_6_months_no_dp_stock), 0)) / "
-            "NULLIF(SUM(source.grand_total), 0), 0)"
+            "CASE WHEN COALESCE(SUM(source.inactive), "
+            "SUM(source.activity_last_6_months_no_dp_stock)) IS NULL THEN NULL "
+            "WHEN NULLIF(SUM(source.grand_total), 0) IS NULL THEN 0 "
+            f"ELSE {num} / NULLIF(SUM(source.grand_total), 0) END"
         )
         # Latest-week logic → a semi-additive window (M11).
         assert r.window_spec is not None

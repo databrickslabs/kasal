@@ -27,6 +27,7 @@ from . import context_removal as cr
 from .data_classes import MetricViewSpec, TranslationResult
 from .dax_condition_sql import split_top_level_args
 from .replacing_filters import table_alias
+from .sql_division import divide_sql
 from .utils import to_snake_case
 
 _MAX_DEPTH = 4
@@ -391,8 +392,7 @@ def _render(build: _Build, node: _Node, depth: int = 0) -> str:
         return f"({num} / {den})"
     if node.alt is None:
         return f"({num} / NULLIF({den}, 0))"
-    alt = _render(build, node.alt, depth)
-    return f"(CASE WHEN NULLIF({den}, 0) IS NULL THEN {alt} ELSE {num} / NULLIF({den}, 0) END)"
+    return f"({divide_sql(num, den, _render(build, node.alt, depth))})"
 
 
 def _is_one_aggregate(spec: MetricViewSpec, tree: _Node) -> bool:
