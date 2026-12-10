@@ -25,6 +25,7 @@ from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .measure_allocator import BROKEN_KEY, CROSS_FACT_KEY, UNASSIGNED, VERDICT_KEY
 from .prior_year import HELPER_OF
 from .sourceless_tables import reason as sourceless_reason
+from .sourceless_tables import refusals
 from .utils import to_snake_case
 
 logger = logging.getLogger(__name__)
@@ -130,7 +131,8 @@ def unplaced_reason(
     """Why one measure is in no view."""
     name = _name(row)
     if name in rooted:
-        return sourceless_reason(rooted[name])
+        table = rooted[name]
+        return sourceless_reason(table, refusals(mquery_tables).get(table, ""))
     return (
         f"in no view: {_table_reason(table, mquery_tables)}, and "
         f"{_reference_reason(row)}"

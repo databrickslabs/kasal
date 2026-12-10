@@ -86,7 +86,11 @@ def _native_base(
     parameters (``'"& Filter &"'``) is cut off where the parameter starts. Two-part names
     get the source table's catalog, so the view does not depend on the session's catalog.
     """
-    from .m_native_sql import native_sql_with_parameters, without_outer_parentheses
+    from .m_native_sql import (
+        native_sql_with_parameters,
+        without_leading_comments,
+        without_outer_parentheses,
+    )
     from .mquery_parser import extract_native_query_sql
     from .sql_guard import is_read_only_view_body
 
@@ -96,7 +100,7 @@ def _native_base(
     if sql and assumed is not None:
         assumed.extend(unknown)
     sql = sql or (extract_native_query_sql(m_expression or "") or "").strip()
-    sql = without_outer_parentheses(sql)
+    sql = without_outer_parentheses(without_leading_comments(sql))
     # "(WITH ...) UNION (SELECT ...)" is a query too: parenthesised terms of a set operation.
     if not sql or not re.match(r"(?is)^[\s(]*(SELECT|WITH)\b", sql):
         return ""

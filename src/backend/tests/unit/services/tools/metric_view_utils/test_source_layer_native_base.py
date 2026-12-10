@@ -43,6 +43,18 @@ def test_sql_assembled_from_parameters_uses_known_values_and_reports_unknown_one
     assert "CASE WHEN 'x' = 'x'" in sql and assumed == []
 
 
+def test_a_native_query_that_opens_with_a_comment_is_still_the_base():
+    """It read the raw table instead: ``-- what this reads`` hid the SELECT from the check."""
+    m = (
+        'let v = Value.NativeQuery(conn, "-- planned values#(lf)SELECT a, SUM(b) AS b '
+        'FROM md.t GROUP BY ALL", null) in v'
+    )
+    assert (
+        _native_base(m, "prod.md.t")
+        == "SELECT a, SUM(b) AS b FROM prod.md.t GROUP BY ALL"
+    )
+
+
 def test_the_native_projection_survives_and_the_added_column_reads_it():
     sql = _fold_dimension_read(
         "C_Dim_calendar", "prod.md.ca_calendar", None, CALENDAR, {}

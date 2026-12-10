@@ -17,6 +17,7 @@ from .constants import (
 )
 from .data_classes import TableInfo
 from .m_text_literal import decode_m_escapes, decode_m_text
+from .sql_guard import is_read_only_view_body
 from .mquery_steps import (
     MStep,
     build_select_clause,
@@ -685,6 +686,23 @@ def _keep_output_aggregates(info: TableInfo, native_sql: str) -> None:
         ]
 
 
+def _use_source_sql(info: TableInfo, source_sql: str) -> None:
+    """Make a config-generator SQL (``mquery_handoff.combined_entry``) the table's source.
+
+    It is the whole table: the source view reads it (``native_query_sql``), a view that
+    reads no source layer inlines it (``raw_transpiled_sql`` in the ``... AS\\n<SQL>``
+    shape the table processor reads), and its WHERE clauses belong to the members, so
+    none is lifted to the view."""
+    info.native_query_sql = source_sql
+    info.raw_transpiled_sql = f"CREATE VIEW combined_source AS\n{source_sql}"
+    info.static_filters = []
+    # An aggregate the parser found inside a member (``SUM(fltp) AS kbi_value``) is a
+    # column of the union under its alias.
+    info.aggregate_columns = [
+        {"name": a["name"], "source_col": a["name"]} for a in info.aggregate_columns
+    ]
+
+
 class MQueryParser:
     """Parse MQuery conversion report (JSON or Excel) and extract table structure per table."""
 
@@ -728,10 +746,16 @@ class MQueryParser:
                     dropped_validation += 1
                     continue
             info = self._parse_sql(table_name, sql)
-            _keep_output_aggregates(info, extract_native_query_sql(sql) or "")
+            whole = entry.get("whole_source") is True and is_read_only_view_body(sql)
+            _keep_output_aggregates(
+                info, sql if whole else extract_native_query_sql(sql) or ""
+            )
             info.raw_transpiled_sql = sql
             info.type_changes = [str(n) for n in entry.get("type_changes") or []]
-            if mquery_expressions:
+            info.source_refusal = str(entry.get("source_refusal") or "")
+            if whole:
+                _use_source_sql(info, sql)
+            elif mquery_expressions:
                 raw_m = mquery_expressions.get(table_name)
                 if raw_m:
                     native_sql = extract_native_query_sql(raw_m)

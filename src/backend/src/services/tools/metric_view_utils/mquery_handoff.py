@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 
+from .m_combine import CombinedRead, read_combined_table
 from .m_text_literal import decode_m_text
 from .mquery_let_evaluator import _extract_call_args
 from .mquery_parser import (
@@ -97,6 +98,10 @@ def build_ucmv_mquery(
         ).strip()
         if not tbl_name or not raw:
             continue
+        combined = read_combined_table(raw, expressions, tbl_info.get("columns"))
+        if combined is not None:
+            out.append(combined_entry(tbl_name, raw, combined, warnings))
+            continue
         resolved, notes = resolve_mquery_with_notes(raw, expressions)
         sql = resolved or raw[:UNRESOLVED_MQUERY_PREVIEW_CHARS]
         entry = {
@@ -120,6 +125,41 @@ def build_ucmv_mquery(
             "one is shown; apply it in a source view: " + "; ".join(type_changes[:10])
         )
     return out
+
+
+def combined_entry(
+    table: str, raw: str, combined: CombinedRead, warnings: list[str] | None
+) -> dict:
+    """The ``mquery_json`` entry of a table that ``Table.Combine``-s other queries.
+
+    Read: ``transpiled_sql`` is the union and ``whole_source`` says it is the whole
+    table, so ``MQueryParser.parse_json`` makes it the table's source (the SQL is not
+    repeated: it is the longest text of the payload). Not read: the raw M as before, and
+    ``source_refusal`` says which member step stopped it, so every measure on the table is
+    refused with that reason.
+    """
+    members = ", ".join(combined.members) or "its members"
+    if combined.sql:
+        if warnings is not None:
+            warnings.append(
+                f"{table}: read as the UNION ALL of the Table.Combine of {members}."
+                + "".join(f" Assumed: {note}." for note in combined.notes)
+            )
+        return {
+            "table_name": table,
+            "transpiled_sql": combined.sql,
+            "validation_passed": "Yes",
+            "whole_source": True,
+        }
+    refusal = f"its Table.Combine of {members} is not reproduced: {combined.reason}"
+    if warnings is not None:
+        warnings.append(f"{table}: no source; {refusal}")
+    return {
+        "table_name": table,
+        "transpiled_sql": raw[:UNRESOLVED_MQUERY_PREVIEW_CHARS],
+        "validation_passed": "Yes",
+        "source_refusal": refusal,
+    }
 
 
 def _literal_native_query(mquery: str) -> str | None:

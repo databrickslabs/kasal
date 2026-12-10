@@ -114,6 +114,15 @@ def native_sql_with_parameters(
     return (sql, sorted(set(assumed))) if sql else ("", [])
 
 
+_LEADING_COMMENTS = re.compile(r"^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*", re.S)
+
+
+def without_leading_comments(sql: str) -> str:
+    """``sql`` from its first statement word on: a native query often opens with
+    ``-- what this reads`` lines, which would hide its ``SELECT`` / ``WITH``."""
+    return _LEADING_COMMENTS.sub("", sql or "", count=1)
+
+
 def without_outer_parentheses(sql: str) -> str:
     """``sql`` without the parentheses that wrap the whole statement: ``(WITH ... )``.
 

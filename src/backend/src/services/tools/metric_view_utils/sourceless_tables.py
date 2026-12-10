@@ -49,7 +49,8 @@ def sourceless_tables(mquery_tables: Mapping[str, object]) -> set[str]:
 
 def live_dax(dax: str) -> str:
     """The DAX that decides the result: comments removed, and of a ``VAR ... RETURN`` block
-    only the RETURN expression and the variables it uses, directly or through other ones."""
+    only the RETURN expression and the variables it uses, directly or through other ones.
+    """
     text = _LINE_COMMENT.sub(" ", _BLOCK_COMMENT.sub(" ", dax or ""))
     variables = list(_VAR.finditer(text))
     ret = None
@@ -61,7 +62,9 @@ def live_dax(dax: str) -> str:
     for index, var in enumerate(variables):
         if var.start() > ret.start():
             break
-        following = variables[index + 1].start() if index + 1 < len(variables) else ret.start()
+        following = (
+            variables[index + 1].start() if index + 1 < len(variables) else ret.start()
+        )
         bodies[var.group(1).lower()] = text[var.end() : min(following, ret.start())]
     live = text[ret.end() :]
     used: set[str] = set()
@@ -82,7 +85,8 @@ def rooted_measures(
     measures: Iterable[Mapping[str, object]], tables: set[str]
 ) -> dict[str, str]:
     """``{Power BI measure name: sourceless table}`` for every measure rooted in one of
-    ``tables``: it aggregates the table, or its live DAX references a measure that is rooted."""
+    ``tables``: it aggregates the table, or its live DAX references a measure that is rooted.
+    """
     if not tables:
         return {}
     lowered = {t.lower(): t for t in tables}
@@ -114,18 +118,35 @@ def rooted_measures(
     return rooted
 
 
-def reason(table: str) -> str:
-    """Why a rooted measure is not translated."""
+def reason(table: str, why: str = "") -> str:
+    """Why a rooted measure is not translated. ``why``: the config generator's reason the
+    table has no source (``TableInfo.source_refusal``), when it gave one."""
+    cause = why or "its Power Query is not readable SQL"
     return (
-        f"reads {table}, a table the generator has no source for (its Power Query is not "
-        "readable SQL); not translated against another table's columns"
+        f"reads {table}, a table the generator has no source for ({cause}); "
+        "not translated against another table's columns"
     )
 
 
-def demote_rooted(spec: MetricViewSpec, rooted: Mapping[str, str]) -> list[str]:
+def refusals(mquery_tables: Mapping[str, object]) -> dict[str, str]:
+    """``{table: why it has no source}`` for the tables whose extract says why."""
+    out: dict[str, str] = {}
+    for name, info in mquery_tables.items():
+        why = str(getattr(info, "source_refusal", "") or "")
+        if why:
+            out[name] = why
+    return out
+
+
+def demote_rooted(
+    spec: MetricViewSpec,
+    rooted: Mapping[str, str],
+    causes: Mapping[str, str] | None = None,
+) -> list[str]:
     """Move a view's translated measures that are rooted in a sourceless table to its
     untranslated list, with the reason. Returns the Power BI names moved. The options of a
-    decomposed SWITCH are left alone: each is one branch, judged by its own translation."""
+    decomposed SWITCH are left alone: each is one branch, judged by its own translation.
+    """
     if not rooted:
         return []
     kept: list = []
@@ -142,7 +163,7 @@ def demote_rooted(spec: MetricViewSpec, rooted: Mapping[str, str]) -> list[str]:
         measure.is_translatable = False
         measure.sql_expr = None
         measure.window_spec = None
-        measure.skip_reason = reason(table)
+        measure.skip_reason = reason(table, (causes or {}).get(table, ""))
         spec.untranslatable.append(measure)
         moved.append(measure.original_name)
     spec.measures[:] = kept

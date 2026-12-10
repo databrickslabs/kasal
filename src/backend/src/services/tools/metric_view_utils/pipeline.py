@@ -49,7 +49,12 @@ from .pipeline_results import build_results
 from .scan_columns import extract_columns_from_scan, extract_source_table_from_scan
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
-from .sourceless_tables import demote_rooted, rooted_measures, sourceless_tables
+from .sourceless_tables import (
+    demote_rooted,
+    refusals,
+    rooted_measures,
+    sourceless_tables,
+)
 from .unplaced_measures import collect_unplaced
 from .table_unflatten import UnflattenPolicy
 from .unresolvable_joins import drop_unresolvable_joins, sourceless_leaves
@@ -817,7 +822,7 @@ class MetricViewPipeline:
             validate_filter_consistency_fn=MetricViewPipeline._validate_filter_consistency,
         )
         self._sanitize_spec_measures(spec)
-        if demote_rooted(spec, self._rooted):
+        if demote_rooted(spec, self._rooted, refusals(self.mquery_tables)):
             self._limitations["sourceless_measures"] = dict(self._rooted)
         self._rename_fact_references(table_key, spec)
         self._note_calc_key_joins(table_key, spec)
