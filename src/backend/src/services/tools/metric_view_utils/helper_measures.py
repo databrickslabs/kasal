@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from . import (
+    approximations,
     calendar_rows,
     disconnected_totals,
     ratio_under_removal,
@@ -58,6 +59,8 @@ def add_helpers(host: _HelperHost) -> list[str]:
         )
     )
     stated_differences.apply(host.all_specs)
-    # Last: a measure that reads a selection measure carries its difference too.
+    # Last: a measure that reads a selection measure carries its difference too, and one that
+    # reads an approximated measure its approximation (listed in limitations["approximations"]).
     selection_measures.inherit_differences(host.all_specs)
+    changed.update(approximations.finish(host.all_specs, host.config, host._limitations))
     return sorted(changed)

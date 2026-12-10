@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 from src.services.tools.metric_view_utils.what_if_values import MODE_OPTION as WHAT_IF_MODE_OPTION
 from src.services.tools.metric_view_utils.static_rank_shapes import OPTION as STATIC_RANKS_OPTION
+from src.services.tools.metric_view_utils.approximations import OPTION as APPROXIMATIONS_OPTION
+from src.services.tools.metric_view_utils.approximations import parse_mode as parse_approximations
 from src.services.tools.metric_view_utils.calendar_rows import OPTION as CALENDAR_ROWS_OPTION
 from src.services.tools.metric_view_utils.calendar_rows import parse_mode as parse_calendar_rows
 from src.services.tools.metric_view_utils.static_rank_shapes import flag as static_ranks_flag
@@ -112,6 +114,7 @@ def apply_config_overlays(
     static_ranks_raw: object = None,
     selection_measures_raw: object = None,
     calendar_rows_raw: object = None,
+    approximations_raw: object = None,
 ) -> None:
     """Merge the optional overlays into ``config`` (mutates it in place).
 
@@ -139,6 +142,11 @@ def apply_config_overlays(
         )
     if calendar_rows_raw is not None and str(calendar_rows_raw).strip():
         config[CALENDAR_ROWS_OPTION] = parse_calendar_rows(calendar_rows_raw)
+    if approximations_raw is not None and str(approximations_raw).strip():
+        config[APPROXIMATIONS_OPTION] = parse_approximations(approximations_raw)
+    elif config.get(APPROXIMATIONS_OPTION) is not None:
+        # A value from config_json is validated as well: a wrong one fails before generation.
+        config[APPROXIMATIONS_OPTION] = parse_approximations(config[APPROXIMATIONS_OPTION])
 
 
 def _drop_placeholder_overrides(config: dict[str, object]) -> None:

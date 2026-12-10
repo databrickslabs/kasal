@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import window_specs
+from . import approximations, window_specs
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .dependency_graph import build_dependency_graph
 from .filtered_measure_refs import plain_aggregate, resolve_filtered_references
@@ -528,6 +528,7 @@ def _llm_fallback_step(
                 time_intel_enabled=bool(
                     (ctx.llm_config or {}).get("reconciliation_active")
                 ),
+                approximate=approximations.enabled(ctx.config),
             )
         )
         llm_translated = []

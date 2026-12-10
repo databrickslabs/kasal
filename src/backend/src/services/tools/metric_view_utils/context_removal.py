@@ -18,6 +18,10 @@ dimension of the view. For each removed target:
 * anything else (a derived dimension reads the column, the view has no month of a calendar, the
   measure is not one aggregate, ``ALLSELECTED``): the measure is not translated, with the reason.
 
+With the option ``approximations: label`` (the default), a rule reads ``ALLSELECTED(T[c])`` as
+``ALL(T[c])`` and the measure carries an approximation that says so (``approximations.py``); the
+target is marked, so the label is set when the window is placed. ``off``: refused as above.
+
 Pure functions over the DAX text and the view spec: no I/O.
 """
 
@@ -30,7 +34,7 @@ from typing import Optional, Protocol
 
 from .dax_condition_sql import split_top_level_args
 from .data_classes import MetricViewSpec, TranslationResult
-from . import untranslated_reasons
+from . import approximations, untranslated_reasons
 from .replacing_filters import replacing_filter, table_alias
 from .sql_measure_sanitizer import rejection_reason, sanitize_measure_name
 from .utils import to_snake_case
@@ -101,28 +105,37 @@ def _target(argument: str) -> dict | None:
     return target
 
 
-def split_removals(filter_text: str) -> tuple[list[str], list[dict]] | None:
+def split_removals(
+    filter_text: str, allselected_as_all: bool = False
+) -> tuple[list[str], list[dict]] | None:
     """The row filters left in a CALCULATE's filter arguments, and the targets removed by its
     ``ALL`` / ``REMOVEFILTERS`` arguments. None when a removal is not one this module can place
-    (``ALLSELECTED``, or a target it does not parse)."""
+    (``ALLSELECTED``, or a target it does not parse). ``allselected_as_all``: an ``ALLSELECTED``
+    of a target is read as its ``ALL``, the target marked ``allselected`` (an approximation)."""
     kept: list[str] = []
     removed: list[dict] = []
     for part in split_top_level_args(filter_text or ""):
         part = part.strip()
         if not part:
             continue
-        if _ALLSELECTED_CALL.match(part):
+        selected = _ALLSELECTED_CALL.match(part)
+        if selected and not allselected_as_all:
             return None
-        call = _REMOVAL_CALL.match(part)
+        call = selected or _REMOVAL_CALL.match(part)
         if call is None:
             kept.append(part)
             continue
         if not part.endswith(")"):
             return None
-        for argument in split_top_level_args(part[call.end() : -1]):
+        arguments = split_top_level_args(part[call.end() : -1])
+        if selected and not "".join(arguments).strip():
+            return None  # ALLSELECTED() of every table: no target to read as ALL
+        for argument in arguments:
             target = _target(argument)
             if target is None:
                 return None
+            if selected:
+                target[approximations.ALLSELECTED_KEY] = True
             removed.append(target)
     return kept, removed
 
@@ -232,7 +245,7 @@ def translate_ref(
     filters, and the removal sentinel. ``(None, reason)`` when it is not one aggregate or a
     filter is not translatable."""
     text = str(ref.get("filter_text") or "")
-    split = split_removals(text)
+    split = split_removals(text, bool(getattr(host, "approximate", False)))
     if split is None or not split[1]:
         return None, _refusal(text)
     kept, removed = split
@@ -318,6 +331,10 @@ def dimensions_for(
     derived = [
         d for d in refs if d not in exact and _reads(d.get("expr"), alias, str(column))
     ]
+    if derived and target.get(approximations.ALLSELECTED_KEY):
+        # The approximation of ALLSELECTED: every dimension that reads the column is windowed,
+        # the derived ones too (the visual's grouping by a month of the date is what it drops).
+        return [str(d["name"]) for d in [*exact, *derived]]
     if derived:
         return (
             f"ALL('{table}'[{column}]): a derived dimension of the view reads the column "
@@ -375,6 +392,7 @@ def _leaf_reason(spec: MetricViewSpec, measure: TranslationResult) -> str | None
 
 def _demote(spec: MetricViewSpec, measure: TranslationResult, reason: str) -> None:
     measure.is_translatable = False
+    measure.approximation = ""
     measure.sql_expr = None
     measure.window_spec = None
     measure.removed_context = []
@@ -431,6 +449,10 @@ def _apply_one(spec: MetricViewSpec) -> list[str]:
             gone.add(measure.measure_name.lower())
             _demote(spec, measure, reason)
             continue
+        if not measure.approximation:
+            measure.approximation = approximations.allselected_text(
+                measure.removed_context, [str(w["order"]) for w in windows or []]
+            )
         measure.removed_context = []
         if windows:
             measure.window_spec = windows

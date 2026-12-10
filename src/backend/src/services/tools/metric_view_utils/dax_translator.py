@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Iterable
 
-from . import dax_filtered_aggregates, dax_patterns
+from . import approximations, dax_filtered_aggregates, dax_patterns
 from .constants import RE_SIMPLE_SUM
 from .dax_model_tables import unknown_table_reference
 from .dax_whole_call import (
@@ -80,6 +80,8 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         # view does not own is a foreign-table reference (see _is_foreign_table).
         self._model_tables: frozenset[str] = frozenset(cfg.get("model_tables") or [])
         self._cwc_filter_column: str = cfg.get("cwc_filter_column", "")
+        # Option ``approximations``: a rule may write a labelled approximation (context_removal).
+        self.approximate: bool = approximations.enabled(cfg)
         self._fact_joins: list[dict] = []
         self._source_col_map: dict[str, str] = {}
         self._relationships: list[dict] = []

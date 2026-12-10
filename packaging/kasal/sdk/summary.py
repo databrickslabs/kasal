@@ -56,6 +56,7 @@ SUMMARY_MD = "summary.md"
 _COLUMNS = (
     ("Translated", "measures_translated"),
     ("Untranslated", "measures_untranslated"),
+    ("Approximated", "measures_approximated"),
     ("Compared", "measures_compared"),
     ("Match %", "matching_share"),
     ("Views deployed", "metric_views_deployed"),

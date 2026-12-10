@@ -21,6 +21,7 @@ import logging
 from collections.abc import Mapping
 from typing import Optional, Protocol
 
+from src.services.tools.metric_view_utils import approximations
 from src.services.tools.metric_view_utils.raw_fields import (
     RawMap,
     as_int,
@@ -362,6 +363,10 @@ def run_iterative_ucmv_generation(
         # The source views' columns as read from the warehouse (absent without read mode).
         "source_columns_probe": probe_state.get("report"),
     }
+    # The approximated measures with their match share, apart from the rest (approximations.py).
+    approximated = approximations.reconciled(output)
+    if approximated is not None:
+        output["approximations_reconciled"] = approximated
     problems = run_problems(as_map(source_layer.get("report")), result.stop_reason)
     if problems:
         # A headless run lists these under tool_warnings (kasal.sdk.tool_flags).

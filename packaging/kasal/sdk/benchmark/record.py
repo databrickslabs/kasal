@@ -111,6 +111,9 @@ class MeasureOutcome:
             the generator states it; ``None`` when it does not (exact), or when it is not known.
         difference_known: Whether the result says it. A result written before the field
             existed does not, and its measures are not called exact either.
+        approximation: The measure is the closest form the view holds, not Power BI's
+            measure: what differs, as the generator states it; ``None`` when it is not one.
+            An approximated measure is never counted exact nor with a stated difference.
     """
 
     name: str
@@ -120,6 +123,7 @@ class MeasureOutcome:
     reason: str = ""
     stated_difference: str | None = None
     difference_known: bool = True
+    approximation: str | None = None
 
     @property
     def business(self) -> bool:
@@ -140,6 +144,8 @@ class MeasureOutcome:
         }
         if self.difference_known:  # an unknown difference is not written as "none"
             data["stated_difference"] = self.stated_difference
+        if self.approximation:  # written only when it is one: older results stay as they were
+            data["approximation"] = self.approximation
         return data
 
     @classmethod
@@ -157,6 +163,7 @@ class MeasureOutcome:
             reason=str(data.get("reason") or ""),
             stated_difference=_optional_text(data.get("stated_difference")),
             difference_known="stated_difference" in data,
+            approximation=_optional_text(data.get("approximation")),
         )
 
 
@@ -268,19 +275,23 @@ class BenchmarkRecord:
 
     def _difference_split(
         self, outcomes: tuple[MeasureOutcome, ...]
-    ) -> tuple[int | None, int | None]:
-        """``(exact, with a stated difference)`` over the translated measures; ``None`` each when
-        this result does not say how its measures differ."""
+    ) -> tuple[int | None, int | None, int | None]:
+        """``(exact, with a stated difference, approximated)`` over the translated measures; the
+        three never overlap (an approximation that also states a difference is approximated).
+        ``None`` each when this result does not say how its measures differ."""
         translated = [m for m in outcomes if m.verdict != NOT_TRANSLATED]
         if not all(m.difference_known for m in translated):
-            return None, None
-        stated = sum(1 for m in translated if m.stated_difference)
-        return len(translated) - stated, stated
+            return None, None, None
+        approximated = sum(1 for m in translated if m.approximation)
+        stated = sum(
+            1 for m in translated if m.stated_difference and not m.approximation
+        )
+        return len(translated) - stated - approximated, stated, approximated
 
     @property
     def translated_exact(self) -> int | None:
         """Translated measures that agree with their Power BI measure by construction (no
-        stated difference); ``None`` when the result does not say."""
+        stated difference, no approximation); ``None`` when the result does not say."""
         return self._difference_split(self.measures)[0]
 
     @property
@@ -290,12 +301,30 @@ class BenchmarkRecord:
         return self._difference_split(self.measures)[1]
 
     @property
+    def translated_approximated(self) -> int | None:
+        """Translated measures that are an approximation: the closest form the view holds, not
+        Power BI's measure. Part of ``translated``, never of the exact or stated counts."""
+        return self._difference_split(self.measures)[2]
+
+    @property
     def business_translated_exact(self) -> int | None:
         return self._difference_split(self.business_outcomes)[0]
 
     @property
     def business_translated_with_stated_difference(self) -> int | None:
         return self._difference_split(self.business_outcomes)[1]
+
+    @property
+    def business_translated_approximated(self) -> int | None:
+        return self._difference_split(self.business_outcomes)[2]
+
+    @property
+    def approximated_at_or_above_bar(self) -> int | None:
+        """Approximated measures that agree with Power BI at the bar: which approximations
+        hold. ``None`` when nothing was compared."""
+        if self.measures_at_or_above_bar is None:
+            return None
+        return sum(1 for m in self.measures if m.approximation and m.verdict == MATCHED)
 
     @property
     def by_class(self) -> dict[str, dict[str, Any]]:
@@ -345,10 +374,13 @@ class BenchmarkRecord:
             "business_translated_with_stated_difference": (
                 self.business_translated_with_stated_difference
             ),
+            "business_translated_approximated": self.business_translated_approximated,
             "measures_in_scope": self.measures_in_scope,
             "translated": self.translated,
             "translated_exact": self.translated_exact,
             "translated_with_stated_difference": self.translated_with_stated_difference,
+            "translated_approximated": self.translated_approximated,
+            "approximated_at_or_above_bar": self.approximated_at_or_above_bar,
             "untranslated": self.untranslated,
             "untranslated_by_reason": dict(self.untranslated_by_reason),
             "compared": self.compared,

@@ -112,6 +112,7 @@ def _overlay_options(
         "static_ranks_raw": get("static_ranks"),
         "selection_measures_raw": get("selection_measures"),
         "calendar_rows_raw": get("calendar_rows"),
+        "approximations_raw": get("approximations"),
     }
 
 
@@ -334,6 +335,14 @@ class UCMetricViewGeneratorSchema(BaseModel):
             "Base measures stay blank on those rows."
         ),
     )
+    approximations: Optional[str] = Field(
+        None,
+        description=(
+            "label (default) | off: a measure with no exact translation is placed with its "
+            "closest form, labelled APPROXIMATION in its comment and counted apart from the exact "
+            "measures and those with a stated difference; off leaves such measures gaps."
+        ),
+    )
     inner_dim_joins: Optional[bool] = Field(
         None, description="Use INNER JOIN for dimensions (default: false)"
     )
@@ -483,6 +492,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "static_ranks",
             "selection_measures",
             "calendar_rows",
+            "approximations",
         )
         default_config = {}
         for key in config_keys:

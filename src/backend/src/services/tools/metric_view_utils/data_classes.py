@@ -97,6 +97,10 @@ class TranslationResult:
     # (stated_differences.py). "" when it is not known to differ: a rank over a dimension, a fixed
     # what-if value and a window that is correct only at its grain set it.
     stated_difference: str = ""
+    # The measure is the closest form the view can hold, not an exact translation (option
+    # ``approximations``, approximations.py): what differs from the DAX, in one line. "" otherwise.
+    # Set only where no exact or stated-difference translation exists; counted apart from both.
+    approximation: str = ""
 
 
 @dataclass

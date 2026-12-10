@@ -32,7 +32,8 @@ A business measure is a measure whose class is not `display` or `selected_value`
 | Business translated, business share | Business measures that are in a generated metric view, and that count as a share of the business measures in scope | Yes |
 | Measures in scope | All Power BI measures of the model, display and slicer readers included | Yes |
 | Translated | All measures that are in a generated metric view | Yes |
-| Translated exact, translated with a stated difference | Of the translated measures: those the view says agree with Power BI by construction, and those whose view states how it differs (a rank over all data, a what-if value fixed at a number, a window correct only at its grain). The two add up to translated. Both scopes. `null` in a result written before the field existed: unknown, not exact | Yes |
+| Translated exact, translated with a stated difference, translated approximated | Of the translated measures: those the view says agree with Power BI by construction; those whose view states how it differs (a rank over all data, a what-if value fixed at a number, a window correct only at its grain); and those that are an approximation, the closest form the view can hold (`approximation` on the measure; generator option `approximations`, see [Tool 86](./tool-86-uc-metric-view-generator.md)). The three never overlap (an approximation that also states a difference counts as approximated) and add up to translated. Fields `translated_exact`, `translated_with_stated_difference`, `translated_approximated`, each also as `business_*`. `null` in a result written before the fields existed: unknown, not exact; such a result has no approximation | Yes |
+| Approximated at or above the bar | Approximated measures that agree with Power BI at the bar (`approximated_at_or_above_bar`): which approximations hold | Not available |
 | Untranslated, by reason | Measures that are in no view, with the generator's reason | Yes |
 | Compared | Translated measures that were compared with Power BI, cell by cell | Not available |
 | Cells compared, cells matching | The cells of those measures (one cell is one measure in one period for one dimension value) | Not available |
@@ -42,6 +43,8 @@ A business measure is a measure whose class is not `display` or `selected_value`
 | Run time | How long the run took | Yes |
 
 A stated difference is not a failure: it is the view's own statement that the measure can differ from Power BI in one named way. The gate names a measure that moves from exact to stated difference between two results as a note, not as a regression.
+
+An approximation is a translation, but not Power BI's measure: read the business translated figure as exact + stated difference + approximated, and the first two as what the view holds exactly. A gap that becomes an approximation raises translated and nothing else. A measure that moves from exact to approximated is a regression (rule `exact_became_approximated`): an approximation never replaces an exact translation.
 
 A number the run did not produce is `null` in the file and `n/a` in the summary. It is never zero and never an estimate. The business figures are computed from the measures of the record each time it is read, so a result written before they existed shows the same figures as one written now.
 
@@ -325,6 +328,7 @@ The command exits 1 and names each regression when, for a model:
 
 - the number of untranslated measures rose;
 - a measure that was in a metric view is in none now;
+- a measure that was exact is an approximation now;
 - the share at the bar fell by more than the margin (2 points; change it with `--margin`);
 - a measure that matched Power BI no longer does.
 

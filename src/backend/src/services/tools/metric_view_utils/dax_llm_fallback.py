@@ -14,6 +14,7 @@ import re
 from collections import OrderedDict
 from collections.abc import Mapping
 from functools import partial
+from typing import Callable
 
 from src.services.settings.engine_settings import setting as engine_setting
 
@@ -509,6 +510,55 @@ async def _retry_declined_readers(
     )
 
 
+async def _retry_and_approximate(
+    measures: list[TranslationResult],
+    candidates: list[TranslationResult],
+    newly_translated: set[str],
+    base_names: set[str],
+    original_to_snake: dict[str, str],
+    table_key: str,
+    model: str,
+    table_context: str,
+    feedback: dict | None,
+    domain_context: str,
+    time_intel_enabled: bool,
+    view_columns: frozenset[str] | None,
+    measure_dax: Mapping[str, str] | None,
+    known_names: KnownNames | None,
+    approximate: bool,
+    apply: Callable[..., None],
+    batch_size: int,
+) -> None:
+    """After the exact batches: the declined readers of a measure translated in the same call get
+    one more offer; then, with ``approximate`` (option ``approximations: label``), the declined
+    measures get one approximation round (``dax_llm_approximation``), and a declined measure
+    that reads one just approximated one more exact offer (its label is inherited later,
+    ``approximations.inherit``)."""
+    context = (
+        table_key, model, table_context, feedback, domain_context,
+        time_intel_enabled, view_columns, measure_dax, known_names,
+    )
+    await _retry_declined_readers(
+        candidates, newly_translated, base_names, original_to_snake, *context
+    )
+    if not approximate:
+        return
+    from .dax_llm_approximation import approximate_declined
+
+    placed = await approximate_declined(
+        measures, base_names=base_names, table_key=table_key, model=model,
+        table_context=table_context, domain_context=domain_context,
+        time_intel_enabled=time_intel_enabled, apply=apply, batch_size=batch_size,
+    )
+    for m in measures:
+        if m.is_translatable and m.original_name.strip().lower() in placed:
+            base_names.add(m.measure_name)
+            original_to_snake[m.original_name] = m.measure_name
+    await _retry_declined_readers(
+        candidates, placed, base_names, original_to_snake, *context
+    )
+
+
 async def translate_batch_with_llm(
     measures: list[TranslationResult],
     table_key: str,
@@ -524,6 +574,7 @@ async def translate_batch_with_llm(
     measure_dax: Mapping[str, str] | None = None,
     known_names: KnownNames | None = None,
     _retry_round: bool = True,
+    approximate: bool = False,  # option approximations: one approximation round at the end
 ) -> list[TranslationResult]:
     """Attempt LLM translation of a batch of untranslatable measures.
 
@@ -552,7 +603,7 @@ async def translate_batch_with_llm(
         and m.dax_expression.strip() not in ("", "Not available")
     ]
 
-    if not candidates:
+    if not candidates and not approximate:
         return measures
 
     # Order dependents after their dependencies so cross-chunk MEASURE() refs
@@ -700,9 +751,10 @@ async def translate_batch_with_llm(
     # A measure declined while the measure it reads was still untranslated, in the same batch,
     # is offered once more now that the batch's translations are in base_names.
     if _retry_round:
-        await _retry_declined_readers(
-            candidates, newly_translated, base_names, original_to_snake,
+        await _retry_and_approximate(
+            measures, candidates, newly_translated, base_names, original_to_snake,
             table_key, model, table_context, feedback, domain_context,
             time_intel_enabled, view_columns, measure_dax, known_names,
+            approximate, apply, batch_size,
         )
     return measures
