@@ -169,6 +169,9 @@ class MetricViewSpec:
     # The fact's columns when fully known (its native SQL's select list), else empty:
     # a join on a fact column outside this list cannot deploy (join_columns.py).
     fact_columns: list[str] = field(default_factory=list)
+    # The same columns keyed by lower-case name, with the spelling the view exposes them under
+    # (``{"plantcode": "PlantCode"}``), so a reference is written as the view spells it.
+    column_spellings: dict[str, str] = field(default_factory=dict)
     # Metric view parameters (``slicer_parameters``): {name, data_type, default,
     # allowed_values, selector}. Only the ones a written measure reads are emitted.
     parameters: list[dict] = field(default_factory=list)

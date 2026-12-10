@@ -158,9 +158,52 @@ def test_a_measure_that_reads_one_the_view_does_not_have_names_it():
     # The reader's own SQL is fine; the measure it calls is a gap (refused, or never translated).
     refused = _measure("in_pipeline", None)
     refused.original_name, refused.is_translatable = "In Pipeline", False
-    spec = _spec([_measure("sales", "SUM(source.amount)"), _measure("outlook", "MEASURE(sales) + MEASURE(in_pipeline)")])
+    spec = _spec(
+        [
+            _measure("sales", "SUM(source.amount)"),
+            _measure("outlook", "MEASURE(sales) + MEASURE(in_pipeline)"),
+        ]
+    )
     spec.untranslatable.append(refused)
     moved = report_unemitted({"Fact": spec}, lambda key, s: WRITTEN)
     assert moved == {"Fact": ["outlook"]}
     reasons = {m.measure_name: m.skip_reason for m in spec.untranslatable}
     assert reasons["outlook"] == "depends on [In Pipeline], which is not translated"
+
+
+def _writer_with_reasons(key, spec):
+    """The writer as the pipeline calls it: the YAML and the reasons it dropped measures for."""
+    dropped: dict[str, str] = {}
+    return emit_yaml(spec, dropped=dropped), dropped
+
+
+def test_a_measure_the_writer_drops_gives_the_writers_reason():
+    # Made-up model: the measure reads a joined table ``calendar`` the view does not declare.
+    spec = _spec(
+        [
+            _measure("sales", "SUM(source.amount)"),
+            _measure(
+                "in_2024", "SUM(source.amount) FILTER (WHERE calendar.year = 2024)"
+            ),
+        ]
+    )
+    spec.fact_columns = ["amount", "country"]
+    moved = report_unemitted({"Fact": spec}, _writer_with_reasons)
+    assert moved == {"Fact": ["in_2024"]}
+    reasons = {m.measure_name: m.skip_reason for m in spec.untranslatable}
+    assert reasons["in_2024"] == (
+        "not written to the view: References undeclared join alias: calendar"
+    )
+
+
+def test_a_measure_the_writer_drops_without_a_reason_keeps_the_generic_one():
+    spec = _spec(
+        [
+            _measure("sales", "SUM(source.amount)"),
+            _measure("margin", "SUM(source.margin)"),
+        ]
+    )
+    moved = report_unemitted({"Fact": spec}, lambda key, s: (WRITTEN, {}))
+    assert moved == {"Fact": ["margin"]}
+    reasons = {m.measure_name: m.skip_reason for m in spec.untranslatable}
+    assert reasons["margin"] == NOT_WRITTEN

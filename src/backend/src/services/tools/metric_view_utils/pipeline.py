@@ -40,7 +40,8 @@ from .calc_column_views import plan_calc_columns, translated_calc_names
 from .data_classes import MetricViewSpec, ScanTableInfo, TableInfo, TranslationResult
 from .replacing_filters import ReplacingFilter
 from .dax_translator import DaxTranslator
-from .emitted_measures import report_unemitted
+from .emitted_measures import report_unemitted, with_writer_reasons
+from .source_column_spelling import spellings
 from .dax_var_chain import extract_divide_args, resolve_var_chain
 from .dimension_tables import apply_dimension_tables
 from .join_detector import JoinDetector
@@ -415,7 +416,9 @@ class MetricViewPipeline:
         # A share of a total: the ratio of a measure and its range-all helper (share_of_total.py).
         for key in helper_measures.add_helpers(self):
             MetricViewPipeline._rebuild_comment(self.all_specs[key])
-        unwritten = report_unemitted(self.all_specs, self._written_yaml)
+        unwritten = report_unemitted(
+            self.all_specs, with_writer_reasons(self._written_yaml)
+        )
         if unwritten:
             self._limitations["measures_not_written"] = unwritten
         self._record_slicer_report()
@@ -693,8 +696,9 @@ class MetricViewPipeline:
                 "skipped": False,
             }
 
-    def _written_yaml(self, table_key: str, spec: MetricViewSpec) -> str:
-        """The view as the writer emits it (to see which measures it keeps)."""
+    def _written_yaml(
+        self, table_key: str, spec: MetricViewSpec, dropped: dict | None = None
+    ) -> str:
         return emit_yaml(
             spec,
             measure_metadata=self._measure_metadata.get(table_key, {}),
@@ -704,6 +708,7 @@ class MetricViewPipeline:
                 "percentage_multiplier_patterns"
             ),
             pbi_format_strings=self.config.get("measure_format_strings"),
+            dropped=dropped,
         )
 
     def _plan_cross_table_specs(self) -> None:
@@ -853,6 +858,7 @@ class MetricViewPipeline:
         from .join_columns import add_join_key_dimensions
 
         spec.fact_columns = self._fact_columns(table_key, table_info)
+        spec.column_spellings = spellings(self._exposed_columns().get(table_key, []))
         if plan is not None:
             resolve_dependents(
                 spec,

@@ -21,6 +21,11 @@ from .join_columns import missing_join_columns
 from .metadata_generator import MetadataGenerator
 from .placeholder_sql import placeholder_reason
 from .source_columns import rebind_dropped_join_columns
+from .yaml_measure_references import (
+    drop_dangling_measure_refs,
+    drop_undeclared_alias_measures,
+    spell_spec_columns,
+)
 from .sql_guard import SIDE_EFFECT_FUNCTIONS
 from .utils import spark_sql_compat
 from .yaml_annotations import _MAX_EXPLANATION as _MAX_EXPLANATION
@@ -56,22 +61,6 @@ logger = logging.getLogger(__name__)
 
 
 # ─── SQL injection prevention ────────────────────────────────────────────────
-
-
-_STRING_LITERAL = re.compile(r"'(?:[^'\\]|''|\\.)*'")
-
-
-def _undeclared_alias(expr: str, declared: set[str]) -> str | None:
-    """The first ``alias.column`` of ``expr`` whose alias is not a declared join (or
-    ``source``), None when every one is. A decimal (``0.8``) and the text of a string
-    literal are not ``alias.column``."""
-    for alias_m in re.finditer(
-        r"(?<![\w.])([A-Za-z_]\w*)\.(\w+)", _STRING_LITERAL.sub("''", expr)
-    ):
-        alias = alias_m.group(1)
-        if alias not in declared and alias.lower() not in declared:
-            return alias
-    return None
 
 
 def _check_dangerous_sql(expr: str) -> bool:
@@ -378,6 +367,15 @@ def _drop_unemittable_measures(
             measure_list.remove(m)
 
 
+def _record_dropped(spec: MetricViewSpec, dropped: dict[str, str] | None) -> None:
+    """Name, in ``dropped``, each measure the writer took out of the view and why."""
+    if dropped is None:
+        return
+    for measure in spec.untranslatable:
+        if measure.measure_name and measure.skip_reason:
+            dropped.setdefault(measure.measure_name, str(measure.skip_reason))
+
+
 def emit_yaml(
     spec: MetricViewSpec,
     measure_metadata: dict | None = None,
@@ -390,6 +388,7 @@ def emit_yaml(
     budget_suffix: str | None = None,
     pbi_format_strings: dict[str, str] | None = None,
     findings: list | None = None,
+    dropped: dict[str, str] | None = None,
 ) -> str:
     """Emit UC Metric View YAML from a MetricViewSpec."""
     spec = copy.deepcopy(spec)
@@ -571,24 +570,9 @@ def emit_yaml(
         )
         spec.source_filter = ""
 
-    # Validate join-alias references: drop measures referencing undeclared join aliases.
-    # e.g. hr_a.col when no hr_a join exists, or dim_wkctr.col when dim_wkctr not joined.
-    _declared_aliases = {j["name"] for j in spec.joins} if spec.joins else set()
-    _declared_aliases.add("source")
-
-    for measure_list in (dax_measures, switch_measures, implicit_measures):
-        drop_idx = []
-        for i, m in enumerate(measure_list):
-            if m.sql_expr:
-                bad_alias = _undeclared_alias(m.sql_expr, _declared_aliases)
-                if bad_alias:
-                    m.is_translatable = False
-                    m.skip_reason = f"References undeclared join alias: {bad_alias}"
-                    m.sql_expr = None
-                    spec.untranslatable.append(m)
-                    drop_idx.append(i)
-        for i in reversed(drop_idx):
-            measure_list.pop(i)
+    refs = (dax_measures, switch_measures, implicit_measures)
+    spell_spec_columns(spec, refs)
+    drop_undeclared_alias_measures(spec, refs)
 
     # Validate source.column refs against known columns — drop measures with
     # unresolvable references (dimension-table columns, MQuery computed columns).
@@ -611,33 +595,9 @@ def emit_yaml(
             for i in reversed(drop_idx):
                 measure_list.pop(i)
 
-    # MEASURE() reference validation: drop measures that reference non-existent measures.
-    # Iterative cascade: dropping one measure might invalidate others.
-    for _mref_pass in range(5):
-        _final_names = {
-            m.measure_name
-            for m in base_measures + dax_measures + switch_measures + implicit_measures
-        }
-        _dropped = 0
-        for measure_list in (dax_measures, switch_measures, implicit_measures):
-            drop_idx = []
-            for i, m in enumerate(measure_list):
-                if m.sql_expr:
-                    measure_refs = set(re.findall(r"\bMEASURE\((\w+)\)", m.sql_expr))
-                    invalid_refs = measure_refs - _final_names
-                    if invalid_refs:
-                        m.is_translatable = False
-                        m.skip_reason = (
-                            f"References non-existent measures: {invalid_refs}"
-                        )
-                        m.sql_expr = None
-                        spec.untranslatable.append(m)
-                        drop_idx.append(i)
-                        _dropped += 1
-            for i in reversed(drop_idx):
-                measure_list.pop(i)
-        if _dropped == 0:
-            break
+    drop_dangling_measure_refs(
+        spec, base_measures, (dax_measures, switch_measures, implicit_measures)
+    )
 
     if _known_source_cols:
         _drop_unknown_filter_columns(
@@ -653,6 +613,7 @@ def emit_yaml(
         and not switch_measures
         and not implicit_measures
     ):
+        _record_dropped(spec, dropped)
         return ""
 
     drop_phantom_dimensions(
@@ -757,5 +718,6 @@ def emit_yaml(
         lines, parameters_at, spec, base_measures + dax_measures + switch_measures + implicit_measures
     )
 
+    _record_dropped(spec, dropped)
     lines.append("")
     return "\n".join(lines)
