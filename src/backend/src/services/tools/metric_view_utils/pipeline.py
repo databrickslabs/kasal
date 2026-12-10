@@ -729,7 +729,10 @@ class MetricViewPipeline:
         query's filters are planned."""
         if not slicer_parameters_enabled(self.config):
             return None
-        connected = connected_tables(self._model_relationships + self._inactive_rels)
+        # A selector filters this view only through relationships that reach its fact.
+        connected = connected_tables(
+            self._model_relationships + self._inactive_rels, reaching={table_key}
+        )
         llm = bool((self.llm_config or {}).get("use_llm_fallback"))
         mode = (self.llm_config or {}).get("translation_mode", "llm_first")
         taken = {
@@ -753,19 +756,27 @@ class MetricViewPipeline:
         to the view its DAX reads, before the measures are grouped by view."""
         if not slicer_parameters_enabled(self.config):
             return
-        connected = connected_tables(self._model_relationships + self._inactive_rels)
+        connected = connected_tables(
+            self._model_relationships + self._inactive_rels,
+            reaching=self._view_tables(),
+        )
         rehome_candidates(self.mapping, self._view_tables(), connected)
 
     def _view_tables(self) -> set[str]:
         """The tables that get a view: facts with a source and mapping-only tables."""
-        keys = {k for k, t in self.mquery_tables.items() if t.is_fact and t.source_table}
+        keys = {
+            k for k, t in self.mquery_tables.items() if t.is_fact and t.source_table
+        }
         return keys | set((self.config.get("mapping_only_tables") or {}).keys())
 
     def _record_slicer_report(self) -> None:
         """Outcome of every selector measure of the run, for the run's limitations."""
         if not slicer_parameters_enabled(self.config):
             return
-        connected = connected_tables(self._model_relationships + self._inactive_rels)
+        connected = connected_tables(
+            self._model_relationships + self._inactive_rels,
+            reaching=self._view_tables(),
+        )
         placed = set(self._slicer.best)
         for name in unplaced_candidates(self.mapping, connected, placed):
             self._slicer.record(

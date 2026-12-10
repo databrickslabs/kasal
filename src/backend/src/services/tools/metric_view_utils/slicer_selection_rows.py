@@ -21,14 +21,50 @@ _SELECTOR_CALL = re.compile(
 _MAX_HOPS = 8
 
 
-def connected_tables(relationships: Iterable[Mapping[str, object]]) -> set[str]:
-    """Every table that a relationship names (either end)."""
-    connected: set[str] = set()
-    for rel in relationships:
-        for key in ("from_table", "to_table"):
-            if rel.get(key):
-                connected.add(str(rel[key]))
-    return connected
+def connected_tables(
+    relationships: Iterable[Mapping[str, object]],
+    reaching: Iterable[str] | None = None,
+) -> set[str]:
+    """The tables a selection could filter data through.
+
+    Without ``reaching``: every table that a relationship names (either end).
+
+    With ``reaching`` (the fact tables): only the tables whose relationships lead, over any
+    number of them and in either direction, to one of those facts, and the facts themselves. A
+    selector table related only to other selector tables (``Pick_Detail[Key] -> Pick_Kpi[Key]``)
+    filters no fact row, so it is still a disconnected selector. Either direction is followed,
+    so a table that could reach a fact through a two-way filter is never taken as disconnected.
+    With no relationship at all the set is empty: a selector cannot be told from a dimension.
+    """
+    rels = list(relationships)
+    named = {
+        str(rel[key])
+        for rel in rels
+        for key in ("from_table", "to_table")
+        if rel.get(key)
+    }
+    if reaching is None or not named:
+        return named
+    pairs = [
+        (str(rel["from_table"]), str(rel["to_table"]))
+        for rel in rels
+        if rel.get("from_table") and rel.get("to_table")
+    ]
+    if not pairs:
+        return named
+    neighbours: dict[str, set[str]] = {}
+    for left, right in pairs:
+        neighbours.setdefault(left, set()).add(right)
+        neighbours.setdefault(right, set()).add(left)
+    start = {str(table) for table in reaching}
+    found = set(start)
+    pending = [table for table in start if table in neighbours]
+    while pending:
+        for other in neighbours[pending.pop()]:
+            if other not in found:
+                found.add(other)
+                pending.append(other)
+    return found
 
 
 def _pbi_name(row: Mapping[str, object]) -> str:

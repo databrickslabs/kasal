@@ -363,6 +363,64 @@ def test_selector_with_a_relationship_is_declined():
     assert "relationship" in report.best["Revenue Connected"][1]
 
 
+def test_connected_tables_without_facts_is_every_related_table():
+    rels = [
+        {"from_table": "Orders", "to_table": "Customers"},
+        {"from_table": "Pick_Detail", "to_table": "Pick_Kpi"},
+    ]
+    assert connected_tables(rels) == {"Orders", "Customers", "Pick_Detail", "Pick_Kpi"}
+
+
+def test_selector_tables_related_only_to_each_other_do_not_reach_the_fact():
+    rels = [
+        {"from_table": "Orders", "to_table": "Customers"},
+        {"from_table": "Customers", "to_table": "Regions"},
+        {"from_table": "Pick_Detail", "to_table": "Pick_Kpi"},
+    ]
+    assert connected_tables(rels, reaching={"Orders"}) == {
+        "Orders",
+        "Customers",
+        "Regions",
+    }
+    # A fact with no relationship of its own: no other table filters it.
+    assert connected_tables(rels, reaching={"Returns"}) == {"Returns"}
+    # No relationship at all: a selector cannot be told from a dimension.
+    assert connected_tables([], reaching={"Orders"}) == set()
+
+
+def test_a_selector_related_only_to_another_selector_becomes_a_parameter():
+    # Pick_Horizon is related to Pick_Detail, and neither reaches Orders: a slicer on either
+    # filters no row of the view, so the selection is still a parameter of the view.
+    rels = [
+        *RELATIONSHIPS,
+        {"from_table": "Pick_Detail", "to_table": "Pick_Horizon"},
+    ]
+    translator = DaxTranslator({})
+    translator.set_model_relationships(rels)
+    translator.set_fact_joins([])
+    rows = _mapping()
+    before = plan_view(
+        "Orders",
+        rows,
+        rows,
+        connected=connected_tables(rels),
+        taken_names=set(),
+        llm_enabled=False,
+        trivial_only=False,
+    )
+    after = plan_view(
+        "Orders",
+        rows,
+        rows,
+        connected=connected_tables(rels, reaching={"Orders"}),
+        taken_names=set(),
+        llm_enabled=False,
+        trivial_only=False,
+    )
+    assert not before.params
+    assert [p.selector for p in after.params.values()] == ["Pick_Horizon[Horizon]"]
+
+
 def test_external_measure_is_declined():
     rows = _mapping(
         [
@@ -480,7 +538,7 @@ def test_emitted_yaml_declares_a_read_parameter_and_no_materialization():
     assert "  - name: pick_horizon_horizon\n" in text
     # A SQL string literal inside the YAML scalar: a bare YAML string is refused on deploy
     # ("default value must be a constant expression").
-    assert '    default: "\'MTD\'"\n' in text
+    assert "    default: \"'MTD'\"\n" in text
     assert yaml.safe_load(text)["parameters"][0]["default"] == "'MTD'"
     assert "materialization" not in text
 
@@ -513,7 +571,13 @@ def test_the_llm_table_context_carries_the_view_parameters():
         is_fact=True,
         full_sql="",
     )
-    params = [{"name": "pick_horizon_horizon", "allowed_values": ["MTD", "YTD"], "default": "MTD"}]
+    params = [
+        {
+            "name": "pick_horizon_horizon",
+            "allowed_values": ["MTD", "YTD"],
+            "default": "MTD",
+        }
+    ]
     ctx = SimpleNamespace(source_columns={}, slicer_parameters=params)
     context = _llm_context(ctx, "Orders", table_info, "cat.sch.orders", [])
     assert "- source table: cat.sch.orders" in context
