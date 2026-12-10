@@ -60,19 +60,49 @@ def installation_search_path() -> str:
     return search_path_setting(database_schema(), pgvector_schema())
 
 
-async def _pgvector_home(conn: AsyncConnection) -> tuple[str, str, str] | None:
-    """(schema, extension owner, schema owner) of pgvector, or None if absent."""
+async def _pgvector_home(
+    conn: AsyncConnection,
+) -> tuple[str, str, str, bool] | None:
+    """(schema, extension owner, schema owner, this role acts as the extension's
+    owner) for pgvector, or None if it is not installed."""
     row = (
         await conn.execute(
             text(
                 "SELECT n.nspname, pg_get_userbyid(e.extowner), "
-                "pg_get_userbyid(n.nspowner) FROM pg_extension e "
+                "pg_get_userbyid(n.nspowner), "
+                "pg_has_role(current_user, e.extowner, 'USAGE') FROM pg_extension e "
                 "JOIN pg_namespace n ON n.oid = e.extnamespace "
                 "WHERE e.extname = 'vector'"
             )
         )
     ).first()
-    return (row[0], row[1], row[2]) if row else None
+    return (row[0], row[1], row[2], bool(row[3])) if row else None
+
+
+async def _move_pgvector_home(conn: AsyncConnection, home: str) -> bool:
+    """``ALTER EXTENSION vector SET SCHEMA public``, as the extension's owner.
+
+    Only the owner may move an extension, and the move also needs CREATE on
+    public (the database owner has it). pgvector is relocatable: columns and
+    indexes refer to its type and operator classes by OID, so they keep working.
+    Best-effort, in a savepoint: when refused, the caller carries on as before.
+    """
+    try:
+        async with conn.begin_nested():
+            await conn.execute(
+                text(f"ALTER EXTENSION vector SET SCHEMA {PGVECTOR_HOME}")
+            )
+    except DBAPIError as error:
+        logger.info(
+            "Could not move pgvector from %s to %s: %s", home, PGVECTOR_HOME, error.orig
+        )
+        return False
+    logger.info(
+        "Moved pgvector from schema %s to %s, where every installation finds it",
+        home,
+        PGVECTOR_HOME,
+    )
+    return True
 
 
 async def ensure_pgvector(conn: AsyncConnection) -> str:
@@ -80,8 +110,9 @@ async def ensure_pgvector(conn: AsyncConnection) -> str:
 
     A plain ``CREATE EXTENSION vector`` installs into the session's CURRENT
     schema, the first on its search path, so a session searching ``kasal`` once
-    put pgvector there. Kasal therefore installs it ``WITH SCHEMA public``, and
-    finds it wherever an earlier release left it. pgvector is not a trusted
+    put pgvector there. Kasal therefore installs it ``WITH SCHEMA public``; when
+    this role owns an extension an earlier release left elsewhere, it moves it to
+    public; otherwise it uses it where it is. pgvector is not a trusted
     extension: when this role may not install it, or may not use the schema it
     is in, startup stops with the statement that fixes it.
     """
@@ -101,7 +132,10 @@ async def ensure_pgvector(conn: AsyncConnection) -> str:
             ) from error
         logger.info("Installed pgvector in schema %s", PGVECTOR_HOME)
         return PGVECTOR_HOME
-    home, extension_owner, schema_owner = found
+    home, extension_owner, schema_owner, owns_extension = found
+    if home != PGVECTOR_HOME and owns_extension:
+        if await _move_pgvector_home(conn, home):
+            return PGVECTOR_HOME
     usable = await conn.scalar(
         text("SELECT has_schema_privilege(current_user, :s, 'USAGE')"), {"s": home}
     )

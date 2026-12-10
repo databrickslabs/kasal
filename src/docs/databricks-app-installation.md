@@ -115,9 +115,11 @@ Complete these once with an administrator, before starting Kasal:
    ALTER EXTENSION vector SET SCHEMA public;  -- as the extension's owner
    ```
 
-   Kasal uses pgvector wherever it is, as long as the app may use that schema.
-   If it may not, startup stops and names both fixes: move the extension, or
-   grant the app `USAGE` on its schema.
+   An app that owns the extension (it installed it) and the database moves it
+   to `public` by itself at startup: only an extension's owner may move it.
+   Otherwise Kasal uses pgvector wherever it is, as long as the app may use that
+   schema. If it may not, startup stops and names both fixes: move the
+   extension, or grant the app `USAGE` on its schema.
 
    The app's resource grant permits schemas and tables, but does not grant the
    superuser capability required to install this extension. Kasal creates its

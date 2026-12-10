@@ -107,8 +107,10 @@ CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
 
 If it is missing and the app cannot install it, startup stops and asks the owner
 to run that statement. An earlier release may have installed it in the `kasal`
-schema instead: if the app may not use that schema, startup stops and asks the
-extension's owner to run `ALTER EXTENSION vector SET SCHEMA public;`.
+schema instead. The app that installed it moves it to `public` by itself on its
+first start with this release. Another app that may not use `kasal` stops at
+startup and asks the extension's owner to run
+`ALTER EXTENSION vector SET SCHEMA public;`, which upgrading the owning app does.
 
 ## Deploy this release
 

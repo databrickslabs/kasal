@@ -383,3 +383,67 @@ async def test_missing_pgvector_goes_in_public_whatever_the_search_path(bare_db)
 
     assert installed == "public"
     assert home == "public"
+
+
+async def _pgvector_home_of(db: _Database) -> str:
+    async with db.inspect.connect() as conn:
+        return await conn.scalar(
+            text(
+                "SELECT extnamespace::regnamespace::text FROM pg_extension "
+                "WHERE extname = 'vector'"
+            )
+        )
+
+
+async def test_the_installation_that_owns_pgvector_moves_it_to_public(
+    bare_db, monkeypatch
+):
+    """Only an extension's owner may move it (no GRANT confers that). When this
+    installation is the owner, as the app that once installed it from a session
+    searching ``kasal`` is, startup moves it to public, and then every other
+    installation finds it there without any grant on ``kasal``."""
+    owner, other = await bare_db.role("a"), await bare_db.role("b")
+    async with bare_db.inspect.connect() as conn:
+        await conn.exec_driver_sql(
+            f'ALTER DATABASE "{bare_db.url.database}" OWNER TO {owner}'
+        )
+        await conn.exec_driver_sql(f"ALTER ROLE {owner} SUPERUSER")  # just to install
+    async with bare_db.engine_as(owner, "kasal") as engine:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("CREATE SCHEMA kasal")
+            await conn.exec_driver_sql("CREATE EXTENSION vector WITH SCHEMA kasal")
+    async with bare_db.inspect.connect() as conn:
+        await conn.exec_driver_sql(f"ALTER ROLE {owner} NOSUPERUSER")
+
+    owner_gaps, owner_memory = await _start(bare_db, owner, "kasal_own", monkeypatch)
+
+    assert owner_gaps == ()
+    assert owner_memory["success"], owner_memory["message"]
+    assert await _pgvector_home_of(bare_db) == "public"
+
+    other_gaps, other_memory = await _start(bare_db, other, "kasal_other", monkeypatch)
+
+    assert other_gaps == ()
+    assert other_memory["success"], other_memory["message"]
+
+
+async def test_an_owner_that_may_not_move_pgvector_uses_it_where_it_is(
+    bare_db, monkeypatch
+):
+    """Moving also needs CREATE on public. Refused, the move rolls back alone
+    and startup uses pgvector where it is."""
+    owner = await bare_db.role("a")  # owns the extension, not the database
+    async with bare_db.inspect.connect() as conn:
+        await conn.exec_driver_sql(f"ALTER ROLE {owner} SUPERUSER")  # just to install
+    async with bare_db.engine_as(owner, "kasal") as engine:
+        async with engine.begin() as conn:
+            await conn.exec_driver_sql("CREATE SCHEMA kasal")
+            await conn.exec_driver_sql("CREATE EXTENSION vector WITH SCHEMA kasal")
+    async with bare_db.inspect.connect() as conn:
+        await conn.exec_driver_sql(f"ALTER ROLE {owner} NOSUPERUSER")
+
+    gaps, memory = await _start(bare_db, owner, "kasal_own", monkeypatch)
+
+    assert gaps == ()
+    assert memory["success"], memory["message"]
+    assert await _pgvector_home_of(bare_db) == "kasal"
