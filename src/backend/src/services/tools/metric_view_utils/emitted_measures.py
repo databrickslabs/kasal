@@ -52,6 +52,7 @@ def _reason(
     dimensions: set[str],
     spec: MetricViewSpec | None = None,
     written: set[str] | None = None,
+    writer_reason: str = "",
 ) -> str:
     placeholder = placeholder_reason(measure.sql_expr)
     if placeholder:
@@ -67,6 +68,10 @@ def _reason(
         return (
             f"{kind}the view has no dimension {missing[0]} for the window to order by"
         )
+    if writer_reason:
+        # What the writer itself found: the join alias the measure reads is not declared, a
+        # column is not one the view has. Named, so the reader sees the cause, not a guess.
+        return f"not written to the view: {writer_reason}"
     return NOT_WRITTEN
 
 
@@ -91,26 +96,52 @@ def _written(text: str) -> tuple[set[str], set[str]] | None:
     return names[0], names[1]
 
 
+def with_writer_reasons(
+    write: Callable[..., str],
+) -> Callable[[str, MetricViewSpec], tuple[str, dict[str, str]]]:
+    """``write(key, spec, dropped)`` as the ``(YAML, writer reasons)`` that ``report_unemitted``
+    reads; ``dropped`` is filled with why each measure the writer leaves out is left out.
+    """
+
+    def call(key: str, spec: MetricViewSpec) -> tuple[str, dict[str, str]]:
+        dropped: dict[str, str] = {}
+        return write(key, spec, dropped), dropped
+
+    return call
+
+
 def report_unemitted(
     specs: dict[str, MetricViewSpec],
-    write: Callable[[str, MetricViewSpec], str],
+    write: Callable[[str, MetricViewSpec], str | tuple[str, dict[str, str]]],
 ) -> dict[str, list[str]]:
     """Move the Power BI measures ``write(key, spec)`` leaves out of a view to
     ``spec.untranslatable``. Returns the moved measure names per view. Column sums (no
-    DAX) are not Power BI measures and are left as they are."""
+    DAX) are not Power BI measures and are left as they are.
+
+    ``write`` returns the view's YAML, or ``(YAML, writer reasons)`` where the reasons name
+    each measure the writer dropped and why (``yaml_emitter.emit_yaml(dropped=...)``).
+    """
     moved: dict[str, list[str]] = {}
     for key, spec in specs.items():
         candidates = [m for m in spec.measures if m.dax_expression and m.sql_expr]
         if not candidates:
             continue
-        written = _written(write(key, spec))
+        output = write(key, spec)
+        text, writer_reasons = output if isinstance(output, tuple) else (output, {})
+        written = _written(text)
         if written is None:
             continue
         measures, dimensions = written
         for measure in candidates:
             if measure.measure_name in measures:
                 continue
-            measure.skip_reason = _reason(measure, dimensions, spec, measures)
+            measure.skip_reason = _reason(
+                measure,
+                dimensions,
+                spec,
+                measures,
+                writer_reasons.get(measure.measure_name, ""),
+            )
             measure.is_translatable = False
             measure.sql_expr = None
             measure.window_spec = None
