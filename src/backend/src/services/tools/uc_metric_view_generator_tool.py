@@ -13,6 +13,12 @@ from typing import Any, Callable, ClassVar, Dict, Optional, Tuple, Type, Union
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.metric_view_utils.config_target import (
+    add_notes as add_config_target_notes,
+)
+from src.services.tools.metric_view_utils.config_target import (
+    retarget as retarget_config,
+)
 from src.services.tools.uc_metric_view_generator_utils.best_effort_step import (
     apply_best_effort,
 )
@@ -118,6 +124,26 @@ def _overlay_options(
         "approximations_raw": get("approximations"),
         "approximation_scope_raw": get("approximation_scope"),
     }
+
+
+def _attach_refinement_feedback(llm_config: dict | None, raw: object) -> None:
+    """Iterative-reconciliation feedback for the DAX LLM, as ``{measure -> hint}`` on
+    ``llm_config`` (only when the LLM fallback is on). Advisory: a feedback that does not parse
+    is logged and left out."""
+    if not raw or llm_config is None:
+        return
+    try:
+        from src.services.tools.metric_view_utils.reconciliation import (
+            feedback_to_prompt_map,
+        )
+
+        fb_map = feedback_to_prompt_map(parse_json_input(raw, None))
+        if fb_map:
+            llm_config["refinement_feedback_by_measure"] = fb_map
+    except Exception as e:  # feedback is advisory
+        logger.warning(
+            "[UCMV] Could not parse refinement_feedback: %s", e, exc_info=True
+        )
 
 
 def _looks_like_json(v: Any) -> bool:
@@ -785,23 +811,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             in_recon_loop=bool(kwargs.get("_in_recon_loop")),
         )
 
-        # Iterative-reconciliation feedback → DAX LLM. Normalised to {measure -> hint}
-        # and only used when LLM fallback is on.
-        rf_raw = _get_json("refinement_feedback")
-        if rf_raw and llm_config is not None:
-            try:
-                from src.services.tools.metric_view_utils.reconciliation import (
-                    feedback_to_prompt_map,
-                )
-
-                fb_map = feedback_to_prompt_map(_parse_json_input(rf_raw, None))
-                if fb_map:
-                    llm_config["refinement_feedback_by_measure"] = fb_map
-            except Exception as e:  # feedback is advisory
-                logger.warning(
-                    "[UCMV] Could not parse refinement_feedback: %s", e, exc_info=True
-                )
-
+        _attach_refinement_feedback(llm_config, _get_json("refinement_feedback"))
         try:
             measures = _parse_json_input(raw.measures, [])
             mquery_entries = _parse_json_input(raw.mquery, [])
@@ -827,6 +837,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             pinned_overrides=pin_plan.overrides,
             **_overlay_options(_get, _get_json),
         )
+        retargeted = retarget_config(config, catalog, schema)  # made for another target
         # The whole M per table, before the M → SQL recovery; row limits: source_approximation.
         mquery_entries = restore_full_mquery(apply_source_option(mquery_entries, config), config)
         raw_source_by_name = capture_raw_sources(mquery_entries)
@@ -1005,6 +1016,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             # Rerun pins: which measures kept their previous SQL (empty without previous_output).
             **pin_report(pipeline),
         }
+        add_config_target_notes(output, retargeted, config, catalog, schema)
         output_json = json.dumps(output, indent=2)
 
         # Durable raw DAX persistence (Lakebase / conversion_history), fail-open.
