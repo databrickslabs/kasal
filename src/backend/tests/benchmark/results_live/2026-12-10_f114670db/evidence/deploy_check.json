@@ -1,0 +1,75 @@
+{
+  "summary": {
+    "total": 2,
+    "verified": 0,
+    "differs": 0,
+    "external_additive_change": 0,
+    "not_metric_view": 0,
+    "missing": 0,
+    "ok": 2,
+    "failing": 0,
+    "skipped": 0,
+    "not_checked": 0,
+    "error": 0,
+    "measures_failing": 0
+  },
+  "results": {
+    "Fact_Sales": {
+      "status": "ok",
+      "view_name": "main.kasal_bench_hl.fact_sales",
+      "measures": 10,
+      "failing": 0,
+      "slow": 0,
+      "not_checked": 0,
+      "per_measure": {
+        "quantity": {
+          "status": "ok"
+        },
+        "gross_revenue": {
+          "status": "ok"
+        },
+        "net_revenue": {
+          "status": "ok"
+        },
+        "order_count": {
+          "status": "ok"
+        },
+        "avg_order_value": {
+          "status": "ok"
+        },
+        "discount_pct": {
+          "status": "ok"
+        },
+        "net_revenue_ytd": {
+          "status": "ok",
+          "groups": 84,
+          "grouped_by": "date_month"
+        },
+        "net_revenue_py": {
+          "status": "ok",
+          "groups": 84,
+          "grouped_by": "date_month"
+        },
+        "revenue_vs_target_pct": {
+          "status": "ok"
+        },
+        "old_margin_pct": {
+          "status": "ok"
+        }
+      }
+    },
+    "Sales_Targets": {
+      "status": "ok",
+      "view_name": "main.kasal_bench_hl.sales_targets",
+      "measures": 1,
+      "failing": 0,
+      "slow": 0,
+      "not_checked": 0,
+      "per_measure": {
+        "target_revenue": {
+          "status": "ok"
+        }
+      }
+    }
+  }
+}
