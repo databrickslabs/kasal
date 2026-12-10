@@ -8,6 +8,7 @@ files cannot tell which crew was meant. These tests pin the three together.
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -170,3 +171,35 @@ def test_no_example_tells_the_agent_to_pass_execution_inputs(path: Path) -> None
 
     assert "execution inputs" not in text
     assert "execution_inputs" not in text
+
+
+TEMPLATE = EXAMPLES.parents[2] / "packaging" / "kasal" / "sdk" / "templates" / "kasal.yml"
+
+
+def _scaffold_definitions() -> list[Path]:
+    """The crew and flow files the scaffold's ``kasal.yml`` runs, as the examples ship them."""
+    names = re.findall(
+        r"^\s*definition:\s*(?:crews|flows)/(\S+\.json)\s*$",
+        TEMPLATE.read_text(encoding="utf-8"),
+        re.M,
+    )
+    return [EXAMPLES / name for name in sorted(set(names))]
+
+
+def test_the_scaffold_runs_shipped_definitions():
+    paths = _scaffold_definitions()
+    assert len(paths) >= 7
+    assert all(path.is_file() for path in paths)
+
+
+@pytest.mark.parametrize("path", _scaffold_definitions(), ids=lambda p: p.name)
+def test_no_scaffold_definition_asks_to_configure_before_running(path: Path) -> None:
+    """A headless run has no one to configure a tool: the configuration is set.
+
+    "Before running, configure the tool config with:" made the mapper agent ask for
+    catalog, schema and title instead of calling its tool (a real run on 2026-12-10), so
+    the dashboard steps stopped there. The tasks say the configuration is already set.
+    """
+    text = path.read_text(encoding="utf-8").lower()
+    assert not re.search(r"before running\W+(?:\w+\W+){0,3}configure", text)
+    assert "configure the tool config" not in text
