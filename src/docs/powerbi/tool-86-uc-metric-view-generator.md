@@ -309,7 +309,7 @@ The option does not depend on read mode (`read_from_source_layer`): the plan rea
 
 Not translated this way, each a gap with its reason (`limitations.slicer_parameters`):
 
-- a test inside an expression (`[M] * IF(ISFILTERED(...), 1, 2)`), a test combined with `&&` / `||`, a test of something other than a column or table;
+- a test inside an expression (`[M] * IF(ISFILTERED(...), 1, 2)`), a `NOT` of a compound condition, a test of something other than a column or table, a condition on a measure's value (`ISBLANK([M])`). A switch or `IF` whose conditions are tests combined with `&&` / `||` / `NOT` and parentheses IS translated: each test is a parameter and the condition is a `CASE WHEN` over them (`(p1 = 1 AND p2 = 0)`); the stated difference names each test and the default. A metric view has no query context to introspect, so the refusals above stay gaps and their reasons say so;
 - a `SELECTEDVALUE` of a table with a relationship to the model (a dimension: grouped by that column, Power BI gives each row's value, and the parameter would not filter the fact);
 - a selector no text literal is compared with and without a text alternate (a numeric selector; a numeric what-if is the what-if route), a selector read with different alternates in one view (one parameter has one default), any selector when the run has no relationships;
 - a measure whose table has no view, a branch the rules do not translate (with `use_llm_fallback`, the LLM may translate a slicer reader; never a test of the query's filters).
