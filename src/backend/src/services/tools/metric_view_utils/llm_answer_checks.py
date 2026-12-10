@@ -145,6 +145,8 @@ class KnownNames:
     names: frozenset[str] = frozenset()
     # The rules' SQL of the view's measures, by Power BI name: what a reference keeps.
     measure_sql: Mapping[str, str] = field(default_factory=dict)
+    # The other facts of the model (tables with a source that are neither this fact nor a join).
+    other_facts: frozenset[str] = frozenset()
 
     def with_names(self, names: Iterable[str]) -> "KnownNames":
         return KnownNames(
@@ -152,10 +154,13 @@ class KnownNames:
             self.joins,
             self.names | {n.lower() for n in names},
             self.measure_sql,
+            self.other_facts,
         )
 
     def with_measure_sql(self, measure_sql: Mapping[str, str]) -> "KnownNames":
-        return KnownNames(self.fact, self.joins, self.names, dict(measure_sql))
+        return KnownNames(
+            self.fact, self.joins, self.names, dict(measure_sql), self.other_facts
+        )
 
 
 def _letters(name: str) -> str:
@@ -343,8 +348,29 @@ def known_names(
             table_columns(tables.get(key), source_columns.get(key)) if key else None
         )
         joined[alias] = tuple(columns) if columns is not None else None
+    reached = {table_key.lower(), *(alias.lower() for alias in joined)}
     return KnownNames(
         tuple(fact) if fact is not None else None,
         joined,
         frozenset(n.lower() for n in names if n),
+        other_facts=frozenset(
+            key
+            for key, info in tables.items()
+            if info.is_fact and info.source_table and key.lower() not in reached
+        ),
     )
+
+
+def other_fact_violation(dax: str, known: KnownNames | None) -> str | None:
+    """An approximation of a DAX that reads another fact of the model: the view has none of that
+    fact's rows, so the closest form leaves its terms out (reads them as 0) or reads them from
+    this fact's columns. Refused with the fact named (``dax_llm_approximation``)."""
+    if known is None:
+        return None
+    for table in sorted(known.other_facts):
+        if re.search(rf"(?<![\w'])'?{re.escape(table)}'?\s*(\[|[,)])", dax, re.IGNORECASE):
+            return (
+                f"the DAX reads {table}, another fact: the view has none of its rows, so the "
+                "closest form would leave its terms out"
+            )
+    return None

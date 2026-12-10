@@ -47,7 +47,7 @@ from .data_classes import MetricViewSpec, TranslationResult
 from .selection_grouping import PREFIX as SELECTION_PREFIX
 from .selection_grouping import GroupingShape, GroupingTest, parse_grouping, settle
 from .selection_measures import selection_mode, selector_difference
-from .slicer_branch import branch_sql
+from .slicer_branch import branch_sql, llm_refs
 from .slicer_parameter_dax import (
     EXTERNAL_MEASURE,
     CaseShape,
@@ -194,6 +194,7 @@ class ViewSlicerPlan:
     # reference is read there (MEASURE() of a fact's measure); empty / None on other views.
     group_facts: set[str] = field(default_factory=set)
     measure_ref: Callable[[str], str | None] | None = None
+    view_refs: dict[str, str] = field(default_factory=dict)  # slicer_branch.llm_refs
 
     def public_parameters(self) -> list[dict[str, object]]:
         """The parameters the LLM context names (those with a default, so usable)."""
@@ -436,6 +437,7 @@ def finish_view(
     reserved = {str(d.get("name", "")) for d in spec.dimensions} | set(
         spec.fact_columns
     )
+    plan.view_refs = llm_refs(spec.measures)
     for name, reason in plan.declined.items():
         row = plan.measure_rows.get(name)
         if row is not None and reads_query_grouping(_dax(row)):
@@ -706,7 +708,12 @@ def _branch_sql(
             ref = plan.measure_ref(name)
             if ref:
                 return ref
-        return _branch_sql(plan, plan.reference_dax(name), translator, depth + 1)
+        try:
+            return _branch_sql(plan, plan.reference_dax(name), translator, depth + 1)
+        except DispatchDecline:  # not rebuilt by the rules: the view's LLM translation
+            if name in plan.view_refs:
+                return plan.view_refs[name]
+            raise
 
     def translate_text(text: str) -> str:
         if EXTERNAL_MEASURE.search(text):

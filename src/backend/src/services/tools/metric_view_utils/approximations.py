@@ -38,6 +38,9 @@ MODES = ("off", "label")
 #: ``label`` by default: like Power BI's own import of a model into a metric view, a measure with
 #: no exact form is placed with its closest form, and every count keeps it apart from the exact ones.
 DEFAULT = "label"
+#: Key the approximation round sets on an answer it judges (``dax_llm_fallback._apply_parsed``):
+#: the answer's statement covers a row iterator read at the query's grain.
+APPROXIMATING = "_approximating"
 #: The comment marker of an approximated measure (``yaml_measure_render``).
 COMMENT_MARKER = "APPROXIMATION: "
 #: Where an approximation came from, in the answer's list.

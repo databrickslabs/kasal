@@ -297,6 +297,7 @@ def detect_lost_dax_component(
     *,
     windowed: bool = False,
     removal_windowed: bool = False,
+    iterator_stated: bool = False,
 ) -> str | None:
     """Compare the ORIGINAL DAX against the GENERATED SQL and return a reason when
     the SQL silently DROPPED a component the DAX clearly had — producing valid
@@ -356,8 +357,8 @@ def detect_lost_dax_component(
         )
 
     # 1e. An iterator over a bare [X]: the measure (or a column) is evaluated per row, and no
-    #     aggregate of the rows is that.
-    if _iterator_over_bare_reference(dax):
+    #     aggregate of the rows is that (an approximation states it: ``iterator_stated``).
+    if not iterator_stated and _iterator_over_bare_reference(dax):
         return (
             "row iterator over a bare [name] — the value is evaluated per row (a measure "
             "or a column of the row), not an aggregate of the rows"
@@ -539,6 +540,7 @@ def rejection_reason(
     *,
     windowed: bool = False,
     removal_windowed: bool = False,
+    approximated: bool = False,
 ) -> str | None:
     """Why a translated (non-base) measure must not be emitted, None when it may be.
 
@@ -546,7 +548,9 @@ def rejection_reason(
     before the LLM step (so a rejected measure is still offered to the LLM), the LLM's own
     answer, and the pipeline once more on the finished view. The SQL is judged as it would
     be emitted (after ``sanitize_measure_sql``). ``windowed``: the measure carries a
-    window, which the SQL text does not show."""
+    window, which the SQL text does not show. ``approximated``: the answer is a labelled
+    approximation, whose statement says the iterator is read at the query's grain; only the
+    row-iterator check is lifted for it, every other check applies."""
     if not sql:
         return None
     emitted, _note = sanitize_measure_sql(sql, is_base=False)
@@ -568,6 +572,7 @@ def rejection_reason(
             emitted,
             windowed=windowed,
             removal_windowed=removal_windowed,
+            iterator_stated=approximated,
         )
     )
 

@@ -18,6 +18,7 @@ from typing import Callable
 
 from src.services.settings.engine_settings import setting as engine_setting
 
+from .approximations import APPROXIMATING
 from .data_classes import TranslationResult
 from .dax_llm_prompts import _BATCH_OUTPUT_CONTRACT as _BATCH_OUTPUT_CONTRACT
 from .dax_llm_prompts import _FALLBACK_INSTRUCTIONS as _FALLBACK_INSTRUCTIONS
@@ -42,6 +43,7 @@ from .llm_answer_checks import (
     KnownNames,
     constant_violation,
     identifier_violation,
+    other_fact_violation,
     referenced_filter_violation,
 )
 from .llm_reference_check import column_violation, reference_violation
@@ -209,7 +211,8 @@ def _apply_parsed(
         # marked target labels the measure when its window is placed (context_removal).
         removed = whole_dax_removal(measure.dax_expression, allselected_as_all)
         violation = rejection_reason(
-            measure.dax_expression, sql_expr, removal_windowed=bool(removed)
+            measure.dax_expression, sql_expr, removal_windowed=bool(removed),
+            approximated=bool(parsed.get(APPROXIMATING)),
         )
         if removed and violation is None:
             violation = answer_keeps_removed(removed, sql_expr)
@@ -237,6 +240,12 @@ def _apply_parsed(
                     known_names,
                     original_to_snake,
                 )
+                # An approximation may not stand in for another fact's terms.
+                or (
+                    parsed.get(APPROXIMATING)
+                    and other_fact_violation(measure.dax_expression or "", known_names)
+                )
+                or None
             )
         if violation:
             logger.warning(
@@ -534,9 +543,9 @@ async def _retry_and_approximate(
 ) -> None:
     """After the exact batches: the declined readers of a measure translated in the same call get
     one more offer; then, with ``approximate`` (option ``approximations: label``), the declined
-    measures get one approximation round (``dax_llm_approximation``), and a declined measure
-    that reads one just approximated one more exact offer (its label is inherited later,
-    ``approximations.inherit``)."""
+    measures get the approximation round (``dax_llm_approximation.approximation_rounds``),
+    dependencies first: a declined measure that reads one just approximated gets one more exact
+    offer (its label is inherited later, ``approximations.inherit``)."""
     context = (
         table_key, model, table_context, feedback, domain_context,
         time_intel_enabled, view_columns, measure_dax, known_names,
@@ -546,22 +555,18 @@ async def _retry_and_approximate(
     )
     if not approximate:
         return
-    from .dax_llm_approximation import approximate_declined
+    from .dax_llm_approximation import approximation_rounds
 
-    placed = await approximate_declined(
-        measures, base_names=base_names, table_key=table_key, model=model,
-        table_context=table_context, domain_context=domain_context,
+    async def retry_readers(placed: set[str]) -> None:
+        await _retry_declined_readers(
+            candidates, placed, base_names, original_to_snake, *context
+        )
+
+    await approximation_rounds(
+        measures, base_names=base_names, original_to_snake=original_to_snake,
+        measure_dax=measure_dax, retry_readers=retry_readers, table_key=table_key,
+        model=model, table_context=table_context, domain_context=domain_context,
         time_intel_enabled=time_intel_enabled, apply=apply, batch_size=batch_size,
-        # The view's measures with no translation (measure_dax holds every measure of it).
-        other_untranslated=set(measure_dax or {}) - set(original_to_snake),
-        translated_names=set(original_to_snake),
-    )
-    for m in measures:
-        if m.is_translatable and m.original_name.strip().lower() in placed:
-            base_names.add(m.measure_name)
-            original_to_snake[m.original_name] = m.measure_name
-    await _retry_declined_readers(
-        candidates, placed, base_names, original_to_snake, *context
     )
 
 

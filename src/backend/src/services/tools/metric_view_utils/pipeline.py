@@ -972,6 +972,7 @@ class MetricViewPipeline:
                     getattr(m, "dax_expression", ""),
                     new_sql,
                     windowed=context_removal.is_windowed(m),
+                    approximated=bool(getattr(m, "approximation", "")),
                 )
             if bad:
                 m.is_translatable = False
