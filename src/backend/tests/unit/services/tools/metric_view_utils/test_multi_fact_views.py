@@ -60,7 +60,10 @@ def test_the_facts_views_are_the_same_with_the_option_on(
 def test_read_mode_unions_the_facts_source_views() -> None:
     answer = model.generate({**ON, "read_from_source_layer": True})
     view = yaml.safe_load(answer["yaml"][VIEW])
-    assert "FROM `main`.`mf_test`.`src_orders` AS f" in view["source"]
+    # Orders' own view reads a query over its source view (it carries the disconnected
+    # total over Budget since that works in read mode too); its arm reads the same query.
+    assert "FROM main.mf_test.src_orders" in view["source"]
+    assert "main.mf_test.src_budget" in view["source"]
     assert "FROM `main`.`mf_test`.`src_shipments` AS f" in view["source"]
     assert {j["source"] for j in view["joins"]} == {
         "main.mf_test.src_calendar",
