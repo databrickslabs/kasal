@@ -140,7 +140,7 @@ Four switches exist only on the command line: `--allow-host`, `--trust`, `--repl
 
 When the runs have returned, the command builds one record per model from `<output_dir>/benchmark/` (with a model list: `<output_dir>/benchmark/<model>/`):
 
-- A run named `benchmark_check` (the deployer in mode `check`) is read as well when it is among the runs and succeeded.
+- A run named `benchmark_check` (the deployer in mode `check`) is read as well when it is among the runs and succeeded. The check sends a statement again when it fails transiently (a broken or timed-out connection, HTTP 429 or 5xx; not a 401, a 403 such as an IP access list, or a SQL error). A measure that still fails that way is `not_checked`, not failing, and the answer's `summary.views_not_checked` and `warnings` (`tool_warnings` in `result.json`) name the views. When no session can be opened on the network, every view is `not_checked` and the answer keeps the shape of a check, so the benchmark is still recorded.
 - The record is `live` when the answer of `benchmark` holds a comparison with Power BI, and `offline` otherwise.
 - The endpoint in the record is the run's `llm_model` when its `use_llm_fallback` is true (the generator's default model when none is set), and none otherwise. It is read from the settings and the crew file, not measured.
 - The class of each measure is read from the file the variable `benchmark_inventory` names, relative to the settings file, when it is set.

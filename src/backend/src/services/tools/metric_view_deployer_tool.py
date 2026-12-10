@@ -43,8 +43,9 @@ from src.services.tools.metric_view_deployer_utils.grants import (
 )
 from src.services.tools.metric_view_deployer_utils.inspection import (
     check_one,
+    check_session,
     deploy_output,
-    inspection_summary,
+    inspection_answer,
 )
 from src.services.tools.metric_view_deployer_utils.reconciliation_gate import gate
 from src.services.tools.metric_view_deployer_utils.schema import (
@@ -61,6 +62,7 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     sql_name,
     view_fqn,
 )
+from src.services.tools.metric_view_deployer_utils.transient import http_failure
 from src.services.tools.metric_view_deployer_utils.yaml_safety import yaml_is_safe
 from src.services.tools.metric_view_utils.raw_fields import as_map, opt_str
 
@@ -217,11 +219,7 @@ class MetricViewDeployerTool(BaseTool):
             sql,
         )
         if resp.status_code not in (200, 201):
-            return {
-                "success": False,
-                "http_status": resp.status_code,
-                "error": resp.text[:500],
-            }
+            return http_failure(resp)
 
         data = resp.json()
         statement_id = data.get("statement_id")
@@ -236,6 +234,8 @@ class MetricViewDeployerTool(BaseTool):
                     f"{url}/{statement_id}", headers=headers, timeout=30
                 )
             )
+            if pr.status_code != 200:  # an error page (a gateway 502) is no status
+                return http_failure(pr)
             data = pr.json()
             state = data.get("status", {}).get("state", "")
             polls += 1
@@ -676,7 +676,18 @@ class MetricViewDeployerTool(BaseTool):
         """verify / check modes: read-only inspection of the deployed views."""
         if not opts.warehouse_id:
             return json.dumps({"error": f"warehouse_id is required for mode {mode!r}"})
-        runner, error = self._open_session(opts)
+        if mode == "check":  # a network that drops: retried, then "not checked"
+            names = {
+                k: view_fqn(*_view_parts(k, opts.catalog, opts.schema))
+                for k in yaml_specs
+            }
+            runner, error, offline = check_session(
+                lambda: self._open_session(opts), names, yaml_specs
+            )
+            if offline is not None:
+                return json.dumps(offline, indent=2)
+        else:
+            runner, error = self._open_session(opts)
         if runner is None:
             return json.dumps({"error": error or "Authentication failed"})
         results: dict[str, dict[str, object]] = {}
@@ -706,15 +717,7 @@ class MetricViewDeployerTool(BaseTool):
                     "view_name": view_name,
                     "message": str(e),
                 }
-        return json.dumps(
-            {
-                "mode": mode,
-                "results": results,
-                "summary": inspection_summary(results),
-                "yaml": yaml_specs,
-            },
-            indent=2,
-        )
+        return json.dumps(inspection_answer(mode, results, yaml_specs), indent=2)
 
     def _run(self, **kwargs: object) -> str:
         def _get(key: str) -> object:
