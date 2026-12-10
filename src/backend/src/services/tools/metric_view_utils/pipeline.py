@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from dataclasses import replace
 from typing import Any
 
@@ -41,6 +42,7 @@ from .scan_columns import extract_columns_from_scan, extract_source_table_from_s
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
 from .sourceless_tables import demote_rooted, rooted_measures, sourceless_tables
+from .unplaced_measures import collect_unplaced
 from .source_columns import (
     QUALIFIER,
     column_renames,
@@ -229,6 +231,8 @@ class MetricViewPipeline:
         )
         self._model_relationships: list[dict] = relationships or []
         self._rooted: dict[str, str] = {}  # measures on a table with no source
+        # (home table, measure) for each measure in no view, with its reason
+        self.unplaced: list[tuple[str, TranslationResult]] = []
         self._slicer = SlicerReport()  # selector measures' outcome (slicer_parameters)
         self.join_detector = JoinDetector(mquery_tables, config=self.config)
 
@@ -370,6 +374,18 @@ class MetricViewPipeline:
         if unwritten:
             self._limitations["measures_not_written"] = unwritten
         self._record_slicer_report()
+        # Every measure in no view gets its reason (unplaced_measures.py).
+        self.unplaced = collect_unplaced(
+            measure_groups,
+            self.all_specs,
+            self.mquery_tables,
+            self._rooted,
+            self.translator,
+        )
+        if self.unplaced:
+            self._limitations["measures_on_no_view"] = dict(
+                Counter(table for table, _ in self.unplaced)
+            )
         return self.all_specs
 
     # ── Run phases (each step of run(), in execution order) ───────────

@@ -66,6 +66,14 @@ def to_snake_case(name: str) -> str:
     return s
 
 
+def free_name(wanted: str, taken: set[str]) -> str:
+    """``wanted_2``, ``wanted_3``... the first that is not in ``taken``."""
+    number = 2
+    while f"{wanted}_{number}" in taken:
+        number += 1
+    return f"{wanted}_{number}"
+
+
 def col_to_readable(col_name: str) -> str:
     """Convert snake_case column to readable comment."""
     return col_name.replace("_", " ").strip().capitalize()
