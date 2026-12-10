@@ -1,0 +1,37 @@
+[
+  {
+    "table_name": "Orders",
+    "transpiled_sql": "SELECT order_date, store_id, product_id, SUM(amount) AS amount, SUM(qty) AS qty FROM main.kasal_benchmark_multi_fact.orders GROUP BY order_date, store_id, product_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Shipments",
+    "transpiled_sql": "SELECT ship_date, store_id, SUM(shipped_qty) AS shipped_qty, SUM(freight) AS freight FROM main.kasal_benchmark_multi_fact.shipments GROUP BY ship_date, store_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Returns",
+    "transpiled_sql": "SELECT return_date, store_id, product_id, SUM(returned_qty) AS returned_qty FROM main.kasal_benchmark_multi_fact.returns GROUP BY return_date, store_id, product_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Stock",
+    "transpiled_sql": "SELECT product_id, SUM(on_hand) AS on_hand FROM main.kasal_benchmark_multi_fact.stock GROUP BY product_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Calendar",
+    "transpiled_sql": "SELECT date, year, month FROM main.kasal_benchmark_multi_fact.calendar",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Store",
+    "transpiled_sql": "SELECT store_id, store_name, region FROM main.kasal_benchmark_multi_fact.store",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Product",
+    "transpiled_sql": "SELECT product_id, product_name, category FROM main.kasal_benchmark_multi_fact.product",
+    "validation_passed": "Yes"
+  }
+]

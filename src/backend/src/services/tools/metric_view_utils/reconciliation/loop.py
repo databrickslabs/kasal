@@ -77,6 +77,8 @@ class LoopResult:
 
 #: Failure keys that are not a metric view of ``final_yaml`` (a source view, an uncompared view).
 _NOT_A_VIEW_FAILURE = ("source_layer:", "mapping:")
+# ``deploy_outcome`` prefixes the deployer's status: "skipped" is a view never sent.
+_SKIPPED = "skipped:"
 
 
 def refused_views(result: LoopResult) -> dict[str, str]:
@@ -89,11 +91,37 @@ def refused_views(result: LoopResult) -> dict[str, str]:
         return {}
     return {
         view: error
+        for view, error in _failed_views(result).items()
+        if not _never_sent(error)
+    }
+
+
+def not_sent_views(result: LoopResult) -> dict[str, str]:
+    """``{view: reason}``: the views of ``final_yaml`` the deployer skipped without sending them
+    (no measure, or a TODO placeholder source). They are not refused by the warehouse; the
+    run reports them apart (``refused_views`` has the rest)."""
+    if result.stop_reason == "deploy_failed":
+        return {}
+    return {
+        view: error
+        for view, error in _failed_views(result).items()
+        if _never_sent(error)
+    }
+
+
+def _failed_views(result: LoopResult) -> dict[str, str]:
+    return {
+        view: error
         for view, error in result.final_failures.items()
         if view in result.final_yaml
         and view not in result.best_by_view
         and not view.startswith(_NOT_A_VIEW_FAILURE)
     }
+
+
+def _never_sent(error: str) -> bool:
+    """The deployer's ``skipped`` outcome: the view was not sent to the warehouse."""
+    return error.startswith(_SKIPPED)
 
 
 def _overall_pct(recon_report: RawMap) -> Optional[float]:

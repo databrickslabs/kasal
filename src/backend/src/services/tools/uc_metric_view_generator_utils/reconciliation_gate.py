@@ -71,6 +71,9 @@ def store_final_definitions(
     save = getattr(tool, "_save_dax_to_conversion_history", None)
     refused = loop_out.get("deploy_refused")
     refused_names = [str(k) for k in refused] if isinstance(refused, Mapping) else []
+    not_sent = loop_out.get("deploy_not_sent")
+    if isinstance(not_sent, Mapping):
+        refused_names += [str(k) for k in not_sent]
     if not isinstance(definitions, Mapping) or save is None:
         return
     definitions = {**dict(definitions), **{name: "" for name in refused_names}}

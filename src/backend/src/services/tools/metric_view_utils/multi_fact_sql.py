@@ -228,6 +228,25 @@ def replace_source_refs(text: str, names: Mapping[str, str]) -> str:
     return _SOURCE_REF.sub(sub, text)
 
 
+def spell_source_refs(text: str, order: Iterable[str]) -> str:
+    """``text`` with each ``source.<col>`` written as the union's own spelling of ``col``.
+
+    The translator may write a column as the DAX names it (``source.Y``) while the union
+    projects the fact's spelling (``y``); the writer checks the names case-sensitively, so
+    such a measure is dropped as reading a column the view does not have. A reference with
+    no union column of that name (any case) is left as it is.
+    """
+    names = {c.lower(): c for c in order}
+
+    def sub(m: re.Match[str]) -> str:
+        own = names.get((m.group(1) or m.group(2)).lower())
+        if own is None or not re.fullmatch(r"\w+", own):
+            return m.group(0)
+        return f"source.{own}"
+
+    return _SOURCE_REF.sub(sub, text)
+
+
 def quote(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 

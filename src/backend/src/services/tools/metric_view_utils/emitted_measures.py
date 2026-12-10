@@ -70,6 +70,17 @@ def _reason(
     return NOT_WRITTEN
 
 
+def unwritten_reason(
+    measure: TranslationResult,
+    dimensions: set[str],
+    spec: MetricViewSpec,
+    written: set[str],
+) -> str:
+    """Why the writer leaves ``measure`` out of the view whose written measures are
+    ``written`` and dimensions ``dimensions``."""
+    return _reason(measure, dimensions, spec, written)
+
+
 def _written(text: str) -> tuple[set[str], set[str]] | None:
     """The measure and dimension names of a written view, None when it cannot be read."""
     if not text.strip():

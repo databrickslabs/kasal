@@ -33,6 +33,7 @@ from src.services.tools.metric_view_utils.reconciliation import (
 )
 from src.services.tools.metric_view_utils.reconciliation.loop import (
     LoopResult,
+    not_sent_views,
     refused_views,
 )
 from src.services.tools.metric_view_utils.reconciliation.review_list import (
@@ -49,6 +50,7 @@ from src.services.tools.uc_metric_view_generator_utils.manual_overrides import (
     parse_manual_overrides,
 )
 from src.services.tools.ucmv_recon_warnings import (
+    not_sent_problems,
     refused_problems,
     run_problems,
     uncompared_warning,
@@ -386,6 +388,7 @@ def run_iterative_ucmv_generation(
     problems = run_problems(as_map(source_layer.get("report")), result.stop_reason)
     problems += uncompared_warning(as_map(output["reconciliation_status"]))
     problems += refused_problems(as_map(output.get("deploy_refused")))
+    problems += not_sent_problems(as_map(output.get("deploy_not_sent")))
     if problems:
         # A headless run lists these under tool_warnings (kasal.sdk.tool_flags).
         output["warnings"] = [*as_list(output.get("warnings")), *problems]
@@ -395,22 +398,36 @@ def run_iterative_ucmv_generation(
 
 def refused_output(result: LoopResult) -> dict[str, object]:
     """The answer's ``yaml`` without the views that did not deploy, healing included
-    (``refused_views``), and those views under ``deploy_refused`` with their error. The run's
-    files and a later deploy step then get what the loop deployed, not a view the warehouse
-    already refused."""
+    (``refused_views``), and those views under ``deploy_refused`` with their error. The views
+    the deployer never sent (``not_sent_views``: no measure, or a TODO source) are left out
+    of ``yaml`` too, under ``deploy_not_sent``, apart from the refused ones. The run's files
+    and a later deploy step then get what the loop deployed, not a view the warehouse
+    already refused or one that was never sent."""
     final_yaml = dict(result.final_yaml or {})
     refused = refused_views(result)
-    if not refused:
+    not_sent = not_sent_views(result)
+    if not refused and not not_sent:
         return {"yaml": final_yaml}
-    return {
-        "yaml": {k: v for k, v in final_yaml.items() if k not in refused},
+    out: dict[str, object] = {
+        "yaml": {
+            k: v
+            for k, v in final_yaml.items()
+            if k not in refused and k not in not_sent
+        }
+    }
+    if refused:
         # The refused YAML stays readable here (the review list names its measures), apart
         # from the definitions.
-        "deploy_refused": {
+        out["deploy_refused"] = {
             k: {"error": v, "yaml": final_yaml.get(k)}
             for k, v in sorted(refused.items())
-        },
-    }
+        }
+    if not_sent:
+        out["deploy_not_sent"] = {
+            k: {"reason": v, "yaml": final_yaml.get(k)}
+            for k, v in sorted(not_sent.items())
+        }
+    return out
 
 
 # Power BI credential/id fields on the generator → the reconciliation tool's

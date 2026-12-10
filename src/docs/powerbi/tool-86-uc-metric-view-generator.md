@@ -410,6 +410,10 @@ Such a table keeps its own view and its own measures. A measure homed on it that
   - an aggregate that reads a column several facts have (`company_code` in both).
 - A measure that a fact's view already translates is not moved.
 
+**Written, and no empty view** (`multi_fact_projection.py`). The combining measures are spelled as the union's columns: a translation that names a fact column in the DAX's case (`source.Y` over the column `y`) is written as the union projects it, since the writer compares names case-sensitively and dropped such a measure. The writer's check then runs on the combined view as on every other view: a combining measure it would leave out moves to the view's untranslated list with the writer's reason, and a view with no combining measure left is not generated and not listed (its measures are in no view, each with its reason).
+
+**Join keys.** Each conformed join's key is a dimension of the combined view under the fact-side name the single-fact views use (`comp_code`, read as `dim_geo.comp_code` through the join), unless a dimension already reads it.
+
 The output lists each view's facts, measures and untranslated measures under `limitations.multi_fact_views.views`.
 
 **Verified.**
