@@ -232,6 +232,69 @@ class TestFromAScannerPayload:
         assert "month_name" in {d["name"] for d in doc["dimensions"]}
 
 
+class TestFromTmdlKinds:
+    """Only TMDL was read (the Admin Scanner refused): the kinds come from its ``dataType``,
+    and a date key built from a period code (``DATE(LEFT(...), RIGHT(...), 1)``) translates.
+    """
+
+    PERIOD_KEY = "DATE(LEFT(Fact_Sales[period], 4), RIGHT(Fact_Sales[period], 2), 01)"
+    TMDL = (
+        "table Fact_Sales\n"
+        "\tcolumn plant_code\n"
+        "\t\tdataType: string\n"
+        "\tcolumn period\n"
+        "\t\tdataType: int64\n"
+        "\tcolumn amount\n"
+        "\t\tdataType: double\n"
+        "\tcolumn date_key\n"
+        "\t\tdataType: dateTime\n"
+        f"\t\texpression: {PERIOD_KEY}\n"
+    )
+
+    def test_period_code_date_key_joins_the_calendar(self):
+        import base64
+
+        from src.services.tools.metric_view_utils.tmdl_enrichment import (
+            extract_calculated_columns_from_tmdl,
+            extract_column_kinds_from_tmdl,
+        )
+
+        parts = [
+            {
+                "path": "definition/tables/Fact_Sales.tmdl",
+                "payload": base64.b64encode(self.TMDL.encode()).decode(),
+            }
+        ]
+        config = _config(calc_expression=None)
+        config["calculated_columns"] = extract_calculated_columns_from_tmdl(parts)
+        config["calculated_column_kinds"] = extract_column_kinds_from_tmdl(parts)
+        columns = {**SOURCE_COLUMNS, "Fact_Sales": ["plant_code", "period", "amount"]}
+        pipeline = _run(config, source_columns=columns)
+        ddl = _ddl(pipeline)
+        assert "AS date_key" in ddl
+        assert "CAST(left(COALESCE(CAST(`period` AS STRING), '')" in ddl
+        assert _yaml(pipeline)["joins"][0]["on"] == "source.date_key = dim_cal.date_id"
+
+
+class TestTheLlmChecksSeeTranslatedColumns:
+    def test_the_table_context_lists_the_columns_the_view_defines(self, monkeypatch):
+        """The names an LLM answer may read include the calculated columns the source view
+        defines; otherwise an answer reading one is refused as 'not a column'."""
+        from src.services.tools.metric_view_utils import pipeline as pipeline_module
+
+        seen: dict[str, list[str]] = {}
+        real = pipeline_module.process_table
+
+        def spy(table_key, table_info, dax_measures, ctx, **kwargs):
+            seen[table_key] = list(ctx.source_columns.get(table_key) or [])
+            return real(table_key, table_info, dax_measures, ctx, **kwargs)
+
+        monkeypatch.setattr(pipeline_module, "process_table", spy)
+        _run(_config())
+        assert "date_key" in seen["Fact_Sales"]
+        assert "posting_date" in seen["Fact_Sales"]
+
+
 class TestModelWithoutCalculatedColumns:
     def test_switch_changes_nothing_when_there_is_no_calculated_column(self):
         base = _run(_config(calc_expression=None))

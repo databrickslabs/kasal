@@ -540,6 +540,21 @@ def test_date_constructor_rolls_over_and_maps_two_digit_years():
     assert "WHEN CAST(ROUND(2008) AS INT) BETWEEN 0 AND 49" in sql
 
 
+def test_date_of_text_parts_converts_them_as_dax_does():
+    # A period key built from a code such as 2024012 (year and three-digit period).
+    sql = sql_of("DATE(LEFT(Sales[Qty], 4), RIGHT(Sales[Qty], 2), 01)")
+    year = "CAST(ROUND(CAST(left(COALESCE(CAST(`Qty` AS STRING), ''), CAST(4 AS INT)) AS DOUBLE)) AS INT)"
+    month = "CAST(ROUND(CAST(right(COALESCE(CAST(`Qty` AS STRING), ''), CAST(2 AS INT)) AS DOUBLE)) AS INT)"
+    assert f"ELSE {year} END), 1, 1), {month} - 1)" in sql
+    text_sql = sql_of("DATE(LEFT(Sales[Name], 4), RIGHT(Sales[Name], 2), 1)")
+    assert "CAST(left(COALESCE(`Name`, ''), CAST(4 AS INT)) AS DOUBLE)" in text_sql
+
+
+def test_other_number_arguments_still_refuse_text():
+    assert "needs a number" in refusal_of('"5" + 1')
+    assert "needs a number" in refusal_of('EDATE(Sales[Date], "2")')
+
+
 def test_datediff_day_needs_date_kinds_and_keeps_argument_order():
     sql = sql_of(
         "DATEDIFF(Sales[Date], DATE(2024, 1, 1), DAY)", kinds={**KINDS, "Date": "date"}

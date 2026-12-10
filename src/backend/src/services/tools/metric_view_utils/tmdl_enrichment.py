@@ -32,6 +32,7 @@ from __future__ import annotations
 import base64
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from typing import Optional
 
 # ---------------------------------------------------------------------------
@@ -82,8 +83,58 @@ def extract_calculated_columns_from_tmdl(
     return result
 
 
+#: TMDL ``dataType`` values the calculated-column translator can use, as DAX kinds (the same
+#: mapping as the Admin Scanner's, ``scan_calculated_columns._DAX_KIND_BY_DATA_TYPE``).
+_DAX_KIND_BY_TMDL_TYPE = {
+    "int64": "integer",
+    "double": "number",
+    "decimal": "number",
+    "string": "text",
+    "boolean": "boolean",
+    "datetime": "date",
+    "date": "date",
+}
+
+
+def extract_column_kinds_from_tmdl(
+    tmdl_parts: list[dict], tables: Optional[Iterable[str]] = None
+) -> dict[str, dict[str, str]]:
+    """``{table: {column: DAX kind}}`` for the plain (not calculated) columns of ``tables``
+    (every table when ``None``), from each column's ``dataType``.
+
+    The calculated-column translator needs the kind of a column a formula reads
+    (``LEFT([fiscper], 4)`` needs text or a whole number). The Admin Scanner gives them too;
+    this is the same information when only TMDL was read. A type with no kind is left out.
+    """
+    wanted = set(tables) if tables is not None else None
+    out: dict[str, dict[str, str]] = {}
+    for part in tmdl_parts or []:
+        path = part.get("path", "")
+        if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
+            continue
+        content = _decode_payload(part.get("payload", ""))
+        table_name = _parse_table_name(content) if content else ""
+        if not table_name or (wanted is not None and table_name not in wanted):
+            continue
+        kinds = {
+            column["name"]: kind
+            for column in _parse_columns(content)
+            if not column["expression"]
+            and (kind := _DAX_KIND_BY_TMDL_TYPE.get(column["data_type"].lower()))
+        }
+        if kinds:
+            out.setdefault(table_name, {}).update(kinds)
+    return out
+
+
 def _parse_calculated_columns(content: str) -> list[dict]:
-    """Parse calculated columns out of one table's TMDL content.
+    """The calculated columns of one table's TMDL content (``_parse_columns``)."""
+    return [column for column in _parse_columns(content) if column["expression"]]
+
+
+def _parse_columns(content: str) -> list[dict]:
+    """Parse the columns out of one table's TMDL content, with their ``dataType``; a plain
+    column has an empty ``expression``.
 
     Calculated columns carry a DAX ``expression`` attribute (or an inline
     ``= <expr>`` on the ``column`` declaration line).  The function
@@ -163,14 +214,13 @@ def _parse_calculated_columns(content: str) -> list[dict]:
             "\n".join(attr_expr_lines).strip() if attr_expr_lines else None
         )
 
-        if expression:
-            result.append(
-                {
-                    "name": name,
-                    "expression": expression,
-                    "data_type": data_type,
-                }
-            )
+        result.append(
+            {
+                "name": name,
+                "expression": expression or "",
+                "data_type": data_type,
+            }
+        )
 
         i = j
 

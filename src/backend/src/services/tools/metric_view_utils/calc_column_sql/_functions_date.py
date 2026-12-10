@@ -4,7 +4,8 @@ Documented DAX rules that are reproduced here:
 
 * DATE: a year of 0-49 means 2000+, 50-99 means 1900+, 100-9999 is itself; a month
   above 12 and a day above the month length roll over (``DATE(2008, 14, 2)`` is
-  2009-02-02). Done as ``add_months`` and ``date_add`` on January 1st.
+  2009-02-02). Done as ``add_months`` and ``date_add`` on January 1st. A text argument
+  is converted to a number, as DAX does (``DATE(LEFT([period], 4), ...)``).
 * DATEDIFF counts interval boundaries. Only DAY is translated: DAY is the day count
   between the two dates (documented example: 914), which is the exact difference
   for date values. MONTH, QUARTER, YEAR and WEEK count boundaries and are refused.
@@ -24,6 +25,7 @@ from ._common import (
     KIND_BLANK,
     KIND_DATE,
     KIND_INTEGER,
+    KIND_TEXT,
     DaxRefusal,
     Val,
     arity,
@@ -55,11 +57,22 @@ def _date_part(
     return function
 
 
+def _date_part_number(value: Val, what: str) -> str:
+    """A DATE argument as a number. Text is converted, as DAX converts it
+    (``DATE(LEFT([period], 4), RIGHT([period], 2), 1)``): a text that is no number is an
+    error in DAX, which fails the model's refresh, so a refreshed model holds none; the SQL
+    cast then reads the same digits."""
+    if value.kind == KIND_TEXT:
+        cast = f"CAST({value.sql} AS DOUBLE)"
+        return f"COALESCE({cast}, 0)" if value.blank else cast
+    return as_number(value, what)
+
+
 def _date(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 3, 3, "DATE")
-    year = _whole(as_number(em.emit(args[0], env), "DATE year"))
-    month = _whole(as_number(em.emit(args[1], env), "DATE month"))
-    day = _whole(as_number(em.emit(args[2], env), "DATE day"))
+    year = _whole(_date_part_number(em.emit(args[0], env), "DATE year"))
+    month = _whole(_date_part_number(em.emit(args[1], env), "DATE month"))
+    day = _whole(_date_part_number(em.emit(args[2], env), "DATE day"))
     full_year = (
         f"(CASE WHEN {year} BETWEEN 0 AND 49 THEN {year} + 2000 "
         f"WHEN {year} BETWEEN 50 AND 99 THEN {year} + 1900 ELSE {year} END)"

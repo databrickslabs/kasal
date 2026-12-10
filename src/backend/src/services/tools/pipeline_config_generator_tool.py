@@ -879,12 +879,19 @@ class PipelineConfigGeneratorTool(BaseTool):
                 from src.services.tools.metric_view_utils.tmdl_enrichment import (
                     detect_fiscal_calendar_tables,
                     extract_calculated_columns_from_tmdl,
+                    extract_column_kinds_from_tmdl,
                     harvest_measure_metadata_from_tmdl,
                 )
 
                 run.calculated_columns = extract_calculated_columns_from_tmdl(
                     run.tmdl_parts
                 )
+                # The kinds of the columns those formulas read (the Admin Scanner adds its own).
+                tmdl_kinds = extract_column_kinds_from_tmdl(
+                    run.tmdl_parts, run.calculated_columns.keys()
+                )
+                if tmdl_kinds:
+                    config["calculated_column_kinds"] = tmdl_kinds
                 run.fiscal_calendars = detect_fiscal_calendar_tables(
                     run.tmdl_parts, run.calculated_columns
                 )
@@ -952,8 +959,11 @@ class PipelineConfigGeneratorTool(BaseTool):
             kinds = scan_column_kinds(
                 run.scan_result, run.calculated_columns.keys(), run.dataset_id
             )
-            if kinds:
-                config["calculated_column_kinds"] = kinds
+            if kinds:  # the scan's kind wins over TMDL's for a column both describe
+                merged = dict(config.get("calculated_column_kinds") or {})
+                for table, by_column in kinds.items():
+                    merged[table] = {**merged.get(table, {}), **by_column}
+                config["calculated_column_kinds"] = merged
         except Exception as e:
             logger.warning(
                 "[PipelineConfigGen] Admin Scanner calculated columns skipped: %s",

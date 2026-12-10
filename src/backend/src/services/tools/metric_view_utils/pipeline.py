@@ -793,7 +793,8 @@ class MetricViewPipeline:
             dax_measures = plan.process_rows
         ctx = TableProcessorContext(
             config=self.config,
-            source_columns=renamed_columns(self.source_columns, self.column_renames),
+            # With the calculated columns the views define: the LLM's checks read them too.
+            source_columns=self._exposed_columns(),
             mquery_tables=self.mquery_tables,
             translator=self.translator,
             join_detector=self.join_detector,
@@ -852,7 +853,9 @@ class MetricViewPipeline:
             fold=self.join_detector.fold_period_dimensions,
         )
         if joined.notes:
-            self._limitations.setdefault("dimension_tables", {})[table_key] = joined.notes
+            self._limitations.setdefault("dimension_tables", {})[
+                table_key
+            ] = joined.notes
         add_join_key_dimensions(
             spec, self._dimension_exclusions.get(table_key, ()), joined.through
         )
@@ -870,6 +873,15 @@ class MetricViewPipeline:
             return sorted({c.lower() for c in names})
         return known_fact_columns(table_info)
 
+    def _exposed_columns(self) -> dict[str, list[str]]:
+        """The source views' real columns (renamed), plus the calculated columns each view
+        defines (read mode)."""
+        exposed = renamed_columns(self.source_columns, self.column_renames)
+        for key, names in self._translated_calc_names().items():
+            if key in exposed:  # the view's real columns, plus the ones it now defines
+                exposed[key] = exposed[key] + names
+        return exposed
+
     def _translated_calc_names(self) -> dict[str, list[str]]:
         """``{table key: calculated columns translated into its source view}`` (read mode)."""
         if self._translated_calc is None:
@@ -884,7 +896,9 @@ class MetricViewPipeline:
         renames = dict(self.column_renames.get(table_key) or {})
         known = self.source_columns.get(table_key)
         if known:
-            exposed = renamed_columns({table_key: known}, self.column_renames)[table_key]
+            exposed = renamed_columns({table_key: known}, self.column_renames)[
+                table_key
+            ]
             renames.update(known_name_fixes(spec_texts(spec), QUALIFIER, exposed))
         if not renames:
             return
@@ -1345,10 +1359,7 @@ class MetricViewPipeline:
         """Drop what reads a column a bound view does not have, where the views' columns are
         known (``source_column_guard``). Removed measures are also moved to the table's
         untranslated list, so the results report them."""
-        exposed = renamed_columns(self.source_columns, self.column_renames)
-        for key, names in self._translated_calc_names().items():
-            if key in exposed:  # the view's real columns, plus the ones it now defines
-                exposed[key] = exposed[key] + names
+        exposed = self._exposed_columns()
         columns = {
             key: frozenset(c.lower() for c in cols)
             for key, cols in exposed.items()
