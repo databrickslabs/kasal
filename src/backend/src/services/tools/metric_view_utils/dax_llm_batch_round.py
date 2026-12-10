@@ -28,6 +28,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
 from .data_classes import TranslationResult
+from .dax_llm_decline_retry import RetryBudget, retry_declines
+from .dax_llm_decline_retry import restore as _restore
+from .dax_llm_decline_retry import snapshot as _snapshot
 from .dax_llm_decline_routes import RouteInfo, parse_needs, route_declines
 from .dax_llm_families import build_families, family_references
 from .dax_llm_prompt_builders import _build_batch_user_prompt
@@ -39,25 +42,6 @@ logger = logging.getLogger(__name__)
 
 REJECTED = "LLM translation rejected: "
 _RUN_CACHE_MAX = 128
-_FIELDS = (
-    "sql_expr",
-    "is_translatable",
-    "skip_reason",
-    "confidence",
-    "category",
-    "dax_class",
-    "explanation",
-    "removed_context",
-)
-
-
-def _snapshot(m: TranslationResult) -> dict[str, object]:
-    return {name: getattr(m, name) for name in _FIELDS}
-
-
-def _restore(m: TranslationResult, state: Mapping[str, object]) -> None:
-    for name, value in state.items():
-        setattr(m, name, value)
 
 
 def _key(m: TranslationResult) -> str:
@@ -88,6 +72,7 @@ class BatchRound:
     ) = None
     run_cache: OrderedDict = field(default_factory=OrderedDict)
     needs: dict[str, dict[str, str]] = field(default_factory=dict)
+    retry_budget: RetryBudget = field(default_factory=RetryBudget)
     newly_translated: set[str] = field(default_factory=set)
     accepted_sql: dict[str, str] = field(default_factory=dict)
     stats: dict[str, int] = field(
@@ -330,7 +315,15 @@ class BatchRound:
         await route_declines(
             candidates, self.needs, info, self._ask_route, self.batch_size
         )
+        # One more exact offer, alone, to each declined measure that is not structural
+        # (dax_llm_decline_retry): the translations of this round are in base_names by now.
         self._merge(candidates)
+        recovered = await retry_declines(
+            candidates, self.needs, self.ask, self.retry_budget
+        )
+        if recovered:
+            self._merge(candidates)
+        self.stats["declined_recovered"] = recovered
         if any(self.stats.values()):
             logger.info(
                 "[DAX_LLM] answer checks for %s: %s", self.table_key, self.stats

@@ -83,7 +83,9 @@ def levels(measures: list[TranslationResult]) -> dict[str, int]:
     def visit(key: str, path: frozenset[str]) -> int:
         if key in level:
             return level[key]
-        inner = [visit(d, path | {key}) for d in deps[key] if d not in path]
+        # Sorted: where a cycle is cut depends on the order visited, and a set's order
+        # depends on the process's string-hash seed.
+        inner = [visit(d, path | {key}) for d in sorted(deps[key]) if d not in path]
         level[key] = 1 + max(inner) if inner else 0
         return level[key]
 

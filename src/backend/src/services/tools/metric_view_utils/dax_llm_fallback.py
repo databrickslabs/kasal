@@ -56,6 +56,9 @@ from .what_if_parameter_route import sentinel_violation, tokens_to_sentinels
 logger = logging.getLogger(__name__)
 
 _RUN_CACHE_MAX = 128
+#: Greedy decoding: the same prompt gives the same answer, so a run-to-run difference is the
+#: input's, not the sampler's (the repeat-run gate, tests/benchmark/llm_repeat.py).
+_TRANSLATION_TEMPERATURE = 0.0
 
 
 def _content_hash(text: str) -> str:
@@ -349,7 +352,7 @@ async def _call_llm(
         result = await LLMManager.completion_with_usage(
             messages=messages,
             model=model,
-            temperature=0.1,
+            temperature=_TRANSLATION_TEMPERATURE,
             max_tokens=max_tokens,
             extra_headers=headers,
         )
@@ -365,7 +368,7 @@ async def _call_llm(
                     {"role": "user", "content": prompt},
                 ],
                 model=model,
-                temperature=0.1,
+                temperature=_TRANSLATION_TEMPERATURE,
                 max_tokens=max_tokens,
                 extra_headers=headers,
             )
