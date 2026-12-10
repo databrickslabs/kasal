@@ -25,6 +25,9 @@ from src.services.tools.uc_metric_view_generator_utils.conversion_history_writer
 from src.services.tools.uc_metric_view_generator_utils.db_fallback import (
     apply_db_fallback,
 )
+from src.services.tools.uc_metric_view_generator_utils.join_key_types import (
+    answer_notes,
+)
 from src.services.tools.uc_metric_view_generator_utils.llm_config import (
     build_llm_config,
 )
@@ -67,7 +70,6 @@ from src.services.tools.uc_metric_view_generator_utils.previous_run_pins import 
     plan_previous_run_pins,
 )
 from src.services.tools.uc_metric_view_generator_utils.reconciliation_gate import (
-    reconciliation_note,
     run_reconciliation_gate,
 )
 from src.services.tools.uc_metric_view_generator_utils.report_scope_step import (
@@ -946,7 +948,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             # framework's input, deterministically derived. A DRAFT.
             "pbi_ucmv_mapping": pbi_ucmv_mapping,
             # reconciliation_skipped (+ a `warnings` entry): wanted, but did not run.
-            **reconciliation_note(recon_skipped),
+            **answer_notes(recon_skipped, pipeline, _get_json("source_columns_json")),
             # {view_name: {server, database, table}} — views backed by a live connection.
             "live_connections": live_connections,
             # rec#3: one CREATE VIEW per PBI table the metric views sit on.

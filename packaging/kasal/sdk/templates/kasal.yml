@@ -162,6 +162,13 @@ runs:
         dataset_id: ${var:dataset_id}
         catalog: ${var:catalog}
         schema_name: ${var:schema_name}
+        # Table names as the model reads them. true turns a flattened name such as
+        # main.test.prod__md__dim_company back into prod.md.dim_company, and only does so
+        # for a name listed in the pipeline config's known_tables (or with
+        # flattened_by_source_layer: true there); any other name is kept as given and
+        # listed under limitations.unflatten_kept. The original is usually a production
+        # name the target workspace does not have, so false is the safe default.
+        unflatten_tables: false
         # Only used when measures.json or mquery.json came out empty: the generator then
         # reads the model from Power BI itself, as it did before.
         tenant_id: ${secret:tenant_id}
@@ -211,6 +218,7 @@ runs:
         implicit_column_measures: ${output:config/implicit_column_measures.json}
         report_scope: ${output:config/report_scope.json}
         result_as_answer: true
+        unflatten_tables: false    # see the generate run above
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         catalog: ${var:catalog}

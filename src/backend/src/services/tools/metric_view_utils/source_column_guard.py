@@ -92,11 +92,13 @@ def guard_view(
     columns_by_key: Mapping[str, frozenset[str]],
     key_by_view: Mapping[str, str],
     parameter_names: frozenset[str] = frozenset(),
+    unresolvable: Mapping[str, str] | None = None,
 ) -> GuardResult:
     """Check one bound view. ``fact_columns`` is None when the fact's columns are not known;
     ``columns_by_key`` holds the known columns (lower case) of each joined view.
     ``parameter_names``: the view's own parameters, read bare in a measure; the only bare
-    names that are not checked against the fact's columns."""
+    names that are not checked against the fact's columns. ``unresolvable``: joins (by name)
+    dropped whatever the columns say, with the reason (``unresolvable_joins``)."""
     gaps: list[SourceGap] = []
     kept_joins: list[dict] = []
     join_cols: dict[str, frozenset[str] | None] = {}
@@ -107,12 +109,12 @@ def guard_view(
         target = key_by_view.get(normalized_name(str(join.get("source") or "")))
         cols = columns_by_key.get(target) if target else None
         join_cols[alias] = cols
-        reason = ""
+        reason = (unresolvable or {}).get(alias, "")
         fact_gap = _missing(on, QUALIFIER, fact_columns)
         join_gap = _missing(on, alias, cols)
-        if fact_gap:
+        if not reason and fact_gap:
             reason = f"its ON clause reads {', '.join(fact_gap)}, which the fact's source view does not have"
-        elif join_gap:
+        elif not reason and join_gap:
             reason = f"its ON clause reads {', '.join(join_gap)}, which the source view of {target} does not have"
         if reason:
             dropped.add(alias)

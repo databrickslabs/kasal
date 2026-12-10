@@ -143,9 +143,19 @@ class KnownNames:
     fact: tuple[str, ...] | None = None
     joins: Mapping[str, tuple[str, ...] | None] = field(default_factory=dict)
     names: frozenset[str] = frozenset()
+    # The rules' SQL of the view's measures, by Power BI name: what a reference keeps.
+    measure_sql: Mapping[str, str] = field(default_factory=dict)
 
     def with_names(self, names: Iterable[str]) -> "KnownNames":
-        return KnownNames(self.fact, self.joins, self.names | {n.lower() for n in names})
+        return KnownNames(
+            self.fact,
+            self.joins,
+            self.names | {n.lower() for n in names},
+            self.measure_sql,
+        )
+
+    def with_measure_sql(self, measure_sql: Mapping[str, str]) -> "KnownNames":
+        return KnownNames(self.fact, self.joins, self.names, dict(measure_sql))
 
 
 def _letters(name: str) -> str:
@@ -206,6 +216,79 @@ def identifier_violation(dax: str, sql: str, known: KnownNames | None) -> str | 
             f"the SQL reads {name}, which is not a column of the source and not a dimension "
             "or measure of the view" + _hint(name, known.fact or ())
         )
+    return None
+
+
+_FILTER_WHERE = re.compile(r"\bFILTER\s*\(\s*WHERE\b", re.IGNORECASE)
+_BARE_REF = re.compile(r"(?<![\w'\]])\[([^\]]+)\]")
+_MEASURE_CALL = re.compile(r"\bMEASURE\s*\(\s*`?(\w+)`?\s*\)", re.IGNORECASE)
+
+
+def _conjuncts(text: str) -> list[str]:
+    """``text`` split on the ``AND`` outside parentheses and strings."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for match in re.finditer(r"'(?:[^']|'')*'|[()]|\bAND\b", text, re.IGNORECASE):
+        token = match.group(0)
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif token.upper() == "AND" and depth == 0:
+            parts.append(text[start : match.start()])
+            start = match.end()
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def own_filters(sql: str | None) -> list[str]:
+    """The predicates of every ``FILTER (WHERE ...)`` of ``sql``, one per ``AND`` term."""
+    from .sql_division import _closing
+
+    text = sql or ""
+    out: list[str] = []
+    for match in _FILTER_WHERE.finditer(text):
+        close = _closing(text, text.index("(", match.start()))
+        if close is not None:
+            out += _conjuncts(text[match.end() : close])
+    return out
+
+
+def _flat(text: str) -> str:
+    """Text for comparing predicates: lower case, no back-quotes, no fact qualifier, no space."""
+    flat = text.lower().replace("`", "").replace('"', "'")
+    flat = re.sub(rf"\b{QUALIFIER}\.", "", flat)
+    return re.sub(r"\s+", "", flat)
+
+
+def referenced_filter_violation(
+    dax: str,
+    sql: str,
+    known: KnownNames | None,
+    original_to_snake: Mapping[str, str] | None = None,
+) -> str | None:
+    """A measure the DAX references keeps its own filters in the SQL.
+
+    ``CALCULATE([M], T[k] IN {...})`` where ``[M]`` is ``SUM(x)`` filtered on a version still
+    filters on that version: DAX applies ``[M]``'s own filter inside. An answer that writes the
+    aggregate with only the outer filter drops it. The referenced measure's own filters are
+    read from the rules' SQL of it (``known.measure_sql``); the answer keeps them when it calls
+    ``MEASURE(m)`` or carries each predicate. None when it does, or nothing is known."""
+    if known is None or not known.measure_sql:
+        return None
+    called = {name.lower() for name in _MEASURE_CALL.findall(sql or "")}
+    body = _flat(sql or "")
+    for ref in sorted(set(_BARE_REF.findall(dax or ""))):
+        rule = known.measure_sql.get(ref)
+        if not rule:
+            continue
+        snake = (original_to_snake or {}).get(ref, "").lower()
+        if snake and snake in called:
+            continue
+        for predicate in own_filters(rule):
+            if _flat(predicate) not in body:
+                return f"the DAX reads [{ref}], whose own filter ({predicate}) the SQL drops"
     return None
 
 

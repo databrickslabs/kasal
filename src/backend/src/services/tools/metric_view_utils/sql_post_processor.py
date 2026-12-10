@@ -5,14 +5,25 @@ from __future__ import annotations
 import re
 
 from .m_transform_folder import MTransformFolder
+from .table_unflatten import UnflattenPolicy
 
 
 class SqlPostProcessor:
     """Post-process inline SQL: strip aliases, fix keywords, normalize formatting."""
 
-    def __init__(self, unflatten_tables: bool = False, expand_re_version: bool = False):
+    def __init__(
+        self,
+        unflatten_tables: bool = False,
+        expand_re_version: bool = False,
+        unflatten_policy: UnflattenPolicy | None = None,
+    ):
         self.unflatten_tables = unflatten_tables
         self.expand_re_version = expand_re_version
+        # A flattened name is rebuilt only where the rebuilt table is known to exist
+        # (table_unflatten). Without a policy the flag alone rebuilds nothing.
+        self.unflatten_policy = unflatten_policy or UnflattenPolicy.from_inputs(
+            unflatten_tables, None
+        )
 
     def process(self, sql: str) -> str:
         """Apply all post-processing passes to SQL."""
@@ -25,7 +36,7 @@ class SqlPostProcessor:
         sql = self._clean_paren_whitespace(sql)
         sql = self._normalize_indentation(sql)
         if self.unflatten_tables:
-            sql = self._unflatten_table_names(sql)
+            sql = self.unflatten_policy.rebuild_sql(sql)
         if re.search(r"\bUNION\b", sql, re.IGNORECASE):
             sql = MTransformFolder.reformat_source_sql(sql)
         sql = self._clean_paren_whitespace(sql)
@@ -200,20 +211,3 @@ class SqlPostProcessor:
             new_indent = (indent // 4) * 2 if indent > 0 else 0
             result.append(" " * new_indent + stripped)
         return "\n".join(result)
-
-    @staticmethod
-    def _unflatten_table_names(sql: str) -> str:
-        """Unflatten table names: catalog.schema.cat__sch__tbl → cat.sch.tbl."""
-
-        def _unflatten(m: re.Match[str]) -> str:
-            prefix = m.group(1)
-            full = m.group(2)
-            parts = full.split(".")
-            if len(parts) == 3 and "__" in parts[2]:
-                sub = parts[2].split("__")
-                if len(sub) >= 3:
-                    return prefix + ".".join(sub)
-            return m.group(0)
-
-        sql = re.sub(r"(FROM\s+|JOIN\s+)([\w.]+)", _unflatten, sql, flags=re.IGNORECASE)
-        return sql

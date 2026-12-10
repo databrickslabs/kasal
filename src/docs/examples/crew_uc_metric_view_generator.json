@@ -28,7 +28,7 @@
             "catalog": "main",
             "schema_name": "test_schema",
             "inner_dim_joins": false,
-            "unflatten_tables": true,
+            "unflatten_tables": false,
             "workspace_id": "00000000-0000-0000-0000-000000000001",
             "dataset_id": "00000000-0000-0000-0000-000000000005",
             "tenant_id": "<YOUR_AZURE_TENANT_ID>",

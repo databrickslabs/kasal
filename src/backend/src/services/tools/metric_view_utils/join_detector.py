@@ -128,7 +128,9 @@ class JoinDetector:
         # lack them).
         self.dropped_dims: list[dict] = []
 
-    def _record_dropped(self, fact_table_key: str, dim_name: str) -> None:
+    def _record_dropped(
+        self, fact_table_key: str, dim_name: str, measures: list[dict] | None = None
+    ) -> None:
         if any(
             d["fact"] == fact_table_key and d["dimension"] == dim_name
             for d in self.dropped_dims
@@ -147,6 +149,15 @@ class JoinDetector:
                     "no physical source table: its Power Query M keeps only some "
                     "rows (or could not be resolved), and join_key_map has no "
                     "source_table; supply a source view"
+                ),
+                # The measures whose DAX reads the dimension: what the gap costs.
+                "measures": sorted(
+                    str(m.get("measure_name") or m.get("original_name") or "")
+                    for m in measures or []
+                    if re.search(
+                        rf"(?:'{re.escape(dim_name)}'|\b{re.escape(dim_name)})\s*\[",
+                        str(m.get("dax_expression") or ""),
+                    )
                 ),
             }
         )
@@ -217,7 +228,7 @@ class JoinDetector:
                 # has none, the deploy heal removes the join and reports it.
                 source = "{catalog}.{schema}." + to_snake_case(dim_name)
             if not source:
-                self._record_dropped(fact_table_key, dim_name)
+                self._record_dropped(fact_table_key, dim_name, measures)
                 continue
 
             alias = jk["alias"]

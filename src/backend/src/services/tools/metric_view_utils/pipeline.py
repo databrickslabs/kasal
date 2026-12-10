@@ -41,6 +41,8 @@ from .scan_columns import extract_columns_from_scan, extract_source_table_from_s
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
 from .sourceless_tables import demote_rooted, rooted_measures, sourceless_tables
+from .table_unflatten import UnflattenPolicy
+from .unresolvable_joins import drop_unresolvable_joins, sourceless_leaves
 from .source_columns import (
     QUALIFIER,
     column_renames,
@@ -187,6 +189,9 @@ class MetricViewPipeline:
             if isinstance(_cfg_m, dict):
                 self._mquery_expressions = {k: v for k, v in _cfg_m.items() if v}
         self.unflatten_tables = unflatten_tables
+        self.unflatten_policy = UnflattenPolicy.from_inputs(
+            unflatten_tables, self.config
+        )
         self.llm_config = llm_config or {}
         self._inactive_rels: list[dict] = inactive_relationships or []
         self._limitations: dict[str, Any] = {}
@@ -282,6 +287,10 @@ class MetricViewPipeline:
         # Source-layer views (set by emit_all_yaml) and what read mode did with them.
         self.source_layer_views: dict | None = None
         self.source_layer_binding: SourceLayerBinding | None = None
+        # Joins removed for lack of a Unity Catalog source (set by emit_all_yaml).
+        self._unresolvable_join_gaps: list[dict[str, object]] = []
+        # The YAML the last emit_all_yaml wrote, by table key (read by the answer's notes).
+        self.emitted_yaml: dict[str, str] = {}
         self._allocation_report: dict | None = None
         # Cross-fact combined sources (cross_table_source_planner), keyed by view key.
         self.combined_sources: dict = {}
@@ -298,6 +307,7 @@ class MetricViewPipeline:
         )
         self.sql_post_processor = SqlPostProcessor(
             unflatten_tables=unflatten_tables,
+            unflatten_policy=self.unflatten_policy,
             expand_re_version=bool(
                 self.config.get("parameter_defaults", {}).get("RE_Version_ranges")
             ),
@@ -747,6 +757,7 @@ class MetricViewPipeline:
             enrichment_joins=self._enrichment_joins,
             inactive_rels=self._inactive_rels,
             unflatten_tables=self.unflatten_tables,
+            unflatten_policy=self.unflatten_policy,
             llm_config=self.llm_config,
             calc_groups=self._calc_groups,
             inner_dim_joins=self.inner_dim_joins,
@@ -1051,9 +1062,12 @@ class MetricViewPipeline:
         """Gaps the YAML does not show, for ``limitations`` and the report:
         dimension joins dropped for lack of a safe source, and Power Query
         type conversions the views do not apply."""
-        dropped = self.join_detector.dropped_dims
+        dropped = [*self.join_detector.dropped_dims, *self._unresolvable_join_gaps]
         if dropped:
             self._limitations["dropped_dimension_joins"] = list(dropped)
+        kept = self.unflatten_policy.report()
+        if kept:
+            self._limitations["unflatten_kept"] = kept
         type_changes = {
             name: info.type_changes
             for name, info in self.mquery_tables.items()
@@ -1183,6 +1197,41 @@ class MetricViewPipeline:
             bound = self._guard_source_columns(bound, self.source_layer_binding.views)
         return bound
 
+    def _drop_unresolvable_joins(
+        self, bound: dict[str, MetricViewSpec], catalog: str, schema: str
+    ) -> dict[str, MetricViewSpec]:
+        """Remove the joins to a table with no Unity Catalog source (``unresolvable_joins``),
+        with what reads them. In read mode the bound specs are replaced and the removed
+        measures move to the table's untranslated list; otherwise the specs change in place.
+        """
+        jkm = self.config.get("join_key_map") or {}
+        binding = self.source_layer_binding
+        result = drop_unresolvable_joins(
+            bound or self.all_specs,
+            namespace=f"{catalog}.{schema}",
+            placeholders=sourceless_leaves(self.mquery_tables, jkm),
+            known_tables=self.unflatten_policy.known_tables,
+            views=binding.views.values() if binding is not None else (),
+            dimension_of={
+                str(v.get("alias")): str(k)
+                for k, v in jkm.items()
+                if isinstance(v, dict) and v.get("alias")
+            },
+        )
+        seen = {(g["fact"], g["join"]) for g in self._unresolvable_join_gaps}
+        self._unresolvable_join_gaps += [
+            g for g in result.gaps if (g["fact"], g["join"]) not in seen
+        ]
+        if bound:
+            for key, removed in result.removed.items():
+                self._record_removed_measures(key, removed)
+            return result.specs
+        for key in result.removed:
+            spec, new = self.all_specs[key], result.specs[key]
+            spec.joins, spec.dimensions = new.joins, new.dimensions
+            spec.measures, spec.untranslatable = new.measures, new.untranslatable
+        return bound
+
     def _note_calc_key_joins(self, table_key: str, spec: MetricViewSpec) -> None:
         """Record each join keyed on a calculated column the source view does not define.
 
@@ -1306,6 +1355,7 @@ class MetricViewPipeline:
             self._resolve_placeholders_in_spec(spec, catalog, schema)
             self._qualify_source_catalog(spec, default_src_catalog)
         emit_specs = self._bind_source_layer(catalog, schema)
+        emit_specs = self._drop_unresolvable_joins(emit_specs, catalog, schema)
         self.replacing_rows = []
         for table_key, spec in self.all_specs.items():
             dim_meta = self._dimension_metadata.get(table_key, {})
@@ -1330,6 +1380,7 @@ class MetricViewPipeline:
             self.replacing_rows.extend(
                 (spec.view_name, name, found) for name, found in findings
             )
+        self.emitted_yaml = dict(result)
         return result
 
     def emit_all_sql(
@@ -1338,8 +1389,11 @@ class MetricViewPipeline:
         """Emit deploy SQL for all specs. Returns dict[table_key -> sql_string]."""
         result = {}
         default_src_catalog = self._infer_source_catalog()
-        for table_key, spec in self.all_specs.items():
+        for spec in self.all_specs.values():
             self._resolve_placeholders_in_spec(spec, catalog, schema)
             self._qualify_source_catalog(spec, default_src_catalog)
+        if not read_from_source_layer(self.config):
+            self._drop_unresolvable_joins({}, catalog, schema)
+        for table_key, spec in self.all_specs.items():
             result[table_key] = emit_deploy_sql(spec, catalog=catalog, schema=schema)
         return result
