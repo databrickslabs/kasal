@@ -13,7 +13,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
-from .multi_fact_dimensions import conformed_dimensions
+from .disconnected_totals import _Model as _TotalsModel
+from .multi_fact_dimensions import conformed_dimensions, disconnected_tables
 from .multi_fact_sql import (
     aggregate_calls,
     alias_refs,
@@ -25,6 +26,7 @@ from .multi_fact_sql import (
     tag_aggregates,
     tag_call,
 )
+from .multi_fact_totals import rewrite as _rewrite_totals
 from .slicer_selection_rows import facts_read
 from .utils import to_snake_case
 
@@ -101,6 +103,8 @@ class Layout:
     joins: list[_Join]
     columns: dict[str, dict[str, str]]  # fact -> {union column: own column}
     order: list[str]  # union columns after the tag
+    # disconnected tables' totals: column -> total (multi_fact_totals)
+    totals: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _identity(join: Mapping[str, object]) -> tuple[str, str, str]:
@@ -208,6 +212,8 @@ class _Group:
     facts: list[str]
     names: list[str]  # Power BI names of the combining measures
     rows: list[dict]
+    disconnected: set[str] = field(default_factory=set)  # read as totals
+    totals: dict[str, dict[str, str]] = field(default_factory=dict)  # column -> total
 
 
 @dataclass
@@ -228,14 +234,25 @@ def _fact_views(pipeline: MetricViewPipeline) -> set[str]:
     }
 
 
-def facts_and_dimensions(
-    pipeline: MetricViewPipeline,
-) -> tuple[set[str], dict[str, str]]:
-    """The facts the grouping reads, and the tables with a view that are dimensions (a
-    calendar with measures of its own), with the reason each is one."""
+@dataclass
+class Roles:
+    """What each table with a view is to the grouping (``multi_fact_dimensions``)."""
+
+    facts: set[str]
+    dimensions: dict[str, str]  # table -> why it is a dimension
+    disconnected: set[str]  # related to nothing: its aggregates are totals
+
+
+def table_roles(pipeline: MetricViewPipeline) -> Roles:
+    """The facts the grouping reads, the tables with a view that are dimensions (a calendar
+    with measures of its own) and the ones related to nothing."""
     views = _fact_views(pipeline)
     dims = conformed_dimensions(pipeline, views)
-    return views - set(dims), dims
+    relationships = list(getattr(pipeline, "_model_relationships", None) or []) + list(
+        getattr(pipeline, "_inactive_rels", None) or []
+    )
+    alone = disconnected_tables(relationships, views - set(dims))
+    return Roles(views - set(dims) - alone, dims, alone)
 
 
 def _translated_names(specs: Mapping[str, MetricViewSpec]) -> set[str]:
@@ -462,6 +479,8 @@ class _Builder:
         self.dim_renames: dict[str, dict[str, str]] = {f: {} for f in group.facts}
         # measure -> the conformed joins an untagged aggregate of it reads
         self.dimension_aggregates: dict[str, set[str]] = {}
+        # measures with an aggregate over a disconnected table's total (multi_fact_totals)
+        self.total_readers: set[str] = set()
         self.conformed = {
             a for a, facts in self.joiners.items() if facts >= set(group.facts)
         }
@@ -530,6 +549,9 @@ class _Builder:
                 ).update(alias_refs(on_dims) & self.conformed)
                 sql = sql[: call.start] + on_dims + sql[call.start + len(text) :]
                 continue
+            if self._reads_totals(text):  # a disconnected table's total: every row
+                self.total_readers.add(measure.measure_name)
+                continue
             fact = self._owner(text)
             self.used[fact].update(_columns_read(text, self.known[fact]))
             facts.add(fact)
@@ -545,6 +567,15 @@ class _Builder:
         entry = self.copies.get(measure.measure_name)
         if entry is not None:
             entry.facts = facts
+
+    def _reads_totals(self, text: str) -> bool:
+        """Whether the aggregate reads only total columns (``multi_fact_totals``)."""
+        cols = {c.lower() for c in source_columns(text)}
+        totals = {n.lower() for n in self.g.totals}
+        bare = bare_names(_SOURCE_DOT.sub(" ", text)) & set().union(
+            *self.known.values()
+        )
+        return bool(cols) and cols <= totals and not bare and not alias_refs(text)
 
     def _dimension_call(self, text: str) -> str | None:
         """The aggregate ``text`` reading its dimension columns through their joins, when it
@@ -602,10 +633,21 @@ def _translate_group(
     """The group's combining measures translated on the union by the normal path."""
     by_name = _by_name(pipeline.mapping)
     rows = _closure_rows(group.rows, by_name)
+    totals_model = _TotalsModel(
+        pipeline.mapping, pipeline.mquery_tables, pipeline._model_relationships
+    )
     for row in rows:
-        row["dax_expression"] = _rewrite_qualifiers(_dax(row), group.facts, group.key)
+        dax = _rewrite_qualifiers(_dax(row), group.facts, group.key)
+        if group.disconnected:
+            dax, totals = _rewrite_totals(
+                dax, group.disconnected, totals_model, group.key
+            )
+            group.totals.update({t.name: t.as_dict() for t in totals})
+        row["dax_expression"] = dax
         row["proposed_allocation"] = group.key
     known = {f: _known_columns(pipeline, f) for f in group.facts}
+    if group.totals:
+        known = {**known, "": {n.lower(): n for n in group.totals}}
     pipeline._enrichment_joins[group.key] = joins
     pipeline.multi_fact_groups[group.key] = list(group.facts)
     try:

@@ -81,7 +81,7 @@ def test_the_calendar_is_a_dimension_not_a_fact(answer_on: dict[str, Any]) -> No
 def test_the_calendar_keeps_its_own_view(
     answer_on: dict[str, Any], answer_off: dict[str, Any]
 ) -> None:
-    for key in ("Calendar", "Sales", "Returns", "Targets"):
+    for key in ("Calendar", "Daily", "Sales", "Returns", "Targets"):
         assert answer_on["yaml"][key] == answer_off["yaml"][key], key
     calendar = _measures(yaml.safe_load(answer_on["yaml"]["Calendar"]))
     assert calendar["calendar_days"]["expr"] == "COUNT(*)"
@@ -90,7 +90,8 @@ def test_the_calendar_keeps_its_own_view(
 def test_the_cross_fact_measures_translate(answer_on: dict[str, Any]) -> None:
     info = answer_on["limitations"]["multi_fact_views"]["views"][VIEW]
     assert set(_WRAPPERS) <= set(info["measures"])
-    assert info["untranslated"] == {}
+    # The one filtered on the daily calendar itself is no grand total (see below).
+    assert set(info["untranslated"]) == {"Net Sales per January Day"}
     rows = _rows(answer_on, VIEW)
     for name in _WRAPPERS:
         assert rows[name]["sql_expr"], name
@@ -115,18 +116,101 @@ def test_facts_that_share_nothing_are_still_refused(answer_on: dict[str, Any]) -
 
 
 def test_a_fact_with_no_join_is_named_in_the_reason() -> None:
+    """Stock relates to Warehouse, but Warehouse has no query, so Stock's view joins nothing."""
     measures = [m for m in model.MEASURES if m[0] in ("Sales Amount", "Stock Qty")]
     measures.append(("Stock per Sale", "DIVIDE([Stock Qty], [Sales Amount])", "Sales"))
-    rels = [r for r in model.RELATIONSHIPS if r[0] != "Stock"]
+    sql = {k: v for k, v in model.SQL.items() if k != "Warehouse"}
     answer = model.multi_fact_model.generate(
-        {**ON, "disconnected_totals": False},  # else Stock's total is a constant column
+        {**ON, "disconnected_totals": False},
         schema=model.SCHEMA_NAME,
         measures_in=measures,
-        sql=model.SQL,
-        relationships=rels,
+        sql=sql,
+        relationships=model.RELATIONSHIPS,
     )
     reason = answer["limitations"]["multi_fact_views"]["refused"]["Stock per Sale"]
     assert reason.endswith("; Stock joins no dimension table")
+
+
+# ── A table related to nothing: neither fact nor dimension ────────────────
+
+
+def test_the_daily_calendar_is_neither_fact_nor_dimension(
+    answer_on: dict[str, Any],
+) -> None:
+    info = answer_on["limitations"]["multi_fact_views"]
+    assert info["disconnected"] == ["Daily"]
+    assert "Daily" not in info["dimensions"]
+    assert info["views"][VIEW]["facts"] == ["Returns", "Sales", "Targets"]
+    for name in ("Net Sales per Day", "Activity x Latest Month", "Days In Calendar"):
+        assert name in info["views"][VIEW]["measures"], name
+
+
+def test_its_aggregates_are_totals_of_the_union(
+    view: dict[str, Any], answer_on: dict[str, Any]
+) -> None:
+    source = view["source"]
+    # The union is wrapped once: each total is one column, on every arm's rows.
+    assert source.count("AS _kasal_total_daily_rows_countrows") == 1
+    assert "(SELECT NULLIF(COUNT(*), 0) FROM (" in source
+    assert "SELECT day, month FROM main.mf_cal.daily" in source
+    m = _measures(view)
+    # No fact tag: MAX over any rows is the total.
+    assert (
+        m["days_in_calendar"]["expr"] == "MAX(source._kasal_total_daily_rows_countrows)"
+    )
+    assert m["latest_daily_month"]["expr"] == "MAX(source._kasal_total_daily_month_max)"
+    assert "MEASURE(days_in_calendar)" in m["net_sales_per_day"]["expr"]
+    # Exact by DAX semantics: no stated difference.
+    rows = _rows(answer_on, VIEW)
+    for name in ("Days In Calendar", "Latest Daily Month", "Net Sales per Day"):
+        assert rows[name]["stated_difference"] == "", name
+
+
+def test_a_filter_on_the_disconnected_table_is_left_to_the_translator(
+    answer_on: dict[str, Any],
+) -> None:
+    info = answer_on["limitations"]["multi_fact_views"]["views"][VIEW]
+    assert info["untranslated"]["Net Sales per January Day"]
+    assert "Net Sales per January Day" not in info["measures"]
+
+
+def test_read_mode_reads_the_totals_from_the_source_view() -> None:
+    answer = model.generate({**ON, "read_from_source_layer": True})
+    source = yaml.safe_load(answer["yaml"][VIEW])["source"]
+    assert "SELECT * FROM main.mf_cal.src_daily" in source
+    assert "FROM `main`.`mf_cal`.`src_sales` AS f" in source
+
+
+def test_rewrite_rules() -> None:
+    from src.services.tools.metric_view_utils.disconnected_totals import _Model
+    from src.services.tools.metric_view_utils.multi_fact_dimensions import (
+        disconnected_tables,
+    )
+    from src.services.tools.metric_view_utils.multi_fact_totals import rewrite
+
+    rels = [_rel("Sales", "Calendar"), _rel("Daily", "LocalDateTable_9")]
+    assert disconnected_tables(rels, {"Sales", "Daily", "Calendar"}) == {"Daily"}
+    assert disconnected_tables([], {"Sales", "Daily"}) == set()  # nothing known
+
+    from src.services.tools.metric_view_utils.data_classes import TableInfo
+
+    infos = {
+        "Daily": TableInfo(
+            table_name="Daily",
+            source_table="main.s.daily",
+            aggregate_columns=[],
+            group_by_columns=["day", "month"],
+            calculated_columns=[],
+            is_fact=False,
+            full_sql="SELECT day, month FROM main.s.daily",
+        )
+    }
+    tm = _Model([], infos, rels)
+    out, totals = rewrite("DIVIDE([X], COUNTROWS(Daily))", {"Daily"}, tm, "v")
+    assert out == "DIVIDE([X], MAX(v[_kasal_total_daily_rows_countrows]))"
+    assert [t.function for t in totals] == ["COUNTROWS"]
+    filtered = "CALCULATE(COUNTROWS(Daily), Daily[month] = 1)"
+    assert rewrite(filtered, {"Daily"}, tm, "v") == (filtered, [])
 
 
 def test_without_time_intelligence_the_relationships_say_it() -> None:
@@ -263,6 +347,34 @@ def test_net_sales_per_month_by_year(view: dict[str, Any]) -> None:
     got = _query(view, "net_sales_per_month", ["year"])
     assert got[(2024,)] == pytest.approx((220.0 - 7.0) / 2)
     assert got[(2023,)] == pytest.approx((30.0 - 1.0) / 2)
+
+
+def _daily_days() -> int:
+    return len(model.ROWS["daily"])
+
+
+def test_a_disconnected_total_by_year_equals_dax(view: dict[str, Any]) -> None:
+    """DAX: COUNTROWS(Daily) is 7 in every cell (no relationship filters it)."""
+    got = _query(view, "net_sales_per_day", ["year"])
+    assert got == pytest.approx(
+        {(2023,): (30.0 - 1.0) / _daily_days(), (2024,): (220.0 - 7.0) / _daily_days()}
+    )
+    total = _query(view, "net_sales_per_day", [])[()]
+    assert total == pytest.approx((250.0 - 8.0) / _daily_days())
+    # Grouped by a month with only one fact's rows the total is still there.
+    by_month = _query(view, "days_in_calendar", ["date_key"])
+    assert set(by_month.values()) == {_daily_days()}
+
+
+def test_a_disconnected_max_by_company_equals_dax(view: dict[str, Any]) -> None:
+    latest = max(m for _d, m in model.ROWS["daily"])
+    names = dict(model.ROWS["company"])
+    expected: dict[tuple, float] = defaultdict(float)
+    for table in ("sales", "returns"):
+        for code, value in _by(table, 1, 2).items():
+            expected[(names[code],)] += value
+    got = _query(view, "activity_x_latest_month", ["company_name"])
+    assert got == pytest.approx({k: v * latest for k, v in expected.items()})
 
 
 # ── The rules, on their own ───────────────────────────────────────────────

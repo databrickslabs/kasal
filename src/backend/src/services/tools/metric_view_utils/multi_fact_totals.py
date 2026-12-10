@@ -1,0 +1,120 @@
+"""Disconnected tables on a multi-fact view: their aggregates are constant columns of the union.
+
+A table with no relationship at all (a disconnected daily calendar, a target table) filters no
+fact. In DAX an aggregate over it is that table's grand total (within its own Power Query),
+whatever the query groups or filters by. For the multi-fact grouping such a table is neither a
+fact nor a dimension (``multi_fact_dimensions.disconnected_tables``): a measure that reads two
+facts and it reads the two facts.
+
+On the combined view each aggregate over it is written as ``disconnected_totals`` writes it on a
+single-fact view: ``MAX(source._kasal_total_<table>_<column>_<aggregate>)``, a column the source
+holds as a scalar subquery over the table's rows. The union is wrapped once::
+
+    SELECT _kt_src.*, (SELECT COUNT(*) ... FROM (<the table's rows>) _kt_t) AS _kasal_total_...
+    FROM (<the UNION ALL of the facts>) _kt_src
+
+so every row of every arm carries the same value, and the aggregate is not restricted to one
+fact's rows (no ``kasal_fact`` filter: ``MAX`` over any group of rows is the total). That is
+Power BI's value wherever the view has a row, with no stated difference.
+
+Rewritten only where it is exact: an aggregate is replaced only when the measure, without those
+aggregates, names the table no more (a ``CALCULATE(MAX(T[x]), T[flag] = "y")`` keeps its filter on
+the table, so it is left for the translator, which refuses it with its reason). Pure.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+
+from .data_classes import TableInfo
+from .disconnected_totals import (
+    _AGGREGATE,
+    Total,
+    _aggregated_table,
+    _key,
+    _Model,
+    _total_for,
+    _total_query,
+    _valid,
+    _without,
+    compose_source,
+)
+from .source_template import Names
+
+
+def rewrite(
+    dax: str,
+    disconnected: Iterable[str],
+    model: _Model,
+    view: str,
+) -> tuple[str, list[Total]]:
+    """``dax`` with each aggregate over a disconnected table read as the view's total column
+    (``MAX(<view>[<column>])``), and the totals. Unchanged when nothing can be rewritten.
+    """
+    wanted = {_key(t) for t in disconnected}
+    calls = [m for m in _AGGREGATE.finditer(dax) if _valid(m)]
+    out, totals = dax, []
+    for table in sorted({_aggregated_table(m) for m in calls} & wanted):
+        own = [m for m in _AGGREGATE.finditer(out) if _valid(m)]
+        own = [m for m in own if _aggregated_table(m) == table]
+        if table in model.tables_of(_without(out, own)):
+            continue  # the measure reads the table otherwise too (a filter on it)
+        found = [_total_for(m, model) for m in own]
+        if any(t is None for t in found):
+            continue
+        for m, total in sorted(
+            zip(own, found), key=lambda pair: pair[0].start(), reverse=True
+        ):
+            assert total is not None
+            out = out[: m.start()] + f"MAX({view}[{total.name}])" + out[m.end() :]
+            totals.append(total)
+    return out, totals
+
+
+def as_dicts(totals: Iterable[Total]) -> dict[str, dict[str, str]]:
+    """Column name -> the total, in the shape ``disconnected_totals`` records."""
+    return {t.name: t.as_dict() for t in totals}
+
+
+def wrap(
+    union: str,
+    totals: Mapping[str, Mapping[str, str]],
+    mquery_tables: Mapping[str, TableInfo],
+    names: Names,
+) -> str:
+    """The union with each total as one more column, computed once."""
+    if not totals:
+        return union
+    queries: dict[str, Callable[[Names], str]] = {}
+    for name, total in totals.items():
+        query = _total_query(total, mquery_tables)
+        if query is not None:
+            queries[name] = query
+    if not queries:
+        return union
+    return compose_source(union, {n: q(names) for n, q in queries.items()})
+
+
+class EmittedNames:
+    """How the totals read a table once the views are bound: the table's own emitted view
+    source when it is a name (its source view in read mode), else its query."""
+
+    def __init__(self, sources: Mapping[str, str]) -> None:
+        self.sources = sources
+
+    def join(self, alias: str, raw: str) -> str:
+        return raw
+
+    def table(self, key: str, raw_query: str) -> str:
+        source = self.sources.get(key)
+        return f"SELECT * FROM {source}" if source else raw_query
+
+
+class RawNames:
+    """The tables as the generator read them (outside read mode)."""
+
+    def join(self, alias: str, raw: str) -> str:
+        return raw
+
+    def table(self, key: str, raw_query: str) -> str:
+        return raw_query

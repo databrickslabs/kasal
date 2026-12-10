@@ -185,6 +185,30 @@ def one_side_tables(
     return {t: sorted(m) for t, m in out.items()}
 
 
+def disconnected_tables(
+    relationships: Iterable[Mapping[str, object]], views: set[str]
+) -> set[str]:
+    """The tables with a view that no relationship relates to another table (active or not;
+    one to an automatic date table does not count). Such a table filters no fact: for the
+    grouping it is neither fact nor dimension, and its aggregates are totals
+    (``multi_fact_totals``)."""
+    related: set[str] = set()
+    for rel in relationships:
+        a, b = str(rel.get("from_table") or ""), str(rel.get("to_table") or "")
+        if (
+            a
+            and b
+            and a != b
+            and not (is_pbi_auto_date_table(a) or is_pbi_auto_date_table(b))
+        ):
+            related |= {a, b}
+    if (
+        not related
+    ):  # the relationships are not known: nothing is known to be disconnected
+        return set()
+    return {t for t in views if t not in related}
+
+
 def conformed_dimensions(
     pipeline: MetricViewPipeline, views: set[str]
 ) -> dict[str, str]:

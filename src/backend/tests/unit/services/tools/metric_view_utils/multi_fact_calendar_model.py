@@ -3,8 +3,10 @@
 Sales, Returns and Targets relate to Calendar and Company. Calendar has a measure homed on it
 (``Calendar Days``), so the generator builds a view for it; the measures that combine the
 facts are homed on Calendar too, the way a report author files "wrapper" measures on the
-date table. Stock relates only to Warehouse, which no other fact shares. A disconnected
-selector table (``KPI_Pick``) picks a KPI. Small enough to compute Power BI's values by hand.
+date table. Stock relates only to Warehouse, which no other fact shares. Daily is a daily
+calendar related to nothing (only to an automatic date table): in DAX an aggregate over it is
+its grand total. A disconnected selector table (``KPI_Pick``) picks a KPI. Small enough to
+compute Power BI's values by hand.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ TABLES = {
     "warehouse": ["warehouse_id", "warehouse_name"],
     "calendar": ["date_key", "year", "month"],
     "company": ["company_code", "company_name"],
+    "daily": ["day", "month"],
 }
 
 _DATES = [f"{y}-{m:02d}-01" for y in (2023, 2024) for m in (1, 2)]
@@ -50,6 +53,8 @@ ROWS: dict[str, list[tuple[Any, ...]]] = {
     "warehouse": [("W1", "Main")],
     "calendar": [(d, int(d[:4]), int(d[5:7])) for d in _DATES],
     "company": [("C1", "North"), ("C2", "South")],
+    "daily": [(f"2024-0{m}-{d:02d}", m) for m in (1, 2, 3) for d in (1, 2)]
+    + [("2024-03-03", 3)],
 }
 
 _KPI = (
@@ -90,6 +95,21 @@ MEASURES = [
         'SWITCH(SELECTEDVALUE(KPI_Pick[kpi]), "Sales", [Sales PY], "Returns", [Refunds PY])',
         "Calendar",
     ),
+    # Homed on the disconnected daily calendar, and wrappers over two facts that read them.
+    ("Days In Calendar", "COUNTROWS(Daily)", "Daily"),
+    ("Latest Daily Month", "MAX(Daily[month])", "Daily"),
+    ("Net Sales per Day", "DIVIDE([Net Sales], [Days In Calendar])", "Calendar"),
+    (
+        "Activity x Latest Month",
+        "([Sales Amount] + [Refunds]) * [Latest Daily Month]",
+        "Calendar",
+    ),
+    # Filtered on the daily calendar itself: not a grand total, left to the translator.
+    (
+        "Net Sales per January Day",
+        "DIVIDE([Net Sales], CALCULATE(COUNTROWS(Daily), Daily[month] = 1))",
+        "Calendar",
+    ),
     # Facts that share nothing: Stock relates only to Warehouse.
     ("Stock per Sale", "DIVIDE([Stock Qty], [Sales Amount])", "Sales"),
 ]
@@ -106,6 +126,7 @@ SQL = {
     "Warehouse": f"SELECT warehouse_id, warehouse_name FROM {SCHEMA}.warehouse",
     "Calendar": f"SELECT date_key, year, month FROM {SCHEMA}.calendar",
     "Company": f"SELECT company_code, company_name FROM {SCHEMA}.company",
+    "Daily": f"SELECT day, month FROM {SCHEMA}.daily",
 }
 
 RELATIONSHIPS = [
@@ -116,6 +137,8 @@ RELATIONSHIPS = [
     ("Targets", "date_key", "Calendar", "date_key"),
     ("Targets", "company_code", "Company", "company_code"),
     ("Stock", "warehouse_id", "Warehouse", "warehouse_id"),
+    # Power BI's automatic date table: no relationship to the model's other tables.
+    ("Daily", "day", "LocalDateTable_0001", "Date"),
 ]
 
 
