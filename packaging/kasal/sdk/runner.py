@@ -61,6 +61,8 @@ from kasal.sdk.client import (
     KasalClient,
     KasalError,
 )
+from kasal.sdk.dashboard_chain import DASHBOARD_STEPS, chained
+from kasal.sdk.dashboard_files import dashboard_info, step_failures
 from kasal.sdk.definitions import (
     TOOL_TITLES,
     Definition,
@@ -250,11 +252,15 @@ async def run(
     """
     if not names:
         raise SettingsError(f"{settings.path}: name at least one run to start")
+    # `dashboard: true` on a deploy run: the dashboard steps follow it.
+    names, unchained = chained(settings, names)
     specs = select_runs(settings, names)
     spread = plan(
         settings, models=models, keep_going=keep_going, parallel=parallel, resume=resume
     )
     emit = on_event or (lambda _line: None)
+    for note in unchained:
+        emit(note)
     resolver = resolver or Resolver(settings, output_dir=settings.output_dir)
     overwrite = (not settings.server.url) if replace is None else replace
     # Databricks credentials this process was started with (a service principal
@@ -686,6 +692,7 @@ async def _finish(
     own_failures: list[str] = []
     tool_failures: list[str] = []
     metrics = None
+    dashboard = None
     flagged: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
     if not_cleared is not None:
         own_failures.append(
@@ -697,9 +704,8 @@ async def _finish(
         if read.failure:
             own_failures.append(read.failure)
         if read.record:
-            metrics = run_metrics(
-                read.record.get("result"), trace_tool_answers(read.traces)[0]
-            )
+            answers = trace_tool_answers(read.traces)[0]
+            metrics = run_metrics(read.record.get("result"), answers)
             try:
                 written = await asyncio.to_thread(
                     write_run_outputs,
@@ -714,10 +720,17 @@ async def _finish(
             else:
                 files = tuple(written.files)
                 flagged = (written.tool_warnings, written.degraded)
+                dashboard = dashboard_info(read.record.get("result"), answers, files)
                 for warning in written.tool_warnings:
                     emit(f"warning: {name}: {warning}")
                 if written.tool_errors or written.skipped or written.degraded:
                     tool_failures.append(why_not_done(written))
+                elif spec.name in DASHBOARD_STEPS and status == COMPLETED:
+                    tool_failures += step_failures(
+                        required_tool_ids(definition),
+                        [path.name for path in files],
+                        read.record.get("result"),
+                    )
     if status == COMPLETED and (own_failures or tool_failures):
         status = ERROR if own_failures else FAILED
     problems = tool_failures + own_failures
@@ -728,6 +741,8 @@ async def _finish(
         emit(f"{name}: {status} — {error}")
     else:
         emit(f"{name}: {status} — {len(files)} file(s) in {folder}")
+    if dashboard is not None:
+        emit(f"{name}: {dashboard.line()}")
     return RunOutcome(
         spec.name,
         execution_id,
@@ -737,6 +752,7 @@ async def _finish(
         metrics=metrics,
         warnings=flagged[0],
         degraded=flagged[1],
+        dashboard=dashboard,
     )
 
 

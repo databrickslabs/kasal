@@ -21,6 +21,9 @@ Files written, each only when the run has it::
     implicit_column_measures.json, report_scope.json
                                    what the config generator read from the
                                    model, for the generator (``kasal.sdk.handoff``)
+    deployed_views.json, report_references.json, visual_mappings.json,
+    dashboard.json, coverage.md    the deploy's and the dashboard steps' hand-over
+                                   and result (``kasal.sdk.dashboard_files``)
     report.md                      the migration report
     review.csv                     one row per measure with status and reason
     scope.csv                      the report-scope decision per object
@@ -81,6 +84,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
+from kasal.sdk.dashboard_files import CONSUMED_FILES, DASHBOARD_FILES, dashboard_texts
 from kasal.sdk.handoff import (
     CONFIG_KEY,
     HANDOFF_FILES,
@@ -134,6 +138,7 @@ ARTIFACT_FILES = frozenset(
         "review.csv",
         "scope.csv",
         *HANDOFF_FILES.values(),
+        *DASHBOARD_FILES,
     }
 )
 #: Folders a run can leave, one file per metric view in each.
@@ -511,6 +516,22 @@ def _consumed_files(
     return {**texts, **handoff_texts(live)}
 
 
+def _write_dashboard_files(
+    writer: _Writer, result: Any, answers: Sequence[Mapping[str, Any]], needles: Needles
+) -> list[str]:
+    """The deploy's and the dashboard steps' files (``kasal.sdk.dashboard_files``);
+    returns the consumed ones held back for holding a credential."""
+    held: list[str] = []
+    for name, text in dashboard_texts(result, answers).items():
+        if name not in CONSUMED_FILES:
+            writer.write(name, scrub_text(text, needles))
+        elif holds_secret(text, needles):
+            held.append(name)
+        else:
+            writer.write(name, text)
+    return held
+
+
 def write_run_outputs(
     out_dir: Path,
     *,
@@ -604,6 +625,7 @@ def write_run_outputs(
     reports = _report_texts(answer)
     for name, text in reports.items():
         writer.write(name, scrub_text(text, needles))
+    skipped += _write_dashboard_files(writer, result, answers, needles)
     # The generator ran (it stored views) but its live answer is not in the
     # result or a trace: say so, the three files exist nowhere else.
     unavailable = (

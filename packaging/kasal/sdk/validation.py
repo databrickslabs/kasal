@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
 from kasal.sdk.artifacts import ARTIFACT_FILES, ARTIFACT_FOLDERS
+from kasal.sdk.dashboard_chain import chain_problems, chained
 from kasal.sdk.definitions import (
     AGENT_NODE,
     TASK_NODE,
@@ -143,12 +144,13 @@ def validate(
     without the first, and a deployed server blocks every run unless its host
     is among the second.
     """
+    resolver = resolver or Resolver(settings, output_dir=settings.output_dir)
     try:
-        specs = select_runs(settings, names)
+        # What `run` executes: the dashboard steps after a deploy that asks for them.
+        specs = select_runs(settings, chained(settings, names, resolver)[0])
         models = plan(settings).models
     except SettingsError as error:
         return [block(SETTINGS, str(error))]
-    resolver = resolver or Resolver(settings, output_dir=settings.output_dir)
     typed_in = literal_secrets(settings)
     # A typed-in value shorter than MIN_SECRET_LENGTH is refused by a run: it
     # would not be hidden in the output. Found here, before anything starts.
@@ -193,6 +195,7 @@ def validate(
                     )
                 )
         earlier.append(spec.name)
+    problems.extend(chain_problems(settings, specs))
     problems.extend(server_problems(settings, allow_hosts))
     problems.extend(sign_in_problems(settings, specs))
     problems.extend(

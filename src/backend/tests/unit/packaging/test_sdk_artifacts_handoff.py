@@ -11,18 +11,10 @@ import os
 from pathlib import Path
 
 import pytest
-
-from kasal.sdk.artifacts import (
-    ARTIFACT_FILES,
-    ARTIFACT_FOLDERS,
-    REDACTED,
-    OutputError,
-    WrittenOutputs,
-    environment_secrets,
-    remove_previous_outputs,
-    scrub,
-    write_run_outputs,
-)
+from kasal.sdk.artifacts import (ARTIFACT_FILES, ARTIFACT_FOLDERS, REDACTED,
+                                 OutputError, WrittenOutputs,
+                                 environment_secrets, remove_previous_outputs,
+                                 scrub, write_run_outputs)
 from kasal.sdk.handoff import HANDOFF_FILES
 
 SECRET = 's3cr3t "quoted" \\ v\u00e4lue/+&'
@@ -280,7 +272,26 @@ def _earlier_run(out: Path) -> None:
         "proposed_config": {"catalog": "main"},
         **{key: [] for key in HANDOFF_FILES},
     }
-    traces = [_tool_call("Pipeline Config Generator", config_answer)]
+    traces = [
+        _tool_call("Pipeline Config Generator", config_answer),
+        # And the deploy's and the dashboard steps' answers, for their files.
+        _tool_call(
+            "Metric View Deployer",
+            {
+                "deployment_results": {
+                    "v": {"status": "deployed", "view_name": "c.s.v"}
+                },
+                "summary": {"deployed": 1},
+                "yaml": {"v": "a: 1"},
+            },
+        ),
+        _tool_call("Power BI Report References Tool", {"reports": [], "summary": {}}),
+        _tool_call("PBI Visual-UCMV Mapper", {"visual_mappings": []}),
+        _tool_call(
+            "Databricks Dashboard Creator",
+            {"dashboard_id": "d1", "dashboard_url": "u", "coverage_report": "x"},
+        ),
+    ]
     write_run_outputs(out, execution=execution, history=history, traces=traces)
 
 

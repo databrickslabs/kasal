@@ -37,6 +37,7 @@ from kasal.sdk.tool_errors import as_json_object, unwrapped
 
 __all__ = [
     "COMPLETED",
+    "DashboardInfo",
     "ERROR",
     "FAILED",
     "NOT_STARTED",
@@ -106,6 +107,60 @@ METRIC_FIELDS: tuple[str, ...] = (
 
 
 @dataclass(frozen=True)
+class DashboardInfo:
+    """The AI/BI dashboard a run created (``kasal.sdk.dashboard_files``).
+
+    ``path`` is its workspace file; ``visuals`` and ``rebuilt_share`` are the
+    creator's coverage (total visuals, the share rebuilt as widgets);
+    ``by_status`` counts the visuals per outcome (``mapped``, ``unmapped``, …);
+    ``coverage_file`` is the coverage report written for the run. A number the
+    creator did not state is ``None``.
+    """
+
+    display_name: str
+    path: str
+    url: str
+    status: str = ""
+    published: bool = False
+    visuals: int | None = None
+    rebuilt_share: float | None = None
+    by_status: tuple[tuple[str, int], ...] = ()
+    coverage_file: Path | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "display_name": self.display_name,
+            "path": self.path,
+            "url": self.url,
+            "status": self.status,
+            "published": self.published,
+            "visuals": self.visuals,
+            "rebuilt_share": self.rebuilt_share,
+            "by_status": dict(self.by_status),
+            "coverage_file": str(self.coverage_file) if self.coverage_file else None,
+        }
+
+    def line(self) -> str:
+        """One line for the command's output: name, path, link, how much was rebuilt."""
+        where = f" at {self.path}" if self.path else ""
+        link = f" — {self.url}" if self.url else ""
+        text = f"Dashboard: {self.display_name!r}{where}{link}"
+        if self.visuals is not None:
+            share = (
+                f", {self.rebuilt_share:g} % rebuilt"
+                if self.rebuilt_share is not None
+                else ""
+            )
+            counts = ", ".join(f"{count} {status}" for status, count in self.by_status)
+            text += f" ({self.visuals} visual(s){share}" + (
+                f": {counts})" if counts else ")"
+            )
+        if self.coverage_file is not None:
+            text += f"; coverage: {self.coverage_file}"
+        return text
+
+
+@dataclass(frozen=True)
 class RunOutcome:
     """How one run ended, and the files written for it.
 
@@ -114,6 +169,7 @@ class RunOutcome:
     command (``--resume``) instead of run again. ``warnings`` are what the run's
     tools flagged without failing, and ``degraded`` the inputs a tool could not
     read (``kasal.sdk.tool_flags``); a run with a degraded answer is ``FAILED``.
+    ``dashboard`` is the dashboard the run created, when it created one.
     """
 
     name: str
@@ -127,6 +183,7 @@ class RunOutcome:
     resumed: bool = False
     warnings: tuple[str, ...] = ()
     degraded: tuple[str, ...] = ()
+    dashboard: DashboardInfo | None = None
 
     @property
     def ok(self) -> bool:
@@ -154,6 +211,8 @@ class RunOutcome:
             data["warnings"] = list(self.warnings)
         if self.degraded:
             data["degraded"] = list(self.degraded)
+        if self.dashboard is not None:
+            data["dashboard"] = self.dashboard.as_dict()
         return data
 
 

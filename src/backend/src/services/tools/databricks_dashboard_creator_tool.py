@@ -580,6 +580,9 @@ class DatabricksDashboardCreatorTool(BaseTool):
                 "dashboard_id": dashboard_id,
                 "dashboard_url": dashboard_url,
                 "display_name": dashboard_title,
+                # Where the dashboard is filed: the workspace file of that name.
+                "parent_path": parent_path,
+                "path": f"{parent_path.rstrip('/')}/{dashboard_title}.lvdash.json",
                 "status": op,
                 "published": published,
                 "widget_count": widget_count,

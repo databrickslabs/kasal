@@ -4,7 +4,10 @@
 #   kasal run config            1. read the Power BI model, propose the pipeline config
 #   kasal run generate          2. write the metric views (YAML + SQL)
 #   kasal run deploy            3. dry run: list what would be created. Nothing is sent to Databricks
-#   kasal run config generate   several runs in one go, in order, stopping at the first that fails
+#                                  With dry_run: false it creates the views and then, in the same
+#                                  command, the AI/BI dashboard of the report (`dashboard: true`)
+#   kasal run config generate deploy
+#                               the whole migration, in order, stopping at the first run that fails
 #   kasal run pipeline          config -> generate -> validate -> Genie space as ONE flow run
 #   kasal run config generate --models models.csv
 #                               the same runs once per Power BI model of a list (see `models` below)
@@ -71,6 +74,10 @@ variables:
   catalog: main
   schema_name: example_schema
   warehouse_id: ""     # SQL warehouse id. Needed to create the views (`deploy` with dry_run: false)
+  # The AI/BI dashboard the migration builds after a real deploy, and the workspace folder it
+  # is filed in. A dashboard of the same name in that folder is updated in place.
+  dashboard_title: Migrated Power BI report
+  dashboard_folder: /Workspace/Shared
 
 # Many Power BI models with one command. With a list here (or in a file: --models models.csv)
 # every run named on the command line is executed once per model, with that model's variables
@@ -175,10 +182,17 @@ runs:
 
   # 3. Metric views -> Databricks.
   #    dry_run: true sends nothing: the result lists the views and where they would go.
-  #    dry_run: false creates them, and then warehouse_id must be set.
+  #    dry_run: false creates them, and then warehouse_id must be set. The views it created
+  #    are written to out/deploy/deployed_views.json, which the dashboard steps read.
   deploy:
     definition: crews/crew_metric_view_deployer.json
     timeout_minutes: 30
+    # After a real deploy, the same command builds the AI/BI dashboard of the report: the
+    # runs dashboard_report, dashboard_mapping and dashboard_publish below follow this one,
+    # as the product's Import BI does in one action. A dry run builds none (and says so).
+    # They have no approval gate; to review the mapping first, set this to false and run
+    # the `dashboard` flow at the end of this file.
+    dashboard: true
     tool_configs:
       Metric View Deployer:
         yaml_specs_json: ${output:generate/metric_views.json}
@@ -186,6 +200,54 @@ runs:
         schema_name: ${var:schema_name}
         warehouse_id: ${var:warehouse_id}
         dry_run: true
+
+  # 4. The dashboard, in three steps that follow a real deploy (see `dashboard: true` above).
+  #    Each hands its result to the next through its folder, as config hands to generate.
+  #    a. The report's pages and visuals -> out/dashboard_report/report_references.json
+  dashboard_report:
+    definition: crews/crew_pbi_report_references.json
+    timeout_minutes: 30
+    tool_configs:
+      Power BI Report References Tool:
+        result_as_answer: true
+        output_format: json
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        report_id: ${var:report_id}
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+
+  #    b. Each visual onto the views the deploy created -> out/dashboard_mapping/visual_mappings.json
+  #       The views are the deploy's own (deployed_views.json): no name is typed here.
+  dashboard_mapping:
+    definition: crews/crew_pbi_visual_ucmv_mapper.json
+    timeout_minutes: 30
+    tool_configs:
+      PBI Visual-UCMV Mapper:
+        result_as_answer: true
+        report_references_json: ${output:dashboard_report/report_references.json}
+        ucmv_output: ${output:deploy/deployed_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        dashboard_title: ${var:dashboard_title}
+
+  #    c. The dashboard, created (or updated) and published -> out/dashboard_publish/dashboard.json
+  #       and coverage.md: every visual of the report and what became of it. A visual that maps
+  #       to no view is listed there and left out of the dashboard; the rest is published.
+  dashboard_publish:
+    definition: crews/crew_databricks_dashboard_creator.json
+    timeout_minutes: 30
+    tool_configs:
+      Databricks Dashboard Creator:
+        result_as_answer: true
+        visual_mappings_json: ${output:dashboard_mapping/visual_mappings.json}
+        dashboard_title: ${var:dashboard_title}
+        parent_path: ${var:dashboard_folder}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        publish_dashboard: true
 
   # Benchmark: how many measures of a model are translated, and how many agree with Power BI.
   # `benchmark` is `generate` with the comparison switched on: the generator creates the views
@@ -293,11 +355,12 @@ runs:
         schema_name: ${var:schema_name}
         warehouse_id: ${var:warehouse_id}
 
-  # Another flow: report visuals -> mapping to metric views -> AI/BI dashboard.
-  # It maps the visuals to the metric views of the latest `generate` (or `pipeline`) run in
-  # this project's data folder, so run one of those first: on its own the mapping step
-  # answers "No ucmv_output available". It stops twice for approval (after the report is
-  # read, and after the mapping).
+  # The dashboard as a flow, for a review before it is made: report visuals -> mapping to
+  # metric views -> AI/BI dashboard. It maps the visuals to the metric views of the latest
+  # `generate` (or `pipeline`) run in this project's data folder, so run one of those first:
+  # on its own the mapping step answers "No ucmv_output available". It stops twice for
+  # approval (after the report is read, and after the mapping); with auto_approve: false an
+  # in-process run ends at the first stop. Use it with `dashboard: false` on `deploy`.
   dashboard:
     definition: flows/flow_pbi_to_dashboard_pipeline.json
     crews:

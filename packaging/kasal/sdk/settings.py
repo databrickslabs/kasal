@@ -126,6 +126,9 @@ class RunSpec:
     model: str
     auto_approve: bool
     timeout_minutes: int
+    # After a real deploy, run the dashboard steps in the same command
+    # (``kasal.sdk.dashboard_chain``).
+    dashboard: bool = False
 
 
 @dataclass(frozen=True)
@@ -425,6 +428,7 @@ def _run(root: _Section, name: str, raw: object, base: Path) -> RunSpec:
         timeout_minutes=section.whole_number(
             "timeout_minutes", DEFAULT_TIMEOUT_MINUTES
         ),
+        dashboard=section.flag("dashboard", False),
     )
     section.done()
     return spec

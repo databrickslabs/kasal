@@ -396,6 +396,7 @@ def _refused(message: str, problems: Sequence[Any] = (), *, as_json: bool) -> in
 
 def _validate(argv: Sequence[str]) -> int:
     from kasal.sdk import runner
+    from kasal.sdk.dashboard_chain import chained
 
     parser = argparse.ArgumentParser(
         prog="kasal validate",
@@ -429,7 +430,7 @@ def _validate(argv: Sequence[str]) -> int:
         blocking = _report(problems)
         if blocking:
             return _fail(f"{blocking} problem(s) in {settings.path}")
-        checked = args.runs or list(settings.runs)
+        checked = chained(settings, args.runs)[0] or list(settings.runs)
         models = f" for {len(settings.models)} model(s)" if settings.models else ""
         print(f"OK: {', '.join(checked) or 'no runs'}{models} ({settings.path})")
         return EXIT_OK
@@ -446,6 +447,7 @@ def _progress(line: str) -> None:
 def _run(argv: Sequence[str]) -> int:
     from kasal.sdk import runner
     from kasal.sdk.benchmark import hook as benchmark
+    from kasal.sdk.dashboard_chain import chained
     from kasal.sdk.models import MAX_PARALLEL
 
     parser = argparse.ArgumentParser(
@@ -587,10 +589,12 @@ def _run(argv: Sequence[str]) -> int:
         # A refused run started nothing and changed nothing: the command line
         # has to change, which is what exit code 2 says.
         refused = any(outcome.status == runner.REFUSED for outcome in outcomes)
+        # With the dashboard steps a deploy run adds (`dashboard: true`).
+        names = chained(settings, args.runs)[0]
         if settings.models:
-            succeeded = _report_models(settings, args.runs, outcomes, args.json)
+            succeeded = _report_models(settings, names, outcomes, args.json)
         else:
-            succeeded = _report_runs(settings, args.runs, outcomes, args.json)
+            succeeded = _report_runs(settings, names, outcomes, args.json)
         if recording is not None and not refused:
             # With --json, stdout is the result alone: the benchmark lines go
             # to stderr with the progress.
@@ -633,6 +637,7 @@ def _report_runs(
         print(f"{outcome.name:<16} {outcome.status:<22} {run_id}")
     for name in not_run:
         print(f"{name:<16} {'SKIPPED':<22} -")
+    _print_dashboards(outcomes)
     if succeeded:
         print(f"Output: {settings.output_dir}")
     return succeeded
@@ -668,6 +673,7 @@ def _report_models(
     for result in results:
         if not result.runs:
             print(f"{result.model}: {result.error}")
+    _print_dashboards(outcomes)
     print(
         f"{len(results) - len(failed)} of {len(results)} model(s) succeeded"
         + (f"; failed: {', '.join(failed)}" if failed else "")
@@ -675,6 +681,14 @@ def _report_models(
     for path in summaries:
         print(f"Summary: {path}")
     return succeeded
+
+
+def _print_dashboards(outcomes: Sequence[Any]) -> None:
+    """One line per dashboard the command created: name, path, link, coverage."""
+    for outcome in outcomes:
+        if outcome.dashboard is not None:
+            who = f"{outcome.model}: " if outcome.model else ""
+            print(who + outcome.dashboard.line())
 
 
 def _fail(message: str) -> int:

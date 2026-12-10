@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 import yaml
-
 from kasal import cli
 from kasal.sdk import validation
-from kasal.sdk.definitions import TOOL_OPTIONS, load_definition, referenced_crew_ids
+from kasal.sdk.definitions import (TOOL_OPTIONS, load_definition,
+                                   referenced_crew_ids)
 from kasal.sdk.handoff import HANDOFF_FILES
 from kasal.sdk.secrets import output_references
 from kasal.sdk.settings import literal_secrets, load_settings
@@ -179,6 +179,9 @@ def test_the_template_names_only_files_that_init_writes(scaffold: Path) -> None:
         "config",
         "generate",
         "deploy",
+        "dashboard_report",
+        "dashboard_mapping",
+        "dashboard_publish",
         "benchmark",
         "benchmark_check",
         "pipeline",
@@ -355,7 +358,8 @@ def test_the_cli_accepts_the_scaffold(
     assert code_of(["validate", "-f", str(scaffold / "kasal.yml")]) == 0
     captured = capsys.readouterr()
     assert (
-        "OK: config, generate, deploy, benchmark, benchmark_check, pipeline, dashboard"
+        "OK: config, generate, deploy, dashboard_report, dashboard_mapping, "
+        "dashboard_publish, benchmark, benchmark_check, pipeline, dashboard"
         in captured.out
     )
     assert "warning: " in captured.err
@@ -376,6 +380,7 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
     assert {p.run for p in problems} == {
         "config",
         "generate",
+        "dashboard_report",
         "benchmark",
         "pipeline",
         "dashboard",

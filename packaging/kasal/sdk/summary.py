@@ -10,7 +10,8 @@ reported (``kasal.sdk.outcomes`` says which field each comes from; a number
 the run did not report is ``null``), how long it took, and the error. A row
 whose tools flagged something also has ``warnings`` and, when a tool read the
 model only in part, ``degraded`` (``kasal.sdk.tool_flags``); the table lists
-the warnings below it. The
+the warnings below it. A row of a run that created a dashboard has
+``dashboard`` (name, path, link, coverage), listed below the table too. The
 files are rewritten after each model, so a command that is interrupted leaves
 the rows of the models that finished, and ``--resume`` can pick up from them.
 
@@ -99,6 +100,11 @@ def _row(outcome: RunOutcome) -> dict[str, Any]:
         "folder": outcome.model,
         "resumed": outcome.resumed,
         **_flagged(outcome),
+        **(
+            {"dashboard": outcome.dashboard.as_dict()}
+            if outcome.dashboard is not None
+            else {}
+        ),
     }
 
 
@@ -177,6 +183,13 @@ def _markdown(run: str, models: Sequence[str], rows: Sequence[RunOutcome]) -> st
         if row.warnings:
             lines += ["", f"Warnings of {row.model}:"]
             lines += [f"- {' '.join(text.split())}" for text in row.warnings]
+    dashboards = [
+        f"- {row.model}: {made.line()}"
+        for row in rows
+        if (made := row.dashboard) is not None
+    ]
+    if dashboards:
+        lines += ["", "Dashboards:", *dashboards]
     pending = [model for model in models if model not in {row.model for row in rows}]
     if pending:
         lines += ["", f"Not run: {', '.join(pending)}"]
