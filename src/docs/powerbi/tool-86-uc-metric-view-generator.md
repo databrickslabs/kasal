@@ -301,6 +301,8 @@ What a test is at its default is never derived from data. `HASONEVALUE(T[c])` is
 
 A measure that reads one of these by arithmetic (`[Picked Metric] * 2`) is translated once its base is (`selection_measures.resolve_dependents`), and carries the base's difference: `selection: through [Picked Metric]: equals Power BI when ...` (after its own difference, when it has one; `inherit_differences`, the last helper pass).
 
+The option does not depend on read mode (`read_from_source_layer`): the plan reads the measures and the relationships, not the views' sources, and the parameters are bare names that the source-column guard does not check. On a made-up model the measures, parameters and `limitations.slicer_parameters` are the same in both modes (`test_ucmv_read_mode_features.py`).
+
 **Default `parameter`, and why.** A plain query of the view (no arguments) gives Power BI's value with nothing selected, or at the grand total, which is what the report shows before a user touches a slicer; every measure says so in its comment and in the benchmark record, which counts it as translated with a stated difference, not exact. The cost: a view with a parameter cannot be materialized and needs a warehouse on DBR 18.2 or above (the same as the what-if default, `what_if_mode: parameter`). Set `selection_measures: off` for older runtimes or a materialized view.
 
 "Nothing selected" is the empty text, not NULL: the public documentation ("Use parameters with metric views" and the YAML reference, docs.databricks.com, read 2026-12-10) lists `name`, `data_type` (`double`, `int`, `string`, `date` as examples) and an optional `default` that "must be castable to `data_type`", and does not say that a NULL default is accepted. An option that is the empty text is refused for that reason.
@@ -397,7 +399,7 @@ measures:
 
 The subquery is in the source, not in the measure: a measure is an aggregate over the source's rows, and `MAX` of a column that holds one value is that value in every group. Checked live on `example_sales`: the view deploys and the measure agrees with Power BI in 81 of 81 cells (total and by month). No query of the view differs, so the measure carries no stated difference.
 
-It applies when the relationships describe the measure's other tables and none of them reaches the aggregated table over any relationship, active or not, in either direction. The aggregate is `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `COUNTROWS` (blank when the table is empty) or `DISTINCTCOUNT` (which counts a blank as one value, as DAX does) of one column of that table, written in the measure or as a measure of its own (`[Total Target]`). When a relationship path exists, the total depends on the query's filters and the measure stays a cross-fact gap; so does a measure that reads the table in any other way (a `CALCULATE` filter on it). Off in read mode (the source layer replaces the source query) and with `disconnected_totals: false` in the pipeline config. Each total is listed under `limitations.disconnected_totals`.
+It applies when the relationships describe the measure's other tables and none of them reaches the aggregated table over any relationship, active or not, in either direction. The aggregate is `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `COUNTROWS` (blank when the table is empty) or `DISTINCTCOUNT` (which counts a blank as one value, as DAX does) of one column of that table, written in the measure or as a measure of its own (`[Total Target]`). When a relationship path exists, the total depends on the query's filters and the measure stays a cross-fact gap; so does a measure that reads the table in any other way (a `CALCULATE` filter on it). Off with `disconnected_totals: false` in the pipeline config. In read mode the fact is its source view and the total reads the unrelated table's source view, `(SELECT SUM(_kt_t.<col>) FROM (SELECT * FROM <its source view>) _kt_t)`; a table with no usable source view keeps its query (see "Read mode and a source query" below). Each total is listed under `limitations.disconnected_totals`.
 
 ### Calendar rows (`calendar_rows`)
 
@@ -430,7 +432,20 @@ Checked live on `example_sales` (2026-12-10, same rows as the Power BI model): w
 
 Each measure whose value over no rows is not blank (such as `1 - DIVIDE`, or a `DIVIDE` with an alternate result of 0; found by evaluating the measure with every aggregate blank) carries the stated difference for the queries that do not filter: grouped by a dimension that is not the calendar's, the empty member shows that value. Power BI shows it for no such member, and for each member without rows of a dimension that has them (a nation with no order); a metric view has no row for those.
 
-The view is left as it is, with the reason under `limitations.calendar_rows`, when no window orders by a calendar join (a view with no window, or a window on a period key of the fact), when the windows order by two joins, when the calendar join is not one equality, when a measure has a SQL window function, and in read mode. `off` (the default) changes nothing.
+The view is left as it is, with the reason under `limitations.calendar_rows`, when no window orders by a calendar join (a view with no window, or a window on a period key of the fact), when the windows order by two joins, when the calendar join is not one equality, when a measure has a SQL window function. `off` (the default) changes nothing.
+
+A fact whose columns are not known (no native query select list, no source columns) is not checked column by column, with the option or without: the dimension `kasal_fact_row` reads only a column the source query adds, and no longer starts that check (before 2026-12-10 it did, and every measure of such a view was dropped as "not written"; `sales_returns_sample` with the option lost its `Sales` view that way).
+
+#### Read mode and a source query
+
+In read mode (`read_from_source_layer`) the metric view reads the fact's source view, and the binding clears the view's SQL and filter, which the source view already folds in. The calendar rows and the totals above give the view a source query around the fact; that query is kept, over the source views (`metric_view_utils/source_template.py`). Each pass builds its query twice with one function: as before (outside read mode, byte for byte), and as a template in which the fact, the calendar join's table and an unrelated table are placeholders. The binding fills them in:
+
+- the fact: `SELECT * FROM <the fact's source view>`;
+- the calendar keys: the source view the calendar join reads (`SELECT DISTINCT _cr_cs.<key> ... FROM <catalog>.<schema>.src_<calendar> _cr_cs`), so a calendar whose Power Query keeps some periods gives those periods only;
+- an unrelated table's total: `SELECT * FROM <its source view>`, or its query when it has no usable source view;
+- a fact without a usable source view keeps the query outside read mode (raw tables).
+
+The query is in the metric view, not in the source layer: each source view stays the translation of one Power Query, the same for every metric view, join and consumer that reads it, and the deploy and heal loop sees a metric view over a query, as outside read mode. With the source views' real columns known (`source_columns_json`), the columns the query adds (`_kasal_fact_row`, `_kasal_calendar_key`, `_kasal_total_*`) count as the fact's, so no join, dimension or measure that reads them is removed as a source-column gap. Before 2026-12-10 both passes were off in read mode ("read mode: the source layer replaces the source query"; the totals left their measure a cross-fact gap). On the benchmark models in read mode, `example_sales` now has `Revenue vs Target %` (10 measures, was 9) and its calendar rows, and `sales_returns_sample` its calendar rows; the selection measures, the dimension tables and every other view are the same in both modes. Not yet deployed on a warehouse in read mode.
 
 ## Configuration
 

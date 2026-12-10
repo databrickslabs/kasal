@@ -165,6 +165,11 @@ class MetricViewSpec:
     # Columns a source query added to the fact's own (calendar_rows.py, disconnected_totals.py):
     # a measure or join may read them although the fact has no such column.
     derived_source_columns: list[str] = field(default_factory=list)
+    # The same source query with the fact, the joins and other tables as placeholders, for read
+    # mode to fill in with the source-layer views (source_template.py). Empty: none was added.
+    source_template: str = ""
+    # One (table key or "join:<alias>", its text outside read mode) per placeholder of the template.
+    source_template_tables: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass

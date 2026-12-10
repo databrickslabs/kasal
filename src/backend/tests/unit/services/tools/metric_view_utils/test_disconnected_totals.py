@@ -155,10 +155,17 @@ def test_other_uses_of_the_table_are_left_as_written(dax):
     assert rows[2]["dax_expression"] == dax
 
 
-def test_switched_off_and_in_read_mode():
-    for config in ({"disconnected_totals": False}, {"read_from_source_layer": True}):
-        rows = mapping(entry("Vs Plan", "DIVIDE([Revenue], SUM(Budget[planned]))"))
-        assert take_out(rows, TABLES, RELATIONSHIPS, config) == []
+def test_switched_off():
+    rows = mapping(entry("Vs Plan", "DIVIDE([Revenue], SUM(Budget[planned]))"))
+    assert take_out(rows, TABLES, RELATIONSHIPS, {"disconnected_totals": False}) == []
+
+
+def test_read_mode_takes_the_total_out_too():
+    # The source query is kept over the source views (source_template.py).
+    rows = mapping(entry("Vs Plan", "DIVIDE([Revenue], SUM(Budget[planned]))"))
+    assert take_out(rows, TABLES, RELATIONSHIPS, {"read_from_source_layer": True}) == [
+        "Vs Plan"
+    ]
 
 
 def spec_with(measures, untranslatable=()):

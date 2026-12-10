@@ -41,9 +41,14 @@ key has no match stays, as Power BI's blank member). The dashboard creator adds 
 widget grouped by such a dimension (``dashboard_creator_utils/calendar_rows_filter.py``). A measure
 whose value over no rows is not blank carries the stated difference for other queries.
 
-The view is left as it is, with the reason, when it has no such join, when a measure is not one this
-can limit to the fact rows (a SQL window function, unbalanced text), or in read mode (the source layer
-replaces the source query). Recorded under ``limitations["calendar_rows"]``.
+In read mode (``read_from_source_layer``) the same query reads the fact's source view and the
+calendar join's source view (``source_template.py``): ``<the fact>`` is ``SELECT * FROM <fact's
+source view>`` and the calendar keys come from the view the join reads. The source views stay as
+they are; the metric view's source is the query.
+
+The view is left as it is, with the reason, when it has no such join, or when a measure is not one
+this can limit to the fact rows (a SQL window function, unbalanced text). Recorded under
+``limitations["calendar_rows"]``.
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ from collections.abc import Mapping
 from . import window_specs
 from .data_classes import MetricViewSpec
 from .disconnected_totals import COLUMN_PREFIX
-from .source_layer_binding import read_from_source_layer
+from .source_template import wrap_fact_source
 from .sql_blank_arithmetic import blank_as_zero_sums
 from .sql_constant_value import constant_value
 from .static_ranks import fact_query
@@ -300,8 +305,15 @@ def _apply(spec: MetricViewSpec) -> tuple[str, dict[str, str]]:
         if not measure.stated_difference:
             measure.stated_difference = DIFFERENCE
     calendar = uc_yaml_name(str(join.get("source") or ""))
-    spec.source_sql = compose_source(fact_query(spec), fact_column, calendar, key)
-    spec.source_filter = ""
+    alias = str(join.get("name") or "")
+    # In read mode the fact is its source view and the calendar the join's (source_template.py).
+    wrap_fact_source(
+        spec,
+        lambda body, names: compose_source(
+            body, fact_column, names.join(alias, calendar), key
+        ),
+        fact_query,
+    )
     pattern = re.compile(rf"\bsource\.{re.escape(fact_column)}\b")
     for field in ("join_on", "on"):
         if join.get(field):
@@ -337,11 +349,7 @@ def add_calendar_rows(
     report: list[dict[str, str]] = []
     changed: list[str] = []
     for key, spec in specs.items():
-        if read_from_source_layer(dict(config or {})):
-            built: dict[str, str] = {}
-            reason = "read mode: the source layer replaces the source query"
-        else:
-            reason, built = _apply(spec)
+        reason, built = _apply(spec)
         if not reason:
             changed.append(key)
             report.append({"view": key, "status": "calendar rows added", **built})
