@@ -57,6 +57,7 @@ from collections.abc import Mapping
 
 import copy
 
+from .calendar_match import limit_to_matched_rows
 from .data_classes import MetricViewSpec, TranslationResult
 from .measure_allocator import (
     extract_column_refs,
@@ -406,6 +407,7 @@ def _window_one_view(
     order = _Order(spec, config)
     windowed: list[str] = []
     gone: set[str] = set()
+    placed: list[tuple[TranslationResult, Mapping[str, object]]] = []
     for measure in list(spec.measures):
         reason = refused.get(measure.original_name) or refused.get(measure.measure_name)
         if reason:
@@ -422,6 +424,7 @@ def _window_one_view(
             _demote(spec, measure, _no_window_reason(measure, info))
             continue
         measure.window_spec = found
+        placed.append((measure, info))
         helper_of = info.get("helper_of")
         measure.helper_of = str(helper_of) if helper_of else None
         windowed.append(measure.measure_name)
@@ -430,6 +433,11 @@ def _window_one_view(
         if reason:
             measure.skip_reason = reason
     _demote_dependents(spec, gone)
+    # Time intelligence filters the calendar: an unmatched fact row never counts. After every
+    # window is placed, so a measure read through MEASURE() is known to be a window or not.
+    for measure, info in placed:
+        if measure in spec.measures:
+            limit_to_matched_rows(spec, measure, _calendar_date(spec, info, config))
     for measure in spec.untranslatable:
         info = marked.get(measure.original_name)
         if info is not None:

@@ -452,6 +452,8 @@ def test_a_window_and_its_reader_survive_a_dropped_calendar_join_when_the_fact_h
     assert guarded.dimensions[1]["expr"] == "TRY_CAST(source.fiscper AS INT)"
     assert [m.measure_name for m in dax] == ["sales_py", "growth"]
     assert dax[0].window_spec["order"] == "fiscper_key"
+    # The window's limit to the calendar's matched rows went with the join (calendar_match).
+    assert "dim_cal" not in str(dax[0].sql_expr)
     assert guarded.untranslatable == []
 
 

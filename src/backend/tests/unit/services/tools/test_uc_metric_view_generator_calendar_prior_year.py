@@ -14,6 +14,10 @@ The model, made up: a fact ``Bookings`` (day, company, amount) with a calendar `
 measures run on SQLite; the windows are evaluated here the way a metric view reads them, as
 checked on a warehouse (``calendar_row_offsets`` says how): at one period the value a year before
 in the same group, without the order the value a year before the group's last period.
+
+A second case (``calendar_match``): fact rows whose day has no row in the calendar. Their period
+is NULL, and a window reads a group whose periods are all NULL at NULL, i.e. its own value: the
+prior year of a company with only such rows was its current value, where Power BI is blank.
 """
 
 import json
@@ -103,8 +107,11 @@ def database() -> sqlite3.Connection:
         -- blank member), with a booking a year before the calendar's last month.
         INSERT INTO bookings VALUES ('2023-01-01', 1, 10), ('2023-03-01', 1, 30),
                                     ('2024-01-01', 1, 11), ('2024-03-01', 1, 31),
-                                    ('2024-02-01', 2, 5), ('2024-03-01', 9, 8);
-        INSERT INTO company VALUES (1, 'AT'), (2, 'DE');
+                                    ('2024-02-01', 2, 5), ('2024-03-01', 9, 8),
+                                    ('2031-05-01', 3, 50), ('2031-05-01', 1, 70);
+        -- FR (3) has rows only on a day the calendar does not have, and so has AT once:
+        -- Power BI's time intelligence filters the calendar, so they count in no prior year.
+        INSERT INTO company VALUES (1, 'AT'), (2, 'DE'), (3, 'FR');
         """)
     months = [f"{y}-{m:02d}" for y in (2023, 2024, 2025) for m in range(1, 13)][:27]
     db.executemany("INSERT INTO cal VALUES (?, ?)", [(f"{m}-01", m) for m in months])
@@ -143,34 +150,42 @@ class View:
         )
         self.db = database()
 
-    def _base(self, by: list[str], measure: str) -> dict:
+    def _base(self, by: list[str], measure: str, expr: str | None = None) -> dict:
         exprs = [self.dims[d] for d in by] or ["1"]
-        sql = sqlite_sql(self.measures[measure]["expr"])
+        sql = sqlite_sql(expr if expr is not None else self.measures[measure]["expr"])
         out = self.db.execute(
             f"SELECT {', '.join(exprs)}, {sql} {self.rows} GROUP BY {', '.join(exprs)}"
         )
         return {tuple(row[:-1]): row[-1] for row in out}
 
     def query(self, by: str | None, name: str) -> dict:
-        """``{group: value}``; the group is the ``by`` value (``None`` for the grand total)."""
+        """``{group: value}``; the group is the ``by`` value (``None`` for the grand total).
+
+        A window as the warehouse reads it: over the measure's own expression, at a period the
+        value a year before; without the order, at the group's last non-NULL period, and at NULL
+        (a group whose rows all have no period) the group's own value at NULL."""
         measure = self.measures[name]
         groups = [by] if by else []
         if measure.get("window"):
             (spec,) = measure["window"]
             assert spec["offset"] == "-1 year" and spec["semiadditive"] == "last"
             order = spec["order"]
-            base_name = re.fullmatch(r"MEASURE\((\w+)\)", measure["expr"]).group(1)
-            if by == order:  # at one period: the value a year before
-                base = self._base([order], base_name)
-                return {k[0]: base.get((year_before(k[0]),)) for k in base if k[0]}
-            base = self._base([*groups, order], base_name)
+            if by == order:  # at one period: the value a year before; NULL reads itself
+                base = self._base([order], name)
+                return {
+                    k[0]: base.get((year_before(k[0]),) if k[0] else k) for k in base
+                }
+            base = self._base([*groups, order], name)
             last: dict = {}
             for key in base:
                 group, period = key[:-1], key[-1]
-                if period is not None and (group not in last or period > last[group]):
+                last.setdefault(group, None)
+                if period is not None and (last[group] is None or period > last[group]):
                     last[group] = period
             return {
-                (group[0] if group else None): base.get((*group, year_before(period)))
+                (group[0] if group else None): base.get(
+                    (*group, year_before(period) if period else None)
+                )
                 for group, period in last.items()
             }
         guard = _GUARD.match(measure["expr"])
@@ -191,8 +206,42 @@ class View:
 
 def test_without_calendar_rows_the_prior_year_by_company_is_the_one_power_bi_shows():
     view = View(*generate())
-    assert view.query("company", "amount_py") == {"AT": 30.0, "DE": None, None: None}
+    assert view.query("company", "amount_py") == {
+        "AT": 30.0,
+        "DE": None,
+        "FR": None,
+        None: None,
+    }
     assert view.query(None, "amount_py") == {None: 30.0}
+
+
+def test_the_cause_a_window_over_unmatched_rows_reads_its_own_value_as_the_prior_year():
+    view = View(*generate())
+    # The window as it was, over every fact row: FR's rows have no calendar month, so FR's last
+    # period is NULL, and the window at NULL is FR's own value; so is the empty month's.
+    view.measures["amount_py"] = {
+        **view.measures["amount_py"],
+        "expr": "SUM(source.amount)",
+    }
+    assert view.query("company", "amount_py")["FR"] == 50.0
+    assert view.query("day_month", "amount_py")[None] == 120.0
+    assert view.query(None, "amount_py") == {None: 30.0}
+
+
+def test_a_prior_year_counts_only_the_rows_the_calendar_matches():
+    view, measures = generate()
+    expr = measures["amount_py"]["expr"]
+    assert "cal.day IS NOT NULL" in expr and "MEASURE(" not in expr
+    query = View(view, measures)
+    # Power BI: blank for a company whose rows are on no calendar date, and for the empty month.
+    assert query.query("day_month", "amount_py")[None] is None
+    assert query.query("day_month", "amount_py")["2024-03"] == 30.0
+    # The current value is unchanged: Power BI counts the unmatched rows there.
+    assert query.query("company", "amount")["FR"] == 50.0
+    # With calendar rows too: both windows count only the matched rows.
+    on = View(*generate(calendar_rows="calendar"))
+    assert on.query("company", "amount_py")["FR"] is None
+    assert on.query(None, "amount_py") == {None: 30.0}
 
 
 def test_the_cause_the_calendar_window_alone_moves_the_empty_member_and_the_total():

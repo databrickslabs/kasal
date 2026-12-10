@@ -155,9 +155,10 @@ def _reads_totals_only(call: str) -> bool:
     return bool(refs) and all(ref.startswith(COLUMN_PREFIX) for ref in refs)
 
 
-def fact_rows_only(sql: str) -> str | None:
-    """``sql`` with every aggregate limited to the fact rows, and each count blank over no rows.
-    None when the SQL has a window function or does not parse."""
+def fact_rows_only(sql: str, condition: str = CONDITION) -> str | None:
+    """``sql`` with every aggregate limited to the rows ``condition`` holds on (the fact rows),
+    and each count blank over no rows. None on a SQL window function or SQL that does not parse.
+    """
     if _SQL_WINDOW.search(sql):
         return None
     try:
@@ -177,10 +178,10 @@ def fact_rows_only(sql: str) -> str | None:
             if _reads_totals_only(sql[match.start() : end]):
                 continue
             if clause is None:
-                edits.append((close + 1, 0, f" FILTER (WHERE {CONDITION})"))
+                edits.append((close + 1, 0, f" FILTER (WHERE {condition})"))
             else:  # the call's own condition stays one operand, whatever its OR
                 edits.append((clause.end(), 0, "("))
-                edits.append((end - 1, 0, f") AND ({CONDITION})"))
+                edits.append((end - 1, 0, f") AND ({condition})"))
             if match.group(1).upper() in _COUNTS:
                 edits.append((match.start(), 1, "NULLIF("))
                 edits.append((end, 1, ", 0)"))

@@ -18,6 +18,7 @@ import dataclasses
 import re
 from collections.abc import Mapping
 
+from .calendar_match import without_limit
 from .data_classes import MetricViewSpec, TranslationResult
 from .source_columns import (
     QUALIFIER,
@@ -184,6 +185,10 @@ def guard_view(
     kept_measures: list[TranslationResult] = []
     removed: list[TranslationResult] = []
     for measure in measures:
+        if dropped and measure.sql_expr:
+            # A time-intelligence window limited to the calendar's matched rows: with the
+            # calendar's join gone it orders by the fact's own column (calendar_match.py).
+            measure.sql_expr = without_limit(str(measure.sql_expr), dropped)
         reason = reason_for(str(measure.sql_expr or ""))
         if not reason:
             kept_measures.append(measure)
