@@ -17,6 +17,7 @@ from . import (
     ratio_under_removal,
     selection_measures,
     share_of_total,
+    source_approximation,
     stated_differences,
     static_ranks,
     what_if_values,
@@ -59,6 +60,9 @@ def add_helpers(host: _HelperHost) -> list[str]:
         )
     )
     stated_differences.apply(host.all_specs)
+    # A source read past a row limit: its measures' approximation or stated difference
+    # (source_approximation.py), before both are propagated below.
+    changed.update(source_approximation.label_measures(host.all_specs, host.mquery_tables))
     # Last: a measure that reads a selection measure carries its difference too, and one that
     # reads an approximated measure its approximation (listed in limitations["approximations"]).
     selection_measures.inherit_differences(host.all_specs)

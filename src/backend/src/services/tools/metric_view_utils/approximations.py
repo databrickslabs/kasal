@@ -16,6 +16,9 @@ the option existed: nothing in the answer, the views or the report changes.
 
 The approximations the rules write:
 
+* a table whose source reads all rows where the model keeps only the first N (a row-limit
+  parameter that has a value, ``source_approximation``): every measure on the table, and every
+  measure whose DAX reads it.
 * ``ALLSELECTED(T[c])`` in a CALCULATE is read as ``ALL(T[c])`` (``context_removal``): the view has no
   report selection to keep, so it removes the column's filter as ``ALL`` does. Equal to Power BI where
   nothing outside the visual (a slicer, a page or report filter) filters the column.
@@ -41,7 +44,10 @@ DEFAULT = "label"
 #: The comment marker of an approximated measure (``yaml_measure_render``).
 COMMENT_MARKER = "APPROXIMATION: "
 #: Where an approximation came from, in the answer's list.
-RULE, LLM, INHERITED = "rule", "llm", "inherited"
+RULE, LLM, INHERITED, SOURCE = "rule", "llm", "inherited", "source"
+#: How the approximation of a table whose source reads all rows past a row limit begins
+#: (``m_combine``, ``source_approximation``).
+ROW_LIMIT_TEXT = "the model limits each source query to the first "
 _THROUGH = "through ["
 #: A removed target the rules read as ALL although the DAX says ALLSELECTED (``context_removal``).
 ALLSELECTED_KEY = "allselected"
@@ -152,6 +158,8 @@ def inherit(specs: Mapping[str, MetricViewSpec]) -> list[str]:
 def _source(measure: TranslationResult) -> str:
     if measure.approximation.startswith(_THROUGH):
         return INHERITED
+    if measure.approximation.startswith(ROW_LIMIT_TEXT):
+        return SOURCE
     return LLM if measure.category == "llm_translated" else RULE
 
 

@@ -753,6 +753,8 @@ class MQueryParser:
             info.raw_transpiled_sql = sql
             info.type_changes = [str(n) for n in entry.get("type_changes") or []]
             info.source_refusal = str(entry.get("source_refusal") or "")
+            info.source_approximation = str(entry.get("source_approximation") or "")
+            info.source_stated_difference = str(entry.get("source_stated_difference") or "")
             if whole:
                 _use_source_sql(info, sql)
             elif mquery_expressions:

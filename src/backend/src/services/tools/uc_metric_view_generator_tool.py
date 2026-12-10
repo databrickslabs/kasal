@@ -97,6 +97,9 @@ from src.services.tools.uc_metric_view_generator_utils.zero_view_diagnosis impor
 logger = logging.getLogger(__name__)
 
 
+from src.services.tools.metric_view_utils.source_approximation import (  # noqa: E402 - import follows module initialization
+    apply_option as apply_source_option,
+)
 from src.services.tools.metric_view_utils.utils import (  # noqa: E402 - import follows module initialization
     run_async as _run_async,
 )
@@ -814,8 +817,8 @@ class UCMetricViewGeneratorTool(BaseTool):
             pinned_overrides=pin_plan.overrides,
             **_overlay_options(_get, _get_json),
         )
-        # The whole M per table, captured before the M → SQL recovery rewrites it.
-        mquery_entries = restore_full_mquery(mquery_entries, config)
+        # The whole M per table, before the M → SQL recovery; row limits: source_approximation.
+        mquery_entries = restore_full_mquery(apply_source_option(mquery_entries, config), config)
         raw_source_by_name = capture_raw_sources(mquery_entries)
         m_recovery = recover_raw_m_sources(
             mquery_entries,

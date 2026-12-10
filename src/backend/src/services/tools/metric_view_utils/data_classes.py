@@ -137,6 +137,12 @@ class TableInfo:
     # Why the config generator found no source for this table (``mquery_handoff``), e.g. a
     # Table.Combine member step it does not reproduce; reported with every refused measure.
     source_refusal: str = ""
+    # The source is not Power BI's rows (``source_approximation.py``): what differs, which every
+    # measure on the table carries as its approximation. "" for an exact source.
+    source_approximation: str = ""
+    # The source is exact for a declared parameter value only (``m_parameter_values``): the
+    # stated difference every measure on the table carries. "" otherwise.
+    source_stated_difference: str = ""
 
 
 @dataclass

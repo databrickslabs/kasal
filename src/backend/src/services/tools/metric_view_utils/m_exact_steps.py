@@ -13,7 +13,12 @@ Steps reproduced, and how:
   spliced in (``m_native_sql``); a parameter with no known value is refused.
 * ``if <param> > 0 then <step> else <step>`` over a model parameter: the branch the
   parameter's value selects. A null parameter takes the ``else`` branch and is reported.
-* ``Table.FirstN``: refused (it keeps whichever rows come first).
+* ``Table.FirstN(t, <parameter>)`` with the parameter set (a development row limit, as
+  ``if RowLimit > 0 then Table.FirstN(Source, RowLimit) else Source``): read as ALL rows and
+  recorded in ``CompileContext.row_limits``; the caller labels the measures an approximation
+  or refuses the table (``m_combine``). The first N rows are not reproduced: M's row order
+  is not defined for a SQL source, so no ``LIMIT`` names the rows Power BI kept. Any other
+  ``Table.FirstN`` is refused (it keeps whichever rows come first).
 * ``Table.SelectRows(t, each <condition>)``: ``WHERE``. Conditions are ``and`` / ``or`` /
   ``not`` over ``[column] = literal`` and ``[column] <> literal``. M compares by type
   (``1 = "1"`` is false, ``null <> "a"`` is true) where Spark casts the literal; the SQL
@@ -69,6 +74,19 @@ class Relation:
     columns: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class RowLimit:
+    """A ``Table.FirstN`` by a model parameter that has a value, read as all rows."""
+
+    step: str
+    parameter: str
+    value: float
+
+    def shown(self) -> str:
+        """The value as Power Query writes it: ``1000``, not ``1000.0``."""
+        return f"{self.value:g}" if self.value != int(self.value) else str(int(self.value))
+
+
 @dataclass
 class CompileContext:
     """What a compile needs besides the M: the model's parameter values, a resolver for
@@ -77,6 +95,7 @@ class CompileContext:
     parameters: Mapping[str, ParameterValue]
     external: Callable[[str], Relation]
     notes: list[str] = field(default_factory=list)
+    row_limits: list[RowLimit] = field(default_factory=list)
     counter: list[int] = field(default_factory=lambda: [0])
 
     def alias(self) -> str:
@@ -528,7 +547,27 @@ def _taken_branch(name: str, branch: re.Match[str], ctx: CompileContext) -> str:
 def _first_n(
     name: str, src: Relation, args: list[str], ctx: CompileContext
 ) -> Relation:
+    """All rows of ``src`` when the count is a model parameter with a positive value (recorded
+    in ``ctx.row_limits``); NotExact for any other count (see the module doc)."""
+    param = ref_name(args[0]) if args else None
+    value = ctx.parameters.get(param) if param is not None else None
+    if (
+        param is not None
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and value > 0
+    ):
+        ctx.row_limits.append(RowLimit(name, param, float(value)))
+        return src
     raise NotExact(f"step {name!r} (Table.FirstN) keeps only the rows that come first")
+
+
+def row_limit_refusal(limit: RowLimit) -> str:
+    """Why the step is not exact: the reason a table gets when approximations are off."""
+    return (
+        f"step {limit.step!r} (Table.FirstN) keeps only the rows that come first "
+        f"({limit.parameter} = {limit.shown()})"
+    )
 
 
 def _select_rows(

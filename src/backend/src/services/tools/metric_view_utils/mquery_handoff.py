@@ -140,17 +140,32 @@ def combined_entry(
     """
     members = ", ".join(combined.members) or "its members"
     if combined.sql:
+        approximation = combined.approximation
         if warnings is not None:
             warnings.append(
                 f"{table}: read as the UNION ALL of the Table.Combine of {members}."
                 + "".join(f" Assumed: {note}." for note in combined.notes)
+                + (f" APPROXIMATION: {approximation}." if approximation else "")
             )
-        return {
+        entry: dict = {
             "table_name": table,
             "transpiled_sql": combined.sql,
             "validation_passed": "Yes",
             "whole_source": True,
         }
+        if approximation:
+            # The generator labels the table's measures, or with ``approximations: off``
+            # turns this entry into the refusal below (``source_approximation.py``).
+            entry["source_approximation"] = approximation
+            entry["row_limits"] = [
+                {"member": member, "step": lim.step, "parameter": lim.parameter, "value": lim.value}
+                for member, lim in combined.row_limits
+            ]
+            entry["exact_refusal"] = (
+                f"its Table.Combine of {members} is not reproduced: {combined.exact_reason}"
+            )
+            entry["raw_mquery"] = raw[:UNRESOLVED_MQUERY_PREVIEW_CHARS]
+        return entry
     refusal = f"its Table.Combine of {members} is not reproduced: {combined.reason}"
     if warnings is not None:
         warnings.append(f"{table}: no source; {refusal}")

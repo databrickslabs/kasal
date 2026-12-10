@@ -233,7 +233,8 @@ def test_measures_are_parsed_from_one_line_and_fenced_bodies():
     tmdl = "table T\n\tmeasure A = 1\n\tmeasure 'B c' = ```\n\t\t\tSUM(T[x])\n\t\t\t```\n\tmeasure Empty\n\t\tlineageTag: x\n"
     assert tmdl_model.measures_of(tmdl) == {
         "A": "1",
-        "B c": "\t\t\tSUM(T[x])",
+        # Between backticks: the closing delimiter's indentation is the left boundary (TMDL).
+        "B c": "SUM(T[x])",
         "Empty": "",
     }
 
@@ -560,7 +561,7 @@ def work_plus(work):
 def test_calculation_items_and_functions_are_parsed():
     table = tmdl_model.parse_table(CALC_GROUP)
     assert table.calc_items == {
-        "Ratio": "\t\t\t\tDIVIDE([Base A], [Kpi])",
+        "Ratio": "DIVIDE([Base A], [Kpi])",
         "PY": "CALCULATE(SELECTEDMEASURE(), SAMEPERIODLASTYEAR(Dim[date]))",
         "As is": "SELECTEDMEASURE()",
     }
@@ -569,7 +570,7 @@ def test_calculation_items_and_functions_are_parsed():
     assert "DIVIDE([Base B], [Kpi])" in functions["fx_Ratio"]
     assert functions["fx_Label"] == '"Label " & [Base C]'
     assert tmdl_model.parse_roles(ROLES["R1"]) == [
-        ("R1", "Dim", "\t\t\tDim[key] IN VALUES(Plan[key])")
+        ("R1", "Dim", "Dim[key] IN VALUES(Plan[key])")
     ]
 
 

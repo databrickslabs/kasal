@@ -7,9 +7,11 @@ from src.services.tools.metric_view_utils.m_exact_steps import (
     CompileContext,
     NotExact,
     Relation,
+    RowLimit,
     compile_let,
     m_equal_sql,
     native_columns,
+    row_limit_refusal,
 )
 
 
@@ -75,15 +77,30 @@ class TestSteps:
         assert rel.sql == "SELECT a, b FROM c.s.t"
         assert "RowLimit is null" in ctx.notes[0]
 
-    def test_a_positive_row_limit_is_refused(self):
+    def test_a_positive_row_limit_reads_all_rows_and_is_recorded(self):
         m = _native(
             "SELECT a FROM c.s.t",
             "    Kept = Table.FirstN(Source, RowLimit),\n"
             "    Result = if RowLimit > 0 then Kept else Source",
             "Result",
         )
+        ctx = _ctx({"RowLimit": 100.0})
+        rel = compile_let(m, ctx)
+        # All rows, no LIMIT: M's row order is not defined for a SQL source.
+        assert rel.sql == "SELECT a FROM c.s.t"
+        assert ctx.row_limits == [RowLimit("Kept", "RowLimit", 100.0)]
+        assert row_limit_refusal(ctx.row_limits[0]) == (
+            "step 'Kept' (Table.FirstN) keeps only the rows that come first (RowLimit = 100)"
+        )
+
+    @pytest.mark.parametrize(
+        "count, params",
+        [("10", {}), ("RowLimit", {"RowLimit": None}), ("RowLimit", {"RowLimit": 0.0}), ("Other", {})],
+    )
+    def test_a_first_n_by_a_literal_or_an_unset_parameter_is_refused(self, count, params):
+        m = _native("SELECT a FROM c.s.t", f"    Kept = Table.FirstN(Source, {count})", "Kept")
         with pytest.raises(NotExact, match="Table.FirstN"):
-            compile_let(m, _ctx({"RowLimit": 100.0}))
+            compile_let(m, _ctx(params))
 
     def test_select_rows_each_true_is_the_identity_and_a_condition_is_a_where(self):
         m = _native(

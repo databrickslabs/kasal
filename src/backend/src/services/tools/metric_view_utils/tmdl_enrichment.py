@@ -35,6 +35,8 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Optional
 
+from src.services.powerbi.tmdl_text import read_expression
+
 # ---------------------------------------------------------------------------
 # S6 — DAX calculated columns
 # ---------------------------------------------------------------------------
@@ -166,14 +168,16 @@ def _parse_columns(content: str) -> list[dict]:
         # Guard: don't mistake a TMDL identifier like `column X=1` for a column
         # named "X=1" — the `=` signals an inline calculated expression.
         inline_expr: Optional[str] = None
+        j = i + 1
         if rest.startswith("="):
-            inline_expr = rest[1:].strip()
+            # One line, the lines below, or between three backticks (tmdl_text).
+            inline_expr, j = read_expression(lines, j, rest[1:], base_indent)
+            inline_expr = inline_expr.strip()
 
         # Scan the attribute block that follows for `expression:` or `dataType:`
         attr_expr_lines: list[str] = []
         in_expr = False
         data_type = ""
-        j = i + 1
 
         while j < n:
             aline = lines[j]

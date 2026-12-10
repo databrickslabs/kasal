@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from src.services.powerbi.scope.parts import PartTree, arr, text_at
+from src.services.powerbi.tmdl_text import read_expression
 
 
 def _named_object(keyword: str, depth: int) -> re.Pattern:
@@ -142,38 +143,20 @@ def unquote(name: str) -> str:
 
 
 def named_expressions(tmdl: str, pattern: re.Pattern, depth: int) -> dict[str, str]:
-    """name -> body of every object ``pattern`` matches at ``depth`` tabs (one-line, indented or fenced)."""
+    """name -> body of every object ``pattern`` matches at ``depth`` tabs (one-line, indented or
+    fenced), read as TMDL writes an expression (``tmdl_text.read_expression``)."""
     lines = tmdl.replace("\r", "").split("\n")
-    continuation = "\t" * (depth + 2)
     found: dict[str, str] = {}
     i = 0
     while i < len(lines):
         match = pattern.match(lines[i])
         i += 1
         if match:
-            first = (match.group(2) or "").strip()
-            found[unquote(match.group(1))], i = _expression_body(
-                lines, i, first, continuation
-            )
+            body = ""
+            if match.group(2) is not None:  # no "=": an empty expression, properties follow
+                body, i = read_expression(lines, i, match.group(2), depth * 4)
+            found[unquote(match.group(1))] = body.strip()
     return found
-
-
-def _expression_body(
-    lines: list[str], i: int, first: str, continuation: str
-) -> tuple[str, int]:
-    if first.startswith("```"):
-        body = []
-        while i < len(lines) and not lines[i].strip().startswith("```"):
-            body.append(lines[i])
-            i += 1
-        return "\n".join(body), i + 1
-    body = [first] if first else []
-    while i < len(lines) and (
-        lines[i].startswith(continuation) or not lines[i].strip()
-    ):
-        body.append(lines[i])
-        i += 1
-    return "\n".join(body).strip(), i
 
 
 def measures_of(tmdl: str) -> dict[str, str]:

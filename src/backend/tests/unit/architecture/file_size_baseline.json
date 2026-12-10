@@ -51,7 +51,7 @@
   "src/backend/src/services/mlflow/service.py": 912,
   "src/backend/src/services/otel_tracing/event_bridge.py": 1418,
   "src/backend/src/services/otel_tracing/mlflow_exporter.py": 946,
-  "src/backend/src/services/powerbi/pipeline_config.py": 2000,
+  "src/backend/src/services/powerbi/pipeline_config.py": 1957,
   "src/backend/src/services/prompt_optimization/crew_runner.py": 905,
   "src/backend/src/services/recipes/recipes.py": 1060,
   "src/backend/src/services/scheduling/scheduler.py": 1187,

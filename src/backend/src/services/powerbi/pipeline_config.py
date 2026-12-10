@@ -63,6 +63,7 @@ if __package__:
         derive_geo_switch_decompositions,
         derive_switch_decompositions,
     )
+    from .tmdl_text import indent_width, read_expression, shared_expressions, unquote_name
 else:
     import importlib.util as _ilu
     from pathlib import Path as _Path
@@ -105,6 +106,15 @@ else:
     derive_fx_otckpi_resolutions = _custom_fn_mod.derive_fx_otckpi_resolutions
     derive_mapping_only_tables = _mapping_only_mod.derive_mapping_only_tables
     discover_report_id = _report_discovery_mod.discover_report_id
+    _tmdl_text_mod = _load_sibling("kasal_tmdl_text_cli", "tmdl_text.py")
+    indent_width = _tmdl_text_mod.indent_width
+    read_expression = _tmdl_text_mod.read_expression
+    shared_expressions = _tmdl_text_mod.shared_expressions
+    unquote_name = _tmdl_text_mod.unquote_name
+
+_TMDL_MEASURE = re.compile(
+    r"^([ \t]*)(?:measure|calculationItem)\s+('(?:[^']|'')+'|[^\s=']+)\s*=[ \t]*(.*)$"
+)
 
 # ═══════════════════════════════════════════════════════════════════════
 # Auth
@@ -210,64 +220,17 @@ def parse_tmdl_to_admin_tables(
                     }
                 )
 
-            # Measures / calculationItems
-            measures = []
-            mpattern = re.compile(
-                r"(?:measure|calculationItem)\s+(?:'([^']+)'|(\w+))\s*=\s*([\s\S]*?)"
-                r"(?=\n\s*(?:measure|calculationItem)|\n\s*column|\n\t[^\t]|\Z)",
-                re.MULTILINE,
-            )
-            for mmatch in mpattern.finditer(content):
-                mname = mmatch.group(1) or mmatch.group(2)
-                expr = mmatch.group(3).strip()
-                clean = []
-                for line in expr.split("\n"):
-                    if line.strip().startswith(
-                        ("lineageTag:", "formatString:", "annotation", "isHidden")
-                    ):
-                        break
-                    clean.append(line)
-                measures.append({"name": mname, "expression": "\n".join(clean).strip()})
-
-            # M-Query (partition source) — best-effort.
-            #
-            # TMDL partitions look like:
-            #     partition <name> = m
-            #         mode: import
-            #         source =
-            #             let
-            #                 Source = Databricks.Catalogs(...),
-            #                 Filtered = Table.SelectRows(...)
-            #             in
-            #                 Filtered
-            #         annotation ...
-            #
-            # The M body itself contains lines like `Source = ...` / `Filtered = ...`,
-            # so a regex that stops at the first `\n<word> =` truncates the source to
-            # just "let" (its first token). Instead, capture the whole indented block
-            # after `source =`: keep every subsequent line that is blank or MORE
-            # indented than the `source` keyword, and stop at the next line indented
-            # at-or-below it (the next TMDL directive: annotation/partition/measure/etc.).
+            measures = _tmdl_measures(content)
+            # The partition source: ``source =`` then the M, read as TMDL writes an
+            # expression (indented below it, or between three backticks).
             source_expr = ""
             smatch = re.search(r"^([ \t]*)source\s*=[ \t]*(.*)$", content, re.MULTILINE)
             if smatch:
-                base_indent = len(smatch.group(1).expandtabs(4))
-                inline = smatch.group(2).strip()  # rare: `source = <single-line M>`
-                body_lines: list[str] = []
-                if inline:
-                    body_lines.append(inline)
-                # Walk the lines AFTER the `source =` line.
-                after = content[smatch.end() :].split("\n")
-                for line in after:
-                    if not line.strip():
-                        body_lines.append(line)
-                        continue
-                    indent = len(line[: len(line) - len(line.lstrip())].expandtabs(4))
-                    if indent > base_indent:
-                        body_lines.append(line)
-                    else:
-                        break  # dedented → next TMDL directive → end of source block
-                source_expr = "\n".join(body_lines).strip()
+                after = content[smatch.end() :].split("\n")[1:]
+                source_expr, _ = read_expression(
+                    after, 0, smatch.group(2), indent_width(smatch.group(1))
+                )
+                source_expr = source_expr.strip()
 
             tables[table_name] = {
                 "columns": columns,
@@ -279,18 +242,27 @@ def parse_tmdl_to_admin_tables(
     return tables
 
 
-def parse_tmdl_expressions(tmdl_parts: list[dict] | None) -> dict[str, str]:
-    """Fabric TMDL equivalent of ``parse_admin_expressions`` — best-effort.
+def _tmdl_measures(content: str) -> list[dict[str, str]]:
+    """``[{name, expression}]`` of a table's measures and calculation items (``tmdl_text``)."""
+    lines = content.replace("\r\n", "\n").split("\n")
+    found: list[dict[str, str]] = []
+    i = 0
+    while i < len(lines):
+        match = _TMDL_MEASURE.match(lines[i])
+        i += 1
+        if match:
+            expr, i = read_expression(
+                lines, i, match.group(3), indent_width(match.group(1))
+            )
+            found.append({"name": unquote_name(match.group(2)), "expression": expr.strip()})
+    return found
 
-    TMDL groups a model's shared/named expressions into a single
-    ``definition/expressions.tmdl`` (multiple ``expression <Name> = ...`` blocks),
-    unlike tables, which each get their own ``definition/tables/<name>.tmdl``.
-    Not live-verified against a real Fabric-enabled workspace: every run observed
-    while building this reached the model via the Admin Scanner
-    (``parse_admin_expressions``), with TMDL only ever attempted as its fallback
-    and returning no data. Kept defensive/best-effort rather than blocking on
-    that verification — the same posture ``fetch_tmdl_parts`` and
-    ``parse_tmdl_to_admin_tables`` take with tables.
+
+def parse_tmdl_expressions(tmdl_parts: list[dict] | None) -> dict[str, str]:
+    """Fabric TMDL equivalent of ``parse_admin_expressions``: ``{name: M}`` of the model's
+    shared queries and parameters, from ``definition/expressions.tmdl`` (or a
+    ``definition/expressions/`` folder). The M is read as TMDL writes an expression
+    (``tmdl_text``): without the three-backtick delimiters and the TMDL indentation.
     """
     import base64
 
@@ -306,22 +278,7 @@ def parse_tmdl_expressions(tmdl_parts: list[dict] | None) -> dict[str, str]:
             content = base64.b64decode(part.get("payload", "")).decode("utf-8")
         except Exception:
             continue
-        epattern = re.compile(
-            r"^expression\s+(?:'([^']+)'|(\w+))\s*=\s*([\s\S]*?)"
-            r"(?=\n\s*expression\s|\Z)",
-            re.MULTILINE,
-        )
-        for m in epattern.finditer(content):
-            name = m.group(1) or m.group(2)
-            expr = m.group(3).strip()
-            clean = []
-            for line in expr.split("\n"):
-                if line.strip().startswith(
-                    ("lineageTag:", "annotation", "queryGroup:")
-                ):
-                    break
-                clean.append(line)
-            expressions[name] = "\n".join(clean).strip()
+        expressions.update(shared_expressions(content))
     return expressions
 
 
