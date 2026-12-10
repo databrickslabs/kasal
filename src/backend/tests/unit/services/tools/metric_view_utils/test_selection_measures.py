@@ -558,3 +558,111 @@ def test_the_tool_option_is_validated_into_the_config():
     assert overlay(None) == {}
     with pytest.raises(ValueError):
         overlay("sometimes")
+
+
+def test_and_of_two_tests_is_one_condition_over_two_parameters():
+    spec, report = _run(
+        [
+            _row(
+                "Revenue Both",
+                "IF(ISFILTERED(Orders[Region]) && ISINSCOPE(Customers[Segment]), [Units], [Revenue])",
+            )
+        ]
+    )
+    measure = _named(spec, "revenue_both")
+    assert measure.sql_expr == (
+        "CASE WHEN (isfiltered_orders_region = 1 AND isinscope_customers_segment = 1) "
+        "THEN SUM(source.Units) ELSE SUM(source.Amount) END"
+    )
+    assert {p["name"] for p in spec.parameters} == {
+        "isfiltered_orders_region",
+        "isinscope_customers_segment",
+    }
+    assert "equals Power BI where Orders[Region] is neither filtered nor grouped" in (
+        measure.stated_difference
+    )
+    assert report.best["Revenue Both"] == ("rule", "query's filters: parameter")
+
+
+def test_or_with_not_is_true_at_the_grand_total_and_says_so():
+    spec, _ = _run(
+        [
+            _row(
+                "Revenue Either",
+                "SWITCH(TRUE(), ISFILTERED(Orders[Region]) || NOT ISINSCOPE(Customers[Segment]), "
+                "[Units], [Revenue])",
+            )
+        ]
+    )
+    measure = _named(spec, "revenue_either")
+    assert measure.sql_expr == (
+        "CASE WHEN (isfiltered_orders_region = 1 OR isinscope_customers_segment = 0) "
+        "THEN SUM(source.Units) ELSE SUM(source.Amount) END"
+    )
+    assert "equals Power BI where Orders[Region] is neither filtered nor grouped" in (
+        measure.stated_difference
+    )
+
+
+def test_a_compound_condition_that_does_not_translate_keeps_the_grand_total_branch():
+    spec, report = _run(
+        [
+            _row(
+                "Revenue Rank Both",
+                "SWITCH(TRUE(), ISFILTERED(Orders[Region]) && ISINSCOPE(Customers[Segment]), "
+                "RANKX(ALL(Customers[Segment]), [Revenue]), [Revenue])",
+            )
+        ]
+    )
+    measure = _named(spec, "revenue_rank_both")
+    assert measure.sql_expr == "SUM(source.Amount)"
+    assert spec.parameters == []
+    assert report.best["Revenue Rank Both"] == ("rule", "query's filters: grand_total")
+
+
+def test_a_not_of_a_compound_condition_is_refused_with_the_reason():
+    with pytest.raises(DispatchDecline, match="NOT of a compound"):
+        parse_grouping(
+            "IF(NOT (ISFILTERED(Orders[Region]) && ISINSCOPE(Customers[Segment])), [Units], [Revenue])"
+        )
+
+
+def test_a_comparison_over_a_selection_measure_is_re_offered_and_inherits_the_difference():
+    spec, _ = _run(
+        [
+            _row(
+                "Revenue By Level",
+                "IF(ISINSCOPE(Customers[Segment]), [Units], [Revenue])",
+            ),
+            _row("Level Flag", "IF([Revenue By Level] > 0, [Units], [Revenue])"),
+        ]
+    )
+    flag = _named(spec, "level_flag")
+    assert flag.sql_expr == (
+        "CASE WHEN COALESCE(MEASURE(revenue_by_level), 0) > 0 "
+        "THEN MEASURE(units) ELSE MEASURE(revenue) END"
+    )
+    assert flag.stated_difference == ""  # the selection's difference is inherited, not set here
+    inherit_differences({"Orders": spec})
+    assert flag.stated_difference.startswith(PREFIX)
+    assert "through [Revenue By Level]" in flag.stated_difference
+
+
+def test_an_equality_over_a_selection_measure_is_held_not_translated():
+    # DAX reads a BLANK measure as 0 in ``= 0``; the SQL form would take the other branch.
+    spec, _ = _run(
+        [
+            _row(
+                "Revenue By Level",
+                "IF(ISINSCOPE(Customers[Segment]), [Units], [Revenue])",
+            ),
+            _row("Level Equal", "IF([Revenue By Level] = 0, [Units], [Revenue])"),
+        ]
+    )
+    assert "level_equal" not in {m.measure_name for m in spec.measures}
+    assert any(u.original_name == "Level Equal" for u in spec.untranslatable)
+
+
+def test_a_condition_on_a_measure_value_is_refused_and_says_why():
+    with pytest.raises(DispatchDecline, match="no query context to read"):
+        parse_grouping("IF(ISBLANK([Revenue]) || ISFILTERED(Orders[Region]), [Units], [Revenue])")
