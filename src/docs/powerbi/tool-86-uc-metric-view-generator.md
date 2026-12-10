@@ -314,6 +314,8 @@ Not translated this way, each a gap with its reason (`limitations.slicer_paramet
 - a selector no text literal is compared with and without a text alternate (a numeric selector; a numeric what-if is the what-if route), a selector read with different alternates in one view (one parameter has one default), any selector when the run has no relationships;
 - a measure whose table has no view, a branch the rules do not translate (with `use_llm_fallback`, the LLM may translate a slicer reader; never a test of the query's filters).
 
+A measure that reads a measure placed by the selection route through a comparison, `IF([X] > 0, A, B)`, is re-offered once that measure is placed (`selection_readers.py`): `>`, `<`, `>=`, `<=` with a BLANK read as 0 as DAX reads it, and its branches composed from measures of the view. An `=` or `<>` over a measure is held as a gap, because DAX reads BLANK as 0 there and a SQL form would not. It inherits the selection's stated difference through `[X]`.
+
 With `selection_measures: off` (or the old `slicer_parameters: false`) the measures stay as described below:
 
 | Shape | Handling |

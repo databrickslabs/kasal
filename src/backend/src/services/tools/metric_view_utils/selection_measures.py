@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Mapping
 from .data_classes import MetricViewSpec, TranslationResult
 from .measure_arithmetic import DivideArgs, resolve_measure_arithmetic
 from .selection_grouping import PREFIX
+from .selection_readers import compose_comparison, held_equality
 
 OPTION = "selection_measures"
 LEGACY_OPTION = "slicer_parameters"
@@ -116,6 +117,23 @@ def resolve_dependents(
         return
     rest = [u for u in spec.untranslatable if u not in candidates]
     translated = list(spec.measures)
+    # Comparisons over the measures placed by the selection pass (``IF([X] > 0, A, B)``) first:
+    # ``selection_readers`` gives BLANK the value 0 as DAX does. A comparison it refuses (``=``,
+    # ``<>``, a reader it cannot compose) goes to the arithmetic resolver, which rewrites it
+    # textually. One pass: each step sees what the step before it placed.
+    placed = {
+        str(m.original_name or "").lower(): m.measure_name
+        for m in translated
+        if m.is_translatable and m.original_name
+    }
+    readers = [m for m in candidates if compose_comparison(m, placed)]
+    translated.extend(readers)
+    held = [m for m in candidates if held_equality(m) and not any(m is r for r in readers)]
+    candidates = [
+        m
+        for m in candidates
+        if not any(m is r for r in readers) and not any(m is h for h in held)
+    ]
     base_names = {m.measure_name for m in translated}
     translated, still = resolve_measure_arithmetic(
         translated,
@@ -127,7 +145,7 @@ def resolve_dependents(
         extract_divide_args_fn=extract_divide_args_fn,
     )
     spec.measures[:] = translated
-    spec.untranslatable[:] = rest + still
+    spec.untranslatable[:] = rest + held + still
 
 
 def inherit_differences(specs: Mapping[str, MetricViewSpec]) -> None:

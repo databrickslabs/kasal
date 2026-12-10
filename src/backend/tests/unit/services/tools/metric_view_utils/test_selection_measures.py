@@ -627,6 +627,42 @@ def test_a_not_of_a_compound_condition_is_refused_with_the_reason():
         )
 
 
+def test_a_comparison_over_a_selection_measure_is_re_offered_and_inherits_the_difference():
+    spec, _ = _run(
+        [
+            _row(
+                "Revenue By Level",
+                "IF(ISINSCOPE(Customers[Segment]), [Units], [Revenue])",
+            ),
+            _row("Level Flag", "IF([Revenue By Level] > 0, [Units], [Revenue])"),
+        ]
+    )
+    flag = _named(spec, "level_flag")
+    assert flag.sql_expr == (
+        "CASE WHEN COALESCE(MEASURE(revenue_by_level), 0) > 0 "
+        "THEN MEASURE(units) ELSE MEASURE(revenue) END"
+    )
+    assert flag.stated_difference == ""  # the selection's difference is inherited, not set here
+    inherit_differences({"Orders": spec})
+    assert flag.stated_difference.startswith(PREFIX)
+    assert "through [Revenue By Level]" in flag.stated_difference
+
+
+def test_an_equality_over_a_selection_measure_is_held_not_translated():
+    # DAX reads a BLANK measure as 0 in ``= 0``; the SQL form would take the other branch.
+    spec, _ = _run(
+        [
+            _row(
+                "Revenue By Level",
+                "IF(ISINSCOPE(Customers[Segment]), [Units], [Revenue])",
+            ),
+            _row("Level Equal", "IF([Revenue By Level] = 0, [Units], [Revenue])"),
+        ]
+    )
+    assert "level_equal" not in {m.measure_name for m in spec.measures}
+    assert any(u.original_name == "Level Equal" for u in spec.untranslatable)
+
+
 def test_a_condition_on_a_measure_value_is_refused_and_says_why():
     with pytest.raises(DispatchDecline, match="no query context to read"):
         parse_grouping("IF(ISBLANK([Revenue]) || ISFILTERED(Orders[Region]), [Units], [Revenue])")
