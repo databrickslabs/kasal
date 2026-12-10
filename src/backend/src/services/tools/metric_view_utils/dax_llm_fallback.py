@@ -240,10 +240,17 @@ def _apply_parsed(
                     known_names,
                     original_to_snake,
                 )
-                # An approximation may not stand in for another fact's terms.
+                # An approximation leaves another fact's part out only by saying so; an exact
+                # answer for a measure homed here over several facts never can.
                 or (
-                    parsed.get(APPROXIMATING)
-                    and other_fact_violation(measure.dax_expression or "", known_names)
+                    (
+                        parsed.get(APPROXIMATING)
+                        or measure.original_name in getattr(known_names, "homed", ())
+                    )
+                    and other_fact_violation(
+                        measure.dax_expression or "", known_names,
+                        str(parsed.get("approximation") or ""),
+                    )
                 )
                 or None
             )
@@ -537,7 +544,7 @@ async def _retry_and_approximate(
     view_columns: frozenset[str] | None,
     measure_dax: Mapping[str, str] | None,
     known_names: KnownNames | None,
-    approximate: bool,
+    approximate: bool | str,
     apply: Callable[..., None],
     batch_size: int,
 ) -> None:
@@ -567,6 +574,7 @@ async def _retry_and_approximate(
         measure_dax=measure_dax, retry_readers=retry_readers, table_key=table_key,
         model=model, table_context=table_context, domain_context=domain_context,
         time_intel_enabled=time_intel_enabled, apply=apply, batch_size=batch_size,
+        scope=approximate if isinstance(approximate, str) else "",
     )
 
 
@@ -585,7 +593,7 @@ async def translate_batch_with_llm(
     measure_dax: Mapping[str, str] | None = None,
     known_names: KnownNames | None = None,
     _retry_round: bool = True,
-    approximate: bool = False,  # option approximations: one approximation round at the end
+    approximate: bool | str = False,  # "" off, else the round's scope (True: the default)
 ) -> list[TranslationResult]:
     """Attempt LLM translation of a batch of untranslatable measures.
 
@@ -637,7 +645,7 @@ async def translate_batch_with_llm(
         view_columns=view_columns,
         measure_dax=measure_dax,
         known_names=known_names,
-        allselected_as_all=approximate,
+        allselected_as_all=bool(approximate),
     )
 
     def _ck(m: TranslationResult) -> str:

@@ -137,6 +137,9 @@ class TableInfo:
     # Why the config generator found no source for this table (``mquery_handoff``), e.g. a
     # Table.Combine member step it does not reproduce; reported with every refused measure.
     source_refusal: str = ""
+    # Measures over several facts homed here for the approximation round
+    # (``approximation_homes``): Power BI name -> the other facts it reads.
+    approximation_homes: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass

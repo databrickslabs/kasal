@@ -53,6 +53,13 @@ DECLINED_AGAIN = "approximation declined: "
 NOT_OFFERED = "not approximated: "
 #: Passes of the round: a measure whose dependency was placed in one is offered in the next.
 _PASSES = 3
+#: Reasons that say the measure is text, a slicer or what-if value, or has no DAX of its own:
+#: never offered, whatever the scope (an approximation would be a label or a folded value).
+_NOT_A_NUMBER = (
+    "FORMAT", "Color", "display", "text literal", "conditional text", "BLANK() placeholder",
+    "SELECTEDVALUE", "what-if", "slicer parameter", "DAX expression not available",
+    "EXTERNALMEASURE",
+)
 _REF = re.compile(r"\[([^\]]+)\]")
 #: An unqualified ``[Name]``: a measure reference in DAX (a column is written ``Table[col]``).
 _BARE_REF = re.compile(r"(?<![\w'\]\)])\[([^\]]+)\]")
@@ -69,15 +76,18 @@ ALL: equal where no slicer filters Date" or "TODAY() read as the latest date in 
   what-if or slicer value into a number; never return a bare number for a DAX that is not a
   constant; keep the filters of a referenced measure; keep DIVIDE's alternate result; never nest an
   aggregate inside another; leave no DAX function in the SQL.
+- A DAX that reads another fact table (neither the source nor a join): the closest form may leave
+  that fact's part out only when "approximation" names it ("the part from <fact> is not
+  included"); without the name it is refused.
 - Decline (success=false) when the closest form would be a different business quantity, or the
-  measure is text or formatting, or it reads another fact table (one that is neither the source
-  nor a join): leaving that fact's terms out is refused.
+  measure is text or formatting.
 Each object of the JSON ARRAY also carries "approximation": "<one line>" (null when success=false).
 """
 
 
-def eligible(measure: TranslationResult) -> bool:
-    """Whether a measure may be offered to the approximation round (module docstring)."""
+def eligible(measure: TranslationResult, scope: str = "refused") -> bool:
+    """Whether a measure may be offered to the approximation round (module docstring);
+    ``scope``: option ``approximation_scope``."""
     if measure.is_translatable or measure.approximation:
         return False
     if not (measure.dax_expression or "").strip() or measure.dax_expression.strip() == "Not available":
@@ -87,6 +97,9 @@ def eligible(measure: TranslationResult) -> bool:
         return False  # offered once already, or noted as never offered
     if (measure.dax_class or "") in _NOT_A_MEASURE:
         return False
+    if scope == "all":
+        # Every gap but text, a slicer or what-if value (a folded parameter) and an external one.
+        return not any(word.lower() in reason.lower() for word in _NOT_A_NUMBER)
     return (
         reason.startswith(DECLINED)
         or reason.startswith(REJECTED)
@@ -185,13 +198,15 @@ async def approximate_declined(
     other_untranslated: Iterable[str] = (),
     translated_names: Iterable[str] = (),
     offered_names: set[str] | None = None,
+    scope: str = "refused",
 ) -> set[str]:
     """Offer every eligible measure once to the approximation mode. Returns the lower-case Power
     BI names placed as approximations (their names are added to ``base_names`` by the caller).
     ``other_untranslated``: Power BI names of the view's measures with no translation that are
     not in ``measures`` (a what-if reader the parameter route holds back, for one);
     ``translated_names``: Power BI names of the view's translated measures; ``offered_names``:
-    the lower-case names offered in an earlier pass (skipped; this pass's are added)."""
+    the lower-case names offered in an earlier pass (skipped; this pass's are added);
+    ``scope``: option ``approximation_scope``."""
     from . import dax_llm_fallback as fallback  # the endpoint call and the parser live there
 
     untranslated, translated = _name_sets(measures, other_untranslated, translated_names)
@@ -199,7 +214,7 @@ async def approximate_declined(
     offered = [
         m
         for m in measures
-        if eligible(m)
+        if eligible(m, scope)
         and _key(m) not in done
         and not reads_untranslated(m, untranslated, translated)
     ]
@@ -256,12 +271,13 @@ def note_unoffered(
     measures: list[TranslationResult],
     other_untranslated: Iterable[str],
     translated_names: Iterable[str],
+    scope: str = "refused",
 ) -> None:
     """The reason of each measure the round could take but never offered: the measure it waits
     for, which has no translation (its closest form would stand a number in for it)."""
     untranslated, translated = _name_sets(measures, other_untranslated, translated_names)
     for measure in measures:
-        if not eligible(measure):
+        if not eligible(measure, scope):
             continue
         waits_for = untranslated_read(measure, untranslated, translated)
         if waits_for:
@@ -285,10 +301,13 @@ async def approximation_rounds(
     time_intel_enabled: bool,
     apply: Callable[..., None],
     batch_size: int,
+    scope: str = "",
 ) -> set[str]:
     """The approximation round, dependencies first: each pass offers what it can, the declined
     readers of a measure just placed get one more exact offer (``retry_readers``), and a reader
-    still declined is offered to the next pass. Returns the lower-case names placed."""
+    still declined is offered to the next pass. Returns the lower-case names placed.
+    ``scope``: option ``approximation_scope`` ("" is its default)."""
+    scope = scope or approximations.DEFAULT_SCOPE
     offered: set[str] = set()
     placed_all: set[str] = set()
     for _ in range(_PASSES):
@@ -306,6 +325,7 @@ async def approximation_rounds(
             other_untranslated=set(measure_dax or {}) - set(original_to_snake),
             translated_names=set(original_to_snake),
             offered_names=offered,
+            scope=scope,
         )
         if not placed:
             break
@@ -322,6 +342,7 @@ async def approximation_rounds(
             if not wave:
                 break
     note_unoffered(
-        measures, set(measure_dax or {}) - set(original_to_snake), set(original_to_snake)
+        measures, set(measure_dax or {}) - set(original_to_snake), set(original_to_snake),
+        scope,
     )
     return placed_all

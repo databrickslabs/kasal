@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from unittest.mock import patch
 
 from src.services.tools.metric_view_utils import dax_llm_fallback
@@ -182,51 +183,117 @@ def test_off_changes_nothing():
     assert measures["Item Share"].skip_reason == "LLM translation rejected: aggregate inside an aggregate"
 
 
-def test_an_approximation_that_leaves_out_another_facts_terms_is_refused():
-    """The made-up model gets a second fact, Returns; a Ship measure that adds its rows cannot be
-    approximated by leaving them out (their absence read as 0), whatever the statement says."""
-    from src.services.tools.metric_view_utils.dax_llm_approximation import settle
+_TWO_FACTS = [
+    *_MQUERY,
+    {"table_name": "Returns", "validation_passed": "Yes",
+     "transpiled_sql": "SELECT region, SUM(qty) AS qty FROM cat.sch.ret GROUP BY region"},
+]
+_NET = "SUM(Ship[units]) + SUM(Ship[weight]) - SUM(Returns[qty])"
+
+
+def _net_units(reason="LLM declined [out_of_scope] — reads Returns"):
     from src.services.tools.metric_view_utils.data_classes import TranslationResult
+
+    return TranslationResult(
+        measure_name="net_units", original_name="Net Units", sql_expr=None,
+        is_translatable=False, skip_reason=reason, dax_expression=_NET, confidence="",
+        category="dax",
+    )
+
+
+def test_another_facts_part_is_left_out_only_when_the_statement_names_it():
+    """The made-up model gets a second fact, Returns. A Ship measure that subtracts its rows may be
+    approximated without them only by saying so; never silently."""
+    from src.services.tools.metric_view_utils.dax_llm_approximation import settle
     from src.services.tools.metric_view_utils.llm_answer_checks import (
         KnownNames,
         known_names,
         other_fact_violation,
     )
 
-    tables = MQueryParser().parse_json(
-        [*_MQUERY, {"table_name": "Returns", "validation_passed": "Yes",
-                    "transpiled_sql": "SELECT region, SUM(qty) AS qty FROM cat.sch.ret GROUP BY region"}]
-    )
-    known = known_names("Ship", [], tables, {}, [])
+    known = known_names("Ship", [], MQueryParser().parse_json(_TWO_FACTS), {}, [])
     assert known.other_facts == frozenset({"Returns"})
-    dax = "SUM(Ship[units]) - SUM(Returns[qty])"
-    assert other_fact_violation(dax, known).startswith("the DAX reads Returns, another fact")
+    assert other_fact_violation(_NET, known).startswith("the DAX reads Returns, another fact")
+    assert other_fact_violation(_NET, known, "the part from Returns is not included") is None
     assert other_fact_violation("SUM(Ship[units])", known) is None
-    assert other_fact_violation(dax, KnownNames()) is None
-    measure = TranslationResult(
-        measure_name="net_units", original_name="Net Units", sql_expr=None,
-        is_translatable=False, skip_reason="LLM declined [out_of_scope] — reads Returns",
-        dax_expression=dax, confidence="", category="dax",
-    )
-    answer = {"success": True, "sql_expr": "SUM(source.units)",
-              "approximation": "Returns left out: equal where nothing is returned"}
+    assert other_fact_violation(_NET, KnownNames()) is None
 
     def apply(m, parsed, usage):
         dax_llm_fallback._apply_parsed(m, parsed, usage, known_names=known)
 
-    assert not settle(measure, answer, apply)
-    assert not measure.is_translatable and not measure.approximation
-    assert "approximation refused: the DAX reads Returns, another fact" in measure.skip_reason
-    # The exact round is not judged by this check (it never leaves terms out by statement).
-    exact = TranslationResult(
-        measure_name="net_units", original_name="Net Units", sql_expr=None,
-        is_translatable=False, skip_reason="", dax_expression=dax, confidence="", category="dax",
-    )
+    silent = _net_units()
+    answer = {"success": True, "sql_expr": "SUM(source.units) + SUM(source.weight)",
+              "approximation": "equal where nothing is returned"}
+    assert not settle(silent, answer, apply)
+    assert not silent.is_translatable and not silent.approximation
+    assert "approximation refused: the DAX reads Returns, another fact" in silent.skip_reason
+    named = _net_units()
+    answer = {**answer, "approximation": "the part from Returns is not included"}
+    assert settle(named, answer, apply)
+    assert named.approximation == "the part from Returns is not included"
+    # An exact answer is not judged by this check for a measure of the view's own...
+    exact = _net_units("")
     dax_llm_fallback._apply_parsed(
-        exact, {"success": True, "sql_expr": "SUM(source.units)"},
-        known_names=known,
+        exact, {"success": True, "sql_expr": "SUM(source.units) + SUM(source.weight)"}, known_names=known
     )
     assert "another fact" not in exact.skip_reason
+    # ...but is refused for one homed here over several facts (approximation_homes).
+    homed = _net_units("")
+    dax_llm_fallback._apply_parsed(
+        homed, {"success": True, "sql_expr": "SUM(source.units) + SUM(source.weight)"},
+        known_names=replace(known, homed=frozenset({"Net Units"})),
+    )
+    assert not homed.is_translatable
+    assert homed.skip_reason.startswith("LLM translation rejected: the DAX reads Returns")
+
+
+async def _net_endpoint(prompt, system_prompt, model, max_tokens=2000):
+    names = re.findall(r"name: (.+)", prompt)
+    approximating = "APPROXIMATION MODE" in prompt
+    body = []
+    for name in names:
+        if name == "Net Units":
+            note = "the part from Returns is not included" if approximating else None
+            body.append(_answer(name, "SUM(source.units) + SUM(source.weight)", note))
+        else:
+            body.append(_decline(name))
+    return {"content": json.dumps(body)}
+
+
+def _two_fact_run(config):
+    rows = [
+        ("Units", "SUM(Ship[units])", "Ship"),
+        ("Qty", "SUM(Returns[qty])", "Returns"),
+        ("Net Units", _NET, "Measures"),
+    ]
+    pipeline = MetricViewPipeline(
+        mapping=[
+            {"measure_name": n, "original_name": n, "dax_expression": d, "proposed_allocation": t}
+            for n, d, t in rows
+        ],
+        mquery_tables=MQueryParser().parse_json(_TWO_FACTS),
+        config=config,
+        llm_config={"use_llm_fallback": True},
+    )
+    with patch.object(dax_llm_fallback, "_call_llm", _net_endpoint):
+        specs = pipeline.run()
+    return specs, pipeline
+
+
+def test_a_measure_over_two_facts_is_approximated_on_its_main_fact_with_the_part_named():
+    specs, pipeline = _two_fact_run({})
+    placed = {m.original_name: m for m in specs["Ship"].measures}
+    assert "Net Units" in placed, [u.skip_reason for u in specs["Ship"].untranslatable]
+    assert placed["Net Units"].approximation == "the part from Returns is not included"
+    assert pipeline._limitations["approximation_homes"] == ["Net Units"]
+    assert "Net Units" not in {m.original_name for m in specs["Returns"].measures}
+
+
+def test_scope_refused_and_multi_fact_views_keep_a_measure_over_two_facts_out():
+    for config in ({"approximation_scope": "refused"}, {"multi_fact_views": "conformed"}):
+        specs, pipeline = _two_fact_run(config)
+        assert "approximation_homes" not in pipeline._limitations, config
+        assert "Net Units" not in {m.original_name for m in specs["Ship"].measures}, config
 
 
 def test_only_the_row_iterator_check_is_lifted_for_a_stated_approximation():
@@ -238,3 +305,53 @@ def test_only_the_row_iterator_check_is_lifted_for_a_stated_approximation():
     assert rejection_reason(dax, grain, approximated=True) is None
     nested = "SUM(MEASURE(unit_rate) * SUM(source.units)) / 1000"
     assert rejection_reason(dax, nested, approximated=True) == "aggregate inside an aggregate"
+
+
+async def _grouping_endpoint(prompt, system_prompt, model, max_tokens=2000):
+    names = re.findall(r"name: (.+)", prompt)
+    approximating = "APPROXIMATION MODE" in prompt
+    body = []
+    for name in names:
+        if approximating and name == "Filtered Units":
+            body.append(_answer(name, "SUM(source.units)", "ISFILTERED(Ship[region]) read as false"))
+        elif approximating and name == "Picked Rate":
+            body.append(_answer(name, "SUM(source.units) * 0.1", "the rate read as 0.1"))
+        else:
+            body.append(_decline(name))
+    return {"content": json.dumps(body)}
+
+
+def test_scope_all_offers_what_the_rules_refused_and_refused_does_not():
+    """Without the selection rules, an ISFILTERED switch is a rule refusal the exact round never
+    sees: offered under ``all`` (the default) only. A slicer value is never offered."""
+    rows = [
+        ("Units", "SUM(Ship[units])"),
+        ("Filtered Units", "IF(ISFILTERED(Ship[region]), SUM(Ship[units]) * 2, SUM(Ship[units]))"),
+        ("Picked Rate", "SUM(Ship[units]) * SELECTEDVALUE('Rate'[Rate])"),
+    ]
+    found = {}
+    for scope in ("all", "refused"):
+        asked: list[str] = []
+
+        async def endpoint(prompt, system_prompt, model, max_tokens=2000, _asked=asked):
+            if "APPROXIMATION MODE" in prompt:
+                _asked.extend(re.findall(r"name: (.+)", prompt))
+            return await _grouping_endpoint(prompt, system_prompt, model, max_tokens)
+
+        pipeline = MetricViewPipeline(
+            mapping=[
+                {"measure_name": n, "original_name": n, "dax_expression": d, "proposed_allocation": "Ship"}
+                for n, d in rows
+            ],
+            mquery_tables=MQueryParser().parse_json(_MQUERY),
+            config={"approximation_scope": scope, "selection_measures": "off"},
+            llm_config={"use_llm_fallback": True},
+        )
+        with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+            spec = pipeline.run()["Ship"]
+        found[scope] = ({m.original_name: m for m in spec.measures}, asked)
+    placed, asked = found["all"]
+    assert placed["Filtered Units"].approximation == "ISFILTERED(Ship[region]) read as false"
+    assert "Picked Rate" not in asked and "Picked Rate" not in placed
+    placed, asked = found["refused"]
+    assert "Filtered Units" not in asked and "Filtered Units" not in placed

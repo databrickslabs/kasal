@@ -79,6 +79,36 @@ def enabled(config: Mapping[str, object] | None) -> bool:
         return False
 
 
+#: Which measures the LLM approximation round offers (``dax_llm_approximation.eligible``):
+#: ``refused`` the LLM's declines and guard rejections and the selection switches the rules could
+#: not read; ``all`` (default) every measure of the view still without a translation, apart from
+#: text, a slicer or what-if value, and a measure with no DAX. The guards are the same for both.
+SCOPE_OPTION = "approximation_scope"
+SCOPES = ("refused", "all")
+DEFAULT_SCOPE = "all"
+
+
+def parse_scope(raw: object) -> str:
+    """``refused`` or ``all``; unset is the default. Raises ``ValueError`` on anything else."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return DEFAULT_SCOPE
+    text = str(raw).strip().lower()
+    if text not in SCOPES:
+        raise ValueError(f"{SCOPE_OPTION} must be one of {', '.join(SCOPES)}; got {raw!r}")
+    return text
+
+
+def round_scope(config: Mapping[str, object] | None) -> str:
+    """The LLM approximation round of a run: "" when approximations are off, else its scope.
+    A scope that does not parse is ``refused`` (``apply_config_overlays`` refuses it first)."""
+    if not enabled(config):
+        return ""
+    try:
+        return parse_scope((config or {}).get(SCOPE_OPTION))
+    except ValueError:
+        return "refused"
+
+
 def one_line(text: object) -> str:
     """The statement as one line, at most ``_MAX_TEXT`` characters."""
     flat = " ".join(str(text or "").split())

@@ -528,7 +528,7 @@ def _llm_fallback_step(
                 time_intel_enabled=bool(
                     (ctx.llm_config or {}).get("reconciliation_active")
                 ),
-                approximate=approximations.enabled(ctx.config),
+                approximate=approximations.round_scope(ctx.config),
             )
         )
         llm_translated = []
