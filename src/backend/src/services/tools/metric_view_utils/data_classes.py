@@ -130,6 +130,9 @@ class TableInfo:
     # Power BI calculated columns translated into this table's source view (calc_column_views).
     # They are real columns of the view, so a join may key on them, as on a GROUP BY column.
     calc_view_columns: list[str] = field(default_factory=list)
+    # Why the config generator found no source for this table (``mquery_handoff``), e.g. a
+    # Table.Combine member step it does not reproduce; reported with every refused measure.
+    source_refusal: str = ""
 
 
 @dataclass

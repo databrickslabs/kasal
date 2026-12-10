@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-
 _KEEPFILTERS = re.compile(r"\bKEEPFILTERS\s*\(", re.IGNORECASE)
 
 
@@ -102,4 +101,8 @@ def preclean_dax(dax: str) -> str:
         # remove now-dangling references to the dropped vars (bare tokens)
         for v in dropped_vars:
             dax = re.sub(rf"(?<![\w.])\b{re.escape(v)}\b(?![\w.(])", "", dax)
+    # A RETURN left with no VAR before it (written so, or once the scaffolding vars above
+    # are gone) is just its expression.
+    if not re.search(r"\bVAR\b", dax, re.IGNORECASE):
+        dax = re.sub(r"^\s*RETURN\b", "", dax, count=1, flags=re.IGNORECASE)
     return dax

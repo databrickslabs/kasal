@@ -111,7 +111,10 @@ def is_read_only_view_body(sql: str) -> bool:
     (``reason = 'Update'``) is a value, not a statement."""
     if not has_no_side_effects(sql):
         return False
-    return bool(re.match(r"^[\s(]*(SELECT|WITH)\b", sql, re.IGNORECASE))
+    # Comments first: a native query often opens with a ``-- what this reads`` line.
+    return bool(
+        re.match(r"^[\s(]*(SELECT|WITH)\b", _without_literals(sql), re.IGNORECASE)
+    )
 
 
 def sql_value_literal(value: object, col_type: str) -> str:

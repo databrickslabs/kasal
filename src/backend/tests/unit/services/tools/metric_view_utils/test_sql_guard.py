@@ -9,6 +9,7 @@ the LLM path applies.
 
 from src.services.tools.metric_view_utils.sql_guard import (
     is_read_only_select,
+    is_read_only_view_body,
     sql_value_literal,
 )
 from src.services.tools.pbi_visual_ucmv_mapper_tool import PBIVisualUCMVMapperTool
@@ -50,6 +51,14 @@ class TestReadOnlySelect:
     def test_refuses_writes_stacks_and_breakouts(self):
         for sql in ("DELETE FROM t", "SELECT 1; DROP TABLE t", "SELECT $$x$$", ""):
             assert not is_read_only_select(sql)
+
+
+class TestViewBody:
+    def test_a_leading_comment_does_not_hide_the_select(self):
+        assert is_read_only_view_body(
+            "-- planned values\n/* note */ SELECT a FROM c.s.t"
+        )
+        assert not is_read_only_view_body("-- SELECT\nDELETE FROM c.s.t")
 
 
 class TestDashboardFallbackSql:

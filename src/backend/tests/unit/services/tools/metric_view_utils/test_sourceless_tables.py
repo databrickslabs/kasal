@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from src.services.tools.metric_view_utils.sourceless_tables import (
     demote_rooted,
     live_dax,
+    reason,
+    refusals,
     rooted_measures,
     sourceless_tables,
 )
@@ -87,3 +89,14 @@ def test_rooted_measures_leave_the_view_with_the_reason():
     gone = spec.untranslatable[0]
     assert gone.sql_expr is None and gone.is_translatable is False
     assert "reads Planning" in gone.skip_reason
+
+
+def test_the_config_generators_reason_is_named_when_it_gave_one():
+    spec = SimpleNamespace(
+        measures=[_measure("Plan A", "SUM(source.value)")], untranslatable=[]
+    )
+    why = "member q2: step 'G' (Table.Group)"
+    causes = refusals({"Planning": SimpleNamespace(source_refusal=why)})
+    demote_rooted(spec, {"Plan A": "Planning"}, causes)
+    assert why in spec.untranslatable[0].skip_reason
+    assert "not readable SQL" in reason("Planning")
