@@ -391,8 +391,16 @@ async def translate_with_llm(
     view_columns: frozenset[str] | None = None,
     measure_dax: Mapping[str, str] | None = None,
     known_names: KnownNames | None = None,
+    references: list[str] | None = None,
+    untranslated_reads: list[str] | None = None,
+    hint: str = "",
+    note: str = "",
 ) -> TranslationResult:
     """Attempt LLM translation of a single untranslatable measure.
+
+    ``references`` / ``untranslated_reads`` / ``hint`` / ``note`` are the batch prompt's context
+    for this measure (its family's MEASURE() names, the reads with no translation, reconciliation
+    feedback, a retry's reason), so an answer alone is asked with what a batch answer was.
 
     Returns the measure with updated sql_expr/is_translatable if successful,
     or unchanged if LLM fails (fail-open).
@@ -430,6 +438,10 @@ async def translate_with_llm(
         domain_context=domain_context,
         time_intel_enabled=time_intel_enabled,
         rejection_line=_rule_rejection_line(measure),
+        references=references,
+        untranslated_reads=untranslated_reads,
+        hint=hint,
+        note=note,
     )
 
     # Inject a deep, UCMV-legal reference for the long-tail DAX functions THIS
@@ -688,20 +700,34 @@ async def translate_batch_with_llm(
         approximate=bool(approximate),
     )
 
-    async def _one(m: TranslationResult, snap_names: set[str]) -> TranslationResult:
+    async def _one(
+        m: TranslationResult,
+        snap_names: set[str],
+        cache: OrderedDict,
+        references: list[str] | None,
+        untranslated_reads: list[str] | None,
+        note: str,
+    ) -> TranslationResult:
+        # The caller owns ``cache`` (a per-measure store, written in input order afterwards).
         return await translate_with_llm(
             m,
             table_key,
             snap_names,
             dict(original_to_snake),
             model=model,
-            cache=run.run_cache,
+            cache=cache,
             table_context=table_context,
             domain_context=domain_context,
             time_intel_enabled=time_intel_enabled,
             view_columns=view_columns,
             measure_dax=measure_dax,
             known_names=known_names,
+            references=references,
+            untranslated_reads=untranslated_reads,
+            hint=(feedback or {}).get(m.original_name)
+            or (feedback or {}).get(m.measure_name)
+            or "",
+            note=note,
         )
 
     run.translate_one = _one

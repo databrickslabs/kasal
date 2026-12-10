@@ -66,6 +66,18 @@ def _rule_rejection_line(measure: TranslationResult) -> str:
     )
 
 
+def _missing_block(untranslated_reads: list[str] | None) -> str:
+    """The measures a prompt's DAX reads that have no translation (shared by both builders)."""
+    if not untranslated_reads:
+        return ""
+    return (
+        "\n## Measures these DAX read that have NO translation\n"
+        + ", ".join(f"[{n}]" for n in untranslated_reads)
+        + "\nDo not write MEASURE() for them. A measure that cannot be written without one: "
+        'success=false with "needs": {"kind": "missing_measure", "on": "<its name>"}.\n'
+    )
+
+
 def _build_user_prompt(
     measure_name: str,
     dax_expression: str,
@@ -75,6 +87,10 @@ def _build_user_prompt(
     domain_context: str = "",
     time_intel_enabled: bool = False,
     rejection_line: str = "",
+    references: list[str] | None = None,
+    untranslated_reads: list[str] | None = None,
+    hint: str = "",
+    note: str = "",
 ) -> str:
     """Build the user prompt with context.
 
@@ -86,15 +102,24 @@ def _build_user_prompt(
 
     ``domain_context`` is optional customer-supplied business context, appended
     the same way (see ``_domain_context_block``).
+
+    ``references`` / ``untranslated_reads``: the ``MEASURE()`` names and the untranslated reads of
+    the family this measure was sent in (``dax_llm_families.family_references``), as the batch
+    prompt lists them. ``hint``: reconciliation feedback; ``note``: a retry's reason. Without the
+    family's list the first 50 names of ``base_names`` are listed, as before.
     """
     available_measures = ", ".join(
-        sorted(base_names)[:50]
-    )  # cap at 50 for token efficiency
+        references if references is not None else sorted(base_names)[:50]
+    )
     ctx_block = f"\n## Fact table context\n{table_context}\n" if table_context else ""
     dc_block = _domain_context_block(domain_context)
     ti_block = _time_intel_directive(time_intel_enabled)
     token_rule = TOKEN_RULE if has_sentinel(dax_expression) else ""
     dax_expression = sentinels_to_tokens(dax_expression)
+    hint_line = (
+        f"\nPREVIOUS ATTEMPT MISMATCHED POWER BI — FIX IT: {hint}" if hint else ""
+    )
+    note_line = f"\n{note}" if note else ""
 
     return f"""Translate this DAX measure to Spark SQL for a UC Metric View.
 {ctx_block}{dc_block}{ti_block}
@@ -102,11 +127,11 @@ def _build_user_prompt(
 Name: {measure_name}
 
 ## DAX Expression
-{dax_expression}{rejection_line}
+{dax_expression}{rejection_line}{hint_line}{note_line}
 
 ## Available MEASURE() references (already translated)
 {available_measures}
-
+{_missing_block(untranslated_reads)}
 ## Instructions
 - Use ONLY the source columns / join aliases listed in the fact table context above; do not invent column names.
 - Honour the domain context above (terminology, business rules, calendar) when interpreting the measure's intent.
@@ -174,14 +199,7 @@ def _build_batch_user_prompt(
     token_rule = (
         TOKEN_RULE if any(has_sentinel(m.dax_expression) for m in measures) else ""
     )
-    missing_block = (
-        "\n## Measures these DAX read that have NO translation\n"
-        + ", ".join(f"[{n}]" for n in untranslated_reads)
-        + "\nDo not write MEASURE() for them. A measure that cannot be written without one: "
-        'success=false with "needs": {"kind": "missing_measure", "on": "<its name>"}.\n'
-        if untranslated_reads
-        else ""
-    )
+    missing_block = _missing_block(untranslated_reads)
     return f"""Translate the following {len(measures)} DAX measures to Spark SQL for a UC Metric View, using the shared fact-table context below.
 {ctx_block}{dc_block}{ti_block}
 ## Available MEASURE() references (already translated)
