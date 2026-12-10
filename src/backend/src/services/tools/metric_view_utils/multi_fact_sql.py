@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 #: The column of the combined source that names each row's fact.
 TAG = "kasal_fact"
@@ -228,6 +228,25 @@ def replace_source_refs(text: str, names: Mapping[str, str]) -> str:
     return _SOURCE_REF.sub(sub, text)
 
 
+def spell_source_refs(text: str, order: Iterable[str]) -> str:
+    """``text`` with each ``source.<col>`` written as the union's own spelling of ``col``.
+
+    The translator may write a column as the DAX names it (``source.Y``) while the union
+    projects the fact's spelling (``y``); the writer checks the names case-sensitively, so
+    such a measure is dropped as reading a column the view does not have. A reference with
+    no union column of that name (any case) is left as it is.
+    """
+    names = {c.lower(): c for c in order}
+
+    def sub(m: re.Match[str]) -> str:
+        own = names.get((m.group(1) or m.group(2)).lower())
+        if own is None or not re.fullmatch(r"\w+", own):
+            return m.group(0)
+        return f"source.{own}"
+
+    return _SOURCE_REF.sub(sub, text)
+
+
 def quote(name: str) -> str:
     return "`" + name.replace("`", "``") + "`"
 
@@ -235,13 +254,19 @@ def quote(name: str) -> str:
 @dataclass(frozen=True)
 class Arm:
     """One fact's part of the union: its tag, what it reads (a table name or a query) and the
-    filter its view applies, and per union column the fact's own column (None: NULL)."""
+    filter its view applies, and per union column the fact's own column (None: NULL).
+
+    ``via`` maps a union column read through a snowflake chain to the parent alias it is read
+    from, and ``parents`` holds that parent's LEFT OUTER join, written inside the arm.
+    """
 
     fact: str
     table: str
     query: str
     where: str
     columns: Mapping[str, str | None]
+    via: Mapping[str, str] = field(default_factory=dict)
+    parents: Sequence[str] = ()
 
 
 def union_sql(arms: Iterable[Arm], order: Sequence[str]) -> str:
@@ -251,11 +276,16 @@ def union_sql(arms: Iterable[Arm], order: Sequence[str]) -> str:
         select = [f"'{arm.fact.replace(chr(39), chr(39) * 2)}' AS {TAG}"]
         for out in order:
             own = arm.columns.get(out)
-            select.append(
-                f"f.{quote(own)} AS {quote(out)}" if own else f"NULL AS {quote(out)}"
-            )
+            if not own:
+                select.append(f"NULL AS {quote(out)}")
+            elif out in arm.via:
+                select.append(f"{arm.via[out]}.{quote(own)} AS {quote(out)}")
+            else:
+                select.append(f"f.{quote(own)} AS {quote(out)}")
         source = f"({arm.query}) AS f" if arm.query else f"{arm.table} AS f"
         text = "SELECT\n  " + ",\n  ".join(select) + f"\nFROM {source}"
+        for parent in arm.parents:
+            text += f"\n{parent}"
         if arm.where:
             text += f"\nWHERE {arm.where}"
         parts.append(text)

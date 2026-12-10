@@ -28,7 +28,7 @@ def _named(names: list[str]) -> str:
 
 
 def refused_problems(refused: Mapping[str, object]) -> list[str]:
-    """The warning for the refused views, by name."""
+    """The warning for the views the warehouse refused, by name (not the ones never sent)."""
     if not refused:
         return []
     names = sorted(str(k) for k in refused)
@@ -36,6 +36,19 @@ def refused_problems(refused: Mapping[str, object]) -> list[str]:
         f"deploy: {len(names)} metric view(s) refused by the warehouse and not healed "
         f"({_named(names)}); they are left out of the definitions, each error is in "
         "deploy_refused"
+    ]
+
+
+def not_sent_problems(not_sent: Mapping[str, object]) -> list[str]:
+    """The warning for the views never sent to the warehouse (no measure, or a TODO source):
+    they were not refused, and no error from the warehouse is behind them."""
+    if not not_sent:
+        return []
+    names = sorted(str(k) for k in not_sent)
+    return [
+        f"deploy: {len(names)} metric view(s) not sent to the warehouse (no measure, or a "
+        f"source still a TODO placeholder) ({_named(names)}); the reasons are in "
+        "deploy_not_sent"
     ]
 
 

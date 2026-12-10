@@ -194,6 +194,9 @@ def run_statuses(output: Mapping[str, object]) -> dict[str, object]:
     for view, refusal in as_map(output.get("deploy_refused")).items():
         reason = as_map(refusal).get("error") or failures.get(view) or "refused"
         views[view] = {"status": NOT_DEPLOYED, "reason": str(reason)}
+    for view, skipped in as_map(output.get("deploy_not_sent")).items():
+        reason = as_map(skipped).get("reason") or failures.get(view) or "not sent"
+        views[view] = {"status": NOT_DEPLOYED, "reason": str(reason)}
     for view in as_map(output.get("yaml")):
         if view in views:
             continue

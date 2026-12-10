@@ -412,6 +412,12 @@ Such a table keeps its own view and its own measures. A measure homed on it that
   - an aggregate that reads a column several facts have (`company_code` in both).
 - A measure that a fact's view already translates is not moved.
 
+**Written, and no empty view** (`multi_fact_projection.py`). The combining measures are spelled as the union's columns: a translation that names a fact column in the DAX's case (`source.Y` over the column `y`) is written as the union projects it, since the writer compares names case-sensitively and dropped such a measure. The writer's check then runs on the combined view as on every other view: a combining measure it would leave out moves to the view's untranslated list with the writer's reason, and a view with no combining measure left is not generated and not listed (its measures are in no view, each with its reason).
+
+**Join keys.** Each conformed join's key is a dimension of the combined view under the fact-side name the single-fact views use (`comp_code`, read as `dim_geo.comp_code` through the join), unless a dimension already reads it.
+
+**Snowflake chains** (`multi_fact_chains.py`). A fact that joins a table P which relates many to one to a dimension U reaches U through P, as Power BI filters it. Such a fact counts as joining U, when every link is an active many-to-one relationship and U is a join of some fact of the group. Its part of the combined view reads U's key through a LEFT OUTER join to P written inside that part, so U stays one join with one key column. One hop only; a reversed or inactive link is no chain.
+
 The output lists each view's facts, measures and untranslated measures under `limitations.multi_fact_views.views`.
 
 **Verified.**

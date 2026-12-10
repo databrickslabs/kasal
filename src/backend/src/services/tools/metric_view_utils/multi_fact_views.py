@@ -56,7 +56,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from .calendar_rows import FACT_ROW
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
@@ -73,6 +73,7 @@ from .multi_fact_builder import (
     _Group,
     _groups,
     _Join,
+    _pbi_name,
     _Refusal,
     _renamed,
     _snake,
@@ -81,6 +82,7 @@ from .multi_fact_builder import (
     mode,
     table_roles,
 )
+from .multi_fact_projection import join_key_dimensions, settle, spell_all
 from .multi_fact_sql import (
     TAG,
     Arm,
@@ -277,7 +279,39 @@ def _table_ref(name: str) -> str:
     return name if "`" in name else quote_uc_name(name)
 
 
-def _arm(fact: str, spec: MetricViewSpec, columns: Mapping[str, str]) -> Arm:
+def _parents(
+    fact: str, spec: MetricViewSpec, columns: dict[str, str], via: Mapping[str, str]
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """For the columns read through a snowflake chain (``via``): the columns kept, the parent
+    alias each reads, and the parent's LEFT OUTER joins written inside the arm. A parent the
+    fact's view does not keep leaves its column NULL."""
+    kept, parents = dict(columns), {}
+    joins: dict[str, str] = {}
+    for out, parent in via.items():
+        join = next((j for j in spec.joins or [] if str(j.get("name")) == parent), None)
+        if join is None:
+            kept.pop(out, None)
+            continue
+        on = re.sub(
+            r"(?<![\w.`])source\.",
+            "f.",
+            str(join.get("join_on") or join.get("on") or ""),
+            flags=re.IGNORECASE,
+        )
+        joins.setdefault(
+            parent,
+            f"LEFT OUTER JOIN {_table_ref(str(join.get('source')))} AS {parent} ON {on}",
+        )
+        parents[out] = parent
+    return kept, parents, list(joins.values())
+
+
+def _arm(
+    fact: str,
+    spec: MetricViewSpec,
+    columns: Mapping[str, str],
+    via: Mapping[str, str] | None = None,
+) -> Arm:
     where = str(spec.source_filter or "")
     if where:
         if alias_refs(where):
@@ -290,12 +324,15 @@ def _arm(fact: str, spec: MetricViewSpec, columns: Mapping[str, str]) -> Arm:
         # rows only, or each calendar row would be one more row of that fact here.
         only = f"f.{FACT_ROW} = 1"
         where = f"({where}) AND {only}" if where else only
+    kept, parents, joins = _parents(fact, spec, dict(columns), via or {})
     return Arm(
         fact=fact,
         table=_table_ref(str(spec.source_table)),
         query=str(spec.source_sql or ""),
         where=where,
-        columns=dict(columns),
+        columns=kept,
+        via=parents,
+        parents=joins,
     )
 
 
@@ -309,12 +346,23 @@ def _layout(b: _Builder) -> Layout:
             columns[fact][out] = own
             if out not in order:
                 order.append(out)
+    via: dict[str, dict[str, str]] = {}
     for j in b.joins:
         order += [k for k in j.keys if k not in order]
         for fact, own_keys in j.own_keys.items():
             for out, col in zip(j.keys, own_keys):
                 columns[fact][out] = b.known[fact].get(col.lower(), col)
-    return Layout(list(b.g.facts), list(b.joins), columns, order, dict(b.g.totals))
+        for fact, parent in j.via.items():
+            for out in j.keys:
+                via.setdefault(fact, {})[out] = parent
+    return Layout(
+        list(b.g.facts),
+        list(b.joins),
+        columns,
+        order,
+        dict(b.g.totals),
+        via=via,
+    )
 
 
 def _union(
@@ -324,7 +372,9 @@ def _union(
     names: Names,
 ) -> str:
     """The facts' tagged ``UNION ALL``, with the disconnected tables' totals as columns."""
-    arms = [_arm(f, specs[f], layout.columns[f]) for f in layout.facts]
+    arms = [
+        _arm(f, specs[f], layout.columns[f], layout.via.get(f)) for f in layout.facts
+    ]
     return _with_totals(union_sql(arms, layout.order), layout.totals, tables, names)
 
 
@@ -376,16 +426,32 @@ def _copy(measure: TranslationResult) -> _Copy:
     return _Copy(measure, set())
 
 
-def _build(
-    pipeline: MetricViewPipeline, group: _Group
-) -> tuple[MetricViewSpec, Layout] | None:
+class _Built(NamedTuple):
+    """A group's view: ``spec`` and ``layout`` are None when no combining measure is written;
+    ``reasons`` maps the Power BI name of each combining measure that is in no view to why.
+    """
+
+    spec: MetricViewSpec | None
+    layout: Layout | None
+    reasons: dict[str, str]
+
+
+def _build(pipeline: MetricViewPipeline, group: _Group) -> _Built:
     b = _Builder(pipeline, group)
     processed = _translate_group(pipeline, group, [j.join for j in b.joins])
     gaps = _combining(b, processed)
     _add_total_refusals(gaps, group.total_refusals)
+    names = set(group.names)
+    reasons = {
+        str(g.original_name): str(g.skip_reason or "")
+        for g in gaps
+        if g.original_name in names
+    }
     if not b.copies:
-        return None
+        return _Built(None, None, reasons)
     dims, reach = _dimensions(b)
+    extra, extra_reach = join_key_dimensions(b.joins, b.joiners, dims)
+    dims, reach = [*dims, *extra], {**reach, **extra_reach}
     measures: list[TranslationResult] = []
     for entry in b.copies.values():
         m = entry.measure
@@ -410,6 +476,7 @@ def _build(
             m.stated_difference = "; ".join(x for x in (m.stated_difference, diff) if x)
         measures.append(m)
     layout = _layout(b)
+    dims, measures = spell_all(dims, measures, layout.order)
     params: dict[str, dict] = {}
     texts = " ".join(str(m.sql_expr or "") for m in measures)
     for spec in [*b.specs.values(), processed]:
@@ -442,7 +509,12 @@ def _build(
         f"{group.key.upper()} — UC Metric View over {', '.join(group.facts)}\n"
         + spec.dimension_notes[0]
     )
-    return spec, layout
+    # The writer's check, as the other views get it: a view with no combining measure
+    # written is no view (its measures stay in no view, with the reason).
+    reasons.update(settle(pipeline, group.key, spec, names))
+    if not any(m.original_name in names for m in spec.measures):
+        return _Built(None, None, reasons)
+    return _Built(spec, layout, reasons)
 
 
 def plan(pipeline: MetricViewPipeline) -> None:
@@ -464,16 +536,21 @@ def plan(pipeline: MetricViewPipeline) -> None:
             built = _build(pipeline, group)
         except Exception as e:  # noqa: BLE001 — never break generation
             logger.warning("[MultiFact] %s skipped: %s", group.key, e, exc_info=True)
-            built = None
-            reason = f"multi-fact view: {group.key} could not be built ({e})"
+            built = _Built(None, None, {})
+            generic = f"multi-fact view: {group.key} could not be built ({e})"
         else:
-            reason = "multi-fact view: no measure of the group could be placed"
-        if built is None:
+            generic = "multi-fact view: no measure of the group could be placed"
+        if built.spec is None or built.layout is None:
+            # No view: each measure of the group says why it is in none (no empty view is
+            # generated, and none is listed with measures it does not have).
             for row in group.rows:
+                name = _pbi_name(row)
+                reason = built.reasons.get(name, generic)
                 row[REASON_KEY] = reason
+                refused[name] = reason
             pipeline.multi_fact_groups.pop(group.key, None)
             continue
-        spec, layout = built
+        spec, layout = built.spec, built.layout
         pipeline.all_specs[group.key] = spec
         pipeline.multi_fact_layouts[group.key] = layout
         views[group.key] = {
@@ -562,6 +639,20 @@ def _wrapped(
     return render(spec, f"(\n{union}\n) _kasal_union", sources, views)
 
 
+def _drop_empty(pipeline: MetricViewPipeline, key: str, gaps: list) -> None:
+    """A combined view left with no measure (a join its measures read was dropped at emit):
+    no view, not listed; its untranslated measures are in no view, each with its reason.
+    """
+    pipeline.all_specs.pop(key, None)
+    pipeline.multi_fact_layouts.pop(key, None)
+    pipeline.multi_fact_groups.pop(key, None)
+    limitations = pipeline._limitations.get("multi_fact_views")
+    views = limitations.get("views") if isinstance(limitations, dict) else None
+    if isinstance(views, dict):
+        views.pop(key, None)
+    pipeline.unplaced.extend((key, measure) for measure in gaps)
+
+
 def reassemble(
     pipeline: MetricViewPipeline,
     aside: Mapping[str, MetricViewSpec],
@@ -586,6 +677,11 @@ def reassemble(
                 for e in bound[f].joins or []
                 if e.get("name") == alias
             ]
+            # Reached only through chains: no fact joins it itself, so its source is the one
+            # the plan read (a fact of the group joined it before the emit).
+            chain_only = all(f in j.via for f in j.own_keys)
+            if not sources and chain_only and j.join.get("source"):
+                sources = [str(j.join["source"])]
             if sources:
                 joins.append({**own.get(j.alias, j.join), "source": sources[0]})
             else:
@@ -599,6 +695,10 @@ def reassemble(
                 gaps.append(_to_gap(m, "it reads a dimension no fact's view keeps"))
             else:
                 measures.append(m)
+        if not measures:
+            _drop_empty(pipeline, key, gaps)
+            out.pop(key, None)
+            continue
         try:
             source_sql = _wrapped(
                 spec,
