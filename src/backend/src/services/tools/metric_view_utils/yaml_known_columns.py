@@ -41,7 +41,11 @@ def known_source_columns(
     for d in spec.dimensions:
         _known_source_cols.update(re.findall(r"\bsource\.(\w+)", d["expr"]))
     _known_source_cols.update(spec.fact_columns)  # the native query's output columns
-    if _known_source_cols:  # an empty set checks nothing: the added columns must not start a check
+    # An empty set checks nothing: the added columns must not start a check, also when a dimension
+    # reads one (calendar_rows' kasal_fact_row), or every measure over the fact would be dropped.
+    if not _known_source_cols - set(spec.derived_source_columns):
+        _known_source_cols = set()
+    if _known_source_cols:
         _known_source_cols.update(spec.derived_source_columns)  # added by a source query
     # Also pull columns from FILTER clauses in switch measures
     for m in switch_measures:

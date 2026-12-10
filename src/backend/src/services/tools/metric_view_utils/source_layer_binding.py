@@ -10,7 +10,8 @@ the binding report cannot disagree:
   its fact's source-layer view and each join's ``source:`` is the dimension's
   source-layer view. The view-level SQL and filter are cleared: the source-layer
   view already folds them in, so applying them again would count them twice. A
-  fact without a usable view keeps the raw binding and the reason is recorded.
+  query a pass built around the fact (``source_template.py``) is kept, over the
+  views. A fact without a usable view keeps the raw binding and the reason is recorded.
 
 Everything here is pure. The pipeline calls these functions and owns the state.
 """
@@ -22,6 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from .data_classes import MetricViewSpec, TableInfo
+from .source_template import render
 from .utils import to_snake_case
 
 SOURCE_LAYER_NAMING_MODES: tuple[str, ...] = ("src_prefix", "table_name")
@@ -345,7 +347,8 @@ def binding_report_lines(report: SourceLayerBinding) -> list[str]:
     lines += [
         f"Metric views read the source-layer views (naming: `{report.naming}`). "
         "View-level filters and native SQL are folded into those views, so the "
-        "metric views carry no `filter:` and no `source_sql`.",
+        "metric views carry no `filter:` and no `source_sql` other than a query built "
+        "around the fact's source view (calendar rows, totals of an unrelated table).",
         "",
         f"- Facts bound to a source-layer view: {len(report.bound_facts)}",
         f"- Facts reading the raw table (fallback): {len(report.fallback_facts)}",
@@ -475,12 +478,16 @@ def _bind_spec(
             report.folded_facts.append(key)
         report.bound_facts.append(key)
         alias_to_key["source"] = key
-        # The view already folds the native SQL and the view-level filter in.
+        # The view already folds the native SQL and the view-level filter in. A query a pass
+        # built around the fact (calendar rows, totals) is kept, over the views (source_template).
+        sources = {str(j.get("name") or ""): str(j.get("source") or "") for j in joins}
         bound = replace(
             spec,
             joins=joins,
             source_table=views[key],
-            source_sql="",
+            source_sql=(
+                render(spec, views[key], sources, views) if spec.source_template else ""
+            ),
             source_filter="",
         )
     _flag_untranslated(bound, alias_to_key, views, calc_columns, report)

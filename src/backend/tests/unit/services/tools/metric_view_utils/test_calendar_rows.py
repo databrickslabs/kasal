@@ -270,13 +270,13 @@ def test_a_view_it_cannot_give_calendar_rows_is_left_as_it_is(spec, reason):
     ]
 
 
-def test_read_mode_is_refused():
+def test_read_mode_adds_them_with_a_template_for_the_source_views():
+    # The binding fills the template in with the source views (source_template.py).
     spec = sales_view()
     limitations: dict = {}
-    assert (
-        add_calendar_rows(
-            {"Sales": spec}, {**ON, "read_from_source_layer": True}, limitations
-        )
-        == []
-    )
-    assert limitations["calendar_rows"][0]["reason"].startswith("read mode")
+    assert add_calendar_rows(
+        {"Sales": spec}, {**ON, "read_from_source_layer": True}, limitations
+    ) == ["Sales"]
+    assert limitations["calendar_rows"][0]["status"] == "calendar rows added"
+    assert "{{kasal:fact}}" in spec.source_template
+    assert spec.source_template_tables[0][0] == "join:cal"

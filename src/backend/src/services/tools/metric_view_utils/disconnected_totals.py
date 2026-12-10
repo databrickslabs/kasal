@@ -23,9 +23,12 @@ every cell, as in Power BI.
 
 Only when the model's relationships describe the measure's other tables and none of them reaches
 the aggregated table over any relationship (active or not, either direction). When one does, the
-measure stays a cross-fact gap: there the total does depend on the query's filters. Also skipped in
-read mode (the views read the source layer, which replaces the source query) and with
+measure stays a cross-fact gap: there the total does depend on the query's filters. Skipped with
 ``disconnected_totals: false`` in the pipeline config.
+
+In read mode (``read_from_source_layer``) the fact is its source view and the total reads the
+unrelated table's source view, ``(SELECT SUM(...) FROM (SELECT * FROM <its source view>))``; a table
+with no source view keeps its query (``source_template.py``).
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ from dataclasses import dataclass
 
 from .data_classes import MetricViewSpec, TableInfo
 from .measure_allocator import measure_home, move_measure_home
-from .source_layer_binding import read_from_source_layer
+from .source_template import Names, wrap_fact_source
 from .utils import to_snake_case
 from .yaml_scalars import uc_yaml_name
 
@@ -79,10 +82,7 @@ class Total:
 
 
 def enabled(config: Mapping[str, object] | None) -> bool:
-    config = config or {}
-    return config.get(
-        "disconnected_totals"
-    ) is not False and not read_from_source_layer(dict(config))
+    return (config or {}).get("disconnected_totals") is not False
 
 
 def _key(name: object) -> str:
@@ -342,7 +342,8 @@ def compose_source(body: str, columns: Mapping[str, str]) -> str:
 
 def _total_query(
     total: Mapping[str, str], mquery_tables: Mapping[str, TableInfo]
-) -> str | None:
+) -> Callable[[Names], str] | None:
+    """The total's scalar query, given how the table's rows are named (``source_template``)."""
     info = mquery_tables.get(total["table"])
     query = table_query(info) if info is not None else None
     if query is None:
@@ -350,7 +351,23 @@ def _total_query(
     shaped = Total(
         total["table"], total["column"] or None, total["function"], total["column_name"]
     )
-    return f"SELECT {_total_sql(shaped, _TABLE)} FROM (\n{query}\n) {_TABLE}"
+    return (
+        lambda names: f"SELECT {_total_sql(shaped, _TABLE)} FROM (\n"
+        f"{names.table(shaped.table, query)}\n) {_TABLE}"
+    )
+
+
+def _with_totals(
+    columns: Mapping[str, Callable[[Names], str]],
+) -> Callable[[str, Names], str]:
+    """The source builder: the fact (``body``) with each total's query as a column."""
+
+    def build(body: str, names: Names) -> str:
+        return compose_source(
+            body, {name: query(names) for name, query in columns.items()}
+        )
+
+    return build
 
 
 def add_totals(
@@ -375,7 +392,7 @@ def add_totals(
     changed: list[str] = []
     report: list[dict[str, object]] = []
     for key, spec in specs.items():
-        columns: dict[str, str] = {}
+        columns: dict[str, Callable[[Names], str]] = {}
         for measure in [*spec.measures, *spec.untranslatable]:
             info = marked.get(_key(measure.original_name)) or marked.get(
                 _key(measure.measure_name)
@@ -396,8 +413,7 @@ def add_totals(
                         {"view": key, "measure": measure.original_name, **total}
                     )
         if columns:
-            spec.source_sql = compose_source(fact_query(spec), columns)
-            spec.source_filter = ""
+            wrap_fact_source(spec, _with_totals(columns), fact_query)
             spec.derived_source_columns.extend(
                 c for c in columns if c not in spec.derived_source_columns
             )

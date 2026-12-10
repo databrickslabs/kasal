@@ -206,13 +206,17 @@ def guard_bound_spec(
 ) -> tuple[MetricViewSpec, GuardResult]:
     """The bound spec with the guarded joins, dimensions and measures, and what was removed.
 
-    The input spec is not mutated: its lists are replaced in the returned copy."""
+    The input spec is not mutated: its lists are replaced in the returned copy. A query built
+    around the fact's view (``source_template``) adds its columns to the view's."""
+    fact_columns = columns_by_key.get(key)
+    if fact_columns is not None and spec.source_template and spec.source_sql:
+        fact_columns = fact_columns | {c.lower() for c in spec.derived_source_columns}
     result = guard_view(
         key,
         joins=list(spec.joins),
         dimensions=list(spec.dimensions),
         measures=list(spec.measures),
-        fact_columns=columns_by_key.get(key),
+        fact_columns=fact_columns,
         columns_by_key=columns_by_key,
         key_by_view=key_by_view,
         parameter_names=frozenset(str(p.get("name", "")) for p in spec.parameters),
