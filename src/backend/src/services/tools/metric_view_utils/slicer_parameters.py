@@ -48,6 +48,7 @@ from .selection_grouping import PREFIX as SELECTION_PREFIX
 from .selection_grouping import GroupingShape, GroupingTest, parse_grouping, settle
 from .selection_measures import selection_mode, selector_difference
 from .slicer_branch import branch_sql, llm_refs
+from .slicer_homed import CrossFactDecline, DroppedBranches, other_facts, unlabelled
 from .slicer_parameter_dax import (
     EXTERNAL_MEASURE,
     CaseShape,
@@ -58,6 +59,12 @@ from .slicer_parameter_dax import (
     reads_query_grouping,
     rewrite_selectors,
     selector_refs,
+)
+from .slicer_parameter_model import (  # noqa: F401 - re-exported
+    NOTHING_SELECTED,
+    SelectorParameter,
+    _param_name,
+    _unique,
 )
 from .slicer_parameter_text import TOKEN_PREFIX, substitute, token_names
 from .slicer_report import SlicerReport
@@ -81,7 +88,6 @@ logger = logging.getLogger(__name__)
 
 PBI_KIND = "slicer_parameter"
 MEASURE_SUFFIX = "__selector"
-NOTHING_SELECTED = ""
 # Option values are written into SQL literals; anything that could end a literal or a
 # comment is refused rather than escaped.
 _UNSAFE_VALUE = re.compile(r"[\\;\r\n]|--|/\*")
@@ -98,60 +104,6 @@ def slicer_parameters_enabled(config: Mapping[str, object] | None) -> bool:
 
 
 @dataclass
-class SelectorParameter:
-    """A string parameter of one view, read from one disconnected selector."""
-
-    name: str
-    selector: str  # "Table[column]"
-    values: list[str] = field(
-        default_factory=list
-    )  # the literals the DAX compares with
-    alternates: list[str] = field(default_factory=list)  # SELECTEDVALUE alternates
-    bare_reads: int = 0  # reads without an alternate
-
-    @property
-    def default(self) -> str | None:
-        """The alternate when every read gives the same one, else "nothing selected"; None
-        when the selector cannot be one text parameter (``unusable_reason``)."""
-        if self.unusable_reason():
-            return None
-        return self.alternates[0] if self.alternates else NOTHING_SELECTED
-
-    @property
-    def nothing_selected(self) -> bool:
-        return not self.alternates
-
-    def unusable_reason(self) -> str:
-        if not self.values and not self.alternates:
-            return (
-                "no text literal is compared with the selector and it has no text alternate "
-                "(a numeric selector is not a text parameter)"
-            )
-        if len(self.alternates) > 1 or (self.alternates and self.bare_reads):
-            return (
-                f"the measures of this view read {self.selector} with different alternates; "
-                "one parameter has one default"
-            )
-        if self.nothing_selected and NOTHING_SELECTED in self.values:
-            return "an option is the empty text, which stands for nothing selected"
-        return ""
-
-    def read_sql(self) -> str:
-        """How a translated measure reads the parameter: BLANK when nothing is selected."""
-        return f"NULLIF({self.name}, '')" if self.nothing_selected else self.name
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "name": self.name,
-            "data_type": "string",
-            "default": self.default,
-            "allowed_values": list(self.values),
-            "selector": self.selector,
-            "nothing_selected": self.nothing_selected,
-        }
-
-
-@dataclass
 class _Candidate:
     """A measure whose selector reads are rewritten to tokens."""
 
@@ -162,6 +114,7 @@ class _Candidate:
     shape: CaseShape | None = None
     shape_reason: str = ""
     grouping: GroupingShape | None = None  # a switch on the query's filters
+    approximation: str = ""  # a homed measure's CASE without another fact's branches
 
 
 @dataclass
@@ -195,6 +148,8 @@ class ViewSlicerPlan:
     group_facts: set[str] = field(default_factory=set)
     measure_ref: Callable[[str], str | None] | None = None
     view_refs: dict[str, str] = field(default_factory=dict)  # slicer_branch.llm_refs
+    # Measures homed here over several facts (approximation_homes): name -> the other facts.
+    homed: dict[str, list[str]] = field(default_factory=dict)
 
     def public_parameters(self) -> list[dict[str, object]]:
         """The parameters the LLM context names (those with a default, so usable)."""
@@ -289,22 +244,6 @@ def _hard_decline(
     return ""
 
 
-def _param_name(table: str, column: str, taken: set[str]) -> str:
-    base = re.sub(r"[^a-z0-9_]", "_", to_snake_case(f"{table}_{column}")).strip("_")
-    return _unique(base or "selector", taken)
-
-
-def _unique(base: str, taken: set[str]) -> str:
-    """``base`` (``p_`` before a leading digit), with a numeric suffix when it is taken."""
-    if base[0].isdigit():
-        base = f"p_{base}"
-    name, suffix = base, 2
-    while name in taken:
-        name = f"{base}_{suffix}"
-        suffix += 1
-    return name
-
-
 def plan_view(
     table_key: str,
     rows: list[dict],
@@ -317,6 +256,7 @@ def plan_view(
     fact_keys: set[str] | None = None,
     group_facts: set[str] | None = None,
     measure_ref: Callable[[str], str | None] | None = None,
+    homed: Mapping[str, list[str]] | None = None,
 ) -> ViewSlicerPlan:
     """Rewrite the selector reads of the view's measures and register their parameters.
 
@@ -324,7 +264,8 @@ def plan_view(
     ``process_rows`` replace them. ``all_rows`` is the whole model (branch references).
     ``fact_keys`` are the tables with a view: a measure that reads another one than
     ``table_key`` is not translated here (``cross_fact_reason``), unless it is one of
-    ``group_facts`` (a multi-fact view, ``multi_fact_views.slicer_kwargs``).
+    ``group_facts`` (a multi-fact view, ``multi_fact_views.slicer_kwargs``) or of the facts a
+    measure ``homed`` here was homed away from (``slicer_homed``).
     """
     measure_rows: dict[str, dict] = {}
     for row in all_rows:
@@ -344,6 +285,7 @@ def plan_view(
         fact_keys=set(fact_keys or ()),
         group_facts=set(group_facts or ()),
         measure_ref=measure_ref,
+        homed={str(k): list(v) for k, v in (homed or {}).items()},
     )
     dispositions: list[tuple[dict, _Candidate | None]] = []
 
@@ -356,7 +298,11 @@ def plan_view(
         reason = _hard_decline(dax, connected, dax_by_name)
         if not reason:
             reason = cross_fact_reason(
-                dax, table_key, measure_rows, plan.fact_keys, plan.group_facts
+                dax,
+                table_key,
+                measure_rows,
+                plan.fact_keys,
+                plan.group_facts | set(plan.homed.get(name, ())),
             )
             if reason:
                 plan.cross_fact.add(name)
@@ -589,6 +535,7 @@ def _finish_candidate(
                 category="single_table",
                 pbi_kind=PBI_KIND,
                 stated_difference=_selector_text(plan, cand),
+                approximation=cand.approximation,
             )
         )
         report.record(cand.name, "rule", "CASE over the parameter")
@@ -619,8 +566,27 @@ def _adopt_translations(
 ) -> set[str]:
     """A translation from the translator (or the LLM): the bare names, or a refusal."""
     names = set(plan.params)
+    left_out = (
+        other_facts(
+            cand.original,
+            plan.table_key,
+            plan.measure_rows,
+            plan.fact_keys,
+            plan.group_facts,
+        )
+        if cand.name in plan.homed
+        else []
+    )
     for measure in translated:
         sql = substitute(measure.sql_expr, names) or ""
+        if unlabelled(measure, left_out):
+            _to_untranslatable(
+                spec, measure, f"slicer parameter: {unlabelled(measure, left_out)}"
+            )
+            report.record(
+                cand.name, "declined", "another fact's part left out without a label"
+            )
+            continue
         dropped = [p for p in cand.params if not _carries(sql, p)]
         if dropped:
             _to_untranslatable(
@@ -664,20 +630,34 @@ def _case_rule(
     if cand.shape is None:
         return None, cand.shape_reason
     shape = cand.shape
+    # A measure homed here over several facts: another fact's branches are dropped (slicer_homed).
+    dropped = DroppedBranches(
+        lambda text: other_facts(
+            text, plan.table_key, plan.measure_rows, plan.fact_keys, plan.group_facts
+        )
+    )
+
+    def branch(value: str | None, text: str) -> str:
+        if cand.name not in plan.homed:
+            return _branch_sql(plan, text, translator)
+        return dropped.branch(value, text, lambda t: _branch_sql(plan, t, translator))
+
     try:
         pieces = []
-        for value, branch in shape.options:
+        for value, text in shape.options:
             if _UNSAFE_VALUE.search(value):
                 raise DispatchDecline(
                     f'option "{value}" cannot be written as a literal'
                 )
-            pieces.append(
-                f"WHEN {_sql_string(value)} THEN {_branch_sql(plan, branch, translator)}"
-            )
+            pieces.append(f"WHEN {_sql_string(value)} THEN {branch(value, text)}")
         if shape.otherwise is not None:
-            pieces.append(f"ELSE {_branch_sql(plan, shape.otherwise, translator)}")
+            pieces.append(f"ELSE {branch(None, shape.otherwise)}")
     except DispatchDecline as exc:
         return None, str(exc)
+    essence = dropped.essence_reason(shape, plan.params[shape.param].default)
+    if essence:
+        return None, essence
+    cand.approximation = dropped.text()
     sql = " ".join([f"CASE {shape.param}", *pieces, "END"])
     for param in cand.params:
         if not _carries(sql, param):
@@ -701,7 +681,7 @@ def _branch_sql(
         branch, plan.table_key, plan.measure_rows, plan.fact_keys, plan.group_facts
     )
     if reason:
-        raise DispatchDecline(f"a branch {reason}")
+        raise CrossFactDecline(f"a branch {reason}")
 
     def resolve_ref(name: str) -> str:
         if plan.measure_ref is not None:

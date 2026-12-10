@@ -15,6 +15,9 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.powerbi.dataset_parameters import with_live_parameters
 from src.services.tools.base import BaseTool
+from src.services.tools.metric_view_utils.config_target import (
+    stamp as stamp_config_target,
+)
 from src.services.tools.metric_view_utils.mquery_handoff import (
     build_ucmv_mquery,
     enrich_join_source_tables,
@@ -41,14 +44,14 @@ from src.services.tools.pipeline_config_generator_utils.persistence import (
     save_conversion_history,
     save_powerbi_extraction,
 )
-from src.services.tools.pipeline_config_generator_utils.source_access import (
-    rejected_login_error,
-)
 from src.services.tools.pipeline_config_generator_utils.scope_outputs import (
     parse_tracked_tables,
     report_scope,
     semantic_snapshot,
     tracked_rows,
+)
+from src.services.tools.pipeline_config_generator_utils.source_access import (
+    rejected_login_error,
 )
 from src.services.tools.pipeline_config_generator_utils.ucmv_handoff import (
     DAX_TABLE_REF,
@@ -752,6 +755,8 @@ class PipelineConfigGeneratorTool(BaseTool):
             catalog=inputs.catalog,
             schema=inputs.schema,
         )
+        # The target the names above were written for; a run elsewhere rewrites them.
+        stamp_config_target(config, inputs.catalog, inputs.schema)
         if enrich_config_from_dax(config, run.measures):
             logger.info(
                 "[PipelineConfigGen] DAX enrichment: %s filter sets, %s switch tables, %s measure resolutions",

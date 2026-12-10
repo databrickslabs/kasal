@@ -35,6 +35,7 @@ from collections.abc import Mapping
 import yaml
 
 from ..raw_fields import RawMap, as_list, as_map
+from .healed_measures import REMOVED_KEY, healed_by_name, with_heal_reasons
 from .mapping_assembly import is_column_aggregate
 
 DEFAULT_BAR_PCT = 90.0
@@ -114,7 +115,8 @@ def _untranslated_scope(item: RawMap) -> str:
     reason = str(item.get("skip_reason") or "")
     if item.get("dax_class") == "display_layer" or _DISPLAY_REASON.search(reason):
         return "display"
-    if "Covered on primary table" in reason:
+    if "Covered on primary table" in reason or item.get(REMOVED_KEY):
+        # Counted once: on its primary table, or as removed on deploy (healed_measures).
         return "counted_elsewhere"
     return "in_scope"
 
@@ -272,6 +274,9 @@ def build_review_list(
             or "not compared with Power BI"
         )
         rows += _uncompared_rows(view, yaml_text, "not_compared", _short(reason))
+    healed_names = {
+        (view, note): name for name, (view, note) in healed_by_name(output).items()
+    }
     for view, items in as_map(last.get("deploy_healed")).items():
         for item in as_list(items):
             removed = _HEALED_MEASURE.match(str(item))
@@ -281,11 +286,12 @@ def build_review_list(
                         str(view),
                         removed.group(1),
                         "removed_on_deploy",
+                        power_bi=healed_names.get((str(view), str(item)), ""),
                         reason=_short(item),
                     )
                 )
     translated_on = _translated_on(output)
-    for raw in as_list(output.get("untranslatable_items")):
+    for raw in with_heal_reasons(output):
         item = as_map(raw)
         view = str(item.get("table_key") or item.get("view_name") or "")
         scope = _untranslated_scope(item)
@@ -444,6 +450,12 @@ def with_review(
         "review_overview": review_overview(rows),
         "review_headline": review_headline(rows),
         "review_csv": review_csv(rows),
+        # A measure deploy healing removed carries the heal reason (healed_measures).
+        **(
+            {"untranslatable_items": with_heal_reasons(output)}
+            if "untranslatable_items" in output
+            else {}
+        ),
     }
 
 

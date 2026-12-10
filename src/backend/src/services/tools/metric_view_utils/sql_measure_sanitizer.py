@@ -27,6 +27,7 @@ from .sql_division import (
     null_safe_divisions,
     unguarded_divisions,
 )
+from .sql_filter_clause import misplaced_filter, move_into_aggregate
 
 # M8: a UC Metric View measure name must be a valid [a-z0-9_] identifier. PBI
 # names carry dots, parens, `&`, commas, `%`, spaces (e.g.
@@ -257,7 +258,9 @@ _ROW_FILTER_CALL = re.compile(r"\bFILTER\s*\(", re.IGNORECASE)
 _SQL_CONDITIONAL = re.compile(
     r"\bFILTER\s*\(\s*WHERE\b|\bCASE\s+WHEN\b|\bIN\s*\(", re.IGNORECASE
 )
-_ROW_ITERATOR = re.compile(r"\b(SUMX|AVERAGEX|COUNTX|COUNTAX|MINX|MAXX)\s*\(", re.IGNORECASE)
+_ROW_ITERATOR = re.compile(
+    r"\b(SUMX|AVERAGEX|COUNTX|COUNTAX|MINX|MAXX)\s*\(", re.IGNORECASE
+)
 _BARE_BRACKET_REF = re.compile(r"(?<![\w'\]\)])\[[^\]]+\]")
 _NOT_A_ROW_PREDICATE = re.compile(
     r"^\s*(ALL|ALLSELECTED|ALLEXCEPT|ALLNOBLANKROW|REMOVEFILTERS|USERELATIONSHIP|"
@@ -467,7 +470,7 @@ def detect_silent_wrong(sql: str | None) -> str | None:
             return reason
     if _has_nested_aggregate(sql):
         return "aggregate inside an aggregate"
-    return None
+    return misplaced_filter(sql)  # FILTER (WHERE ...) on NULLIF(...) and the like
 
 
 _AGGREGATE = re.compile(r"\b(SUM|AVG|MIN|MAX|COUNT)\s*\(", re.IGNORECASE)
@@ -513,6 +516,9 @@ def sanitize_measure_sql(sql: str, *, is_base: bool) -> tuple[str | None, str | 
 
     # Bug 1: no-op division by NULLIF(1, 0).
     sql = strip_nullif_one(sql)
+    # NULLIF(SUM(x), 0) FILTER (WHERE c), refused by Unity Catalog: the clause goes on the one
+    # aggregate it can filter (sql_filter_clause); any other misplaced clause is refused.
+    sql = move_into_aggregate(sql) or sql
 
     # A sum or difference of aggregates adds as DAX does: a blank operand counts as 0 and
     # the result is NULL only when every operand is (sql_blank_arithmetic.py). Whichever

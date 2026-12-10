@@ -765,7 +765,7 @@ class MetricViewPipeline:
             llm_enabled=llm,
             trivial_only=llm and mode == "llm_first",
             fact_keys=self._view_tables(),
-            **multi_fact_views.slicer_kwargs(self, table_key),
+            **approximation_homes.slicer_kwargs(self, table_key),
         )
 
     def _rehome_slicer_measures(self) -> None:
