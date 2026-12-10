@@ -48,6 +48,10 @@ updates:
       # db/ and repositories/); stay on the 2.0 line until it is planned.
       - dependency-name: "sqlalchemy"
         versions: [">=2.1"]
+      # 3.5 removed lm(messages=[...]), which mlflow 3.17 MemAlign still calls;
+      # held with the mlflow pin (see the dspy comment in pyproject.toml).
+      - dependency-name: "dspy"
+        versions: [">=3.5"]
     groups:
       python-minor-patch:
         patterns: ["*"]

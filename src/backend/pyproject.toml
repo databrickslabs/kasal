@@ -95,7 +95,13 @@ dependencies = [
     # widening. 3.17.2 is the floor that clears the 3.16 advisories.
     # (>=3.11 was already required for Unity Catalog trace storage.)
     "mlflow>=3.17.2,<3.18",
-    "dspy>=3.3,<4", # MemAlign judge alignment (mlflow.genai.judges.optimizers) is built on DSPy; mlflow does not pull it in
+    # MemAlign judge alignment (mlflow.genai.judges.optimizers) is built on DSPy;
+    # mlflow does not pull it in. Held below 3.5: DSPy 3.5 removed lm(messages=[...]),
+    # which mlflow 3.17's MemAlign guideline distillation still calls
+    # (memalign/utils.py: distillation_lm(messages=messages)), so alignment raises
+    # TypeError. Guarded by tests/unit/services/prompt_optimization/test_memalign_bridge.py.
+    # Widen together with an mlflow release whose MemAlign uses the lm15 Request API.
+    "dspy>=3.3,<3.5",
     "opentelemetry-sdk>=1.27.0,<2.0.0",
     "opentelemetry-api>=1.27.0,<2.0.0",
     "opentelemetry-exporter-otlp-proto-http>=1.27.0,<2.0.0",
