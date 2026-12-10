@@ -138,6 +138,15 @@ WINDOW_INSTRUCTIONS = """- Filter-context removal is NOT a reason to decline. AL
 - Never keep a predicate on a column the DAX removes: that is refused.
 """
 
+# What a decline names: the requirement it cannot express (dax_llm_decline_routes routes it).
+_NEEDS_CONTRACT = """
+
+A decline (success=false) names in "needs" the ONE requirement the metric view cannot express:
+  "needs": {"kind": "filter_removal|selection_test|second_fact|parameter|time_intelligence|missing_measure|disconnected_table|text_or_display|other",
+            "on": "<the column, table, measure or parameter it is about, e.g. Dim[Region]>"}
+(null when success=true). Name the specific column, table, measure or parameter, not a general
+reason: "needs filter-context removal on Dim[Region]", "a second fact, Fact_B"."""
+
 # The JSON output contract (shared by corpus + fallback prompts). Adds the
 # 7-category `dax_class` provenance label alongside the existing fields.
 _OUTPUT_CONTRACT = """
@@ -157,8 +166,9 @@ ALWAYS respond with valid JSON (no markdown code blocks):
   "dax_class": "one of the 7 categories above",
   "confidence": "high"/"medium"/"low",
   "explanation": "brief explanation of the translation",
-  "error": "reason if success=false" or null
-}""" + _SQL_RULES
+  "error": "reason if success=false" or null,
+  "needs": {"kind": "...", "on": "..."} or null
+}""" + _NEEDS_CONTRACT + _SQL_RULES
 
 # Corpus-backed system prompt when skills are vendored; terse otherwise. The
 # corpus is the STABLE prefix that gets cache_control:ephemeral at call time.
@@ -181,7 +191,8 @@ else:
 # instead of re-sent per measure — Databricks silently drops Anthropic prompt
 # caching, so per-measure calls pay the full corpus every time). It must return a
 # JSON ARRAY, one object per measure, echoing the measure name so results map back.
-_BATCH_OUTPUT_CONTRACT = """
+_BATCH_OUTPUT_CONTRACT = (
+    """
 
 You are given SEVERAL DAX measures in one request. Respond with a SINGLE valid
 JSON ARRAY (no markdown code fences), containing exactly one object per measure
@@ -194,11 +205,15 @@ you were given:
     "dax_class": "translatable_direct|composed|filtered|architecture_change|display_layer|unsupported|out_of_scope",
     "confidence": "high" or "medium" or "low",
     "explanation": "brief explanation of the translation",
-    "error": "reason if success=false" or null
+    "error": "reason if success=false" or null,
+    "needs": {"kind": "...", "on": "..."} or null
   }
 ]
 Include EVERY measure exactly once. Do not merge, skip, or invent measures.
-Classify each into exactly one dax_class (same definitions as above).""" + _SQL_RULES
+Classify each into exactly one dax_class (same definitions as above)."""
+    + _NEEDS_CONTRACT
+    + _SQL_RULES
+)
 
 # Corpus-backed batch system prompt (corpus sent ONCE per batch call).
 if _SKILL_CORPUS:

@@ -4,6 +4,8 @@ rules. Pure string construction; ``dax_llm_fallback`` re-exports the names."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from .data_classes import TranslationResult
 from .dax_llm_prompts import WINDOW_INSTRUCTIONS
 from .function_ref_retriever import render_function_refs
@@ -120,6 +122,9 @@ def _build_batch_user_prompt(
     feedback: dict | None = None,
     domain_context: str = "",
     time_intel_enabled: bool = False,
+    notes: Mapping[str, str] | None = None,
+    references: list[str] | None = None,
+    untranslated_reads: list[str] | None = None,
 ) -> str:
     """Build ONE user prompt covering all measures in a batch.
 
@@ -128,8 +133,15 @@ def _build_batch_user_prompt(
     call belongs to the same table_key, so they share it. This is what makes
     batching cheap: the big shared context and the corpus system prefix are sent
     once, not once per measure.
+
+    ``notes``: a line per measure (Power BI name) for a retry: why the previous answer was
+    refused, or the route to take. ``references``: the ``MEASURE()`` names to list (the family's,
+    ``dax_llm_families.family_references``); the first 50 of ``base_names`` when None.
+    ``untranslated_reads``: measures the batch reads that have no translation.
     """
-    available_measures = ", ".join(sorted(base_names)[:50])
+    available_measures = ", ".join(
+        references if references is not None else sorted(base_names)[:50]
+    )
     ctx_block = f"\n## Fact table context\n{table_context}\n" if table_context else ""
     dc_block = _domain_context_block(domain_context)
     ti_block = _time_intel_directive(time_intel_enabled)
@@ -149,6 +161,9 @@ def _build_batch_user_prompt(
         if hint:
             entry += f"\n   PREVIOUS ATTEMPT MISMATCHED POWER BI — FIX IT: {hint}"
         entry += _rule_rejection_line(m)
+        note = (notes or {}).get(m.original_name)
+        if note:
+            entry += f"\n   {note}"
         lines.append(entry)
     measures_block = "\n".join(lines)
     # Retrieval: inject deep UCMV-legal references for the long-tail DAX functions
@@ -159,11 +174,19 @@ def _build_batch_user_prompt(
     token_rule = (
         TOKEN_RULE if any(has_sentinel(m.dax_expression) for m in measures) else ""
     )
+    missing_block = (
+        "\n## Measures these DAX read that have NO translation\n"
+        + ", ".join(f"[{n}]" for n in untranslated_reads)
+        + "\nDo not write MEASURE() for them. A measure that cannot be written without one: "
+        'success=false with "needs": {"kind": "missing_measure", "on": "<its name>"}.\n'
+        if untranslated_reads
+        else ""
+    )
     return f"""Translate the following {len(measures)} DAX measures to Spark SQL for a UC Metric View, using the shared fact-table context below.
 {ctx_block}{dc_block}{ti_block}
 ## Available MEASURE() references (already translated)
 {available_measures}
-{func_refs}
+{missing_block}{func_refs}
 ## Measures to translate
 {measures_block}
 
@@ -172,4 +195,5 @@ def _build_batch_user_prompt(
 - Honour the domain context above (terminology, business rules, calendar) when interpreting each measure's intent.
 - If referencing another measure, use MEASURE(snake_case_name)
 - Column references: source.column_name (fact) or alias.column_name (joined dimension)
-{WINDOW_INSTRUCTIONS}{token_rule}- Return a JSON ARRAY with one object per measure, echoing "measure_name" exactly as given."""
+{WINDOW_INSTRUCTIONS}{token_rule}- Translate each measure from ITS OWN DAX only: a filter, column or literal of another measure in this list never belongs to it.
+- Return a JSON ARRAY with one object per measure, echoing "measure_name" exactly as given."""
