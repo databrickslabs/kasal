@@ -723,6 +723,7 @@ class MetricViewPipeline:
             taken_names=taken,
             llm_enabled=llm,
             trivial_only=llm and mode == "llm_first",
+            fact_keys=self._view_tables(),
         )
 
     def _rehome_slicer_measures(self) -> None:
@@ -731,9 +732,12 @@ class MetricViewPipeline:
         if not slicer_parameters_enabled(self.config):
             return
         connected = connected_tables(self._model_relationships + self._inactive_rels)
-        fact_keys = {k for k, t in self.mquery_tables.items() if t.is_fact and t.source_table}
-        fact_keys |= set((self.config.get("mapping_only_tables") or {}).keys())
-        rehome_candidates(self.mapping, fact_keys, connected)
+        rehome_candidates(self.mapping, self._view_tables(), connected)
+
+    def _view_tables(self) -> set[str]:
+        """The tables that get a view: facts with a source and mapping-only tables."""
+        keys = {k for k, t in self.mquery_tables.items() if t.is_fact and t.source_table}
+        return keys | set((self.config.get("mapping_only_tables") or {}).keys())
 
     def _record_slicer_report(self) -> None:
         """Outcome of every selector measure of the run, for the run's limitations."""

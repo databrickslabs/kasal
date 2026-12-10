@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import logging
 import re
-from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -61,11 +60,13 @@ from .slicer_parameter_dax import (
     selector_refs,
 )
 from .slicer_parameter_text import TOKEN_PREFIX, substitute, token_names
+from .slicer_report import SlicerReport
 from .slicer_selection_rows import (  # noqa: F401 - re-exported
     _dax,
     _is_selection,
     _pbi_name,
     connected_tables,
+    cross_fact_reason,
     rehome_candidates,
     unplaced_candidates,
 )
@@ -88,9 +89,6 @@ _UNSAFE_VALUE = re.compile(r"[\\;\r\n]|--|/\*")
 _EQ_LITERAL = re.compile(
     rf'"{TOKEN_PREFIX}(\w+)"\s*=\s*"([^"]*)"|"([^"]*)"\s*=\s*"{TOKEN_PREFIX}(\w+)"'
 )
-
-# Outcome per measure, best first: a measure seen in several views keeps the best.
-_RANK = {"rule": 0, "translated": 1, "llm": 2, "declined": 3}
 
 
 def slicer_parameters_enabled(config: Mapping[str, object] | None) -> bool:
@@ -189,6 +187,9 @@ class ViewSlicerPlan:
         default_factory=dict
     )  # by Power BI name: hard reasons
     process_rows: list[dict] = field(default_factory=list)
+    # The tables with a view (facts and mapping-only tables): a branch may read no other.
+    fact_keys: set[str] = field(default_factory=set)
+    cross_fact: set[str] = field(default_factory=set)  # declined: reads another fact
 
     def public_parameters(self) -> list[dict[str, object]]:
         """The parameters the LLM context names (those with a default, so usable)."""
@@ -270,42 +271,6 @@ class ViewSlicerPlan:
         return rewritten
 
 
-@dataclass
-class SlicerReport:
-    """Outcome per Power BI measure over the whole run: one of ``rule`` (the CASE of the
-    rule path), ``translated`` (the translator's own SQL, LLM when it is on), ``llm`` (not
-    translated by the rules, handed to the LLM path), ``declined`` (with the reason)."""
-
-    best: dict[str, tuple[str, str]] = field(default_factory=dict)
-
-    def record(self, name: str, outcome: str, reason: str = "") -> None:
-        current = self.best.get(name)
-        if current is None or _RANK[outcome] < _RANK[current[0]]:
-            self.best[name] = (outcome, reason)
-
-    def as_dict(self) -> dict[str, object]:
-        counts = Counter(outcome for outcome, _ in self.best.values())
-        reasons = Counter(
-            f"{outcome}: {_group(reason)}"
-            for outcome, reason in self.best.values()
-            if outcome in ("llm", "declined") and reason
-        )
-        return {
-            "candidates": len(self.best),
-            "counts": dict(counts),
-            "reasons": dict(reasons),
-            "by_measure": {
-                name: [outcome, reason[:160]]
-                for name, (outcome, reason) in sorted(self.best.items())
-            },
-        }
-
-
-def _group(reason: str) -> str:
-    """A reason with its quoted names and bracketed references removed, to count kinds."""
-    return re.sub(r'"[^"]*"|\[[^\]]*\]', "…", reason)[:140]
-
-
 def _hard_decline(
     dax: str, connected: set[str], dax_by_name: dict[str, dict[str, str]]
 ) -> str:
@@ -344,11 +309,14 @@ def plan_view(
     taken_names: set[str],
     llm_enabled: bool,
     trivial_only: bool,
+    fact_keys: set[str] | None = None,
 ) -> ViewSlicerPlan:
     """Rewrite the selector reads of the view's measures and register their parameters.
 
     ``rows`` are the view's measures as ``process_table`` receives them; the returned
     ``process_rows`` replace them. ``all_rows`` is the whole model (branch references).
+    ``fact_keys`` are the tables with a view: a measure that reads another one than
+    ``table_key`` is not translated here (``cross_fact_reason``).
     """
     measure_rows: dict[str, dict] = {}
     for row in all_rows:
@@ -365,6 +333,7 @@ def plan_view(
         measure_rows,
         connected=connected,
         taken=set(taken_names),
+        fact_keys=set(fact_keys or ()),
     )
     dispositions: list[tuple[dict, _Candidate | None]] = []
 
@@ -375,6 +344,10 @@ def plan_view(
             dispositions.append((row, None))
             continue
         reason = _hard_decline(dax, connected, dax_by_name)
+        if not reason:
+            reason = cross_fact_reason(dax, table_key, measure_rows, plan.fact_keys)
+            if reason:
+                plan.cross_fact.add(name)
         if reason:
             plan.declined[name] = reason
             dispositions.append((row, None))
@@ -458,6 +431,11 @@ def finish_view(
             # A translation of a test of the query's filters (an LLM answer) is not kept: it
             # can only stand for the test with the data (COUNT(DISTINCT c) = 1 and the like).
             _refuse_grouping(spec, name, reason)
+        if name in plan.cross_fact:
+            # Whatever the translator made of it read this view's columns by name.
+            _mark_untranslatable(spec, name, f"slicer parameter: {reason}")
+            report.record(name, "declined", reason)
+            continue
         for entry in spec.untranslatable:
             if _is_entry(entry, name) and _GROUPING_REASON not in entry.skip_reason:
                 entry.skip_reason = f"slicer parameter: {reason}"
@@ -706,6 +684,11 @@ def _branch_sql(
     if depth > _MAX_NESTING:
         raise DispatchDecline("a branch refers to measures too deeply")
     branch = expanded_body(branch)  # VARs inlined: a referenced measure often has them
+    reason = cross_fact_reason(
+        branch, plan.table_key, plan.measure_rows, plan.fact_keys
+    )
+    if reason:
+        raise DispatchDecline(f"a branch {reason}")
 
     def resolve_ref(name: str) -> str:
         return _branch_sql(plan, plan.reference_dax(name), translator, depth + 1)

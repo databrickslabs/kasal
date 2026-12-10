@@ -18,6 +18,7 @@ _TABLE_REF = re.compile(r"(?:'([^']+)'|(\w+))\s*\[")
 _SELECTOR_CALL = re.compile(
     r"\b(?:SELECTEDVALUE|ISFILTERED|HASONEVALUE|ISINSCOPE)\s*\([^()]*\)", re.IGNORECASE
 )
+_MAX_HOPS = 8
 
 
 def connected_tables(relationships: Iterable[Mapping[str, object]]) -> set[str]:
@@ -56,9 +57,11 @@ def rehome_candidates(
     """Move each selector measure held by a table with no view to the view it reads.
 
     The holder tables of a model (``Measures``, ``Calculation`` and the like) have no
-    warehouse source, so a measure allocated there is in no view. The view is the first
-    fact its DAX reads as ``Table[col]``, else the view of the first measure it references
-    as ``[Name]``. Returns the moved measures and their new view."""
+    warehouse source, so a measure allocated there is in no view. It moves only when every
+    fact it reads (its own ``Table[col]`` references and, transitively, the measures it
+    references as ``[Name]``) is one fact: a selector over the measures of two facts reads
+    neither view's columns alone, and stays where it is (reported as in no view, with its
+    facts). Returns the moved measures and their new view."""
     by_name = {_pbi_name(row): row for row in rows if _pbi_name(row)}
     moved: dict[str, str] = {}
     for row in rows:
@@ -68,33 +71,37 @@ def rehome_candidates(
             continue
         if str(row.get("proposed_allocation") or "") in fact_keys:
             continue
-        target = _fact_home(dax, by_name, fact_keys, {name})
+        target = _fact_home(dax, by_name, fact_keys)
         if target is not None:
             row["proposed_allocation"] = target
             moved[name] = target
     return moved
 
 
-def _fact_home(
+def _own_tables(dax: str) -> list[str]:
+    """The tables a DAX reads as ``Table[col]``, selector calls left out."""
+    return [
+        match.group(1) or match.group(2)
+        for match in _TABLE_REF.finditer(_SELECTOR_CALL.sub(" ", dax))
+    ]
+
+
+def facts_read(
     dax: str,
-    by_name: Mapping[str, dict],
+    by_name: Mapping[str, Mapping[str, object]],
     fact_keys: set[str],
-    seen: set[str],
-    depth: int = 0,
-) -> str | None:
-    """The view a DAX reads: its first fact table reference, else (up to four measure hops)
-    the view of the first measure it references that has one."""
-    others = False
-    for match in _TABLE_REF.finditer(_SELECTOR_CALL.sub(" ", dax)):
-        table = match.group(1) or match.group(2)
-        if table in fact_keys:
-            return table
-        others = True
-    # A measure that reads a table with no view of its own (a table the model has but the
-    # warehouse does not) is not moved to another measure's view: its columns are not there.
-    if others or depth >= 4:
+    _seen: set[str] | None = None,
+    _depth: int = 0,
+) -> set[str] | None:
+    """Every fact a DAX reads: its own ``Table[col]`` references to a fact, and for each
+    measure it references as ``[Name]`` that measure's home when it is a fact and the facts
+    of its own DAX (transitively). None when the references go deeper than eight hops, so
+    the answer is not known."""
+    seen = set() if _seen is None else _seen
+    if _depth > _MAX_HOPS:
         return None
-    for ref in _WHOLE_REF.finditer(dax):
+    facts = {table for table in _own_tables(dax) if table in fact_keys}
+    for ref in _WHOLE_REF.finditer(_SELECTOR_CALL.sub(" ", dax)):
         name = ref.group(1)
         row = by_name.get(name)
         if row is None or name in seen:
@@ -102,11 +109,51 @@ def _fact_home(
         seen.add(name)
         home = str(row.get("proposed_allocation") or "")
         if home in fact_keys:
-            return home
-        found = _fact_home(_dax(row), by_name, fact_keys, seen, depth + 1)
-        if found is not None:
-            return found
-    return None
+            facts.add(home)
+        inner = facts_read(_dax(row), by_name, fact_keys, seen, _depth + 1)
+        if inner is None:
+            return None
+        facts |= inner
+    return facts
+
+
+def cross_fact_reason(
+    dax: str,
+    table_key: str,
+    by_name: Mapping[str, Mapping[str, object]],
+    fact_keys: set[str],
+) -> str:
+    """Why ``dax`` is not ``table_key``'s to translate, "" when it is: it reads another fact
+    (``facts_read``). Translated on this view, the other fact's columns would be resolved by
+    name against this view's source, another column than Power BI reads. With no facts known
+    there is nothing to check."""
+    if not fact_keys:
+        return ""
+    facts = facts_read(dax, by_name, fact_keys)
+    if facts is None:
+        return "refers to measures too deeply to tell which facts it reads"
+    others = sorted(facts - {table_key})
+    if not others:
+        return ""
+    return (
+        f"reads {', '.join(others)}, another fact than this view's {table_key}; "
+        "a view reads one fact"
+    )
+
+
+def _fact_home(
+    dax: str, by_name: Mapping[str, dict], fact_keys: set[str]
+) -> str | None:
+    """The one fact a DAX reads, else None (no fact, several facts, or not known)."""
+    own = _own_tables(dax)
+    # A measure that reads a table with no view of its own (a table the model has but the
+    # warehouse does not) is not moved to another measure's view: its columns are not there.
+    if own and not any(table in fact_keys for table in own):
+        return None
+    facts = facts_read(dax, by_name, fact_keys)
+    if facts is None or len(facts) != 1:
+        return None
+    return next(iter(facts))
 
 
 def unplaced_candidates(
