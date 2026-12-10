@@ -102,6 +102,7 @@ def test_a_flow_gets_every_number_from_the_trace_of_its_tool_calls() -> None:
     assert metrics.as_dict() == {
         "measures_translated": 13,
         "measures_untranslated": 5,
+        "measures_approximated": None,
         "measures_compared": 9,
         "matching_share": 91.5,
         "metric_views_deployed": 2,

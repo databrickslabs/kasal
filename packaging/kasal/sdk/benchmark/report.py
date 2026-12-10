@@ -116,7 +116,8 @@ def count_line(record: BenchmarkRecord) -> str:
         f"all measures: {record.measures_in_scope} in scope, {record.translated} "
         f"translated, {record.untranslated} untranslated; translated exact "
         f"{_shown(record.translated_exact)}, with a stated difference "
-        f"{_shown(record.translated_with_stated_difference)}"
+        f"{_shown(record.translated_with_stated_difference)}, approximated "
+        f"{_shown(record.translated_approximated)}"
     )
 
 
@@ -146,8 +147,9 @@ def _overall_table(ordered: list[BenchmarkRecord], bar: str) -> list[str]:
         "| All measures | Translated | Compared "
         f"| At or above {bar} % | Share at the bar | Cells compared "
         "| Cells matching | Run time | Exact | Stated difference "
-        "| Business exact | Business stated difference |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Business exact | Business stated difference | Approximated "
+        f"| Business approximated | Approximated at or above {bar} % |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for record in ordered:
         lines.append(
@@ -167,7 +169,10 @@ def _overall_table(ordered: list[BenchmarkRecord], bar: str) -> list[str]:
             f"| {_shown(record.translated_exact)} "
             f"| {_shown(record.translated_with_stated_difference)} "
             f"| {_shown(record.business_translated_exact)} "
-            f"| {_shown(record.business_translated_with_stated_difference)} |"
+            f"| {_shown(record.business_translated_with_stated_difference)} "
+            f"| {_shown(record.translated_approximated)} "
+            f"| {_shown(record.business_translated_approximated)} "
+            f"| {_shown(record.approximated_at_or_above_bar)} |"
         )
     return lines
 

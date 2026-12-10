@@ -51,8 +51,9 @@ class Regression:
 
     Attributes:
         model: The benchmark model.
-        rule: ``untranslated_rose``, ``measure_lost``, ``share_at_bar_fell``,
-            ``measure_regressed``, ``not_comparable`` or ``model_missing``.
+        rule: ``untranslated_rose``, ``measure_lost``, ``exact_became_approximated``,
+            ``share_at_bar_fell``, ``measure_regressed``, ``not_comparable`` or
+            ``model_missing``.
         message: What changed, with the numbers of both results.
         measure: The measure concerned, for the rules about one measure.
     """
@@ -212,6 +213,22 @@ def compare(
                     "measure_lost",
                     f"{model}: the measure {old.name!r} was in a metric view and is "
                     f"not translated now{reason}",
+                    old.name,
+                )
+            )
+        elif (
+            current.approximation
+            and not old.approximation
+            and old.difference_known
+            and not old.stated_difference
+        ):
+            # An approximation never replaces an exact translation: one that did lost exactness.
+            found.append(
+                Regression(
+                    model,
+                    "exact_became_approximated",
+                    f"{model}: the measure {old.name!r} was exact and is an approximation "
+                    f"now ({current.approximation})",
                     old.name,
                 )
             )

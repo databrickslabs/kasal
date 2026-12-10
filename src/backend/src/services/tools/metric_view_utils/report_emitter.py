@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from .data_classes import MetricViewSpec
-from . import static_rank_report, what_if_report
+from . import approximations, static_rank_report, what_if_report
 from .replacing_filters import ReplacingFilter, replacing_filter_section
 
 # Class-based fallback proposals, used only when the LLM gave no actionable
@@ -704,6 +704,7 @@ def emit_migration_report(
     lines.extend(_join_map_lines(all_specs))
     lines.extend(_inactive_relationship_lines(lim))
     lines.extend(_untranslatable_lines(all_specs))
+    lines.extend(approximations.report_lines(lim))
     lines.extend(["", *_source_gap_sections(lim)])
     lines.extend(_business_usage_lines(all_specs))
     lines.extend(replacing_filter_section(replacing_rows or []))

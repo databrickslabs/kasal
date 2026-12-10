@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import stated_differences, window_specs
+from . import approximations, stated_differences, window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 from .drift.fingerprint import dax_fingerprint
 from .metadata_generator import MetadataGenerator
@@ -241,6 +241,8 @@ def render_dax_measures(
             _fp = dax_fingerprint(getattr(m, "dax_expression", "") or "")
             if _fp:
                 dax_comment = f"{dax_comment} · {_fp}" if dax_comment else _fp
+            # Early too, so the 4000-char truncation never drops it (approximations.py).
+            dax_comment += approximations.comment_suffix(m)
             dax_comment += _provenance_suffix(m)
             dax_comment += _dropped_filter_suffix(m)
             dax_comment += _window_caveat(m.window_spec)

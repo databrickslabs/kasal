@@ -32,6 +32,9 @@ and ``match_share``        ``views.<view>.measures.<measure>``:
 ``stated_difference``      the same row: how the view's measure differs from
                            its Power BI measure, as the generator states it
                            (``None`` = exact; absent = unknown, an old answer)
+``approximation``          the same row: the measure is the closest form the
+                           view holds, not an exact translation (absent: not
+                           an approximation; it is never counted as exact)
 ``class``                  the model's ``inventory.json`` (``measures``), else
                            ``untranslatable_items[].dax_class`` or ``category``
 =========================  ==================================================
@@ -96,6 +99,7 @@ class Placement:
     measure: str
     stated_difference: str | None = None
     known: bool = True
+    approximation: str | None = None
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -165,6 +169,7 @@ def placements_of(generator: Mapping[str, Any]) -> dict[str, list[Placement]]:
                 measure,
                 _optional_text(entry.get("stated_difference")),
                 "stated_difference" in entry,
+                _optional_text(entry.get("approximation")),
             )
             for key in {str(entry.get("original_name") or ""), measure} - {""}:
                 placed.setdefault(key, []).append(place)
@@ -303,6 +308,7 @@ class _Judge:
                 _short(reason),
                 stated_difference=place.stated_difference,
                 difference_known=place.known,
+                approximation=place.approximation,
             )
 
         deployed = _mapping(self._deployed.get(place.table))

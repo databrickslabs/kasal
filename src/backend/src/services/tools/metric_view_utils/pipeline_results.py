@@ -88,6 +88,8 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
                     "pbi_sources": m.pbi_sources,
                     # How the measure differs from Power BI, as it states it ("" when not known to).
                     "stated_difference": m.stated_difference,
+                    # The closest form, not Power BI's value (approximations.py); only when set.
+                    **({"approximation": m.approximation} if m.approximation else {}),
                 }
                 for m in spec.measures
             ],

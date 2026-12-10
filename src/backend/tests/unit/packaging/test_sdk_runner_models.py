@@ -443,6 +443,7 @@ def test_the_summary_has_one_row_per_model_with_the_numbers_the_tools_gave(
         "execution_id": good["execution_id"],
         "measures_translated": 11,
         "measures_untranslated": 2,
+        "measures_approximated": None,
         "measures_compared": None,
         "matching_share": None,
         "metric_views_deployed": None,

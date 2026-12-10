@@ -16,6 +16,9 @@ nothing is estimated or counted from other data.
                             ``stats.<table>.translated``
 ``measures_untranslated``   the same answer: the sum of
                             ``stats.<table>.untranslatable``
+``measures_approximated``   the same answer: ``limitations.approximations
+                            .count``, the translated measures that are an
+                            approximation (part of ``measures_translated``)
 ``metric_views_deployed``   Metric View Deployer answer (the one with
                             ``deployment_results``): ``summary.deployed``.
                             A dry run deploys nothing and reports 0
@@ -76,6 +79,7 @@ class RunMetrics:
 
     measures_translated: int | None = None
     measures_untranslated: int | None = None
+    measures_approximated: int | None = None
     measures_compared: int | None = None
     matching_share: float | None = None
     metric_views_deployed: int | None = None
@@ -100,6 +104,7 @@ class RunMetrics:
 METRIC_FIELDS: tuple[str, ...] = (
     "measures_translated",
     "measures_untranslated",
+    "measures_approximated",
     "measures_compared",
     "matching_share",
     "metric_views_deployed",
@@ -347,6 +352,13 @@ def _summed(stats: Any, field: str) -> int | None:
     return sum(stated) if stated else None
 
 
+def _approximated(generator: Mapping[str, Any]) -> int | None:
+    """``limitations.approximations.count``; ``None`` when the answer does not state it."""
+    limitations = generator.get("limitations")
+    found = limitations.get("approximations") if isinstance(limitations, Mapping) else None
+    return _count(found.get("count")) if isinstance(found, Mapping) else None
+
+
 def _is_generator(value: Mapping[str, Any]) -> bool:
     return isinstance(value.get("yaml"), dict) and isinstance(value.get("sql"), dict)
 
@@ -386,6 +398,7 @@ def run_metrics(result: Any, answers: Sequence[Mapping[str, Any]] = ()) -> RunMe
     return RunMetrics(
         measures_translated=_summed(generator.get("stats"), "translated"),
         measures_untranslated=_summed(generator.get("stats"), "untranslatable"),
+        measures_approximated=_approximated(generator),
         measures_compared=_count(overall.get("total_measures")),
         matching_share=share,
         metric_views_deployed=(
