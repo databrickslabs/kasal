@@ -222,7 +222,7 @@ class TestSpec:
         assert [check.group_by for check in spec.measures["Net Revenue YTD"]] == [
             ("date_month",)
         ]
-        # The one measure the translation does not emit is not checked.
+        # Revenue vs Target % has no reference SQL: it is compared with Power BI only.
         assert "Revenue vs Target %" not in spec.measures
         for checks in spec.measures.values():
             assert all(check.sql and ";" not in check.sql for check in checks)

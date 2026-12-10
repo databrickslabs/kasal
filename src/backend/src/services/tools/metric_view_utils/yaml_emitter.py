@@ -253,7 +253,10 @@ def _drop_unusable_joins(spec: MetricViewSpec, known_missing: set) -> None:
             dropped.add(j["name"])
             continue
         missing = missing_join_columns(
-            str(j.get("join_on") or j.get("on") or ""), spec.fact_columns
+            str(j.get("join_on") or j.get("on") or ""),
+            [*spec.fact_columns, *spec.derived_source_columns]
+            if spec.fact_columns
+            else [],
         )
         if missing:
             dropped.add(j["name"])

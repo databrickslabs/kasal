@@ -1,0 +1,180 @@
+{
+  "measures": {
+    "Avg Order Value": {
+      "cells_aligned": 81,
+      "cells_total": 81,
+      "classification": "",
+      "differences": [],
+      "empty_on_both": 0,
+      "pct_aligned": 100.0
+    },
+    "Discount %": {
+      "cells_aligned": 81,
+      "cells_total": 85,
+      "classification": "4 of 85 cells differ from Power BI; first, by month: 1998-09-01 00:00:00: reference 1, view NULL",
+      "differences": [
+        {
+          "check": "by month",
+          "group": [
+            "1998-09-01 00:00:00"
+          ],
+          "reference": 1.0,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-10-01 00:00:00"
+          ],
+          "reference": 1.0,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-11-01 00:00:00"
+          ],
+          "reference": 1.0,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-12-01 00:00:00"
+          ],
+          "reference": 1.0,
+          "view": null
+        }
+      ],
+      "empty_on_both": 0,
+      "pct_aligned": 95.29411764705883
+    },
+    "Gross Revenue": {
+      "cells_aligned": 81,
+      "cells_total": 81,
+      "classification": "",
+      "differences": [],
+      "empty_on_both": 0,
+      "pct_aligned": 100.0
+    },
+    "Net Revenue": {
+      "cells_aligned": 81,
+      "cells_total": 81,
+      "classification": "",
+      "differences": [],
+      "empty_on_both": 0,
+      "pct_aligned": 100.0
+    },
+    "Net Revenue PY": {
+      "cells_aligned": 68,
+      "cells_total": 72,
+      "classification": "4 of 72 cells differ from Power BI; first, by month: 1998-09-01 00:00:00: reference 4.18898e+06, view NULL",
+      "differences": [
+        {
+          "check": "by month",
+          "group": [
+            "1998-09-01 00:00:00"
+          ],
+          "reference": 4188981.0850000004,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-10-01 00:00:00"
+          ],
+          "reference": 4220096.5625,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-11-01 00:00:00"
+          ],
+          "reference": 5244263.802099999,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-12-01 00:00:00"
+          ],
+          "reference": 4003804.8272000006,
+          "view": null
+        }
+      ],
+      "empty_on_both": 12,
+      "pct_aligned": 94.44444444444444
+    },
+    "Net Revenue YTD": {
+      "cells_aligned": 80,
+      "cells_total": 84,
+      "classification": "4 of 84 cells differ from Power BI; first, by month: 1998-09-01 00:00:00: reference 3.27444e+07, view NULL",
+      "differences": [
+        {
+          "check": "by month",
+          "group": [
+            "1998-09-01 00:00:00"
+          ],
+          "reference": 32744385.115000013,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-10-01 00:00:00"
+          ],
+          "reference": 32744385.115000013,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-11-01 00:00:00"
+          ],
+          "reference": 32744385.115000013,
+          "view": null
+        },
+        {
+          "check": "by month",
+          "group": [
+            "1998-12-01 00:00:00"
+          ],
+          "reference": 32744385.115000013,
+          "view": null
+        }
+      ],
+      "empty_on_both": 0,
+      "pct_aligned": 95.23809523809524
+    },
+    "Old Margin %": {
+      "cells_aligned": 81,
+      "cells_total": 81,
+      "classification": "",
+      "differences": [],
+      "empty_on_both": 0,
+      "pct_aligned": 100.0
+    },
+    "Order Count": {
+      "cells_aligned": 81,
+      "cells_total": 81,
+      "classification": "",
+      "differences": [],
+      "empty_on_both": 0,
+      "pct_aligned": 100.0
+    },
+    "Revenue vs Target %": {
+      "cells_aligned": 81,
+      "cells_total": 81,
+      "classification": "",
+      "differences": [],
+      "empty_on_both": 0,
+      "pct_aligned": 100.0
+    }
+  },
+  "overall": {
+    "cells_aligned": 715,
+    "cells_total": 727,
+    "empty_on_both": 12
+  }
+}

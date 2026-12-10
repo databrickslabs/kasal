@@ -377,6 +377,53 @@ A view joins the dimension tables its fact has a relationship to. Three rules ap
 
 Stated difference: a metric view joins its dimension tables to the fact (its `source`) with a `LEFT OUTER JOIN`, and a join must be many-to-one ([Databricks: model metric views](https://docs.databricks.com/aws/en/metric-views/data-modeling/joins)). So a dimension member with no fact row is never a row of the view's answer, whichever column is grouped by. Power BI shows such a member when the measure is not blank there (`DIVIDE(a, b, 0)` shows 0). A view with such a measure says so in its comment, naming the measures. Grouping through the join does not change this; it fixes the group values and the empty group, not the missing members.
 
+### A total over a table with no relationship
+
+`DIVIDE([Net Revenue], SUM(Sales_Targets[target_revenue]))`, where `Sales_Targets` has no relationship path to the tables `[Net Revenue]` reads, divides by one number in every cell: no filter of the query reaches `Sales_Targets`, so the sum is that table's grand total (within its own Power Query). The generator translates such an aggregate as a constant column of the fact's source:
+
+```yaml
+source: |-
+  SELECT _kt_src.*, (SELECT SUM(_kt_t.`target_revenue`) FROM (
+  <the Power Query of Sales_Targets>
+  ) _kt_t) AS _kasal_total_sales_targets_target_revenue_sum
+  FROM (
+  <the fact>
+  ) _kt_src
+measures:
+  - name: revenue_vs_target_pct
+    expr: MEASURE(net_revenue) / NULLIF(MAX(source._kasal_total_sales_targets_target_revenue_sum), 0)
+```
+
+The subquery is in the source, not in the measure: a measure is an aggregate over the source's rows, and `MAX` of a column that holds one value is that value in every group. Checked live on `example_sales`: the view deploys and the measure agrees with Power BI in 81 of 81 cells (total and by month). No query of the view differs, so the measure carries no stated difference.
+
+It applies when the relationships describe the measure's other tables and none of them reaches the aggregated table over any relationship, active or not, in either direction. The aggregate is `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `COUNTROWS` (blank when the table is empty) or `DISTINCTCOUNT` (which counts a blank as one value, as DAX does) of one column of that table, written in the measure or as a measure of its own (`[Total Target]`). When a relationship path exists, the total depends on the query's filters and the measure stays a cross-fact gap; so does a measure that reads the table in any other way (a `CALCULATE` filter on it). Off in read mode (the source layer replaces the source query) and with `disconnected_totals: false` in the pipeline config. Each total is listed under `limitations.disconnected_totals`.
+
+### Calendar rows (`calendar_rows`)
+
+Power BI evaluates a measure for every member of the calendar a query groups by, rows or none. In the months after the last order a year-to-date total carries on, a prior-year value shows the year before, and `1 - DIVIDE([Net Revenue], [Gross Revenue])` is 1. A metric view has a group only where its source has a row, so by default it returns nothing there (12 cells of `example_sales` on 2026-12-09). The Databricks page on window measures recommends the same remedy: densify the source to a complete set of periods.
+
+With `calendar_rows: calendar`, a view whose window measures order by a dimension of one calendar join (`source.<date> = <calendar>.<key>`) gets as its source:
+
+```sql
+SELECT _cr_f.*, COALESCE(_cr_f.order_date, _cr_c._cr_key) AS _kasal_calendar_key
+FROM (SELECT _cr_b.*, 1 AS _kasal_fact_row FROM (<the fact>) _cr_b) _cr_f
+FULL OUTER JOIN (SELECT DISTINCT _cr_cs.date AS _cr_key FROM <calendar> _cr_cs) _cr_c
+  ON _cr_f.order_date = _cr_c._cr_key
+```
+
+- each fact row is there once and unchanged, and each calendar key with no fact row is one row whose fact columns are `NULL`; the calendar join reads `source._kasal_calendar_key`;
+- every aggregate of every measure is limited to the fact rows (`FILTER (WHERE _kasal_fact_row = 1)`, added to a `FILTER` the measure has), so a base measure is what it was wherever the view had rows and blank on the calendar's own rows. A count over no rows is blank in DAX, not 0: `NULLIF(COUNT(...), 0)`. A total over a table with no relationship (above) is on those rows too;
+- the windows the view already has then read the calendar's months: a to-date total carries on, a prior-year value shows the year before;
+- a sum or difference with a quotient term counts a blank quotient as 0, as DAX does: `1 - DIVIDE(a, b)` becomes `(1 - COALESCE(a / NULLIF(b, 0), 0))`.
+
+Why not shifted copies of the fact (the fact rows again, 12 months later, read by the prior-year measure): they give a row only where the year before had one, so a month whose previous year was empty still has no to-date value; they double the rows every other measure must then filter out; and they replace the view's windows with a second way of shifting. Import BI's view of `example_sales` does that and counts orders as 0 in the shifted months, where Power BI is blank (4 cells). The calendar rows are the periods Power BI evaluates.
+
+Checked live on `example_sales` (2026-12-10, same rows as the Power BI model): with the option, 727 of 727 cells agree with Power BI (the eight measures compared before: 646 of 646, was 634 of 646; `Revenue vs Target %`: 81 of 81). Without it, 715 of 727, the same 634 of 646 as before. Each period the calendar table has gets a row, so a calendar that runs years past the data gives those years too, as Power BI does.
+
+Stated difference, on each measure whose value over no rows is not blank (such as `1 - DIVIDE`, or a `DIVIDE` with an alternate result of 0; found by evaluating the measure with every aggregate blank): grouped by a dimension that is not the calendar's, the calendar's rows form one group with an empty member, where the measure shows that value; Power BI shows it for each member without rows instead. The other measures are blank in that group.
+
+The view is left as it is, with the reason under `limitations.calendar_rows`, when no window orders by a calendar join (a view with no window, or a window on a period key of the fact), when the windows order by two joins, when the calendar join is not one equality, when a measure has a SQL window function, and in read mode. `off` (the default) changes nothing.
+
 ## Configuration
 
 | Parameter | Required | Default | Description |
@@ -388,6 +435,7 @@ Stated difference: a metric view joins its dimension tables to the fact (its `so
 | `what_if_mode` | No | `parameter` | `parameter` (a metric view parameter, interactive) or `constant` (the value fixed in the measures). See "What-if parameters". |
 | `selection_measures` | No | `parameter` | `parameter`: a slicer reader, a measure picked by a slicer and a switch on `ISFILTERED` / `HASONEVALUE` / `ISINSCOPE` become metric view parameters (default "nothing selected" / the grand total), each with a stated difference; `off`: they stay gaps. Also a pipeline config key; when it is not set, the old key `slicer_parameters` (`true` / `false`) is read. Any other value is refused. See "Measures that read a slicer or parameter". |
 | `static_ranks` | No | `false` | `true` computes a rank over a dimension (`RANKX(ALL(Dim), [Measure])`) in the view's source over all data, and the Top N / Other measures that read it. See "Ranks over a dimension". |
+| `calendar_rows` | No | `off` | `calendar` gives each view whose window measures order by the calendar a row for every calendar key without facts, as Power BI evaluates every calendar period. Any other value is refused. See "Calendar rows". |
 | `config_json` | No | `{}` | Pipeline config (see [Config Guide](../UCMV_PIPELINE_CONFIG_GUIDE.md)). In a flow, the config handed off by Tool 90 fills an empty value. A value that holds switches only (for example `{"read_from_source_layer": true, "slicer_parameters": true}`) is kept on top of the handed-off config; a value that is a pipeline config of its own (`join_key_map`, `enrichment_joins`, `filter_sets` or `measure_resolutions`) is left as it is. |
 | `catalog` | No | `main` | Target Unity Catalog name |
 | `schema_name` | No | `default` | Target schema name |

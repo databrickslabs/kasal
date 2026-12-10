@@ -137,7 +137,7 @@ def _aggregate(spec: MetricViewSpec, original: str) -> tuple[str | None, str]:
     return rename_source(sql, AGG_ALIAS), ""
 
 
-def _body(spec: MetricViewSpec) -> str:
+def fact_query(spec: MetricViewSpec) -> str:
     """The fact as a query: its own SQL or its table, with the view's filter applied."""
     body = spec.source_sql or f"SELECT * FROM {uc_yaml_name(spec.source_table)}"
     if spec.source_filter:
@@ -307,7 +307,7 @@ class _ViewRanks:
 
     def _compose(self) -> None:
         relations = [attribute.relation for attribute in self.attributes.values()]
-        self.spec.source_sql = compose_source(_body(self.spec), relations)
+        self.spec.source_sql = compose_source(fact_query(self.spec), relations)
         self.spec.source_filter = ""
         self.spec.static_rank_source = True
 

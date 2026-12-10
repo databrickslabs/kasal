@@ -13,7 +13,8 @@
 # group-by each; Net Revenue YTD and Net Revenue PY by month only, because the
 # view's window measures are read by month.
 #
-# Not listed: Revenue vs Target % (cross-fact; no view holds it).
+# Revenue vs Target % divides by the total of Sales_Targets, a table with no
+# relationship: the fact view holds it as a constant column of its source.
 
 model: example_sales
 
@@ -50,4 +51,8 @@ measures:
       - {name: by month, group_by: [date_month]}
   Net Revenue PY:
     checks:
+      - {name: by month, group_by: [date_month]}
+  Revenue vs Target %:
+    checks:
+      - {name: total, group_by: []}
       - {name: by month, group_by: [date_month]}

@@ -444,6 +444,25 @@ The 12 cells that differ are real differences, all in the four months of the cal
 
 Negative control, on an altered copy of the view: net revenue multiplied by 1.001 was reported (the measure and the five built on it fell to 0 %, the two others stayed at 100 %); a change inside the tolerance was not.
 
+### 2026-12-10: `example_sales` with calendar rows, compared with Power BI
+
+The same published model and the same rows (source tables rebuilt from `samples.tpch` with the statements of the 2026-12-09 run, in a scratch schema shown as `main.kasal_bench_a4`; 2,960 orders, 300 customers, 2,557 calendar days, 35 targets). The views were generated at commit `d02d95694` with the generator option `calendar_rows: calendar` (see [Calendar rows](tool-86-uc-metric-view-generator.md#calendar-rows-calendar_rows)), deployed with `CREATE OR REPLACE VIEW ... WITH METRICS` and compared with the model's own measures by the comparison code of `compare-powerbi` (`reference_compare`), spec `models/example_sales/powerbi_reference.yml`, which now lists `Revenue vs Target %` too. The deployer's schema check was not run. Folder `results_live/2026-12-10_d02d95694/`.
+
+| Measure | Cells compared | Matching, option on | Matching, option off |
+|---|---|---|---|
+| Order Count | 81 | 81 | 81 |
+| Gross Revenue | 81 | 81 | 81 |
+| Net Revenue | 81 | 81 | 81 |
+| Avg Order Value | 81 | 81 | 81 |
+| Old Margin % | 81 | 81 | 81 |
+| Discount % | 85 | 85 | 81 |
+| Net Revenue YTD | 84 | 84 | 80 |
+| Net Revenue PY | 72 | 72 | 68 |
+| Revenue vs Target % | 81 | 81 | 81 |
+| Total | 727 | 727 | 715 |
+
+With the option the four months after the last order have a row: the year-to-date total carries on, the prior year shows 1997's month and `Discount %` is 1, as in Power BI. The base measures are blank there, as in Power BI (a cell blank on both sides is not compared: 36 such cells with the option, 12 without). Without the option the eight measures give the 634 of 646 of 2026-12-09. `Revenue vs Target %` is translated in both runs (the total of `Sales_Targets`, which has no relationship, as a constant column of the source). Import BI's view of this model, compared the same way on 2026-12-09, matched 646 of 650 cells of the eight measures (`Order Count` was 0 where Power BI is blank in the four months) and 81 of 81 of `Revenue vs Target %`. No negative control was run for this record; the one of 2026-12-09 covers the comparison code.
+
 The generator's own reconciliation step compares nothing for this model: it stops for want of a period dimension it recognises, and would next need a second, non-time dimension, which these views do not have. The comparison above therefore runs from the benchmark package, not from the pipeline. Only the total and the month grain are compared: the views of this model have no other dimension.
 
 ### 2026-12-09: `sales_returns_sample` live again, after the fix
@@ -625,6 +644,8 @@ The result files, with the reason for every untranslated measure, are in `src/ba
 - **Verified:** the Databricks side of `example_sales` on a sample of the source rows: generate, deploy and check of the views passed, and 240 of 240 cells of three measures agree with plain SQL on the same rows. This is not a Power BI comparison.
 
 - **Verified:** `example_sales` against Power BI. The model and a report were published into a Power BI workspace on a trial capacity, and 634 of 646 cells of the eight translated measures agree with the model's own measures; the 12 others are the months without facts described above. The negative control was caught. Result: `results_live/2026-12-09_a646eaefc-dirty/`. A first attempt on 2026-12-08 was refused by the service (`Model (or item) count exceed the maximum limit`): the target workspace held 1,055 items and Fabric caps a workspace at 1,000.
+
+- **Verified:** `example_sales` against Power BI with `calendar_rows: calendar`: 727 of 727 cells of the nine measures agree, `Revenue vs Target %` included; 715 of 727 without the option. Result: `results_live/2026-12-10_d02d95694/`.
 
 - **Not verified for `example_sales`:** grains other than the total and the month; the published report on screen; the generator's own reconciliation step (it compares nothing for this model); the live job of the CI workflow; `publish-powerbi --create-workspace`.
 

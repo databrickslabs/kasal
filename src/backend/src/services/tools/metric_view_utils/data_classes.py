@@ -162,6 +162,9 @@ class MetricViewSpec:
     # Notes on the view's dimension tables (dimension_tables.py: key casts, column caps). Kept
     # here so a rebuilt comment keeps them.
     dimension_notes: list[str] = field(default_factory=list)
+    # Columns a source query added to the fact's own (calendar_rows.py, disconnected_totals.py):
+    # a measure or join may read them although the fact has no such column.
+    derived_source_columns: list[str] = field(default_factory=list)
 
 
 @dataclass
