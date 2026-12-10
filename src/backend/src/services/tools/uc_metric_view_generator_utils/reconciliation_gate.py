@@ -55,6 +55,46 @@ def reconciliation_note(skipped: str | None) -> dict[str, object]:
     return note
 
 
+def store_final_definitions(
+    tool: object, loop_out: Mapping[str, object], get: Callable[[str], object]
+) -> None:
+    """Store the loop's final definitions as the run's newest conversion-history row.
+
+    Each generate cycle stores the views as it wrote them. The loop then heals a view that
+    failed to deploy (``ucmv_recon_heal``) and deploys the healed definition; only its
+    answer carried that one, so the run's files (``kasal.sdk.artifacts``, which reads the
+    history first) and a deploy step after the run got the definition that had failed.
+    Fail-open: the answer still carries the definitions."""
+    definitions = loop_out.get("yaml")
+    save = getattr(tool, "_save_dax_to_conversion_history", None)
+    if not isinstance(definitions, Mapping) or not definitions or save is None:
+        return
+    from src.services.tools.metric_view_utils.utils import run_async
+
+    items = loop_out.get("untranslatable_items")
+    mappings = loop_out.get("pbi_ucmv_mapping")
+    try:
+        run_async(
+            save(
+                raw_dax=[],
+                yaml_output=dict(definitions),
+                sql_output=loop_out.get("sql") or {},
+                workspace_id=get("workspace_id"),
+                dataset_id=get("dataset_id"),
+                catalog=get("catalog"),
+                schema=get("schema_name"),
+                untranslatable_items=list(items) if isinstance(items, list) else [],
+                pbi_ucmv_mapping=dict(mappings) if isinstance(mappings, Mapping) else {},
+            )
+        )
+    except Exception as error:  # storing is fail-open, as for a cycle
+        logger.warning(
+            "[UCMV] the loop's final definitions were not stored: %s",
+            error,
+            exc_info=True,
+        )
+
+
 def run_reconciliation_gate(
     tool: ToolRunner,
     kwargs: dict[str, object],
@@ -99,6 +139,7 @@ def run_reconciliation_gate(
 
         loop_out = run_from_generator(tool, kwargs)
         if loop_out is not None:
+            store_final_definitions(tool, loop_out, get)
             return json.dumps(loop_out), None
         skipped = (
             "Reconciliation was requested but did NOT run — the warehouse "
