@@ -349,3 +349,57 @@ def test_custom_visuals_get_the_nearest_widget_by_their_name():
     assert rule_for("globeMap7C").status == "table_fallback"
     assert rule_for("listSlicer").status == "filter"
     assert rule_for("rdlVisual").status == "unsupported"
+
+
+# ── normalised-name collisions ─────────────────────────────────────────────
+
+MARGIN_YAML = """version: 1.1
+source: main.shop.margin
+dimensions:
+  - name: region
+    expr: store.region
+measures:
+  - name: margin_actual
+    expr: SUM(source.margin)
+    comment: "PBI: Margin_Actual · dax#4"
+"""
+
+
+def margin_catalog():
+    return [view_info("main.shop.ucm_margin", yaml.safe_load(MARGIN_YAML), MARGIN_YAML)]
+
+
+def test_a_percentage_measure_is_not_matched_to_the_amount_it_normalises_to():
+    m, why = match_visual(visual("v1", "card", ["Margin_%_Actual"]), margin_catalog())
+    assert m is None
+    assert "Margin_%_Actual" in why and "in no deployed metric view" in why
+
+
+def test_the_amount_is_still_matched_by_its_own_power_bi_name():
+    m, why = match_visual(visual("v1", "card", ["Margin_Actual"]), margin_catalog())
+    assert why == "" and m.measures == ["margin_actual"] and m.notes == []
+
+
+def test_a_measure_without_a_comment_is_refused_when_two_names_collide():
+    yaml_text = """version: 1.1
+source: main.shop.margin
+measures:
+  - name: margin_actual
+    expr: SUM(source.margin)
+  - name: margin_actual_pct
+    expr: SUM(source.pct)
+    comment: "PBI: Margin_%_Actual"
+"""
+    info = view_info("main.shop.ucm_m2", yaml.safe_load(yaml_text), yaml_text)
+    assert info.measure("Margin Actual") == ""
+    assert info.measure("Margin_%_Actual") == "margin_actual_pct"
+    assert info.measure("Margin_Actual") == ""  # the Power BI name is not in the view
+    assert info.collisions("Margin_Actual") == ["Margin_%_Actual"]
+
+
+def test_a_model_answer_naming_a_colliding_measure_is_refused():
+    answer = {"ucmv_view": ORDERS, "measures": ["net_sales"], "dimensions": []}
+    m, why = check_answer(
+        answer, visual("v1", "card", ["Net Sales % Change"]), catalog()
+    )
+    assert m is None and "another Power BI measure" in why
