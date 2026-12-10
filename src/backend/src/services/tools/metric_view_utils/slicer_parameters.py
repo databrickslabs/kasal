@@ -1,4 +1,4 @@
-"""Selector measures → metric view parameters (config switch ``slicer_parameters``, default off).
+"""Selector measures → metric view parameters (option ``selection_measures``, default ``parameter``).
 
 A measure that reads a disconnected slicer selector (``SELECTEDVALUE(T[c])`` with no
 relationship to the model) has no value of its own in a metric view: a view has no slicer.
@@ -7,7 +7,7 @@ translated like any other:
 
 1. ``plan_view`` (before ``process_table``) rewrites each selector read to the placeholder
    literal of a string parameter (``slicer_parameter_text``), registers the parameter
-   (default = the SELECTEDVALUE alternate, else the first option the DAX compares with) and
+   (default = the SELECTEDVALUE alternate, else ``''`` for "nothing selected") and
    hands the rewritten measure to ``process_table``: the rule translator and, when it is on,
    the DAX LLM. Those see the literal and the view's parameter lines in the table context.
 2. ``finish_view`` (after ``process_table``) takes the result of each such measure:
@@ -15,7 +15,10 @@ translated like any other:
      ``CASE <param> WHEN 'A' THEN ... END`` over its branches, each translated by the
      translator (rule path). This replaces whatever ``process_table`` produced;
    * otherwise the translated SQL gets the bare parameter name in place of the literal;
-   * a result that does not carry the parameter name where the selector was read is refused.
+   * a result that does not carry the parameter name where the selector was read is refused;
+   * a measure that switches on the query's filters (``ISFILTERED`` and the like) is settled by
+     ``selection_grouping`` (``_finish_grouping``).
+   Each translation carries a ``stated_difference`` (``selection_measures.selector_difference``).
 
 The per-option SWITCH decomposition (``switch_decomposition``) is not changed: the parameter
 measure is an additional measure, named ``<measure>__selector`` only when a per-option
@@ -23,6 +26,11 @@ measure already has the plain name.
 
 Deployed on a warehouse (DBR 18.2 or above; a view with parameters cannot be materialized).
 The parameter measures are not compared with Power BI yet.
+
+"Nothing selected" is the empty text, not NULL: the public documentation of metric view
+parameters does not say that a NULL default is accepted. A read without an alternate is
+``NULLIF(<param>, '')``, so the measure sees BLANK as Power BI does; a CASE over the parameter
+needs no NULLIF (an option that is the empty text is refused).
 """
 
 from __future__ import annotations
@@ -30,13 +38,17 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from src.services.powerbi.switch_decomposition import reaches_external_measure
 
 from .data_classes import MetricViewSpec, TranslationResult
+from .selection_grouping import PREFIX as SELECTION_PREFIX
+from .selection_grouping import GroupingShape, GroupingTest, parse_grouping, settle
+from .selection_measures import selection_mode, selector_difference
+from .slicer_branch import branch_sql
 from .slicer_parameter_dax import (
     EXTERNAL_MEASURE,
     CaseShape,
@@ -48,9 +60,17 @@ from .slicer_parameter_dax import (
     rewrite_selectors,
     selector_refs,
 )
-from .slicer_branch import branch_sql
 from .slicer_parameter_text import TOKEN_PREFIX, substitute, token_names
+from .slicer_selection_rows import (  # noqa: F401 - re-exported
+    _dax,
+    _is_selection,
+    _pbi_name,
+    connected_tables,
+    rehome_candidates,
+    unplaced_candidates,
+)
 from .sql_measure_sanitizer import sanitize_measure_name
+from .untranslated_reasons import GENERIC_REASONS
 from .utils import to_snake_case
 
 if TYPE_CHECKING:
@@ -60,7 +80,7 @@ logger = logging.getLogger(__name__)
 
 PBI_KIND = "slicer_parameter"
 MEASURE_SUFFIX = "__selector"
-_TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
+NOTHING_SELECTED = ""
 # Option values are written into SQL literals; anything that could end a literal or a
 # comment is refused rather than escaped.
 _UNSAFE_VALUE = re.compile(r"[\\;\r\n]|--|/\*")
@@ -68,30 +88,15 @@ _UNSAFE_VALUE = re.compile(r"[\\;\r\n]|--|/\*")
 _EQ_LITERAL = re.compile(
     rf'"{TOKEN_PREFIX}(\w+)"\s*=\s*"([^"]*)"|"([^"]*)"\s*=\s*"{TOKEN_PREFIX}(\w+)"'
 )
-_WHOLE_REF = re.compile(r"\[([^\]]+)\]")
-_TABLE_REF = re.compile(r"(?:'([^']+)'|(\w+))\s*\[")
-_SELECTOR_CALL = re.compile(r"\bSELECTEDVALUE\s*\([^()]*\)", re.IGNORECASE)
 
 # Outcome per measure, best first: a measure seen in several views keeps the best.
 _RANK = {"rule": 0, "translated": 1, "llm": 2, "declined": 3}
 
 
 def slicer_parameters_enabled(config: Mapping[str, object] | None) -> bool:
-    """Whether the ``slicer_parameters`` switch is on (default off)."""
-    raw = (config or {}).get("slicer_parameters", False)
-    if isinstance(raw, str):
-        return raw.strip().lower() in _TRUE_STRINGS
-    return bool(raw)
-
-
-def connected_tables(relationships: Iterable[Mapping[str, object]]) -> set[str]:
-    """Every table that a relationship names (either end)."""
-    connected: set[str] = set()
-    for rel in relationships:
-        for key in ("from_table", "to_table"):
-            if rel.get(key):
-                connected.add(str(rel[key]))
-    return connected
+    """Whether selection measures become parameters (``selection_measures``, default
+    ``parameter``; the old ``slicer_parameters`` switch when that is not set)."""
+    return selection_mode(config) == "parameter"
 
 
 @dataclass
@@ -104,12 +109,38 @@ class SelectorParameter:
         default_factory=list
     )  # the literals the DAX compares with
     alternates: list[str] = field(default_factory=list)  # SELECTEDVALUE alternates
+    bare_reads: int = 0  # reads without an alternate
 
     @property
     def default(self) -> str | None:
-        if self.alternates:
-            return self.alternates[0]
-        return self.values[0] if self.values else None
+        """The alternate when every read gives the same one, else "nothing selected"; None
+        when the selector cannot be one text parameter (``unusable_reason``)."""
+        if self.unusable_reason():
+            return None
+        return self.alternates[0] if self.alternates else NOTHING_SELECTED
+
+    @property
+    def nothing_selected(self) -> bool:
+        return not self.alternates
+
+    def unusable_reason(self) -> str:
+        if not self.values and not self.alternates:
+            return (
+                "no text literal is compared with the selector and it has no text alternate "
+                "(a numeric selector is not a text parameter)"
+            )
+        if len(self.alternates) > 1 or (self.alternates and self.bare_reads):
+            return (
+                f"the measures of this view read {self.selector} with different alternates; "
+                "one parameter has one default"
+            )
+        if self.nothing_selected and NOTHING_SELECTED in self.values:
+            return "an option is the empty text, which stands for nothing selected"
+        return ""
+
+    def read_sql(self) -> str:
+        """How a translated measure reads the parameter: BLANK when nothing is selected."""
+        return f"NULLIF({self.name}, '')" if self.nothing_selected else self.name
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -118,6 +149,7 @@ class SelectorParameter:
             "default": self.default,
             "allowed_values": list(self.values),
             "selector": self.selector,
+            "nothing_selected": self.nothing_selected,
         }
 
 
@@ -131,6 +163,7 @@ class _Candidate:
     original: str = ""  # the Power BI DAX, as shown in the YAML comments
     shape: CaseShape | None = None
     shape_reason: str = ""
+    grouping: GroupingShape | None = None  # a switch on the query's filters
 
 
 @dataclass
@@ -149,6 +182,9 @@ class ViewSlicerPlan:
         default_factory=dict
     )  # by parameter name
     candidates: dict[str, _Candidate] = field(default_factory=dict)  # by Power BI name
+    grouping: dict[str, dict[str, object]] = field(
+        default_factory=dict
+    )  # the int parameters of grouping tests, by name
     declined: dict[str, str] = field(
         default_factory=dict
     )  # by Power BI name: hard reasons
@@ -166,9 +202,39 @@ class ViewSlicerPlan:
             name = _param_name(ref.table, ref.column, self.taken | set(self.params))
             param = SelectorParameter(name=name, selector=key)
             self.params[name] = param
-        if ref.alternate is not None and ref.alternate not in param.alternates:
+        if ref.alternate is None:
+            param.bare_reads += 1
+        elif ref.alternate not in param.alternates:
             param.alternates.append(ref.alternate)
         return param.name
+
+    def _fits(self, ref: SelectorRef) -> bool:
+        """Whether one more read keeps its parameter at one default."""
+        key = f"{ref.table}[{ref.column}]"
+        param = next((p for p in self.params.values() if p.selector == key), None)
+        if param is None:
+            return True
+        if ref.alternate is None:
+            return param.nothing_selected
+        return not param.bare_reads and param.alternates in ([], [ref.alternate])
+
+    def register_test(self, test: GroupingTest) -> str:
+        """The int parameter of a grouping test (created on first use); returns its name."""
+        selector = f"{test.function}({test.target})"
+        for name, param in self.grouping.items():
+            if param["selector"] == selector:
+                return name
+        taken = self.taken | set(self.params) | set(self.grouping)
+        name = _unique(test.base_name() or "grouping", taken)
+        self.grouping[name] = {
+            "name": name,
+            "data_type": "int",
+            "default": 0,
+            "kind": "grouping",
+            "selector": selector,
+            "allowed_values": ["0", "1"],
+        }
+        return name
 
     def reference_dax(self, name: str) -> str:
         """The DAX of a referenced measure with its selectors written as parameter tokens.
@@ -184,13 +250,22 @@ class ViewSlicerPlan:
         reason = _hard_decline(dax, self.connected, {})
         if reason:
             raise DispatchDecline(f"branch [{name}] reads a selector: {reason}")
-        rewritten = rewrite_selectors(dax, self.register)
+
+        def register(ref: SelectorRef) -> str:
+            if not self._fits(ref):
+                raise DispatchDecline(
+                    f"branch [{name}] reads {ref.table}[{ref.column}] with another alternate "
+                    "than the measure; one parameter has one default"
+                )
+            return self.register(ref)
+
+        rewritten = rewrite_selectors(dax, register)
         cand = _Candidate(name, rewritten, sorted(token_names(rewritten)))
         _collect_values(self, cand)
         unusable = [p for p in cand.params if self.params[p].default is None]
         if unusable:
             raise DispatchDecline(
-                f"branch [{name}] reads a selector with no known option"
+                f"branch [{name}] reads a selector: {self.params[unusable[0]].unusable_reason()}"
             )
         return rewritten
 
@@ -231,24 +306,12 @@ def _group(reason: str) -> str:
     return re.sub(r'"[^"]*"|\[[^\]]*\]', "…", reason)[:140]
 
 
-def _pbi_name(row: Mapping[str, object]) -> str:
-    return str(row.get("original_name") or row.get("measure_name") or "")
-
-
-def _dax(row: Mapping[str, object]) -> str:
-    return str(row.get("dax_expression") or row.get("expression") or "")
-
-
-def _selects_disconnected(dax: str, connected: set[str]) -> bool:
-    return any(ref.table not in connected for ref in selector_refs(dax))
-
-
 def _hard_decline(
     dax: str, connected: set[str], dax_by_name: dict[str, dict[str, str]]
 ) -> str:
     """The reason a candidate is never translated as a parameter ("" when it may be)."""
-    if reads_query_grouping(dax):
-        return "reads the query's grouping (ISFILTERED/HASONEVALUE/ISINSCOPE), not a selector value"
+    if selector_refs(dax) and not connected:
+        return "no relationships supplied: a selector table cannot be told from a dimension"
     if any(ref.table in connected for ref in selector_refs(dax)):
         return "a selector of this measure has a relationship to the model"
     if EXTERNAL_MEASURE.search(dax) or reaches_external_measure(dax, dax_by_name):
@@ -258,7 +321,11 @@ def _hard_decline(
 
 def _param_name(table: str, column: str, taken: set[str]) -> str:
     base = re.sub(r"[^a-z0-9_]", "_", to_snake_case(f"{table}_{column}")).strip("_")
-    base = base or "selector"
+    return _unique(base or "selector", taken)
+
+
+def _unique(base: str, taken: set[str]) -> str:
+    """``base`` (``p_`` before a leading digit), with a numeric suffix when it is taken."""
     if base[0].isdigit():
         base = f"p_{base}"
     name, suffix = base, 2
@@ -304,7 +371,7 @@ def plan_view(
     for row in rows:
         name = _pbi_name(row)
         dax = _dax(row)
-        if not name or not _selects_disconnected(dax, connected):
+        if not name or not _is_selection(dax, connected):
             dispositions.append((row, None))
             continue
         reason = _hard_decline(dax, connected, dax_by_name)
@@ -314,18 +381,16 @@ def plan_view(
             continue
         try:
             rewritten = rewrite_selectors(dax, plan.register)
+            shape = parse_grouping(rewritten) if reads_query_grouping(dax) else None
         except DispatchDecline as exc:
             plan.declined[name] = str(exc)
             dispositions.append((row, None))
             continue
-        dispositions.append(
-            (
-                row,
-                _Candidate(
-                    name, rewritten, sorted(token_names(rewritten)), original=dax
-                ),
-            )
+        found = _Candidate(
+            name, rewritten, sorted(token_names(rewritten)), original=dax
         )
+        found.grouping = shape
+        dispositions.append((row, found))
 
     candidates = [cand for _, cand in dispositions if cand is not None]
     for candidate in candidates:
@@ -336,10 +401,7 @@ def plan_view(
             continue
         unusable = [p for p in cand.params if plan.params[p].default is None]
         if unusable:
-            plan.declined[cand.name] = (
-                "no text literal is compared with the selector and it has no text alternate "
-                "(a numeric selector is not a text parameter)"
-            )
+            plan.declined[cand.name] = plan.params[unusable[0]].unusable_reason()
             plan.process_rows.append(row)
             continue
         plan.candidates.setdefault(cand.name, cand)
@@ -379,9 +441,11 @@ def finish_view(
     spec: MetricViewSpec,
     translator: DaxTranslator,
     report: SlicerReport,
-) -> None:
+) -> set[str]:
     """Apply the plan to the view ``process_table`` built: CASE rebuilds, bare parameter
-    names, refusals, outcome per measure, and the parameters of the view."""
+    names, refusals, outcome per measure, and the parameters of the view. Returns the Power
+    BI names of the measures it translated (their dependents are resolved by the caller).
+    """
     switch_names = {
         m.measure_name for m in spec.measures if m.category == "switch_decomposition"
     }
@@ -389,23 +453,124 @@ def finish_view(
         spec.fact_columns
     )
     for name, reason in plan.declined.items():
-        # Their rows went through process_table unchanged: a translation they have stays.
+        row = plan.measure_rows.get(name)
+        if row is not None and reads_query_grouping(_dax(row)):
+            # A translation of a test of the query's filters (an LLM answer) is not kept: it
+            # can only stand for the test with the data (COUNT(DISTINCT c) = 1 and the like).
+            _refuse_grouping(spec, name, reason)
         for entry in spec.untranslatable:
-            if _is_entry(entry, name):
+            if _is_entry(entry, name) and _GROUPING_REASON not in entry.skip_reason:
                 entry.skip_reason = f"slicer parameter: {reason}"
         report.record(name, "declined", reason)
     used: set[str] = set()
     for name, cand in plan.candidates.items():
         clash = [p for p in cand.params if plan.params[p].name in reserved]
+        clash += [p for p in plan.grouping if p in reserved]
         if clash:
-            reason = f"parameter {plan.params[clash[0]].name} has the name of a column or dimension"
+            reason = f"parameter {clash[0]} has the name of a column or dimension"
             _mark_untranslatable(spec, name, f"slicer parameter: {reason}")
             report.record(name, "declined", reason)
+            continue
+        if cand.grouping is not None:
+            used |= _finish_grouping(plan, spec, cand, translator, report, switch_names)
             continue
         used |= _finish_candidate(plan, spec, cand, translator, report, switch_names)
     for param in plan.params.values():
         if param.name in used and param.default is not None:
             spec.parameters.append(param.to_dict())
+    spec.parameters.extend(dict(p) for name, p in plan.grouping.items() if name in used)
+    return {
+        name
+        for name, (outcome, _) in report.best.items()
+        if name in plan.candidates and outcome in ("rule", "translated")
+    }
+
+
+_GROUPING_REASON = "selection measure (query's filters): "
+_RANKX = re.compile(r"\bRANKX\s*\(", re.IGNORECASE)
+
+
+def _refuse_grouping(spec: MetricViewSpec, name: str, reason: str) -> None:
+    """The measure is a gap: its translations are removed; the reason the rules gave comes
+    first (it is the more specific one, e.g. the static_ranks hint), then this one."""
+    for measure in [m for m in spec.measures if _is_entry(m, name) and m.sql_expr]:
+        _to_untranslatable(spec, measure, "")
+    for entry in spec.untranslatable:
+        if _is_entry(entry, name) and _GROUPING_REASON not in entry.skip_reason:
+            if entry.skip_reason in GENERIC_REASONS and _RANKX.search(
+                entry.dax_expression or ""
+            ):
+                # untranslated_reasons names RANKX later, with the static_ranks hint, which
+                # says more than "a branch is not translated"; the run's limitations keep this
+                # reason.
+                continue
+            mine = f"{_GROUPING_REASON}{reason}"
+            entry.skip_reason = (
+                f"{entry.skip_reason} ({mine})" if entry.skip_reason else mine
+            )
+
+
+def _finish_grouping(
+    plan: ViewSlicerPlan,
+    spec: MetricViewSpec,
+    cand: _Candidate,
+    translator: DaxTranslator,
+    report: SlicerReport,
+    switch_names: set[str],
+) -> set[str]:
+    """A switch on the query's filters (``selection_grouping.settle``); returns the
+    parameters its translation reads."""
+    assert cand.grouping is not None
+    settled = settle(
+        cand.grouping,
+        plan.register_test,
+        lambda branch: _branch_sql(plan, branch, translator),
+    )
+    if settled.sql is None:
+        _refuse_grouping(spec, cand.name, settled.text)
+        report.record(cand.name, "declined", settled.text)
+        return set()
+    names = set(plan.params)
+    sql = _read_params(plan, substitute(settled.sql, names) or "")
+    if any(not _carries(sql, p) for p in cand.params):
+        reason = "the translation drops a selector parameter"
+        _refuse_grouping(spec, cand.name, reason)
+        report.record(cand.name, "declined", reason)
+        return set()
+    _remove_entries(spec, cand.name)
+    difference = settled.text
+    if cand.params:
+        difference += "; " + _selector_text(plan, cand)[len(SELECTION_PREFIX) :]
+    spec.measures.append(
+        TranslationResult(
+            measure_name=_final_name(spec, cand.name, switch_names),
+            original_name=cand.name,
+            sql_expr=sql,
+            is_translatable=True,
+            skip_reason=f"Selection measure ({settled.route.replace('_', ' ')} route)",
+            dax_expression=cand.original,
+            confidence="medium",
+            category="single_table",
+            pbi_kind=PBI_KIND,
+            stated_difference=difference,
+        )
+    )
+    report.record(cand.name, "rule", f"query's filters: {settled.route}")
+    return set(settled.parameters) | {p for p in cand.params if _carries(sql, p)}
+
+
+def _selector_text(plan: ViewSlicerPlan, cand: _Candidate) -> str:
+    return selector_difference(plan.params[p].to_dict() for p in cand.params)
+
+
+def _read_params(plan: ViewSlicerPlan, sql: str) -> str:
+    """``sql`` with each bare read of a "nothing selected" parameter as ``NULLIF(p, '')``."""
+    for param in plan.params.values():
+        if param.nothing_selected:
+            sql = re.sub(
+                rf"(?<![\w.']){re.escape(param.name)}(?![\w'])", param.read_sql(), sql
+            )
+    return sql
 
 
 def _finish_candidate(
@@ -432,6 +597,7 @@ def _finish_candidate(
                 confidence="medium",
                 category="single_table",
                 pbi_kind=PBI_KIND,
+                stated_difference=_selector_text(plan, cand),
             )
         )
         report.record(cand.name, "rule", "CASE over the parameter")
@@ -475,8 +641,9 @@ def _adopt_translations(
                 cand.name, "declined", "the translation drops a selector parameter"
             )
             continue
-        measure.sql_expr = sql
+        measure.sql_expr = _read_params(plan, sql)
         measure.pbi_kind = PBI_KIND
+        measure.stated_difference = _selector_text(plan, cand)
         measure.skip_reason = measure.skip_reason or _comment(
             plan, cand, "the translator"
         )
@@ -572,65 +739,6 @@ def _branch_sql(
     return branch_sql(branch, resolve_ref, translate_text)
 
 
-def rehome_candidates(
-    rows: list[dict], fact_keys: set[str], connected: set[str]
-) -> dict[str, str]:
-    """Move each selector measure held by a table with no view to the view it reads.
-
-    The holder tables of a model (``Measures``, ``Calculation`` and the like) have no
-    warehouse source, so a measure allocated there is in no view. The view is the first
-    fact its DAX reads as ``Table[col]``, else the view of the first measure it references
-    as ``[Name]``. Returns the moved measures and their new view."""
-    by_name = {_pbi_name(row): row for row in rows if _pbi_name(row)}
-    moved: dict[str, str] = {}
-    for row in rows:
-        name = _pbi_name(row)
-        dax = _dax(row)
-        if not name or not _selects_disconnected(dax, connected):
-            continue
-        if str(row.get("proposed_allocation") or "") in fact_keys:
-            continue
-        target = _fact_home(dax, by_name, fact_keys, {name})
-        if target is not None:
-            row["proposed_allocation"] = target
-            moved[name] = target
-    return moved
-
-
-def _fact_home(
-    dax: str,
-    by_name: Mapping[str, dict],
-    fact_keys: set[str],
-    seen: set[str],
-    depth: int = 0,
-) -> str | None:
-    """The view a DAX reads: its first fact table reference, else (up to four measure hops)
-    the view of the first measure it references that has one."""
-    others = False
-    for match in _TABLE_REF.finditer(_SELECTOR_CALL.sub(" ", dax)):
-        table = match.group(1) or match.group(2)
-        if table in fact_keys:
-            return table
-        others = True
-    # A measure that reads a table with no view of its own (a table the model has but the
-    # warehouse does not) is not moved to another measure's view: its columns are not there.
-    if others or depth >= 4:
-        return None
-    for ref in _WHOLE_REF.finditer(dax):
-        name = ref.group(1)
-        row = by_name.get(name)
-        if row is None or name in seen:
-            continue
-        seen.add(name)
-        home = str(row.get("proposed_allocation") or "")
-        if home in fact_keys:
-            return home
-        found = _fact_home(_dax(row), by_name, fact_keys, seen, depth + 1)
-        if found is not None:
-            return found
-    return None
-
-
 def _sql_string(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -685,15 +793,3 @@ def _to_untranslatable(
     measure.sql_expr = None
     measure.skip_reason = reason
     spec.untranslatable.append(measure)
-
-
-def unplaced_candidates(
-    all_rows: list[dict], connected: set[str], placed: set[str]
-) -> list[str]:
-    """Power BI names of the measures that read a disconnected selector but no view carried."""
-    names = []
-    for row in all_rows:
-        name = _pbi_name(row)
-        if name and name not in placed and _selects_disconnected(_dax(row), connected):
-            names.append(name)
-    return sorted(set(names))

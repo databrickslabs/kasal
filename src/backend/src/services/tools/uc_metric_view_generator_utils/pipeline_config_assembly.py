@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from src.services.tools.metric_view_utils.what_if_values import MODE_OPTION as WHAT_IF_MODE_OPTION
 from src.services.tools.metric_view_utils.static_rank_shapes import OPTION as STATIC_RANKS_OPTION
 from src.services.tools.metric_view_utils.static_rank_shapes import flag as static_ranks_flag
+from src.services.tools.metric_view_utils.selection_measures import OPTION as SELECTION_OPTION
+from src.services.tools.metric_view_utils.selection_measures import selection_mode
 from src.services.tools.metric_view_utils.what_if_values import OPTION as WHAT_IF_OPTION
 from src.services.tools.metric_view_utils.what_if_values import parse_option
 from .shared_types import RunAsync, as_list, as_str, parse_json_input
@@ -106,6 +108,7 @@ def apply_config_overlays(
     what_if_raw: object = None,
     what_if_mode_raw: object = None,
     static_ranks_raw: object = None,
+    selection_measures_raw: object = None,
 ) -> None:
     """Merge the optional overlays into ``config`` (mutates it in place).
 
@@ -126,6 +129,11 @@ def apply_config_overlays(
         config[WHAT_IF_MODE_OPTION] = str(what_if_mode_raw).strip().lower()
     if static_ranks_raw is not None and str(static_ranks_raw).strip():
         config[STATIC_RANKS_OPTION] = static_ranks_flag(static_ranks_raw)
+    if selection_measures_raw is not None and str(selection_measures_raw).strip():
+        # Validated here, so a wrong value fails the run before anything is generated.
+        config[SELECTION_OPTION] = selection_mode(
+            {SELECTION_OPTION: selection_measures_raw}
+        )
 
 
 def _drop_placeholder_overrides(config: dict[str, object]) -> None:

@@ -107,6 +107,7 @@ def _overlay_options(
         "what_if_raw": get_json("what_if_values"),
         "what_if_mode_raw": get("what_if_mode"),
         "static_ranks_raw": get("static_ranks"),
+        "selection_measures_raw": get("selection_measures"),
     }
 
 
@@ -311,6 +312,15 @@ class UCMetricViewGeneratorSchema(BaseModel):
             "does not react to the query's filters."
         ),
     )
+    selection_measures: Optional[str] = Field(
+        None,
+        description=(
+            "Measures that depend on the report's selection (SELECTEDVALUE of a slicer table, a "
+            "measure picked by a slicer, SWITCH on ISFILTERED/HASONEVALUE/ISINSCOPE): 'parameter' "
+            "(default) makes them metric view parameters defaulting to 'nothing selected' / the "
+            "grand total, each with a stated difference; 'off' leaves them gaps."
+        ),
+    )
     inner_dim_joins: Optional[bool] = Field(
         None, description="Use INNER JOIN for dimensions (default: false)"
     )
@@ -458,6 +468,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "fact_source_map",
             "what_if_mode",
             "static_ranks",
+            "selection_measures",
         )
         default_config = {}
         for key in config_keys:

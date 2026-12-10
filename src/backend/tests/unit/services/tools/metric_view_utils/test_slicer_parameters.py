@@ -1,4 +1,4 @@
-"""Selector measures become metric view parameters (config switch ``slicer_parameters``).
+"""Selector measures become metric view parameters (option ``selection_measures``, default on).
 
 Names are invented: a disconnected selector ``Pick_Horizon[Horizon]`` and ``Pick_Region[Region]``,
 a fact ``Orders`` with ``Amount`` and ``Region``, and the measures ``Revenue MTD`` / ``Revenue YTD``.
@@ -268,6 +268,7 @@ def test_condition_form_becomes_a_case_over_the_parameter():
             "default": "MTD",
             "allowed_values": ["MTD", "YTD"],
             "selector": "Pick_Horizon[Horizon]",
+            "nothing_selected": False,
         }
     ]
     assert report.best["Revenue View"][0] == "rule"
@@ -335,19 +336,16 @@ def test_divide_branch_is_composed_and_the_choice_is_a_case():
     )
 
 
-def test_grouping_measure_is_declined_with_its_reason():
+def test_grouping_measure_inside_an_expression_is_declined_with_its_reason():
+    # A switch on the query's filters is settled by selection_grouping
+    # (test_selection_measures.py); one inside an expression is not.
     rows = _mapping(
-        [
-            _row(
-                "Revenue Flag",
-                'IF(ISFILTERED(Orders[Region]), SELECTEDVALUE(Pick_Horizon[Horizon]) = "YTD", FALSE())',
-            )
-        ]
+        [_row("Revenue Flag", "[Revenue MTD] * IF(ISFILTERED(Orders[Region]), 1, 2)")]
     )
     _, _, report = _run(rows)
     outcome, reason = report.best["Revenue Flag"]
     assert outcome == "declined"
-    assert "query's grouping" in reason
+    assert "inside an expression" in reason
 
 
 def test_selector_with_a_relationship_is_declined():
@@ -393,9 +391,10 @@ def test_numeric_selector_is_declined_as_not_a_text_parameter():
     assert "numeric selector" in reason
 
 
-def test_switch_off_does_nothing():
-    assert slicer_parameters_enabled({}) is False
+def test_on_by_default_and_the_old_switch_still_turns_it_off():
+    assert slicer_parameters_enabled({}) is True
     assert slicer_parameters_enabled({"slicer_parameters": "false"}) is False
+    assert slicer_parameters_enabled({"selection_measures": "off"}) is False
     assert slicer_parameters_enabled({"slicer_parameters": True}) is True
 
 

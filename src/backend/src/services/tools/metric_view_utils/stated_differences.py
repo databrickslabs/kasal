@@ -10,7 +10,11 @@ benchmark reads. Three kinds of measure carry it:
   is set from the same predicates, so the comment and the record agree;
 * a CALCULATE filter that replaces the query's filter on a dimension of the view, where no window over
   that dimension could be placed (``replacing_filters.py``): grouped by the dimension the view shows the
-  value only where it matches. The comment carries ``replacing_filters.caveat_text``.
+  value only where it matches. The comment carries ``replacing_filters.caveat_text``;
+* a selection measure (option ``selection_measures``): a slicer read as a view parameter, or a switch
+  on the query's filters at its grand-total branch or behind a parameter. The text starts with
+  ``selection: `` and is set where the measure is translated (``slicer_parameters``); a measure that
+  reads one carries it too (``selection_measures.inherit_differences``).
 
 A window caveat that says how to read a value (context removed, semi-additive) is not a difference from
 Power BI: the value is the one Power BI gives, read at its grain. It carries no ``stated_difference``.
