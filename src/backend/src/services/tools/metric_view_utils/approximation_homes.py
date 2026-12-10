@@ -26,6 +26,8 @@ from . import approximations
 from .data_classes import TableInfo
 from .measure_allocator import CROSS_FACT_KEY, VERDICT_KEY
 from .multi_fact_builder import enabled as multi_fact_views_enabled
+from .multi_fact_views import SlicerKwargs
+from .multi_fact_views import slicer_kwargs as multi_fact_slicer_kwargs
 
 #: Mapping-row key: the facts of a measure homed by this module (its main fact first).
 HOMED_KEY = "_approximation_home"
@@ -41,7 +43,9 @@ def _facts(row: Mapping[str, object]) -> list[str]:
 
 
 def _reads(dax: str, table: str) -> int:
-    return len(re.findall(rf"(?<![\w'])'?{re.escape(table)}'?\s*\[", dax, re.IGNORECASE))
+    return len(
+        re.findall(rf"(?<![\w'])'?{re.escape(table)}'?\s*\[", dax, re.IGNORECASE)
+    )
 
 
 def main_fact(dax: str, facts: list[str]) -> str:
@@ -77,6 +81,23 @@ def rehome(
         tables[home].approximation_homes[name] = [f for f in _facts(row) if f != home]
         moved.append(name)
     return moved
+
+
+class HomedSlicerKwargs(SlicerKwargs, total=False):
+    """``SlicerKwargs`` and the measures homed on the view (``plan_view``'s ``homed``)."""
+
+    homed: dict[str, list[str]]
+
+
+def slicer_kwargs(pipeline: object, table_key: str) -> HomedSlicerKwargs:
+    """The selection planner's arguments for the view of ``table_key``: those of a multi-fact
+    view (``multi_fact_views.slicer_kwargs``) and the measures homed here (``slicer_homed``).
+    """
+    kwargs = HomedSlicerKwargs(**multi_fact_slicer_kwargs(pipeline, table_key))
+    info = (getattr(pipeline, "mquery_tables", None) or {}).get(table_key)
+    if info is not None and info.approximation_homes:
+        kwargs["homed"] = dict(info.approximation_homes)
+    return kwargs
 
 
 class _Pipeline(Protocol):
