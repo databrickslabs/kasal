@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .data_classes import TableInfo
 from .ratio_under_removal import constant_value
@@ -145,17 +145,16 @@ class KnownNames:
     names: frozenset[str] = frozenset()
     # The rules' SQL of the view's measures, by Power BI name: what a reference keeps.
     measure_sql: Mapping[str, str] = field(default_factory=dict)
+    # The other facts of the model (tables with a source that are neither this fact nor a join).
+    other_facts: frozenset[str] = frozenset()
+    # Measures over several facts homed on this fact (approximation_homes), by Power BI name.
+    homed: frozenset[str] = frozenset()
 
     def with_names(self, names: Iterable[str]) -> "KnownNames":
-        return KnownNames(
-            self.fact,
-            self.joins,
-            self.names | {n.lower() for n in names},
-            self.measure_sql,
-        )
+        return replace(self, names=self.names | {n.lower() for n in names})
 
     def with_measure_sql(self, measure_sql: Mapping[str, str]) -> "KnownNames":
-        return KnownNames(self.fact, self.joins, self.names, dict(measure_sql))
+        return replace(self, measure_sql=dict(measure_sql))
 
 
 def _letters(name: str) -> str:
@@ -343,8 +342,36 @@ def known_names(
             table_columns(tables.get(key), source_columns.get(key)) if key else None
         )
         joined[alias] = tuple(columns) if columns is not None else None
+    reached = {table_key.lower(), *(alias.lower() for alias in joined)}
+    own = tables.get(table_key)
     return KnownNames(
         tuple(fact) if fact is not None else None,
         joined,
         frozenset(n.lower() for n in names if n),
+        other_facts=frozenset(
+            key
+            for key, info in tables.items()
+            if info.is_fact and info.source_table and key.lower() not in reached
+        ),
+        homed=frozenset(own.approximation_homes) if own is not None else frozenset(),
     )
+
+
+def other_fact_violation(
+    dax: str, known: KnownNames | None, statement: str = ""
+) -> str | None:
+    """An approximation of a DAX that reads another fact of the model: the view has none of that
+    fact's rows, so the closest form leaves that fact's part out. Allowed only when the statement
+    names the fact (``the part from <fact> is not included``); otherwise refused with the fact
+    named, as the part would be left out silently (``dax_llm_approximation``)."""
+    if known is None:
+        return None
+    named = _letters(statement)
+    for table in sorted(known.other_facts):
+        reads = re.search(rf"(?<![\w'])'?{re.escape(table)}'?\s*(\[|[,)])", dax, re.IGNORECASE)
+        if reads and _letters(table) not in named:
+            return (
+                f"the DAX reads {table}, another fact: the view has none of its rows, and the "
+                "answer does not say that the part from it is not included"
+            )
+    return None

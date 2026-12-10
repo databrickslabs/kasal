@@ -116,6 +116,7 @@ def _overlay_options(
         "selection_measures_raw": get("selection_measures"),
         "calendar_rows_raw": get("calendar_rows"),
         "approximations_raw": get("approximations"),
+        "approximation_scope_raw": get("approximation_scope"),
     }
 
 
@@ -346,6 +347,14 @@ class UCMetricViewGeneratorSchema(BaseModel):
             "measures and those with a stated difference; off leaves such measures gaps."
         ),
     )
+    approximation_scope: Optional[str] = Field(
+        None,
+        description=(
+            "all (default) | refused: which measures the LLM approximation round offers; all is "
+            "every measure still without a translation (not text, a slicer value or a what-if "
+            "value), refused only those the LLM declined or a guard rejected. Same guards."
+        ),
+    )
     inner_dim_joins: Optional[bool] = Field(
         None, description="Use INNER JOIN for dimensions (default: false)"
     )
@@ -496,6 +505,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "selection_measures",
             "calendar_rows",
             "approximations",
+            "approximation_scope",
         )
         default_config = {}
         for key in config_keys:

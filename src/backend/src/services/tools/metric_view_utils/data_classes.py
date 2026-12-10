@@ -143,6 +143,9 @@ class TableInfo:
     # The source is exact for a declared parameter value only (``m_parameter_values``): the
     # stated difference every measure on the table carries. "" otherwise.
     source_stated_difference: str = ""
+    # Measures over several facts homed here for the approximation round
+    # (``approximation_homes``): Power BI name -> the other facts it reads.
+    approximation_homes: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass

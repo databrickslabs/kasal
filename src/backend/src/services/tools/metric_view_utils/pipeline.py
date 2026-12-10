@@ -21,6 +21,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import (
+    approximation_homes,
     context_removal,
     disconnected_totals,
     helper_measures,
@@ -369,6 +370,7 @@ class MetricViewPipeline:
         )
         self._allocate_by_columns()
         self._rehome_slicer_measures()
+        approximation_homes.rehome_in(self)
         prior_year.follow_base_measures(self.mapping)
         measure_groups = self._group_by_table()
 
@@ -972,6 +974,7 @@ class MetricViewPipeline:
                     getattr(m, "dax_expression", ""),
                     new_sql,
                     windowed=context_removal.is_windowed(m),
+                    approximated=bool(getattr(m, "approximation", "")),
                 )
             if bad:
                 m.is_translatable = False

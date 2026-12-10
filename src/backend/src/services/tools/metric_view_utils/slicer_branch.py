@@ -16,9 +16,10 @@ would be silent. Anything else falls back to the caller's translator on the whol
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
-from .slicer_parameter_dax import DispatchDecline
+from .data_classes import TranslationResult
+from .slicer_parameter_dax import DispatchDecline, reads_query_grouping, selector_refs
 
 _TOKEN = re.compile(
     r"\s*(?:(\[[^\]]+\])|(\d+(?:\.\d+)?)|(DIVIDE)\b|(BLANK\s*\(\s*\))|([+\-*(),]))",
@@ -159,3 +160,19 @@ def branch_sql(
     if node[0] == "num":
         return str(node[1])
     return _render(node, resolve_ref)
+
+
+def llm_refs(measures: Iterable[TranslationResult]) -> dict[str, str]:
+    """``MEASURE()`` of each LLM translation of a plain measure (no selector, no test of the
+    query's filters), by Power BI name: what a branch reads where the rules cannot rebuild the
+    referenced measure from its DAX. An approximation keeps its label through the reference
+    (``approximations.inherit`` reads the ``[Name]`` of the DAX)."""
+    return {
+        m.original_name: f"MEASURE({m.measure_name})"
+        for m in measures
+        if m.category == "llm_translated"
+        and m.sql_expr
+        and not m.helper_of
+        and not selector_refs(m.dax_expression or "")
+        and not reads_query_grouping(m.dax_expression or "")
+    }

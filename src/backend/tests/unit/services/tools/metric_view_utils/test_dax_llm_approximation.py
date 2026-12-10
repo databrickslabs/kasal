@@ -192,8 +192,12 @@ def test_only_the_not_exactly_expressible_refusals_are_offered():
             "table: ISFILTERED(A) || ISFILTERED(B)", dax_class=None,
         )
     )
-    # A guard rejection stays a refusal; text is not a number; nothing translated is offered.
-    assert not eligible(_declined("LLM translation rejected: a bare constant"))
+    # An exact answer a guard rejected is offered (the guard still judges the approximation);
+    # once offered, never again. Text is not a number; nothing translated is offered.
+    assert eligible(_declined("LLM translation rejected: a bare constant"))
+    assert eligible(_declined("LLM declined [out_of_scope] — reads another fact", "out_of_scope"))
+    for once in ("approximation refused: x", "approximation declined: x", "not approximated: x"):
+        assert not eligible(_declined(f"LLM declined [unsupported]; {once}"))
     assert not eligible(_declined("LLM declined [display_layer]", dax_class="display_layer"))
     assert not eligible(_declined("FORMAT function (display-only)", dax_class=None))
     assert "approximation" in APPROXIMATION_MODE
