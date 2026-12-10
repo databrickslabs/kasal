@@ -340,6 +340,19 @@ In CI, the workflow `.github/workflows/benchmark.yml` runs the offline benchmark
 
 ## Current numbers
 
+### 2026-12-10: approximations (`approximations: label`, the default)
+
+Measured on the four models with Kasal's option `approximations` at its default, offline (no folder committed). Business measures: exact / stated difference / approximated, and business translated.
+
+| Model | Rules only | Business translated, rules only | LLM on (`databricks-claude-sonnet-4-5`) | Business translated, LLM on |
+|---|---|---|---|---|
+| `example_sales` | 7 / 2 / 0 | 9 | 7 / 2 / 0 | 9 |
+| `synthetic_retail` | 19 / 3 / 0 | 22 | 23 / 3 / 0 | 26 |
+| `sales_returns_sample` | 16 / 4 / 3 | 23 | 16 / 4 / 3 | 23 |
+| `regional_sales_sample` | 6 / 0 / 0 | 6 | 10 / 0 / 0 | 10 |
+
+Exact + stated difference is what it was with the option off (rules only: 9, 22, 20, 6); business translated rose only through approximations. The three approximations of `sales_returns_sample`, in both runs: `WIF Units Returned_1` (`ALLSELECTED('Calendar'[Date])` read as `ALL`, the window over `Date_month`), and, through it, `WIF Adjusted Sales` and `Profit Difference`. In the LLM run the approximation round offered the rank measures (`Store Top N`, `StoreR Top N`, `Product Top N`, `ProductR Top N`); every answer used a SQL window function (`OVER`) and was refused by the guard. An earlier LLM run, before `reads_untranslated`, placed `WIF Adjusted Units Returned` and `WIF Adjusted Net Sales` with the what-if value read as 0; they are no longer offered. None of the approximations has been compared with Power BI.
+
 ### 2026-12-08: all four models
 
 The numbers in this section were measured in the morning of 2026-12-08 at Kasal commit `08f8e05c2`, before the translator changes of that day. Neither folder is kept (one folder per day): the deterministic run is replaced by `results/2026-12-08_786492b3f/` and the LLM run by `results_llm/2026-12-08_c9833a06c/`, both below. Nothing is compared with Power BI in either, so the "Compared" column is `n/a` throughout.

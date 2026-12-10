@@ -143,14 +143,15 @@ def split_removals(
 _CALCULATE_HEAD = re.compile(r"CALCULATE\s*\(", re.IGNORECASE)
 
 
-def whole_dax_removal(dax: str | None) -> list[dict]:
+def whole_dax_removal(dax: str | None, allselected_as_all: bool = False) -> list[dict]:
     """The targets a whole measure removes with ``ALL`` / ``REMOVEFILTERS``, when the measure is
     one ``CALCULATE(<aggregate or measure>, <filters>)`` whose filters include a removal; else [].
 
     The rules take the same removal from their own match (``translate_ref``). An answer the LLM
     wrote from the DAX is judged by this one, so its SQL gets the same windows (``_apply_one``).
     A removal inside a larger expression is not derived here: that answer keeps the refusal of
-    the sanitizer."""
+    the sanitizer. ``allselected_as_all`` (option ``approximations``): as for a rule, an
+    ``ALLSELECTED`` target is read as ``ALL`` and marked, so the measure is labelled."""
     text = (dax or "").strip()
     head = _CALCULATE_HEAD.match(text)
     if head is None:
@@ -161,7 +162,7 @@ def whole_dax_removal(dax: str | None) -> list[dict]:
     arguments = split_top_level_args(text[head.end() : close])
     if len(arguments) < 2:
         return []
-    split = split_removals(", ".join(arguments[1:]))
+    split = split_removals(", ".join(arguments[1:]), allselected_as_all)
     return split[1] if split is not None else []
 
 

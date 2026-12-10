@@ -171,6 +171,7 @@ def _apply_parsed(
     view_columns: frozenset[str] | None = None,
     measure_dax: Mapping[str, str] | None = None,
     known_names: KnownNames | None = None,
+    allselected_as_all: bool = False,
 ) -> None:
     """Apply a parsed LLM result dict to a measure in place (success or decline).
 
@@ -204,7 +205,9 @@ def _apply_parsed(
         # A whole-measure ALL / REMOVEFILTERS is judged as a rule's is: the SQL is the measure
         # without the removed filter, and the view places the window over the removed
         # dimension (context_removal.apply_windows reads measure.removed_context).
-        removed = whole_dax_removal(measure.dax_expression)
+        # With approximations on, an ALLSELECTED is read as ALL, as a rule reads it; the
+        # marked target labels the measure when its window is placed (context_removal).
+        removed = whole_dax_removal(measure.dax_expression, allselected_as_all)
         violation = rejection_reason(
             measure.dax_expression, sql_expr, removal_windowed=bool(removed)
         )
@@ -549,6 +552,9 @@ async def _retry_and_approximate(
         measures, base_names=base_names, table_key=table_key, model=model,
         table_context=table_context, domain_context=domain_context,
         time_intel_enabled=time_intel_enabled, apply=apply, batch_size=batch_size,
+        # The view's measures with no translation (measure_dax holds every measure of it).
+        other_untranslated=set(measure_dax or {}) - set(original_to_snake),
+        translated_names=set(original_to_snake),
     )
     for m in measures:
         if m.is_translatable and m.original_name.strip().lower() in placed:
@@ -626,6 +632,7 @@ async def translate_batch_with_llm(
         view_columns=view_columns,
         measure_dax=measure_dax,
         known_names=known_names,
+        allselected_as_all=approximate,
     )
 
     def _ck(m: TranslationResult) -> str:

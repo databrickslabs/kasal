@@ -43,6 +43,9 @@ _MEASURES = [
     ("No Note", _ODD.replace("> 1", "> 2")),
     ("Folded", "SUMX(ALLSELECTED(Sales), Sales[sales_amount])"),
     ("Bad Column", _ODD.replace("> 1", "> 4")),
+    # Reads a measure that has no translation (a what-if value with none supplied).
+    ("Rate Value", "SELECTEDVALUE('Rate'[Rate])/100"),
+    ("Adjusted", "SUMX(ALLSELECTED(Sales), Sales[quantity]) * [Rate Value]"),
 ]
 _APPROX = {
     "Selected Sales": (
@@ -55,6 +58,8 @@ _APPROX = {
         "SUM(source.sales_amount * source.no_such_column) FILTER (WHERE source.quantity > 4)",
         "reads the closest column",
     ),
+    # The model's own number for the missing measure: must never be asked for.
+    "Adjusted": ("SUM(source.quantity) * 0", "Rate Value read as 0"),
 }
 
 
@@ -64,11 +69,14 @@ class _Endpoint:
 
     def __init__(self):
         self.modes: list[str] = []
+        self.approximation_asked: list[str] = []
 
     async def __call__(self, prompt, system_prompt, model, max_tokens=2000):
         approximating = "APPROXIMATION MODE" in prompt
         self.modes.append("approximate" if approximating else "exact")
         names = re.findall(r"name: (.+)", prompt)
+        if approximating:
+            self.approximation_asked.extend(names)
         available = prompt.split("## Available MEASURE() references (already translated)")[1]
         available = available.split("\n")[1]
         body = []
@@ -151,6 +159,15 @@ def test_a_guard_failure_is_still_a_refusal():
         assert f"approximation refused: {guard}" in gap.skip_reason, gap.skip_reason
 
 
+def test_a_measure_that_reads_an_untranslated_one_is_never_offered():
+    """Its closest form would put a number of the model's own in place of the missing measure."""
+    measures, endpoint, spec, _ = _run({})
+    assert "Adjusted" not in endpoint.approximation_asked
+    assert "Selected Sales" in endpoint.approximation_asked
+    assert measures["Adjusted"] in spec.untranslatable
+    assert not measures["Adjusted"].approximation
+
+
 def test_off_asks_once_and_places_nothing():
     measures, endpoint, spec, pipeline = _run({"approximations": "off"})
     assert set(endpoint.modes) == {"exact"}
@@ -190,3 +207,43 @@ def test_a_bare_number_for_a_measure_is_refused_by_the_constant_guard():
     assert not measure.is_translatable and not measure.approximation
     assert "approximation refused: " in measure.skip_reason
     assert measure.skip_reason.startswith("LLM declined")
+
+
+async def _reads_the_base(prompt, system_prompt, model, max_tokens=2000):
+    names = re.findall(r"name: (.+)", prompt)
+    body = [
+        {"measure_name": n, "success": True, "sql_expr": "MEASURE(sales_total)", "confidence": "high"}
+        for n in names
+    ]
+    return {"content": json.dumps(body), "usage": {}}
+
+
+def _allselected_run(config):
+    measures = [
+        ("Sales Total", "SUM(Sales[sales_amount])"),
+        ("Channel Total", "CALCULATE([Sales Total], ALLSELECTED(Sales[channel]))"),
+    ]
+    pipeline = MetricViewPipeline(
+        mapping=[
+            {"measure_name": n, "original_name": n, "dax_expression": d, "proposed_allocation": "Sales"}
+            for n, d in measures
+        ],
+        mquery_tables=MQueryParser().parse_json(_MQUERY),
+        config=config,
+        llm_config={"use_llm_fallback": True},
+    )
+    with patch.object(dax_llm_fallback, "_call_llm", _reads_the_base):
+        spec = pipeline.run()["Sales"]
+    return {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}
+
+
+def test_a_models_allselected_answer_is_read_as_all_like_a_rules():
+    """The exact answer MEASURE(base) for CALCULATE([base], ALLSELECTED(c)) gets the window over c
+    and the rule's label; with the option off it keeps the removal guard's refusal."""
+    total = _allselected_run({})["Channel Total"]
+    assert total.is_translatable
+    assert total.window_spec == [{"order": "channel", "range": "all"}]
+    assert total.approximation.startswith("ALLSELECTED('Sales'[channel]) read as ALL")
+    refused = _allselected_run({"approximations": "off"})["Channel Total"]
+    assert not refused.is_translatable and not refused.approximation
+    assert refused.skip_reason.startswith("LLM translation rejected: filter-context removal")

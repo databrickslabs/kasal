@@ -15,7 +15,8 @@ What may be approximated: a measure the model DECLINED (``LLM declined ...``) ot
 or out-of-scope one, and a switch on the query's filters the selection rules could not read
 (``ISFILTERED`` / ``HASONEVALUE`` / ``ISINSCOPE`` combined with ``&&`` / ``||``, or inside an
 expression), which the exact round never asks about. A measure whose answer a guard rejected in the
-exact round is not offered again: its refusal stands. Nothing translated is ever offered.
+exact round is not offered again: its refusal stands. Nothing translated is ever offered, and
+nothing that reads an untranslated measure (``reads_untranslated``).
 
 The time-intelligence gate of the exact round applies here too (period-shift math is declined
 unless the reconciliation loop validates it).
@@ -24,7 +25,8 @@ unless the reconciliation loop validates it).
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Iterable, Mapping
 
 from . import approximations
 from .data_classes import TranslationResult
@@ -39,6 +41,9 @@ _SELECTION_TESTS = "ISFILTERED/HASONEVALUE/ISINSCOPE"
 #: Classes that are not a number a view can approximate.
 _NOT_A_MEASURE = frozenset({"display_layer", "out_of_scope"})
 REFUSED = "approximation refused: "
+_REF = re.compile(r"\[([^\]]+)\]")
+#: An unqualified ``[Name]``: a measure reference in DAX (a column is written ``Table[col]``).
+_BARE_REF = re.compile(r"(?<![\w'\]\)])\[([^\]]+)\]")
 
 APPROXIMATION_MODE = """
 
@@ -70,6 +75,23 @@ def eligible(measure: TranslationResult) -> bool:
     if (measure.dax_class or "") in _NOT_A_MEASURE:
         return False
     return reason.startswith(DECLINED) or _SELECTION_TESTS in reason
+
+
+def reads_untranslated(
+    measure: TranslationResult, untranslated: set[str], translated: set[str]
+) -> bool:
+    """Whether the DAX reads a measure that has no translation in the view: a ``'T'[Name]`` or
+    ``[Name]`` of a known untranslated measure, or a bare ``[Name]`` (a measure reference) that is
+    no translated measure of the view. Such a measure is not offered: its closest form would put a
+    number of the model's own in place of the missing measure (a what-if value read as 0 was the
+    case found), which is a folded value, not an approximation. Once the measure it reads is
+    translated or approximated, it is offered again in exact mode and inherits the label
+    (``approximations.inherit``)."""
+    own = {measure.original_name.strip().lower()}
+    dax = measure.dax_expression or ""
+    refs = {ref.strip().lower() for ref in _REF.findall(dax)} - own
+    bare = {ref.strip().lower() for ref in _BARE_REF.findall(dax)} - own
+    return bool(refs & untranslated or bare - translated)
 
 
 def _prompt(
@@ -128,12 +150,25 @@ async def approximate_declined(
     time_intel_enabled: bool,
     apply: Callable[..., None],
     batch_size: int,
+    other_untranslated: Iterable[str] = (),
+    translated_names: Iterable[str] = (),
 ) -> set[str]:
     """Offer every eligible measure once to the approximation mode. Returns the lower-case Power
-    BI names placed as approximations (their names are added to ``base_names`` by the caller)."""
+    BI names placed as approximations (their names are added to ``base_names`` by the caller).
+    ``other_untranslated``: Power BI names of the view's measures with no translation that are
+    not in ``measures`` (a what-if reader the parameter route holds back, for one);
+    ``translated_names``: Power BI names of the view's translated measures."""
     from . import dax_llm_fallback as fallback  # the endpoint call and the parser live there
 
-    offered = [m for m in measures if eligible(m)]
+    untranslated = {m.original_name.strip().lower() for m in measures if not m.is_translatable}
+    untranslated |= {name.strip().lower() for name in other_untranslated}
+    translated = {name.strip().lower() for name in translated_names}
+    translated |= {m.original_name.strip().lower() for m in measures if m.is_translatable}
+    offered = [
+        m
+        for m in measures
+        if eligible(m) and not reads_untranslated(m, untranslated, translated)
+    ]
     placed: set[str] = set()
     for start in range(0, len(offered), max(batch_size, 1)):
         batch = offered[start : start + max(batch_size, 1)]
