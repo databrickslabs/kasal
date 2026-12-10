@@ -47,6 +47,17 @@ def _what_if_lines(param: dict) -> list[str]:
     ]
 
 
+def _grouping_lines(param: dict) -> list[str]:
+    """A test of the query's filters (``selection_grouping``): 0 (default) or 1."""
+    return [
+        f"  # {param['selector']}: pass 1 where Power BI's test is true; "
+        "0 (default): the grand total",
+        f"  - name: {param['name']}",
+        f"    data_type: {param['data_type']}",
+        f"    default: {int(param['default'])}",
+    ]
+
+
 def parameter_block_lines(
     parameters: list[dict], written_sql: Iterable[str]
 ) -> list[str]:
@@ -64,10 +75,14 @@ def parameter_block_lines(
         if param.get("kind") == "what_if":
             lines.extend(_what_if_lines(param))
             continue
+        if param.get("kind") == "grouping":
+            lines.extend(_grouping_lines(param))
+            continue
         options = ", ".join(_quote(v) for v in param["allowed_values"])
+        unset = " (nothing selected)" if param.get("nothing_selected") else ""
         lines.append(
             f"  # {param['selector']}: allowed values {options}; "
-            f"default {_quote(str(param['default']))}"
+            f"default {_quote(str(param['default']))}{unset}"
         )
         lines.append(f"  - name: {param['name']}")
         lines.append(f"    data_type: {param['data_type']}")

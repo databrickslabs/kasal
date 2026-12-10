@@ -103,6 +103,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "result_as_answer",
             "scan_data_json",
             "schema_name",
+            "selection_measures",
             "source_columns_json",
             "static_ranks",
             "tenant_id",

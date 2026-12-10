@@ -10,7 +10,14 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from . import ratio_under_removal, share_of_total, stated_differences, static_ranks, what_if_values
+from . import (
+    ratio_under_removal,
+    selection_measures,
+    share_of_total,
+    stated_differences,
+    static_ranks,
+    what_if_values,
+)
 from .data_classes import MetricViewSpec
 
 
@@ -36,4 +43,6 @@ def add_helpers(host: _HelperHost) -> list[str]:
     # After the what-if pass: the rank pass reads each measure's own DAX, which that pass restores.
     changed.update(static_ranks.add_static_ranks(host.all_specs, host.config, host._limitations))
     stated_differences.apply(host.all_specs)
+    # Last: a measure that reads a selection measure carries its difference too.
+    selection_measures.inherit_differences(host.all_specs)
     return sorted(changed)

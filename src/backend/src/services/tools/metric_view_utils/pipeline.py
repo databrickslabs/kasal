@@ -60,6 +60,7 @@ from .source_layer_binding import (
     read_from_source_layer,
     source_layer_naming,
 )
+from .selection_measures import resolve_dependents
 from .slicer_parameters import (
     SlicerReport,
     ViewSlicerPlan,
@@ -679,13 +680,12 @@ class MetricViewPipeline:
     def _slicer_plan(
         self, table_key: str, dax_measures: list[dict]
     ) -> ViewSlicerPlan | None:
-        """The selector plan of one view (config ``slicer_parameters``); None when it is off
-        or the model has no relationships (then no selector can be told from a column)."""
+        """The selection plan of one view (option ``selection_measures``); None when it is off.
+        With no relationships, no selector can be told from a column: only the tests of the
+        query's filters are planned."""
         if not slicer_parameters_enabled(self.config):
             return None
         connected = connected_tables(self._model_relationships + self._inactive_rels)
-        if not connected:
-            return None
         llm = bool((self.llm_config or {}).get("use_llm_fallback"))
         mode = (self.llm_config or {}).get("translation_mode", "llm_first")
         taken = {
@@ -709,8 +709,6 @@ class MetricViewPipeline:
         if not slicer_parameters_enabled(self.config):
             return
         connected = connected_tables(self._model_relationships + self._inactive_rels)
-        if not connected:
-            return
         fact_keys = {k for k, t in self.mquery_tables.items() if t.is_fact and t.source_table}
         fact_keys |= set((self.config.get("mapping_only_tables") or {}).keys())
         rehome_candidates(self.mapping, fact_keys, connected)
@@ -722,12 +720,9 @@ class MetricViewPipeline:
         connected = connected_tables(self._model_relationships + self._inactive_rels)
         placed = set(self._slicer.best)
         for name in unplaced_candidates(self.mapping, connected, placed):
-            reason = (
-                "no metric view carries the measure's table"
-                if connected
-                else "no relationships supplied"
+            self._slicer.record(
+                name, "declined", "no metric view carries the measure's table"
             )
-            self._slicer.record(name, "declined", reason)
         if self._slicer.best:
             self._limitations["slicer_parameters"] = self._slicer.as_dict()
 
@@ -781,7 +776,12 @@ class MetricViewPipeline:
 
         spec.fact_columns = self._fact_columns(table_key, table_info)
         if plan is not None:
-            finish_view(plan, spec, self.translator, self._slicer)
+            resolve_dependents(
+                spec,
+                finish_view(plan, spec, self.translator, self._slicer),
+                resolve_var_chain_fn=MetricViewPipeline._resolve_var_chain,
+                extract_divide_args_fn=MetricViewPipeline._extract_divide_args_static,
+            )
         add_join_key_dimensions(spec, self._dimension_exclusions.get(table_key, ()))
         return spec
 
