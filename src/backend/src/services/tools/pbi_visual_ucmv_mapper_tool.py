@@ -17,12 +17,20 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
 from src.services.tools.dashboard_creator_utils import calendar_rows_filter
+from src.services.tools.dashboard_creator_utils.mapping_prompt import mapping_prompt
 from src.services.tools.dashboard_creator_utils.mapping_facts import (
     with_visual_facts as _with_visual_facts,
 )
 from src.services.tools.dashboard_creator_utils.report_items import (
+    page_names,
     resolve_slicers,
     split_report_items,
+)
+from src.services.tools.dashboard_creator_utils.visual_matching import (
+    check_answer,
+    mapping_of,
+    match_visual,
+    view_info,
 )
 
 # SEC #3: dashboard SQL becomes a stored Lakeview dataset query that runs when
@@ -37,12 +45,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-
-def _q(name: str, dotted: bool = False) -> str:
-    """Back-quote an identifier for Spark SQL, escaping embedded backticks, so a
-    model-supplied name cannot leave it. ``dotted`` quotes ``a.b.c`` part by part."""
-    parts = str(name).split(".") if dotted else [str(name)]
-    return ".".join("`" + p.replace("`", "``") + "`" for p in parts)
+#: Visuals per model call: an answer is about 300 tokens, the reply is capped at 8000.
+_LLM_BATCH = 20
 
 
 class PBIVisualUCMVMapperSchema(BaseModel):
@@ -104,6 +108,7 @@ class PBIVisualUCMVMapperTool(BaseTool):
             "dashboard_title",
             "databricks_host",
             "llm_model",
+            "model_matching",
         )
         # Seed ucmv_output so flow_methods.py injection check fires
         default_config: dict = {"ucmv_output": None}
@@ -179,13 +184,11 @@ class PBIVisualUCMVMapperTool(BaseTool):
 
             dims = [
                 d.get("name", "")
-                for d in (spec.get("dimensions") or [])[:20]
+                for d in (spec.get("dimensions") or [])
                 if d.get("name") and not calendar_rows_filter.is_fact_row(d)
             ]
             meas = [
-                m.get("name", "")
-                for m in (spec.get("measures") or [])[:20]
-                if m.get("name")
+                m.get("name", "") for m in (spec.get("measures") or []) if m.get("name")
             ]
             comment = (spec.get("comment") or "").split("\n")[0]
             summaries.append(
@@ -219,6 +222,20 @@ class PBIVisualUCMVMapperTool(BaseTool):
             if names:
                 found[summary["view_name"]] = names
         return found
+
+    def _catalog(self, ucmv_data: dict, summaries: list) -> list:
+        """Every name of each deployed view (``visual_matching.view_info``)."""
+        yaml_specs = ucmv_data.get("yaml", {})
+        out = []
+        for summary in summaries:
+            text = yaml_specs.get(summary["key"]) or ""
+            spec = self._parse_yaml_spec(text)
+            out.append(
+                view_info(
+                    summary["view_name"], spec if isinstance(spec, dict) else {}, text
+                )
+            )
+        return out
 
     def _view_facts(self, ucmv_data: dict, summaries: list) -> tuple[dict, dict]:
         """``(dimensions, measure formats)`` of the deployed views, by view name."""
@@ -310,95 +327,8 @@ class PBIVisualUCMVMapperTool(BaseTool):
         measures_data: Optional[dict],
         dashboard_title: str,
     ) -> str:
-        """Build the LLM mapping prompt."""
-        # Format UCMV summaries
-        ucmv_text = ""
-        for s in ucmv_summaries[:15]:
-            ucmv_text += f"\n### Metric View: {s['view_name']}\n"
-            if s["comment"]:
-                ucmv_text += f"Description: {s['comment']}\n"
-            if s["dimensions"]:
-                ucmv_text += f"Dimensions: {', '.join(s['dimensions'][:15])}\n"
-            if s["measures"]:
-                ucmv_text += f"Measures: {', '.join(s['measures'][:15])}\n"
-
-        # Format PBI visuals
-        visual_text = ""
-        for v in visuals[:50]:
-            visual_text += (
-                f"\n- visual_id: {v['visual_id']}, page: {v['page_name']}, "
-                f"type: {v['visual_type']}, "
-                f"pbi_measures: {v['measures']}, "
-                f"pbi_columns: {v.get('columns', [])}, "
-                f"pbi_tables: {v['tables']}\n"
-            )
-
-        # Optional DAX → SQL translations for measure name hints
-        measure_hints = ""
-        if measures_data:
-            try:
-                measures_list = measures_data if isinstance(measures_data, list) else []
-                if isinstance(measures_data, dict):
-                    measures_list = measures_data.get("measures", [])
-                for m in measures_list[:30]:
-                    pbi_name = m.get("measure_name") or m.get("name", "")
-                    proposed_table = m.get("proposed_allocation") or m.get(
-                        "fact_table", ""
-                    )
-                    if pbi_name:
-                        measure_hints += (
-                            f"  - PBI '{pbi_name}' → table '{proposed_table}'\n"
-                        )
-            except Exception:
-                pass
-
-        hint_section = ""
-        if measure_hints:
-            hint_section = (
-                f"\n## PBI Measure Allocations (hints for matching):\n{measure_hints}"
-            )
-
-        return f"""I need to map Power BI report visuals to Databricks UC Metric View metric views.
-
-## Deployed UC Metric Views:
-{ucmv_text}
-{hint_section}
-## Power BI Visuals to Map:
-{visual_text}
-
-## Task:
-For each PBI visual, find the best matching UC Metric View and generate a SQL query.
-
-Rules:
-1. Match PBI measure names to UCMV measure names using fuzzy/semantic matching
-   (e.g. "Revenue" → "total_revenue", "Qty" → "production_quantity")
-2. Pick the UCMV metric view whose measures best match the visual's PBI measures
-3. For dimensions: use the UCMV dimensions that match the visual's pbi_columns first
-   (axis / legend / rows), otherwise pick suitable ones based on visual type
-   - barChart/lineChart: pick 1-2 categorical/temporal dimensions
-   - tableEx/matrix: list up to 3 relevant dimensions
-   - card/kpiVisual: no GROUP BY needed (aggregate only)
-4. Generate SQL: SELECT [dims,] MEASURE(m1), MEASURE(m2) FROM view GROUP BY [dims]
-5. For each visual generate a descriptive chart_title
-6. If no good match exists, set ucmv_view to null and sql to null
-
-Output a JSON array ONLY, no markdown, no extra text:
-[
-  {{
-    "visual_id": "<from input>",
-    "page_name": "<from input>",
-    "visual_type": "<from input>",
-    "chart_title": "<descriptive title>",
-    "ucmv_view": "<catalog.schema.view_name or null>",
-    "dimensions": ["dim1", "dim2"],
-    "measures": ["measure_name1", "measure_name2"],
-    "sql": "<SELECT ... FROM ... GROUP BY ... or null>"
-  }}
-]
-
-Dashboard title: "{dashboard_title}"
-Map ALL {len(visuals)} visuals. Return the complete JSON array.
-"""
+        """Build the LLM mapping prompt (``mapping_prompt``)."""
+        return mapping_prompt(visuals, ucmv_summaries, measures_data, dashboard_title)
 
     def _parse_llm_response(self, response_text: str) -> list:
         """Extract JSON array from LLM response."""
@@ -443,49 +373,131 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
                 m["sql"] = None
         return result
 
-    def _fallback_mapping(self, visuals: list, ucmv_summaries: list) -> list:
-        """Simple structural fallback when LLM is unavailable."""
-        mappings = []
-        # Use the first UCMV view as a blanket fallback
-        default_view = ucmv_summaries[0]["view_name"] if ucmv_summaries else None
-        default_measures = ucmv_summaries[0]["measures"][:2] if ucmv_summaries else []
-        default_dims = ucmv_summaries[0]["dimensions"][:1] if ucmv_summaries else []
+    def _fallback_mapping(
+        self, visuals: list, ucmv_summaries: list, reason: str = ""
+    ) -> list:
+        """Visuals no view was found for: not mapped, each with its reason.
 
-        for v in visuals:
-            view = default_view
-            measures = default_measures
-            dims = default_dims
-            sql = None
-            # Names come from metric-view YAML and tool arguments, and the SQL
-            # is stored as a dashboard query: quote them, and gate it exactly
-            # like the LLM path above.
-            if view and measures:
-                from_view = _q(view, dotted=True)
-                if v["visual_type"] in ("card", "kpiVisual"):
-                    measure_expr = ", ".join(f"MEASURE({_q(m)})" for m in measures[:1])
-                    sql = f"SELECT {measure_expr} FROM {from_view}"  # names back-quoted; gated read-only below — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                elif dims:
-                    dim_expr = ", ".join(_q(d) for d in dims)
-                    measure_expr = ", ".join(f"MEASURE({_q(m)})" for m in measures)
-                    sql = f"SELECT {dim_expr}, {measure_expr} FROM {from_view} GROUP BY {dim_expr}"  # names back-quoted; gated read-only below — nosemgrep: tmp.databricks.sql-injection.fstring-select
-            if sql and not _is_safe_select_sql(sql):
-                logger.warning(
-                    "Dropping unsafe fallback dashboard SQL for %s", v["visual_id"]
-                )
-                sql = None
-            mappings.append(
-                {
-                    "visual_id": v["visual_id"],
-                    "page_name": v["page_name"],
-                    "visual_type": v["visual_type"],
-                    "chart_title": f"{v['page_name']} - {v['visual_type']}",
-                    "ucmv_view": view,
-                    "dimensions": dims,
-                    "measures": measures,
-                    "sql": sql,
-                }
+        There is no blanket mapping onto some view: a widget reading other measures than
+        the visual's would count as rebuilt and show the wrong numbers.
+        """
+        why = reason or "no deployed metric view has its measures by name"
+        return [mapping_of(v, None, why) for v in visuals]
+
+    def _llm_mappings(
+        self,
+        visuals: list,
+        ucmv_summaries: list,
+        measures_data: Optional[dict],
+        dashboard_title: str,
+        llm_model: str,
+    ) -> list:
+        """The model's answers for ``visuals``, asked in batches of ``_LLM_BATCH``."""
+        if not llm_model.startswith("databricks/"):
+            llm_model = f"databricks/{llm_model}"
+        answers: list = []
+        for start in range(0, len(visuals), _LLM_BATCH):
+            batch = visuals[start : start + _LLM_BATCH]
+            prompt = self._build_prompt(
+                batch, ucmv_summaries, measures_data, dashboard_title
             )
-        return mappings
+            self._scan_prompt(prompt)
+            logger.info(
+                f"[PBIVisualMapper] Calling LLM ({llm_model}) for {len(batch)} visuals"
+            )
+            answers += self._parse_llm_response(self._call_llm(prompt, llm_model))
+        logger.info(f"[PBIVisualMapper] LLM returned {len(answers)} mappings")
+        return answers
+
+    def _model_pass(
+        self, left: list, catalog: list, ucmv_summaries: list, ask: tuple
+    ) -> dict:
+        """``{visual_id: mapping}`` for the visuals not matched by name, from the model's
+        checked answers; a visual the model does not settle keeps its reason."""
+        measures_data, dashboard_title, llm_model, host_override = ask
+        visuals = [v for v, _ in left]
+        reasons = {str(v["visual_id"]): why for v, why in left}
+        try:
+            auth = self._authenticate(host_override=host_override)
+            if not auth:
+                raise RuntimeError("authentication failed")
+            answers = self._llm_mappings(
+                visuals, ucmv_summaries, measures_data, dashboard_title, llm_model
+            )
+        except Exception as e:  # noqa: BLE001 — the visuals stay unmapped, with the reason
+            logger.warning(f"[PBIVisualMapper] model not used: {e}")
+            return {
+                str(v["visual_id"]): mapping_of(
+                    v, None, f"{reasons[str(v['visual_id'])]} (model not available)"
+                )
+                for v in visuals
+            }
+        by_id = {str(a.get("visual_id")): a for a in answers if isinstance(a, dict)}
+        out: dict = {}
+        for visual in visuals:
+            vid = str(visual["visual_id"])
+            answer = by_id.get(vid)
+            if answer is None or not answer.get("ucmv_view"):
+                out[vid] = mapping_of(visual, None, reasons[vid])
+                continue
+            match, why = check_answer(answer, visual, catalog)
+            out[vid] = mapping_of(
+                visual, match, f"{reasons[vid]}; the model's answer: {why}"
+            )
+            if match and answer.get("chart_title"):
+                out[vid]["chart_title"] = str(answer["chart_title"])
+        return out
+
+    def _map_visuals(
+        self,
+        visuals: list,
+        ucmv_summaries: list,
+        measures_data: Optional[dict],
+        dashboard_title: str,
+        llm_model: str,
+        host_override: Optional[str],
+        catalog: Optional[list] = None,
+    ) -> list:
+        """One mapping per visual, in report order: by name first; the model is asked
+        only about the rest, and its answers are checked against the views."""
+        if catalog is None:
+            catalog = self._catalog({}, ucmv_summaries)
+        found: dict = {}
+        left: list = []
+        for visual in visuals:
+            match, why = match_visual(visual, catalog)
+            if match is not None:
+                found[str(visual["visual_id"])] = mapping_of(visual, match)
+            else:
+                left.append((visual, why))
+        logger.info(
+            f"[PBIVisualMapper] {len(found)} visual(s) matched by name, {len(left)} left"
+        )
+        if left and not self._model_matching():
+            found.update(
+                {str(v["visual_id"]): mapping_of(v, None, why) for v, why in left}
+            )
+        elif left:
+            found.update(
+                self._model_pass(
+                    left,
+                    catalog,
+                    ucmv_summaries,
+                    (measures_data, dashboard_title, llm_model, host_override),
+                )
+            )
+        return [found[str(v["visual_id"])] for v in visuals]
+
+    def _model_matching(self) -> bool:
+        """``model_matching`` (configuration, default off): ask the model about the visuals
+        whose measures were not found by name. Off by default: on real reports the model
+        offers another measure (a budget figure for an actual, counts for a ratio) far more
+        often than the same one under another name, and such a widget would count as rebuilt
+        while showing a different number."""
+        raw = self._default_config.get("model_matching")
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("true", "1", "yes", "on")
+        return bool(raw)
 
     # ──────────────────────────────────────────────────────────────────────────
     # Main _run
@@ -593,65 +605,6 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         except Exception as e:  # noqa: BLE001 — scan is advisory, never blocks
             logger.debug(f"[PBIVisualMapper] injection scan skipped: {e}")
 
-    def _llm_mappings(
-        self,
-        visuals: list,
-        ucmv_summaries: list,
-        measures_data: Optional[dict],
-        dashboard_title: str,
-        llm_model: str,
-    ) -> list:
-        """Mappings from the LLM; the structural fallback when it returns none."""
-        if not llm_model.startswith("databricks/"):
-            llm_model = f"databricks/{llm_model}"
-        prompt = self._build_prompt(
-            visuals, ucmv_summaries, measures_data, dashboard_title
-        )
-        self._scan_prompt(prompt)
-        logger.info(
-            f"[PBIVisualMapper] Calling LLM ({llm_model}) for {len(visuals)} visuals"
-        )
-        visual_mappings = self._parse_llm_response(self._call_llm(prompt, llm_model))
-        logger.info(f"[PBIVisualMapper] LLM returned {len(visual_mappings)} mappings")
-        if not visual_mappings:
-            logger.warning(
-                "[PBIVisualMapper] LLM returned no mappings — using structural fallback"
-            )
-            return self._fallback_mapping(visuals, ucmv_summaries)
-        return visual_mappings
-
-    def _map_visuals(
-        self,
-        visuals: list,
-        ucmv_summaries: list,
-        measures_data: Optional[dict],
-        dashboard_title: str,
-        llm_model: str,
-        host_override: Optional[str],
-    ) -> list:
-        """Authenticate, then map with the LLM; the structural fallback when auth or the call fails."""
-        try:
-            auth = self._authenticate(host_override=host_override)
-            if not auth:
-                logger.warning(
-                    "[PBIVisualMapper] Authentication failed — using structural fallback"
-                )
-                return self._fallback_mapping(visuals, ucmv_summaries)
-        except Exception as e:
-            logger.warning(
-                f"[PBIVisualMapper] Auth error — using structural fallback: {e}"
-            )
-            return self._fallback_mapping(visuals, ucmv_summaries)
-        try:
-            return self._llm_mappings(
-                visuals, ucmv_summaries, measures_data, dashboard_title, llm_model
-            )
-        except Exception as e:
-            logger.error(
-                f"[PBIVisualMapper] LLM call failed: {e} — using structural fallback"
-            )
-            return self._fallback_mapping(visuals, ucmv_summaries)
-
     def _run(self, **kwargs: Any) -> str:
         def _get(key: str) -> Any:
             val = kwargs.get(key)
@@ -700,8 +653,11 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         logger.info(
             f"[PBIVisualMapper] Found {len(ucmv_summaries)} deployed metric views"
         )
-        resolved_slicers = resolve_slicers(slicers, ucmv_summaries)
+        view_catalog = self._catalog(ucmv_data, ucmv_summaries)
         dims, view_formats = self._view_facts(ucmv_data, ucmv_summaries)
+        resolved_slicers = resolve_slicers(
+            slicers, [{"view_name": v, "dimensions": d} for v, d in dims.items()]
+        )
 
         # ── 3. Optional measures_json, 4-5. authenticate and map
         measures_data = self._parse_measures(_get("measures_json"))
@@ -712,6 +668,7 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
             dashboard_title,
             llm_model,
             host_override,
+            view_catalog,
         )
         return self._build_output(
             visual_mappings,
@@ -724,6 +681,7 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
             visuals,
             view_formats,
             self._view_calendar_rows(ucmv_data, ucmv_summaries),
+            page_names(report_data),
         )
 
     def _build_output(
@@ -738,6 +696,7 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
         visuals: Optional[list] = None,
         view_formats: Optional[dict] = None,
         view_calendar_rows: Optional[dict] = None,
+        pages: Optional[list] = None,
     ) -> str:
         """Assemble the final output JSON (titles, formats and calendar-rows filter applied first)."""
         visual_mappings = _with_visual_facts(
@@ -757,6 +716,8 @@ Map ALL {len(visuals)} visuals. Return the complete JSON array.
             # Slicers with their columns resolved to metric view dimensions (tool 95
             # builds filter widgets from them) and visuals that were not mapped.
             "slicers": slicers or [],
+            # The report's pages in order: tool 95 keeps a page with nothing rebuilt.
+            "pages": pages or [],
             "skipped_visuals": skipped or [],
             # Every dimension of each metric view a visual is mapped to: tool 95 resolves
             # bookmark filters and drill-through fields on columns no visual shows.

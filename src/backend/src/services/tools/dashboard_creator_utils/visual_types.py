@@ -11,7 +11,11 @@ Every Power BI visual gets one rule and therefore one coverage status:
 
 Visual type ids are the PBIR / report-layout ``visualType`` values. A custom visual's id is
 its name followed by the id it was published under (``ChicletSlicer1448559807354``), so
-custom visuals are matched by the name they start with (``CUSTOM_RULES``).
+custom visuals are matched by the name they start with (``CUSTOM_RULES``). Any other type is
+matched by a word in its name (``_KEYWORDS``: a "...Slicer" is a filter, a "...Gauge" a counter,
+a "...Bar..." bars) to the nearest standard widget, approximated, with the type named in the
+note. What matches nothing is shown as a table (``table_fallback``). Lakeview has no public spec
+for a custom (marketplace-style) widget, so the nearest standard widget is the closest rebuild.
 """
 
 from __future__ import annotations
@@ -121,6 +125,11 @@ RULES: dict[str, VisualRule] = {
         note="matrix flattened to a table (no row / column hierarchy)",
     ),
     # maps: no geographic roles in the visual references, so the data is a table
+    "esriVisual": _rule(
+        *_TABLE,
+        "table_fallback",
+        note="ArcGIS map: geographic roles unknown, data shown as table",
+    ),
     "map": _rule(
         *_TABLE,
         "table_fallback",
@@ -147,6 +156,8 @@ RULES: dict[str, VisualRule] = {
     # slicers
     "slicer": _rule("", 2, "filter"),
     "advancedSlicerVisual": _rule("", 2, "filter"),
+    "listSlicer": _rule("", 2, "filter"),
+    "textSlicer": _rule("", 2, "filter"),
     # nothing to migrate
     **{
         t: _rule("", 0, "decorative")
@@ -173,6 +184,9 @@ RULES: dict[str, VisualRule] = {
             "rVisual",
         )
     },
+    "rdlVisual": _rule(
+        "", 0, "unsupported", note="paginated report visual, not rebuilt"
+    ),
 }
 
 #: Custom visuals, by the name their type id starts with. Only types seen in real reports
@@ -194,9 +208,49 @@ _FALLBACK = _rule(
     *_TABLE, "table_fallback", note="visual type without a mapping, data shown as table"
 )
 
+#: Words in the type id of a visual no rule names -> the nearest standard widget. Checked in
+#: this order (a "TimelineSlicer" is a slicer, a "lineDotChart" a line).
+_KEYWORDS: tuple[tuple[tuple[str, ...], tuple[str, int, bool]], ...] = (
+    (("slicer", "filter", "timeline"), ("", 2, False)),
+    (("gauge", "card", "kpi"), ("counter", 2, False)),
+    (("table", "matrix", "grid"), ("table", 2, False)),
+    (("tornado",), ("bar", 3, True)),
+    (("bar", "column", "bullet", "histogram", "mekko"), ("bar", 3, False)),
+    (("area",), ("area", 3, False)),
+    (("line",), ("line", 3, False)),
+    (("pie", "donut", "doughnut"), ("pie", 3, False)),
+    (("scatter", "bubble"), ("scatter", 3, False)),
+)
+
+
+def _by_keyword(name: str) -> VisualRule | None:
+    """The nearest standard widget for a type id no rule names, by a word in it."""
+    lowered = name.lower()
+    if "map" in lowered:
+        return _rule(
+            *_TABLE,
+            "table_fallback",
+            note=f"{name}: a map, geographic roles unknown, data shown as table",
+        )
+    for words, (widget, version, horizontal) in _KEYWORDS:
+        if not any(word in lowered for word in words):
+            continue
+        if not widget:
+            return _rule("", 2, "filter")
+        return _rule(
+            widget,
+            version,
+            "approximated",
+            horizontal=horizontal,
+            note=f"{name} shown as {widget} (the nearest standard widget; its own "
+            "rendering is lost)",
+        )
+    return None
+
 
 def rule_for(visual_type: str) -> VisualRule:
-    """The rule of a Power BI visual type; unknown types become a table."""
+    """The rule of a Power BI visual type: the table, a custom visual by the name it starts
+    with, a word in its name, else a table."""
     name = visual_type or ""
     rule = RULES.get(name)
     if rule is not None:
@@ -208,4 +262,13 @@ def rule_for(visual_type: str) -> VisualRule:
         rest = name[len(prefix) :]
         if not rest or rest[0].isdigit() or rest[0].isupper():
             return custom
+    if name and name != "unknown":
+        found = _by_keyword(name)
+        if found is not None:
+            return found
+        return _rule(
+            *_TABLE,
+            "table_fallback",
+            note=f"visual type {name} without a mapping, data shown as table",
+        )
     return _FALLBACK

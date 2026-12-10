@@ -214,6 +214,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "databricks_host",
             "llm_model",
             "measures_json",
+            "model_matching",
             "report_references_json",
             "report_references_override",
             "result_as_answer",

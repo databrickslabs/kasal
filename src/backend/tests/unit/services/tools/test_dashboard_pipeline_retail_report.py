@@ -338,3 +338,104 @@ def test_the_creator_puts_the_titles_and_number_formats_on_the_widgets():
         "abbreviation": "none",
         "decimalPlaces": {"type": "exact", "places": 2},
     }
+
+
+# ── a harder made-up report: what the first real reports had and the fixture lacked ──
+
+# visual id, page, type, measures, columns, roles, sync group
+_EXTRA = [
+    ("v_year_slicer_2", "Overview", "slicer", [], ["Calendar.year"],
+     {"Values": ["Calendar.year"]}, "Year"),
+    ("g_cards", "Overview", "group", [], [], None, ""),
+    ("v_notes_text", "Notes", "textbox", [], [], None, ""),
+    ("v_selector_card", "Products", "card", ["Selected Metric"], [], None, ""),
+    ("v_filtered_card", "Products", "card", ["Units Sold"], ["Mapping.metric_label"],
+     {"Values": ["Sales.Units Sold"]}, ""),
+    ("v_gauge", "Products", "linearGauge9F2B3C", ["Gross Margin"], [], None, ""),
+]  # fmt: skip
+
+
+def _extended_references():
+    """The benchmark report plus: the year slicer synced onto ``Overview`` (sync group
+    ``Year``), a visual group, a page of text only, a card on a selector measure no view
+    has, a card whose visual-level filter is on a disconnected table, and a custom gauge."""
+    refs = fx.report_references()
+    for v in refs["visuals"]:
+        if v["visual_id"] == "v_year_slicer":
+            v["sync_group"] = "Year"
+    for vid, page, vtype, measures, columns, roles, group in _EXTRA:
+        item = {
+            "visual_id": vid,
+            "page_name": page,
+            "visual_type": vtype,
+            "measures": measures,
+            "tables": sorted({c.split(".")[0] for c in columns}),
+            "columns": columns,
+            "title": "",
+            "title_shown": True,
+        }
+        if roles:
+            item["roles"] = roles
+        if group:
+            item["sync_group"] = group
+        refs["visuals"].append(item)
+    refs["pages"].append({"page_name": "Notes"})
+    return refs
+
+
+def _extended_mapping():
+    tool = PBIVisualUCMVMapperTool()
+    with patch.object(tool, "_call_llm") as call:
+        raw = tool._run(
+            report_references_json=json.dumps(_extended_references()),
+            ucmv_output=json.dumps(fx.ucmv_output()),
+            catalog=fx.CATALOG,
+            schema_name=fx.SCHEMA,
+            dashboard_title=fx.TITLE,
+        )
+    call.assert_not_called()  # every match is by name; the model is off by default
+    return json.loads(raw)
+
+
+def test_the_harder_report_every_visual_has_a_status_and_a_reason():
+    mapped = _extended_mapping()
+    by_id = {m["visual_id"]: m for m in mapped["visual_mappings"]}
+    assert by_id["v_selector_card"]["unmapped_reason"] == (
+        "measure(s) in no deployed metric view: Selected Metric"
+    )
+    assert by_id["v_filtered_card"]["match_notes"] == [
+        "visual-level filter on Mapping.metric_label not carried"
+    ]
+    assert mapped["pages"] == ["Overview", "Products", "Category detail", "Notes"]
+
+    output, dashboard = create_dashboard(mapped)
+    outcomes = {o["visual_id"]: o for o in output["visual_outcomes"]}
+    assert outcomes["v_selector_card"]["status"] == "unmapped"
+    assert outcomes["v_filtered_card"]["status"] == "approximated"
+    assert outcomes["v_gauge"]["status"] == "approximated"
+    assert "nearest standard widget" in outcomes["v_gauge"]["note"]
+    assert outcomes["g_cards"]["status"] == "decorative"
+    # the synced year slicer: one global filter for both pages
+    for vid in ("v_year_slicer", "v_year_slicer_2"):
+        assert outcomes[vid]["status"] == "filter"
+        assert "sync group 'Year', 2 pages" in outcomes[vid]["note"]
+    # every visual that is not rebuilt as it is says why
+    assert all(
+        o["note"]
+        for o in output["visual_outcomes"]
+        if o["status"] not in ("mapped", "decorative")
+    )
+    pages = [(p["displayName"], p.get("pageType")) for p in dashboard["pages"]]
+    assert ("Notes", "PAGE_TYPE_CANVAS") in pages
+    assert ("Global filters", "PAGE_TYPE_GLOBAL_FILTERS") in pages
+    assert output["visual_coverage"] == {
+        "total": 17,
+        "by_status": {
+            "approximated": 2,
+            "decorative": 3,
+            "filter": 4,
+            "mapped": 7,
+            "unmapped": 1,
+        },
+        "migrated_pct": 92.9,
+    }

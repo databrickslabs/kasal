@@ -10,9 +10,11 @@ It is the last step of the dashboard pipeline: Report References (tool 78) → P
 
 | Power BI | Dashboard | Where |
 |---|---|---|
-| Page | Page | `dashboard_creator_utils/build.py` |
+| Page | Page; a page with nothing rebuilt on it is kept as a text page that says so | `dashboard_creator_utils/build.py`, `sync_filters.py` |
 | Visual | bar, line, area, pie, scatter, counter or table widget on the metric view (`MEASURE()`) | `visual_types.py`, `widgets.py` |
 | Slicer (also the Chiclet Slicer custom visual) | Filter widget on the page | `filters.py` |
+| Slicer synced on two or more pages (sync group) | One filter on the dashboard's global filters page | `sync_filters.py` |
+| Measure translated as a selection parameter (`ISINSCOPE` and the like) | The widget passes `<param> => 1` when it groups by the tested column | `visual_matching.py`, `build.py` |
 | Bookmark with a filter state | A page named after the bookmark: a copy of its page with filter widgets pre-set to the bookmark's selection, or with the filters fixed in the queries | `bookmarks.py`, `bookmark_pages.py`, `features.py` |
 | Drill-through page | The page as a drill-through target, with a filter widget on the drill-through field | `features.py` |
 
@@ -202,9 +204,67 @@ The same section can be added to a migration report in code. `metric_view_utils/
 
 ---
 
-## Custom visuals
+## Visual types
 
-A custom visual's type is its name followed by the id it was published under. Two are known by name: the Chiclet Slicer (`ChicletSlicer…`) is a slicer and becomes a filter widget; HTML Content (`htmlContent…`) renders markup and is reported as `unsupported`. Any other custom visual is shown as a table (`table_fallback`).
+`dashboard_creator_utils/visual_types.py` has one rule per Power BI visual type, and so one coverage status:
+
+| Power BI | Widget | Status |
+|---|---|---|
+| bar / column, clustered, stacked | bar (horizontal for "bar") | mapped |
+| 100 % stacked bar / column / area | bar / area, stacked | approximated: stacked values, not shares |
+| line, area, stacked area | line, area | mapped |
+| line and clustered / stacked column (combo) | bar | approximated: the line series is a column. The editor has a combo chart, but its dashboard file fields are not documented, so it is not written |
+| ribbon, waterfall, funnel, treemap | bar | approximated, what is lost named |
+| pie, donut | pie | mapped / approximated (donut) |
+| scatter | scatter (bars or a counter with one measure) | mapped / approximated |
+| card, new card | counter | mapped |
+| KPI, gauge | counter | approximated: no trend, target, min or max |
+| multi-row card, matrix | table | approximated: no hierarchy |
+| table | table | mapped |
+| slicer, list / text / button slicer, Chiclet Slicer | filter widget | filter |
+| map, filled map, shape map, Azure map, ArcGIS, decomposition tree | table | table_fallback |
+| text box, image, shape, button, page / bookmark navigator, visual group | none | decorative (counted, not in the share) |
+| Q&A, key influencers, smart narrative, R / Python visuals, paginated report visual, HTML Content | none | unsupported |
+
+**Custom (marketplace) visuals.** A custom visual's type is its name followed by the id it was published under. The Chiclet Slicer and HTML Content are known by name. Any other type is matched by a word in its name to the nearest standard widget, `approximated` with the type named in the note: "…slicer", "…filter", "…timeline" become a filter; "…gauge", "…card", "…kpi" a counter; "…table", "…matrix", "…grid" a table; "…bar", "…column", "…bullet", "…histogram" bars ("…tornado" horizontal); "…line", "…area", "…pie" / "…donut", "…scatter" / "…bubble" their chart; "…map" a table. A type that matches nothing is shown as a table (`table_fallback`). Lakeview has no public spec for a custom widget, so the nearest standard widget is the closest rebuild.
+
+---
+
+## Matching visuals to views (tool 94)
+
+The mapper used to send the visuals to a model, at most 50 per run with at most 15 views of 15 measures each, and when the model's reply could not be read it put **every visual on the first view** with that view's first two measures. On a large report that is what happened: all 200 rebuilt widgets read the same calendar view, and the coverage report counted them as rebuilt (37 %).
+
+Now (`dashboard_creator_utils/visual_matching.py`):
+
+1. **By name first.** The generator names each measure after the Power BI measure and writes the Power BI name in its comment (`PBI: <name> · …`); dimensions are named after their columns. A visual's shown measures (its roles, from tool 78: `roles`, e.g. `{"Category": ["Store.region"], "Y": ["Sales.Net Sales"]}`) are looked up in every view; the view holding most of them wins, then the one holding most of its columns. An implicit aggregate (`Sum(T.c)`) reads the view's measure of that column.
+2. **What is not carried is a note, and a note makes the visual `approximated`:** a measure in another view or in none, a column that is not a dimension, a column the widget has no room for (a counter shows none, a pie one, a bar or line two), a **visual-level filter** (a field the visual binds that no role shows).
+3. **A visual whose measures are in no view is `unmapped`**, and its reason names them ("measure(s) in no deployed metric view: …").
+4. **The model, only on request** (`model_matching: true` on tool 94, default off), is asked about the unmatched visuals, in batches of 20, with every view and every name. Its answers are checked: the view must be deployed, the measures and dimensions must be the view's, and a measure that translates another named Power BI measure is refused. A kept answer is `approximated` ("matched by the model, not by name"). It is off by default because on a large real report the model offered a different measure (a budget figure for an actual, raw counts for a ratio) far more often than the same one under another name.
+
+Every visual gets an entry; tool 95 reports the mapper's reason for each unmapped one. The mapper output also lists the report's pages in order (`pages`).
+
+## Synced slicers
+
+A Power BI slicer can be kept in step on several pages (the "Sync slicers" pane); each copy carries the group's name (`syncGroup.groupName`, read by tool 78 as `sync_group`, also from a legacy report). A group whose slicers sit on two or more pages, on one dimension, becomes **one filter on the dashboard's global filters page** (`"pageType": "PAGE_TYPE_GLOBAL_FILTERS"`), bound to every metric-view dataset with the dimension. Each slicer of the group is `filter`, and its note states the difference: the global filter also reaches pages that read a view with the dimension but had no copy of the slicer; a copy on a page where no rebuilt widget reads the dimension is said to filter nothing there. Metric-view mode only; in SQL mode the slicers stay with the page filters, which report them.
+
+A slicer on a column no view has (a disconnected selector table or a field parameter) is `unmapped` with the table named.
+
+## Selection parameters
+
+A measure translated from `ISFILTERED` / `HASONEVALUE` / `ISINSCOPE` reads an `int` parameter of its view, default 0, with a stated difference (`metric_view_utils/selection_grouping.py`). Power BI's test is true on every row of a widget grouped by the tested column. So a mapping whose widget groups by that column gets `view_parameters: {<param>: 1}`, and tool 95 gives the widget its own SQL dataset `SELECT … FROM <view>(<param> => 1) GROUP BY ALL` (the metric-view parameter syntax; a dataset that is the view itself, `asset_name`, cannot pass one). The widget then shows Power BI's value. The tested column is read from the comment the generator writes over the parameter (`# T[c]: pass 1 where …`). A widget not grouped by it reads the default, Power BI's value with nothing selected on the column; both are said in the note, neither lowers the status. A widget on its own SQL dataset is not reached by the page's filter widgets, which its note says. Not yet run against a warehouse: the report this was built for had no parameterised view deployed.
+
+## Coverage before and after (2026-12-10)
+
+Offline: tools 78, 94 and 95 run in-process, the Lakeview API faked, nothing published. "Before" is the code at `e334a831e`.
+
+| Report | Before | After |
+|---|---|---|
+| `example_sales` (benchmark) | 7 of 7 (1 filter, 6 mapped), with the model; without it 4 mapped, 2 approximated, 1 unmapped, all on the first view | 7 of 7 (1 filter, 6 mapped), by name, no model call |
+| Made-up retail report (`retail_report_fixture.py`) | 11 visuals, 100 % | the same |
+| The same, extended (`test_dashboard_pipeline_retail_report.py`: synced slicer, visual group, text page, selector card, filtered card, custom gauge) | 14 of 17 visuals reported, 100 %: the three the model did not answer were left out of the report | 17 visuals, 92.9 %: 7 mapped, 2 approximated, 4 filter, 1 unmapped (its measure is in no view), 3 decorative |
+| A large customer report (11 pages, 858 visuals; its `.pbit`, against its 21 deployed views) | 931 entries, 40.7 % claimed: every widget on one view (the fallback above). With the model: 674 entries (only 50 visuals sent), 19.8 % | 866 entries, 21.7 % by name: 15 mapped, 13 approximated, 36 filter (34 of them synced slicers as 5 global filters), 223 unmapped with a reason, 8 unsupported, 571 decorative (175 visual groups, before `unknown` and unmapped). With `model_matching`: 25.1 % |
+
+On the large report 161 of the 223 unmapped visuals show only measures that are in no deployed view (selector, wrapper and variance measures the generator did not translate); the rest are slicers on disconnected selector tables. Raising that share is the generator's work, not the dashboard's. The published run of that report counted 936 entries (the Fabric definition of the published report, not the `.pbit`); slicer entries are now one per shown column, not per bound column.
 
 ---
 
