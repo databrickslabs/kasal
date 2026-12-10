@@ -99,11 +99,11 @@ from kasal.sdk.redaction import (
     Needles,
     environment_secrets,
     holds_secret,
+    redact_text,
     redacted,
     scrub,
     scrub_text,
     scrubbed,
-    redact_text,
 )
 from kasal.sdk.tool_errors import (
     CATCH_ALL_VIEW,
@@ -280,7 +280,9 @@ def _merged(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
     statement and its mapping: that call rebuilt the view and found nothing to
     put into it (its measures did not survive a check an earlier call could
     not make), so the earlier definition is not what the run produced and must
-    not reach ``metric_views.json`` as something to deploy.
+    not reach ``metric_views.json`` as something to deploy. The same holds for a view
+    the reconciliation loop lists under ``deploy_refused``: it failed to deploy and was
+    not healed, so a deploy step would fail on it.
     """
     merged: dict[str, Any] = {}
     for row in rows:
@@ -290,6 +292,10 @@ def _merged(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
             if isinstance(definitions, dict)
             else set()
         )
+        # The loop's views the warehouse refused, healing included: gone as well.
+        refused = row.get("deploy_refused")
+        if isinstance(refused, dict):
+            emptied |= {str(name) for name in refused}
         for name in emptied:
             merged.pop(name, None)
         items = row.get(key)

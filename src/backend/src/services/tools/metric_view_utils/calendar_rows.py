@@ -37,7 +37,14 @@ rows is not blank, such as ``1 - DIVIDE``, shows that value). So the view gets t
 ``kasal_fact_row`` (1 on the fact's rows, 0 on the calendar's own), and a query grouped by such a
 dimension leaves the group out with ``WHERE kasal_fact_row = 1``. That takes away only the calendar's
 rows: they are all in the empty group, so no other group, and no value, changes (a fact row whose
-key has no match stays, as Power BI's blank member). The dashboard creator adds the condition to each
+key has no match stays, as Power BI's blank member).
+
+Without that filter one more thing would change: a prior-year or previous-period window queried
+without its order dimension (by company, or the grand total) is read at the last period of the
+group, which the calendar's rows move to the calendar's end, in the empty group and at the grand
+total. Such a measure reads the window over the fact's rows unless the query is at one period
+(``calendar_row_offsets.py``), so grouped by a dimension that is not the calendar's it gives the
+value the view without calendar rows gives. The dashboard creator adds the condition to each
 widget grouped by such a dimension (``dashboard_creator_utils/calendar_rows_filter.py``). A measure
 whose value over no rows is not blank carries the stated difference for other queries.
 
@@ -57,6 +64,7 @@ import re
 from collections.abc import Mapping
 
 from . import window_specs
+from .calendar_row_offsets import guard_offset_windows
 from .data_classes import MetricViewSpec
 from .disconnected_totals import COLUMN_PREFIX
 from .source_template import wrap_fact_source
@@ -329,12 +337,18 @@ def _apply(spec: MetricViewSpec) -> tuple[str, dict[str, str]]:
                 "comment": FACT_ROW_COMMENT,
             }
         )
-    return "", {
+    built = {
         "join": str(join.get("name")),
         "fact_column": fact_column,
         "calendar_key": key,
         "fact_row_dimension": FACT_ROW_DIMENSION,
     }
+    # A prior-year or previous-period window read without its order would move to the
+    # calendar's end: it reads the fact's window then (calendar_row_offsets.py).
+    guarded = guard_offset_windows(spec)
+    if guarded:
+        built["offset_windows_on_fact_rows"] = ", ".join(guarded)
+    return "", built
 
 
 def add_calendar_rows(

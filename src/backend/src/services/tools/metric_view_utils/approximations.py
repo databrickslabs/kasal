@@ -31,9 +31,9 @@ Pure functions over the view specs; no I/O.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping
 
+from . import stated_differences
 from .data_classes import MetricViewSpec, TranslationResult
 
 OPTION = "approximations"
@@ -51,7 +51,6 @@ ROW_LIMIT_TEXT = "the model limits each source query to the first "
 _THROUGH = "through ["
 #: A removed target the rules read as ALL although the DAX says ALLSELECTED (``context_removal``).
 ALLSELECTED_KEY = "allselected"
-_REF = re.compile(r"\[([^\]]+)\]")
 _MAX_TEXT = 300
 #: The match bar the reconciliation summary counts against (the benchmark's default).
 _BAR_PCT = 90.0
@@ -92,9 +91,14 @@ def allselected_text(
     targets: Iterable[Mapping[str, object]], windowed: Iterable[str] = ()
 ) -> str:
     """The approximation of a measure whose ``ALLSELECTED`` targets the rules read as ``ALL``;
-    "" when none was. ``windowed``: the view dimensions whose grouping and filter it ignores."""
+    "" when none was. ``windowed``: the view dimensions whose grouping and filter it ignores.
+    """
     names = [
-        f"'{t.get('table')}'[{t.get('column')}]" if t.get("column") else f"'{t.get('table')}'"
+        (
+            f"'{t.get('table')}'[{t.get('column')}]"
+            if t.get("column")
+            else f"'{t.get('table')}'"
+        )
         for t in targets
         if t.get(ALLSELECTED_KEY)
     ]
@@ -119,14 +123,11 @@ def comment_suffix(measure: TranslationResult) -> str:
     return f" · {COMMENT_MARKER}{measure.approximation}"
 
 
-def _refs(measure: TranslationResult) -> set[str]:
-    return {ref.strip().lower() for ref in _REF.findall(measure.dax_expression or "")}
-
-
 def inherit(specs: Mapping[str, MetricViewSpec]) -> list[str]:
     """Label every translated measure that reads an approximated one (transitively, across views).
     Returns the views whose measures changed."""
     measures = [(key, m) for key, spec in specs.items() for m in spec.measures]
+    names = stated_differences.view_names(m for _, m in measures)
     # Lower-case name -> the approximated measures it reads, at the root: (name, own text).
     roots: dict[str, list[tuple[str, str]]] = {
         str(m.original_name or "").lower(): [(str(m.original_name), m.approximation)]
@@ -140,7 +141,10 @@ def inherit(specs: Mapping[str, MetricViewSpec]) -> list[str]:
             original = str(measure.original_name or "").lower()
             if original in roots or measure.helper_of:
                 continue
-            bases = sorted(ref for ref in _refs(measure) if ref in roots)
+            # ``[Name]`` in the DAX and ``MEASURE(name)`` in the SQL: any arithmetic of measures.
+            bases = sorted(
+                ref for ref in stated_differences.reads(measure, names) if ref in roots
+            )
             if not bases:
                 continue
             found = list(dict.fromkeys(root for base in bases for root in roots[base]))
@@ -183,7 +187,9 @@ def listing(specs: Mapping[str, MetricViewSpec]) -> dict[str, object]:
     return {"count": len(rows), "by_source": by_source, "measures": rows}
 
 
-def finish(specs: Mapping[str, MetricViewSpec], config: Mapping[str, object], limitations: dict) -> list[str]:
+def finish(
+    specs: Mapping[str, MetricViewSpec], config: Mapping[str, object], limitations: dict
+) -> list[str]:
     """After every measure is placed: the labels propagate to dependents, and the answer lists
     them. With the option off nothing is written (no measure can carry a label then)."""
     if not enabled(config):
@@ -226,7 +232,9 @@ def _map(value: object) -> Mapping[str, object]:
     return value if isinstance(value, Mapping) else {}
 
 
-def _share(views: Mapping[str, object], keys: set[str], measure: object) -> float | None:
+def _share(
+    views: Mapping[str, object], keys: set[str], measure: object
+) -> float | None:
     """The measure's ``pct_aligned`` in the view's comparison; None when it was not compared."""
     for name, report in views.items():
         if _short_view(name) in keys or str(name) in keys:
@@ -242,7 +250,8 @@ def reconciled(
     answer: Mapping[str, object], bar_pct: float = _BAR_PCT
 ) -> dict[str, object] | None:
     """The approximated measures of a reconciled run with their match share, apart from the rest:
-    which approximations Power BI agrees with. None when the run approximated nothing."""
+    which approximations Power BI agrees with. None when the run approximated nothing.
+    """
     rows = _map(_map(answer.get("limitations")).get(OPTION)).get("measures")
     if not isinstance(rows, list) or not rows:
         return None

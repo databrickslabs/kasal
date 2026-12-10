@@ -13,7 +13,7 @@ compared. It returns None when the measure is not a prior-year measure and has n
 
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from ..metric_view_utils import window_specs
 from ..metric_view_utils.prior_year_dax import unshifted
@@ -70,6 +70,28 @@ def window_shifts_back(window: object) -> bool:
             if _ONE_YEAR_BACK_TEXT.match(offset):
                 return True
     return False
+
+
+#: A prior-year measure of a view with calendar rows reads its window from this helper
+#: (``metric_view_utils.calendar_row_offsets``).
+_CALENDAR_ROWS_HELPER = re.compile(
+    r"\bMEASURE\(\s*`?(\w+_calendar_rows)`?\s*\)", re.IGNORECASE
+)
+
+
+def with_calendar_rows_window(
+    yaml_measure: dict, lookup: Callable[[str], Optional[dict]]
+) -> dict:
+    """The measure as the prior-year check reads it: a measure without a window that picks
+    its value from a ``<m>_calendar_rows`` helper (a view with calendar rows) is judged by
+    the helper's window and expression. Any other measure is returned as it is."""
+    if yaml_measure.get("window"):
+        return yaml_measure
+    found = _CALENDAR_ROWS_HELPER.search(str(yaml_measure.get("expr") or ""))
+    helper = lookup(found.group(1)) if found else None
+    if not helper or not helper.get("window"):
+        return yaml_measure
+    return {**yaml_measure, "expr": helper.get("expr"), "window": helper.get("window")}
 
 
 def judge_prior_year(
@@ -153,7 +175,8 @@ def _step_text(months: int) -> str:
 
 def _steps_back_as_dax(window: object, months: int) -> bool:
     """Whether a window steps back the DAX's own step: a year is ``-1 year`` (or a
-    period key, see ``window_shifts_back``), any other step the same number of months."""
+    period key, see ``window_shifts_back``), any other step the same number of months.
+    """
     if months == -12:
         return window_shifts_back(window)
     return any(

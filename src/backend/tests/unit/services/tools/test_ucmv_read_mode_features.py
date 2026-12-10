@@ -185,7 +185,12 @@ def test_calendar_rows_keep_the_measures_of_a_fact_whose_columns_are_not_known(
             )
         answer = json.loads(raw)
         view = yaml.safe_load(answer["yaml"]["Sales"]) or {}
-        names[option] = {m["name"] for m in view.get("measures") or []}
+        # The helpers of a prior-period window on calendar rows (calendar_row_offsets) aside.
+        names[option] = {
+            m["name"]
+            for m in view.get("measures") or []
+            if not m["name"].endswith(("_calendar_rows", "_fact_rows"))
+        }
     assert names["off"] and names["calendar"] == names["off"]
 
 

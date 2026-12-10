@@ -738,3 +738,19 @@ def test_a_single_pass_answer_does_not_override_the_history(tmp_path):
     execution = {"result": json.dumps(_ucmv_answer(yaml={"v": "answer: true"}))}
     write_run_outputs(tmp_path, execution=execution, history=history, traces=[])
     assert (tmp_path / "metric_views" / "v.yml").read_text() == "stored: true\n"
+
+
+def test_a_view_the_loop_could_not_deploy_is_not_a_definition_of_the_run(tmp_path):
+    # Every cycle stored the view; the warehouse refused it and no heal fixed it, so a deploy
+    # step would fail on it the same way.
+    history = [
+        _history_row(1, "uc_metrics", {"yaml": {"v": "v: 1\n", "flags": "format: x\n"}})
+    ]
+    answer = _loop_answer({"v": "v: 1\n"})
+    answer["deploy_refused"] = {
+        "flags": {"error": "error: refused", "yaml": "format: x\n"}
+    }
+    execution = {"result": json.dumps(answer)}
+    write_run_outputs(tmp_path, execution=execution, history=history, traces=[])
+    assert json.loads((tmp_path / "metric_views.json").read_text()) == {"v": "v: 1\n"}
+    assert not (tmp_path / "metric_views" / "flags.yml").exists()

@@ -46,10 +46,14 @@ def add_helpers(host: _HelperHost) -> list[str]:
         )
     )
     # After the what-if pass: the rank pass reads each measure's own DAX, which that pass restores.
-    changed.update(static_ranks.add_static_ranks(host.all_specs, host.config, host._limitations))
+    changed.update(
+        static_ranks.add_static_ranks(host.all_specs, host.config, host._limitations)
+    )
     # After the ranks (their source is the body the calendar rows wrap), before the totals (a total
     # is on every row, the calendar's rows included).
-    changed.update(calendar_rows.add_calendar_rows(host.all_specs, host.config, host._limitations))
+    changed.update(
+        calendar_rows.add_calendar_rows(host.all_specs, host.config, host._limitations)
+    )
     changed.update(
         disconnected_totals.add_totals(
             host.all_specs,
@@ -63,8 +67,12 @@ def add_helpers(host: _HelperHost) -> list[str]:
     # A source read past a row limit: its measures' approximation or stated difference
     # (source_approximation.py), before both are propagated below.
     changed.update(source_approximation.label_measures(host.all_specs, host.mquery_tables))
-    # Last: a measure that reads a selection measure carries its difference too, and one that
+    # Last: a measure that reads a measure with a stated difference carries it (any arithmetic
+    # of measures), one that reads a selection measure its selection difference, and one that
     # reads an approximated measure its approximation (listed in limitations["approximations"]).
+    changed.update(stated_differences.inherit(host.all_specs))
     selection_measures.inherit_differences(host.all_specs)
-    changed.update(approximations.finish(host.all_specs, host.config, host._limitations))
+    changed.update(
+        approximations.finish(host.all_specs, host.config, host._limitations)
+    )
     return sorted(changed)

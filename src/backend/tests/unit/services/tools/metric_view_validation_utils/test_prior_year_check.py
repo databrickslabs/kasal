@@ -11,6 +11,7 @@ from src.services.tools.metric_view_validation_utils.prior_year_check import (
     judge_prior_year,
     loose_name,
     window_shifts_back,
+    with_calendar_rows_window,
 )
 
 PY_DAX = "CALCULATE([Sales Actual], SAMEPERIODLASTYEAR(Calendar[Date]))"
@@ -189,3 +190,20 @@ class TestPriorYearEndToEnd:
             metrics_view_yaml_path=yaml_path, table_mapping_json_path=mapping_path
         )
         assert _status(result, "orders_py") == "skipped"
+
+
+def test_a_measure_of_a_view_with_calendar_rows_is_judged_by_its_helpers_window():
+    # calendar_row_offsets: the measure picks between two helpers; the first holds the window.
+    guarded = _measure(
+        "CASE WHEN MIN(cal.fiscper_key) = MAX(cal.fiscper_key) "
+        "THEN MEASURE(sales_py_calendar_rows) ELSE MEASURE(sales_py_fact_rows) END"
+    )
+    helpers = {"sales_py_calendar_rows": _measure("MEASURE(sales_actual)", WINDOW)}
+    read = with_calendar_rows_window(guarded, helpers.get)
+    assert read["window"] == WINDOW and read["expr"] == "MEASURE(sales_actual)"
+    judged = judge_prior_year(read, PY_DAX)
+    assert judged is not None and judged.status == "VALID"
+    # Without the helper (or with a window of its own) the measure is read as it is.
+    assert with_calendar_rows_window(guarded, {}.get) is guarded
+    plain = _measure("MEASURE(sales_actual)", WINDOW)
+    assert with_calendar_rows_window(plain, helpers.get) is plain
