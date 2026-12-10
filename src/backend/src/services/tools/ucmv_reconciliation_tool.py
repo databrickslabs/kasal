@@ -552,6 +552,7 @@ class UCMVReconciliationTool(BaseTool):
         # dimension (reconciliation/time_shift.py); the others as before.
         plain, shifted = recon.split_time_shifted(mapping)
         scale = self._scale_check(kwargs, plain, dimension_name, sql_executor)
+        calendar = recon.check_calendar_match(sql_executor, view_name)  # counts only
         sides = (sql_executor, pbi_executor, model_id)
         ucmv_df, pbi_df, report = self._frames(
             plain, dimension_name, dimension_values, reference_years, periods, sides
@@ -585,6 +586,7 @@ class UCMVReconciliationTool(BaseTool):
             result["not_compared"] = not_compared
         if scale is not None:
             result["scale_check"] = scale
+        result["calendar_match"] = calendar
         return result
 
     def _frames(
@@ -786,8 +788,6 @@ class UCMVReconciliationTool(BaseTool):
             except (recon.RunLockHeldError, OSError) as e:
                 return json.dumps({"error": f"Reconciliation not started: {e}"})
 
-        return json.dumps(
-            {"views": views, "overall": view_status.overall(views)},
-            indent=2,
-            default=str,
-        )
+        payload = {"views": views, "overall": view_status.overall(views)}
+        payload["warnings"] = recon.warnings_of(views)
+        return json.dumps(payload, indent=2, default=str)
