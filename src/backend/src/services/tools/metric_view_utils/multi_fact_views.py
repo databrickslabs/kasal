@@ -279,7 +279,39 @@ def _table_ref(name: str) -> str:
     return name if "`" in name else quote_uc_name(name)
 
 
-def _arm(fact: str, spec: MetricViewSpec, columns: Mapping[str, str]) -> Arm:
+def _parents(
+    fact: str, spec: MetricViewSpec, columns: dict[str, str], via: Mapping[str, str]
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """For the columns read through a snowflake chain (``via``): the columns kept, the parent
+    alias each reads, and the parent's LEFT OUTER joins written inside the arm. A parent the
+    fact's view does not keep leaves its column NULL."""
+    kept, parents = dict(columns), {}
+    joins: dict[str, str] = {}
+    for out, parent in via.items():
+        join = next((j for j in spec.joins or [] if str(j.get("name")) == parent), None)
+        if join is None:
+            kept.pop(out, None)
+            continue
+        on = re.sub(
+            r"(?<![\w.`])source\.",
+            "f.",
+            str(join.get("join_on") or join.get("on") or ""),
+            flags=re.IGNORECASE,
+        )
+        joins.setdefault(
+            parent,
+            f"LEFT OUTER JOIN {_table_ref(str(join.get('source')))} AS {parent} ON {on}",
+        )
+        parents[out] = parent
+    return kept, parents, list(joins.values())
+
+
+def _arm(
+    fact: str,
+    spec: MetricViewSpec,
+    columns: Mapping[str, str],
+    via: Mapping[str, str] | None = None,
+) -> Arm:
     where = str(spec.source_filter or "")
     if where:
         if alias_refs(where):
@@ -292,12 +324,15 @@ def _arm(fact: str, spec: MetricViewSpec, columns: Mapping[str, str]) -> Arm:
         # rows only, or each calendar row would be one more row of that fact here.
         only = f"f.{FACT_ROW} = 1"
         where = f"({where}) AND {only}" if where else only
+    kept, parents, joins = _parents(fact, spec, dict(columns), via or {})
     return Arm(
         fact=fact,
         table=_table_ref(str(spec.source_table)),
         query=str(spec.source_sql or ""),
         where=where,
-        columns=dict(columns),
+        columns=kept,
+        via=parents,
+        parents=joins,
     )
 
 
@@ -311,12 +346,23 @@ def _layout(b: _Builder) -> Layout:
             columns[fact][out] = own
             if out not in order:
                 order.append(out)
+    via: dict[str, dict[str, str]] = {}
     for j in b.joins:
         order += [k for k in j.keys if k not in order]
         for fact, own_keys in j.own_keys.items():
             for out, col in zip(j.keys, own_keys):
                 columns[fact][out] = b.known[fact].get(col.lower(), col)
-    return Layout(list(b.g.facts), list(b.joins), columns, order, dict(b.g.totals))
+        for fact, parent in j.via.items():
+            for out in j.keys:
+                via.setdefault(fact, {})[out] = parent
+    return Layout(
+        list(b.g.facts),
+        list(b.joins),
+        columns,
+        order,
+        dict(b.g.totals),
+        via=via,
+    )
 
 
 def _union(
@@ -326,7 +372,9 @@ def _union(
     names: Names,
 ) -> str:
     """The facts' tagged ``UNION ALL``, with the disconnected tables' totals as columns."""
-    arms = [_arm(f, specs[f], layout.columns[f]) for f in layout.facts]
+    arms = [
+        _arm(f, specs[f], layout.columns[f], layout.via.get(f)) for f in layout.facts
+    ]
     return _with_totals(union_sql(arms, layout.order), layout.totals, tables, names)
 
 
@@ -629,6 +677,11 @@ def reassemble(
                 for e in bound[f].joins or []
                 if e.get("name") == alias
             ]
+            # Reached only through chains: no fact joins it itself, so its source is the one
+            # the plan read (a fact of the group joined it before the emit).
+            chain_only = all(f in j.via for f in j.own_keys)
+            if not sources and chain_only and j.join.get("source"):
+                sources = [str(j.join["source"])]
             if sources:
                 joins.append({**own.get(j.alias, j.join), "source": sources[0]})
             else:

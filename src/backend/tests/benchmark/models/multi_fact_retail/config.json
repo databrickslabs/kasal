@@ -4,6 +4,7 @@
     "Calendar",
     "Orders",
     "Product",
+    "Region",
     "Returns",
     "Shipments",
     "Stock",

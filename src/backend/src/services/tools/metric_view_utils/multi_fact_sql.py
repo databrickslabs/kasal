@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 #: The column of the combined source that names each row's fact.
 TAG = "kasal_fact"
@@ -254,13 +254,19 @@ def quote(name: str) -> str:
 @dataclass(frozen=True)
 class Arm:
     """One fact's part of the union: its tag, what it reads (a table name or a query) and the
-    filter its view applies, and per union column the fact's own column (None: NULL)."""
+    filter its view applies, and per union column the fact's own column (None: NULL).
+
+    ``via`` maps a union column read through a snowflake chain to the parent alias it is read
+    from, and ``parents`` holds that parent's LEFT OUTER join, written inside the arm.
+    """
 
     fact: str
     table: str
     query: str
     where: str
     columns: Mapping[str, str | None]
+    via: Mapping[str, str] = field(default_factory=dict)
+    parents: Sequence[str] = ()
 
 
 def union_sql(arms: Iterable[Arm], order: Sequence[str]) -> str:
@@ -270,11 +276,16 @@ def union_sql(arms: Iterable[Arm], order: Sequence[str]) -> str:
         select = [f"'{arm.fact.replace(chr(39), chr(39) * 2)}' AS {TAG}"]
         for out in order:
             own = arm.columns.get(out)
-            select.append(
-                f"f.{quote(own)} AS {quote(out)}" if own else f"NULL AS {quote(out)}"
-            )
+            if not own:
+                select.append(f"NULL AS {quote(out)}")
+            elif out in arm.via:
+                select.append(f"{arm.via[out]}.{quote(own)} AS {quote(out)}")
+            else:
+                select.append(f"f.{quote(own)} AS {quote(out)}")
         source = f"({arm.query}) AS f" if arm.query else f"{arm.table} AS f"
         text = "SELECT\n  " + ",\n  ".join(select) + f"\nFROM {source}"
+        for parent in arm.parents:
+            text += f"\n{parent}"
         if arm.where:
             text += f"\nWHERE {arm.where}"
         parts.append(text)

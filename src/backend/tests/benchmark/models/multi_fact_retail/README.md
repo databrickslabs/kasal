@@ -4,9 +4,12 @@ A made-up retail model with four facts that share some dimensions but not all, f
 combined view option `multi_fact_views: conformed` (see `src/docs/powerbi/tool-86-uc-metric-view-generator.md`).
 
 - **Orders** (store, product, calendar), **Shipments** (store, calendar), **Returns** (store,
-  product, calendar), **Stock** (product only, a snapshot with no date).
+  product, calendar), **Stock** (product and region, a snapshot with no date).
+- **Store** relates many to one to **Region**, so a fact that joins Store reaches Region through
+  it (a snowflake chain). Stock joins Region directly.
 - Orders, Shipments and Returns share the calendar and the store; Orders, Returns and Stock
-  share the product. Shipments and Stock share no dimension at all.
+  share the product; Stock and Shipments share no join of their own, only the region: Shipments
+  reaches it through the store.
 
 What the model exercises, offline:
 
@@ -14,8 +17,9 @@ What the model exercises, offline:
   the product (Stock and Orders) and one on the store (Orders, Shipments, Returns) are built.
 - `Stock Gap` reads a column of Orders in a different case from its SQL column. That is the
   combined-view defect that emptied a view: the combined view must write it.
-- `Shipped Against Stock` reads Shipments and Stock, which share no conformed dimension: it
-  stays a gap with that reason. No combined view is generated for it alone.
+- `Shipped Against Stock` reads Shipments and Stock. They share no direct join; Shipments
+  reaches Region through Store (a chain of many-to-one links), Stock joins Region, so the two
+  are conformed on Region. Its part of the view reads the region key through the store join.
 - The conformed join keys (`store_id`, `product_id`) are exposed as dimensions of the
   combined views under the fact-side names.
 

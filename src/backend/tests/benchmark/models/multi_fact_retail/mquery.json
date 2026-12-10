@@ -16,7 +16,7 @@
   },
   {
     "table_name": "Stock",
-    "transpiled_sql": "SELECT product_id, SUM(on_hand) AS on_hand FROM main.kasal_benchmark_multi_fact.stock GROUP BY product_id",
+    "transpiled_sql": "SELECT product_id, region_id, SUM(on_hand) AS on_hand FROM main.kasal_benchmark_multi_fact.stock GROUP BY product_id, region_id",
     "validation_passed": "Yes"
   },
   {
@@ -26,7 +26,12 @@
   },
   {
     "table_name": "Store",
-    "transpiled_sql": "SELECT store_id, store_name, region FROM main.kasal_benchmark_multi_fact.store",
+    "transpiled_sql": "SELECT store_id, store_name, region, region_id FROM main.kasal_benchmark_multi_fact.store",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Region",
+    "transpiled_sql": "SELECT region_id, region_name FROM main.kasal_benchmark_multi_fact.region",
     "validation_passed": "Yes"
   },
   {

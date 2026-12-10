@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .disconnected_totals import _Model as _TotalsModel
+from .multi_fact_chains import Chain, chains
 from .multi_fact_dimensions import conformed_dimensions, disconnected_tables
 from .multi_fact_sql import (
     aggregate_calls,
@@ -96,6 +97,8 @@ class _Join:
     keys: list[str]  # union key columns, in the order of the on clause
     own_keys: dict[str, list[str]] = field(default_factory=dict)  # fact -> own columns
     original: dict[str, str] = field(default_factory=dict)  # fact -> its alias there
+    # fact -> the parent join its key is read through (a snowflake chain, multi_fact_chains)
+    via: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -108,6 +111,8 @@ class Layout:
     order: list[str]  # union columns after the tag
     # disconnected tables' totals: column -> total (multi_fact_totals)
     totals: dict[str, dict[str, str]] = field(default_factory=dict)
+    # fact -> {union column: the parent join its own column is read through}
+    via: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _identity(join: Mapping[str, object]) -> tuple[str, str, str]:
@@ -140,10 +145,38 @@ def _fact_keys_of(join: Mapping[str, object]) -> list[str]:
     ]
 
 
+def _adopt(
+    raw: Mapping[str, object],
+    fact: str,
+    ident: tuple[str, str, str],
+    joins: list[_Join],
+    by_identity: dict[tuple[str, str, str], _Join],
+    taken: set[str],
+) -> _Join:
+    """The view's join for a new identity: named after the alias, or after the fact too
+    when that name is taken; its union key columns are ``kasal_<name>_key``."""
+    alias = str(raw.get("name") or "")
+    keys = _fact_keys_of(raw)
+    final = alias if alias.lower() not in taken else f"{alias}_{_snake(fact)}"
+    taken.add(final.lower())
+    outs = [
+        f"kasal_{final}_key" if len(keys) == 1 else f"kasal_{final}_key{i}"
+        for i in range(len(keys))
+    ]
+    found = _Join(final, _rewrite_join(raw, alias, final, outs), outs)
+    by_identity[ident] = found
+    joins.append(found)
+    return found
+
+
 def _merge_joins(
-    facts: list[str], specs: Mapping[str, MetricViewSpec]
+    facts: list[str],
+    specs: Mapping[str, MetricViewSpec],
+    chain_map: Mapping[str, list[Chain]] | None = None,
 ) -> tuple[list[_Join], dict[str, dict[str, str]]]:
-    """The view's joins (each identity once) and, per fact, its alias -> the view's alias."""
+    """The view's joins (each identity once) and, per fact, its alias -> the view's alias.
+    A fact that reaches a dimension through a snowflake chain joins it on the key it reads
+    through the chain (``_Join.via``), after every direct join is merged."""
     joins: list[_Join] = []
     by_identity: dict[tuple[str, str, str], _Join] = {}
     renames: dict[str, dict[str, str]] = {f: {} for f in facts}
@@ -155,22 +188,23 @@ def _merge_joins(
             keys = _fact_keys_of(raw)
             if not alias or not keys:
                 continue
-            found = by_identity.get(ident)
-            if found is None:
-                final = (
-                    alias if alias.lower() not in taken else f"{alias}_{_snake(fact)}"
-                )
-                taken.add(final.lower())
-                outs = [
-                    f"kasal_{final}_key" if len(keys) == 1 else f"kasal_{final}_key{i}"
-                    for i in range(len(keys))
-                ]
-                found = _Join(final, _rewrite_join(raw, alias, final, outs), outs)
-                by_identity[ident] = found
-                joins.append(found)
+            found = by_identity.get(ident) or _adopt(
+                raw, fact, ident, joins, by_identity, taken
+            )
             found.own_keys[fact] = keys
             found.original[fact] = alias
             renames[fact][alias] = found.alias
+    for fact in facts:
+        for chain in (chain_map or {}).get(fact, []):
+            raw = chain.join()
+            ident = _identity(raw)
+            found = by_identity.get(ident) or _adopt(
+                raw, fact, ident, joins, by_identity, taken
+            )
+            if fact in found.own_keys:
+                continue  # the fact joins the dimension itself: that join is the key
+            found.own_keys[fact] = [chain.key]
+            found.via[fact] = chain.parent
     return joins, renames
 
 
@@ -340,6 +374,9 @@ def _groups(
     """The groups of facts the combining measures connect, and the measures refused (no
     conformed dimension)."""
     identities = {f: _join_identities(pipeline.all_specs[f]) for f in facts}
+    # A dimension a fact reaches through a snowflake chain is one it joins (multi_fact_chains).
+    for fact, found in chains(pipeline, sorted(facts)).items():
+        identities[fact] |= {_identity(chain.join()) for chain in found}
     parent = {f: f for f in facts}
 
     def find(f: str) -> str:
@@ -492,7 +529,9 @@ class _Builder:
         self.g = group
         self.specs = {f: pipeline.all_specs[f] for f in group.facts}
         self.known = {f: _known_columns(pipeline, f) for f in group.facts}
-        self.joins, self.renames = _merge_joins(group.facts, self.specs)
+        self.joins, self.renames = _merge_joins(
+            group.facts, self.specs, chains(pipeline, group.facts)
+        )
         self.joiners = {j.alias: set(j.own_keys) for j in self.joins}
         self.used: dict[str, dict[str, str]] = {f: {} for f in group.facts}
         self.copies: dict[str, _Copy] = {}

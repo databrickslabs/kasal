@@ -414,6 +414,8 @@ Such a table keeps its own view and its own measures. A measure homed on it that
 
 **Join keys.** Each conformed join's key is a dimension of the combined view under the fact-side name the single-fact views use (`comp_code`, read as `dim_geo.comp_code` through the join), unless a dimension already reads it.
 
+**Snowflake chains** (`multi_fact_chains.py`). A fact that joins a table P which relates many to one to a dimension U reaches U through P, as Power BI filters it. Such a fact counts as joining U, when every link is an active many-to-one relationship and U is a join of some fact of the group. Its part of the combined view reads U's key through a LEFT OUTER join to P written inside that part, so U stays one join with one key column. One hop only; a reversed or inactive link is no chain.
+
 The output lists each view's facts, measures and untranslated measures under `limitations.multi_fact_views.views`.
 
 **Verified.**
