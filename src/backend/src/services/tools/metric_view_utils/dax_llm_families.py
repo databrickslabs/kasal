@@ -167,26 +167,38 @@ def family_references(
     """(``MEASURE()`` names to list, Power BI names the family reads that have no translation).
 
     The names the family reads come first (and are never cut), then the measures those read, then
-    the rest of ``base_names`` in alphabetical order up to ``cap``."""
+    the rest of ``base_names`` in alphabetical order up to ``cap``. A read measure is matched to
+    ``base_names`` through ``original_to_snake``, else by its letters (a rule-translated base
+    measure may be in ``base_names`` only). It is reported as untranslated only when it is a
+    measure of this view (``measure_dax``) with no match: what is not known is not claimed.
+    """
     snake_of = {_key(k): v for k, v in original_to_snake.items()}
+    by_letters = {re.sub(r"[^0-9a-z]", "", n.lower()): n for n in sorted(base_names)}
     dax_of = {_key(k): v for k, v in (measure_dax or {}).items()}
     own = {_key(m.original_name) for m in family}
+
+    def translated(ref: str) -> str | None:
+        snake = snake_of.get(ref)
+        if snake and snake in base_names:
+            return snake
+        return by_letters.get(re.sub(r"[^0-9a-z]", "", ref))
+
     wanted: list[str] = []
     missing: list[str] = []
     for m in family:
         for ref in sorted(reads(m.dax_expression) - own):
-            snake = snake_of.get(ref)
-            if snake and snake in base_names:
+            snake = translated(ref)
+            if snake:
                 if snake not in wanted:
                     wanted.append(snake)
-            elif ref not in missing:
+            elif ref in dax_of and ref not in missing:
                 missing.append(ref)
     pbi_of = {v: k for k, v in snake_of.items()}
     second = [
-        snake_of[r]
+        name
         for snake in wanted
         for r in sorted(reads(dax_of.get(pbi_of.get(snake, ""), "")))
-        if r in snake_of and snake_of[r] in base_names
+        if (name := translated(r))
     ]
     listed = list(dict.fromkeys([*wanted, *second]))
     for name in sorted(base_names):

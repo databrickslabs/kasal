@@ -115,10 +115,25 @@ def test_the_references_list_what_the_family_reads_first_and_its_untranslated_re
     base = {f"aaa_{i:02d}" for i in range(80)} | {"zz_base"}
     o2s = {"ZZ Base": "zz_base", **{n: n for n in base if n != "zz_base"}}
     listed, missing = family_references(
-        [_m("R", "[ZZ Base] / [Gone]")], base, o2s, {"ZZ Base": "SUM(Orders[y])"}
+        [_m("R", "[ZZ Base] / [Gone] + [Elsewhere]")],
+        base,
+        o2s,
+        {"ZZ Base": "SUM(Orders[y])", "Gone": "SUM(Orders[g])"},
     )
     assert listed[0] == "zz_base" and len(listed) == 50
+    # [Elsewhere] is no measure of this view: nothing is claimed about it.
     assert missing == ["gone"]
+
+
+def test_a_rule_translated_base_known_only_by_its_view_name_is_listed_not_missing():
+    # The rules put "sales_amount" in base_names without an original_to_snake entry.
+    listed, missing = family_references(
+        [_m("Per Customer", "DIVIDE([Sales Amount], 3)")],
+        {"sales_amount", "units"},
+        {},
+        {"Sales Amount": "SUM(Orders[amount])"},
+    )
+    assert listed[0] == "sales_amount" and missing == []
 
 
 # -- the borrowed-filter check ------------------------------------------------------------------

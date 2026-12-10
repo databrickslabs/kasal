@@ -75,7 +75,10 @@ def _run(measures, endpoint, approximate=False, known=None, **kw):
                 o2s,
                 view_columns=frozenset(_COLUMNS),
                 known_names=known,
-                measure_dax={m.original_name: m.dax_expression for m in measures},
+                measure_dax={
+                    **kw.pop("other_dax", {}),
+                    **{m.original_name: m.dax_expression for m in measures},
+                },
                 approximate=approximate,
                 **kw,
             )
@@ -188,7 +191,13 @@ def test_a_measure_reading_an_untranslated_one_is_told_so():
             ]
         }
     )
-    got = _run([_m("Share", "DIVIDE([Gone], SUM(Orders[y]))")], endpoint)
+    got = _run(
+        [_m("Share", "DIVIDE([Gone], SUM(Orders[y]))")],
+        endpoint,
+        other_dax={
+            "Gone": "SUM(Orders[g])"
+        },  # a measure of the view with no translation
+    )
     assert "have NO translation\n[gone]" in endpoint.prompts[0]
     assert "needs the measure [Gone]" in got["Share"].skip_reason
     assert "has no translation in this view" in got["Share"].skip_reason

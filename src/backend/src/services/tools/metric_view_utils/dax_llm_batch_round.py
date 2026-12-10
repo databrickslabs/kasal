@@ -325,6 +325,7 @@ class BatchRound:
             table_context=self.table_context,
             time_intel_enabled=self.time_intel_enabled,
             approximate=bool(self.approximate),
+            view_names=frozenset(self.base_names),
         )
         await route_declines(
             candidates, self.needs, info, self._ask_route, self.batch_size

@@ -103,6 +103,8 @@ class RouteInfo:
     table_context: str
     time_intel_enabled: bool
     approximate: bool
+    # The metric-view names of the view's translated measures (``base_names``).
+    view_names: frozenset[str] = frozenset()
 
 
 def _parameter(on: str, context: str) -> str | None:
@@ -146,8 +148,13 @@ def route(needs: Mapping[str, str], info: RouteInfo) -> tuple[str | None, str]:
             "time intelligence is translated only when the reconciliation validates it",
         )
     if kind == "missing_measure":
+        ref = on.strip().strip("[]")
         snake = {k.strip().lower(): v for k, v in info.translated.items()}.get(
-            on.strip().strip("[]").lower()
+            ref.lower()
+        )
+        # A rule-translated base measure may be in the view's names only: matched by letters.
+        snake = snake or {_letters(n): n for n in sorted(info.view_names)}.get(
+            _letters(ref)
         )
         if snake:
             return (
