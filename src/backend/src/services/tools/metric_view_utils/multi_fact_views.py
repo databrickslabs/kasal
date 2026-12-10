@@ -50,13 +50,14 @@ could be a field.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, TypedDict
 
-from .data_classes import MetricViewSpec, TranslationResult
+from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .emitted_measures import _written
 from .multi_fact_builder import (
     CONFORMED,
@@ -67,7 +68,6 @@ from .multi_fact_builder import (
     Layout,
     _Builder,
     _Copy,
-    _fact_views,
     _Group,
     _groups,
     _Join,
@@ -77,6 +77,7 @@ from .multi_fact_builder import (
     _translate_group,
     enabled,
     mode,
+    table_roles,
 )
 from .multi_fact_sql import (
     TAG,
@@ -86,7 +87,10 @@ from .multi_fact_sql import (
     source_columns,
     union_sql,
 )
+from .multi_fact_totals import EmittedNames, RawNames
+from .multi_fact_totals import wrap as _with_totals
 from .source_layer_binding import quote_uc_name
+from .source_template import Names
 
 if TYPE_CHECKING:
     from .pipeline import MetricViewPipeline
@@ -221,6 +225,19 @@ def _difference(facts: set[str], reach: Mapping[str, set[str]]) -> str:
     )
 
 
+def _dimension_rows(aliases: set[str] | None) -> str:
+    """The stated difference of a measure that aggregates a conformed dimension's columns
+    itself (``MAX(calendar.month)``): it reads them on the facts' rows."""
+    if not aliases:
+        return ""
+    names = ", ".join(sorted(aliases))
+    return (
+        f"multi-fact view: it aggregates {names} values of the facts' rows (any of them), "
+        f"where Power BI reads the rows of {names} in the filter: a row of {names} that no "
+        "fact has is left out"
+    )
+
+
 # ── Assembly ───────────────────────────────────────────────────────────────
 
 
@@ -288,12 +305,18 @@ def _layout(b: _Builder) -> Layout:
         for fact, own_keys in j.own_keys.items():
             for out, col in zip(j.keys, own_keys):
                 columns[fact][out] = b.known[fact].get(col.lower(), col)
-    return Layout(list(b.g.facts), list(b.joins), columns, order)
+    return Layout(list(b.g.facts), list(b.joins), columns, order, dict(b.g.totals))
 
 
-def _union(layout: Layout, specs: Mapping[str, MetricViewSpec]) -> str:
+def _union(
+    layout: Layout,
+    specs: Mapping[str, MetricViewSpec],
+    tables: Mapping[str, TableInfo],
+    names: Names,
+) -> str:
+    """The facts' tagged ``UNION ALL``, with the disconnected tables' totals as columns."""
     arms = [_arm(f, specs[f], layout.columns[f]) for f in layout.facts]
-    return union_sql(arms, layout.order)
+    return _with_totals(union_sql(arms, layout.order), layout.totals, tables, names)
 
 
 def _combining(b: _Builder, processed: MetricViewSpec) -> list[TranslationResult]:
@@ -321,6 +344,25 @@ def _combining(b: _Builder, processed: MetricViewSpec) -> list[TranslationResult
     return gaps
 
 
+def _add_total_refusals(
+    gaps: list[TranslationResult], refusals: Mapping[str, str]
+) -> None:
+    """Each untranslated measure that is, or reads, a measure whose disconnected total was
+    refused gets that reason too (``multi_fact_totals.rewrite``)."""
+    for gap in gaps:
+        reads = {gap.original_name} | set(
+            re.findall(r"(?<![\w'\]])\[([^\]]+)\]", str(gap.dax_expression or ""))
+        )
+        for name in sorted(reads & set(refusals)):
+            reason = (
+                refusals[name]
+                if name == gap.original_name
+                else (f"it reads [{name}]: {refusals[name]}")
+            )
+            if reason not in (gap.skip_reason or ""):
+                gap.skip_reason = "; ".join(x for x in (gap.skip_reason, reason) if x)
+
+
 def _copy(measure: TranslationResult) -> _Copy:
     return _Copy(measure, set())
 
@@ -331,6 +373,7 @@ def _build(
     b = _Builder(pipeline, group)
     processed = _translate_group(pipeline, group, [j.join for j in b.joins])
     gaps = _combining(b, processed)
+    _add_total_refusals(gaps, group.total_refusals)
     if not b.copies:
         return None
     dims, reach = _dimensions(b)
@@ -340,7 +383,20 @@ def _build(
         own = next(iter(entry.facts)) if len(entry.facts) == 1 else None
         if own is not None:
             _rename_windows(m, b.dim_renames.get(own, {}))
-        diff = _difference(entry.facts or set(group.facts), reach)
+        # A measure that reads only a disconnected table's total is the same on every row.
+        total_only = not entry.facts and m.measure_name in b.total_readers
+        diff = "; ".join(
+            x
+            for x in (
+                (
+                    ""
+                    if total_only
+                    else _difference(entry.facts or set(group.facts), reach)
+                ),
+                _dimension_rows(b.dimension_aggregates.get(m.measure_name)),
+            )
+            if x
+        )
         if diff:
             m.stated_difference = "; ".join(x for x in (m.stated_difference, diff) if x)
         measures.append(m)
@@ -361,10 +417,13 @@ def _build(
         dimensions=dims,
         measures=_ordered(measures),
         untranslatable=gaps,
-        source_sql=_union(layout, b.specs),
+        source_sql=_union(layout, b.specs, pipeline.mquery_tables, RawNames()),
         parameters=list(params.values()),
     )
-    spec.fact_columns = sorted({TAG, *layout.order} | {c.lower() for c in layout.order})
+    spec.fact_columns = sorted(
+        {TAG, *layout.order, *layout.totals} | {c.lower() for c in layout.order}
+    )
+    spec.derived_source_columns = sorted(layout.totals)
     spec.dimension_notes = [
         f"Combined source of {', '.join(group.facts)}: UNION ALL of their rows, {TAG} names "
         "each row's fact and every aggregate reads its own fact's rows only. A dimension "
@@ -384,8 +443,10 @@ def plan(pipeline: MetricViewPipeline) -> None:
     pipeline.multi_fact_layouts = {}
     if not enabled(pipeline.config):
         return
-    facts = _fact_views(pipeline)
-    groups, refused = _groups(pipeline, facts)
+    roles = table_roles(pipeline)
+    groups, refused = _groups(pipeline, roles.facts)
+    for group in groups:
+        group.disconnected = set(roles.disconnected)
     # A refused measure a fact's view keeps as untranslated keeps that view's reason (the
     # facts' views are not changed); the run's limitations say why it got no combined view.
     views: dict[str, object] = {}
@@ -417,6 +478,10 @@ def plan(pipeline: MetricViewPipeline) -> None:
         pipeline._limitations["multi_fact_views"] = {
             "views": views,
             "refused": dict(refused),
+            # Tables with a view of their own read as dimensions, not facts, by the grouping.
+            "dimensions": dict(sorted(roles.dimensions.items())),
+            # Tables related to nothing: their aggregates are totals (multi_fact_totals).
+            "disconnected": sorted(roles.disconnected),
         }
 
 
@@ -462,6 +527,16 @@ def set_aside(pipeline: MetricViewPipeline) -> Iterator[dict[str, MetricViewSpec
         pipeline.all_specs.update(aside)
 
 
+def _sources(emitted: Mapping[str, MetricViewSpec]) -> dict[str, str]:
+    """Table -> its emitted view's source when that is a table or view name (read mode:
+    the source view), for the totals of the tables related to nothing."""
+    return {
+        k: str(s.source_table)
+        for k, s in emitted.items()
+        if s.source_table and not s.source_sql and not k.startswith("multi_fact_")
+    }
+
+
 def reassemble(
     pipeline: MetricViewPipeline,
     aside: Mapping[str, MetricViewSpec],
@@ -497,7 +572,9 @@ def reassemble(
             else:
                 measures.append(m)
         try:
-            source_sql = _union(layout, bound)
+            source_sql = _union(
+                layout, bound, pipeline.mquery_tables, EmittedNames(_sources(out))
+            )
         except _Refusal as refusal:
             logger.warning("[MultiFact] %s keeps its planned source: %s", key, refusal)
             source_sql = spec.source_sql

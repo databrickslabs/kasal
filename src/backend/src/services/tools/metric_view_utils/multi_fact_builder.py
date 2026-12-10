@@ -13,6 +13,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
+from .disconnected_totals import _Model as _TotalsModel
+from .multi_fact_dimensions import conformed_dimensions, disconnected_tables
 from .multi_fact_sql import (
     aggregate_calls,
     alias_refs,
@@ -24,6 +26,7 @@ from .multi_fact_sql import (
     tag_aggregates,
     tag_call,
 )
+from .multi_fact_totals import rewrite as _rewrite_totals
 from .slicer_selection_rows import facts_read
 from .utils import to_snake_case
 
@@ -100,6 +103,8 @@ class Layout:
     joins: list[_Join]
     columns: dict[str, dict[str, str]]  # fact -> {union column: own column}
     order: list[str]  # union columns after the tag
+    # disconnected tables' totals: column -> total (multi_fact_totals)
+    totals: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _identity(join: Mapping[str, object]) -> tuple[str, str, str]:
@@ -207,6 +212,9 @@ class _Group:
     facts: list[str]
     names: list[str]  # Power BI names of the combining measures
     rows: list[dict]
+    disconnected: set[str] = field(default_factory=set)  # read as totals
+    totals: dict[str, dict[str, str]] = field(default_factory=dict)  # column -> total
+    total_refusals: dict[str, str] = field(default_factory=dict)  # measure -> reason
 
 
 @dataclass
@@ -216,8 +224,8 @@ class _Copy:
 
 
 def _fact_views(pipeline: MetricViewPipeline) -> set[str]:
-    """The tables with a view of their own and a table to read: the facts, including the
-    ones a measure promoted to a view."""
+    """The tables with a view of their own and a table to read, including the ones a measure
+    promoted to a view. Some are dimensions (``multi_fact_dimensions``)."""
     return {
         k
         for k, spec in pipeline.all_specs.items()
@@ -225,6 +233,27 @@ def _fact_views(pipeline: MetricViewPipeline) -> set[str]:
         and spec.source_table
         and not k.startswith(PREFIX)
     }
+
+
+@dataclass
+class Roles:
+    """What each table with a view is to the grouping (``multi_fact_dimensions``)."""
+
+    facts: set[str]
+    dimensions: dict[str, str]  # table -> why it is a dimension
+    disconnected: set[str]  # related to nothing: its aggregates are totals
+
+
+def table_roles(pipeline: MetricViewPipeline) -> Roles:
+    """The facts the grouping reads, the tables with a view that are dimensions (a calendar
+    with measures of its own) and the ones related to nothing."""
+    views = _fact_views(pipeline)
+    dims = conformed_dimensions(pipeline, views)
+    relationships = list(getattr(pipeline, "_model_relationships", None) or []) + list(
+        getattr(pipeline, "_inactive_rels", None) or []
+    )
+    alone = disconnected_tables(relationships, views - set(dims))
+    return Roles(views - set(dims) - alone, dims, alone)
 
 
 def _translated_names(specs: Mapping[str, MetricViewSpec]) -> set[str]:
@@ -271,6 +300,21 @@ def _candidates(
     return out
 
 
+def _same_table_other_key(
+    read: set[str], identities: Mapping[str, set[tuple[str, str, str]]]
+) -> str:
+    """Why facts that all join one dimension table are still not conformed by it: they
+    join it on different columns (one on its date, one on its period)."""
+    tables = set.intersection(*({i[0] for i in identities[f]} for f in read))
+    tables.discard("")
+    if not tables:
+        return ""
+    return (
+        f"; they all join {', '.join(sorted(tables))}, but on different columns of it, "
+        "and a combined view has one key per join"
+    )
+
+
 def _groups(
     pipeline: MetricViewPipeline, facts: set[str]
 ) -> tuple[list[_Group], dict[str, str]]:
@@ -290,10 +334,13 @@ def _groups(
     for name, (row, read) in sorted(_candidates(pipeline, facts).items()):
         shared = set.intersection(*(identities[f] for f in read))
         if not shared:
+            alone = sorted(f for f in read if not identities[f])
             refused[name] = (
                 f"multi-fact view: the facts it reads ({', '.join(sorted(read))}) share no "
                 "conformed dimension (no dimension table that every one of them joins on "
                 "the same column), so no grouping of a combined view filters them alike"
+                + (f"; {', '.join(alone)} joins no dimension table" if alone else "")
+                + _same_table_other_key(read, identities)
             )
             row[REASON_KEY] = refused[name]
             continue
@@ -386,6 +433,25 @@ def _union_info(key: str, known: Mapping[str, Mapping[str, str]]) -> TableInfo:
     )
 
 
+_DIM_EXPR = re.compile(r"^\s*`?([A-Za-z_]\w*)`?\.`?(\w+)`?\s*$")
+
+
+def _conformed_columns(
+    specs: Mapping[str, MetricViewSpec],
+    renames: Mapping[str, Mapping[str, str]],
+    conformed: set[str],
+) -> dict[str, str]:
+    """lower column -> the conformed join alias whose table has it, from the facts' plain
+    dimensions (``month: calendar.month``); a column two such joins have is left out."""
+    seen: dict[str, set[str]] = {}
+    for fact, spec in specs.items():
+        for dim in spec.dimensions:
+            m = _DIM_EXPR.match(_renamed(str(dim.get("expr") or ""), renames[fact]))
+            if m and m.group(1) in conformed:
+                seen.setdefault(m.group(2).lower(), set()).add(m.group(1))
+    return {col: next(iter(a)) for col, a in seen.items() if len(a) == 1}
+
+
 class _Refusal(Exception):
     """A measure of the view that cannot be placed exactly; the message is the reason."""
 
@@ -412,6 +478,14 @@ class _Builder:
         self.used: dict[str, dict[str, str]] = {f: {} for f in group.facts}
         self.copies: dict[str, _Copy] = {}
         self.dim_renames: dict[str, dict[str, str]] = {f: {} for f in group.facts}
+        # measure -> the conformed joins an untagged aggregate of it reads
+        self.dimension_aggregates: dict[str, set[str]] = {}
+        # measures with an aggregate over a disconnected table's total (multi_fact_totals)
+        self.total_readers: set[str] = set()
+        self.conformed = {
+            a for a, facts in self.joiners.items() if facts >= set(group.facts)
+        }
+        self.dim_columns = _conformed_columns(self.specs, self.renames, self.conformed)
 
     # Measures copied from the facts' views.
     def _on_fact(
@@ -467,6 +541,18 @@ class _Builder:
             text = call.text(sql)
             if is_tagged(text):
                 continue
+            on_dims = self._dimension_call(text)
+            if (
+                on_dims is not None
+            ):  # a conformed dimension's columns: every fact's rows
+                self.dimension_aggregates.setdefault(
+                    measure.measure_name, set()
+                ).update(alias_refs(on_dims) & self.conformed)
+                sql = sql[: call.start] + on_dims + sql[call.start + len(text) :]
+                continue
+            if self._reads_totals(text):  # a disconnected table's total: every row
+                self.total_readers.add(measure.measure_name)
+                continue
             fact = self._owner(text)
             self.used[fact].update(_columns_read(text, self.known[fact]))
             facts.add(fact)
@@ -475,9 +561,46 @@ class _Builder:
         for ref in measure_refs(sql):
             self.copy(ref, None, processed)
             facts |= self.copies[ref].facts
+            if self.dimension_aggregates.get(ref):
+                self.dimension_aggregates.setdefault(
+                    measure.measure_name, set()
+                ).update(self.dimension_aggregates[ref])
         entry = self.copies.get(measure.measure_name)
         if entry is not None:
             entry.facts = facts
+
+    def _reads_totals(self, text: str) -> bool:
+        """Whether the aggregate reads only total columns (``multi_fact_totals``)."""
+        cols = {c.lower() for c in source_columns(text)}
+        totals = {n.lower() for n in self.g.totals}
+        bare = bare_names(_SOURCE_DOT.sub(" ", text)) & set().union(
+            *self.known.values()
+        )
+        return bool(cols) and cols <= totals and not bare and not alias_refs(text)
+
+    def _dimension_call(self, text: str) -> str | None:
+        """The aggregate ``text`` reading its dimension columns through their joins, when it
+        reads only columns of dimensions every fact of the group joins (``MAX(calendar.month)``,
+        or ``MAX(source.month)`` where no fact has ``month`` and the calendar join does): it
+        then aggregates every arm's rows. None for any other aggregate."""
+        known = set().union(*self.known.values())
+        cols = {c.lower() for c in source_columns(text)}
+        bare = bare_names(_SOURCE_DOT.sub(" ", text)) & known
+        aliases = alias_refs(text) & set(self.joiners)
+        if bare or (alias_refs(text) - aliases) or not (cols or aliases):
+            return None
+        if not aliases <= self.conformed or any(
+            c in known or c not in self.dim_columns for c in cols
+        ):
+            return None
+
+        def via_join(m: re.Match[str]) -> str:
+            col = (m.group(1) or m.group(2)).lower()
+            return f"{self.dim_columns[col]}.{m.group(1) or m.group(2)}"
+
+        return re.sub(
+            r"(?<![\w.`])source\.(?:`([^`]+)`|(\w+))", via_join, text, flags=re.I
+        )
 
     def _owner(self, text: str) -> str:
         cols = {c.lower() for c in source_columns(text)}
@@ -511,10 +634,23 @@ def _translate_group(
     """The group's combining measures translated on the union by the normal path."""
     by_name = _by_name(pipeline.mapping)
     rows = _closure_rows(group.rows, by_name)
+    totals_model = _TotalsModel(
+        pipeline.mapping, pipeline.mquery_tables, pipeline._model_relationships
+    )
     for row in rows:
-        row["dax_expression"] = _rewrite_qualifiers(_dax(row), group.facts, group.key)
+        dax = _rewrite_qualifiers(_dax(row), group.facts, group.key)
+        if group.disconnected:
+            dax, totals, refused = _rewrite_totals(
+                dax, group.disconnected, totals_model, group.key
+            )
+            group.totals.update({t.name: t.as_dict() for t in totals})
+            if refused:
+                group.total_refusals[_pbi_name(row)] = refused
+        row["dax_expression"] = dax
         row["proposed_allocation"] = group.key
     known = {f: _known_columns(pipeline, f) for f in group.facts}
+    if group.totals:
+        known = {**known, "": {n.lower(): n for n in group.totals}}
     pipeline._enrichment_joins[group.key] = joins
     pipeline.multi_fact_groups[group.key] = list(group.facts)
     try:
