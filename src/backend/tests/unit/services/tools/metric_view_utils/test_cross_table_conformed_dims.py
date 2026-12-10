@@ -143,17 +143,18 @@ def test_conformed_key_is_a_join_column_not_a_summed_measure():
     assert "SUM(COALESCE(source.dim_calendar_calkey" not in yaml_text
 
 
-def test_dimension_filter_inside_calculate_is_left_to_the_translator_not_emitted_offline():
-    # The planner accepts a CALCULATE whose filter is a literal predicate on a conformed
-    # dimension, but the rule-based translator has no pattern for it offline (the single-fact
-    # path refuses the same DAX). The measure is reported, never written, so nothing
-    # unresolvable is emitted.
+def test_dimension_filter_inside_calculate_reads_the_conformed_dimension():
+    # A CALCULATE whose filter is a literal predicate on a conformed dimension filters the
+    # dimension's column through its join (measure_column_binding), never a fact column of
+    # that name: the combined source has no Year.
     enrichment = {"FactSales": [_join("CalMonth")], "FactTarget": [_join("CalMonth")]}
     p = _pipeline([FILTERED_RATIO], enrichment)
     p.run()
     assert KEY in p.combined_sources
     yaml_text = p.emit_all_yaml("cat", "sch")[KEY]
-    assert not _emitted(yaml_text, "attainment_filtered")
+    assert _emitted(yaml_text, "attainment_filtered")
+    assert "dim_calendar.Year = 2024" in yaml_text
+    assert "source.Year" not in yaml_text
 
 
 def test_dimension_only_one_fact_joins_refuses_the_measure_that_reads_it():

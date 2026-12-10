@@ -713,3 +713,28 @@ def test_a_view_emptied_and_built_again_by_a_still_later_call_is_written(tmp_pat
     ]
     write_run_outputs(tmp_path, execution={}, history=history, traces=[])
     assert json.loads((tmp_path / "metric_views.json").read_text()) == {"stock": "v: 3"}
+
+
+def _loop_answer(yaml_by_view: dict) -> dict:
+    """The reconciliation loop's answer: the generator's keys, its cycles, its views."""
+    return _ucmv_answer(yaml=yaml_by_view, stop_reason="max_cycles", cycles=[{}])
+
+
+def test_the_views_the_loop_healed_are_what_metric_views_json_holds(tmp_path):
+    # Each cycle stored the view with its failing join; the loop healed and deployed it.
+    history = [
+        _history_row(1, "uc_metrics", {"yaml": {"v": "join: sheet1\n", "w": "w: 1\n"}})
+    ]
+    execution = {"result": json.dumps(_loop_answer({"v": "healed: true\n"}))}
+    write_run_outputs(tmp_path, execution=execution, history=history, traces=[])
+    deployable = json.loads((tmp_path / "metric_views.json").read_text())
+    assert deployable["v"] == "healed: true\n"
+    assert deployable["w"] == "w: 1\n"  # a view the loop's answer does not name stays
+    assert (tmp_path / "metric_views" / "v.yml").read_text() == "healed: true\n"
+
+
+def test_a_single_pass_answer_does_not_override_the_history(tmp_path):
+    history = [_history_row(1, "uc_metrics", {"yaml": {"v": "stored: true"}})]
+    execution = {"result": json.dumps(_ucmv_answer(yaml={"v": "answer: true"}))}
+    write_run_outputs(tmp_path, execution=execution, history=history, traces=[])
+    assert (tmp_path / "metric_views" / "v.yml").read_text() == "stored: true\n"

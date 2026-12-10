@@ -12,6 +12,11 @@ when its source is inline SQL, a three-part name that is not such a placeholder,
 view, or a table the pipeline config lists in ``known_tables`` (an ingestion task that has been
 run: list its table there to keep the join).
 
+A qualified name is not enough when the table's Power Query is known to read a file, a sheet or
+a web source (``detect_pbi_only_source`` on its M, comments left out): a join source such as
+``<target>.Sheet1``, the sheet's name qualified with the target, names no table either, so the
+join is removed as well unless its source is a source-layer view or a known table.
+
 Pure functions: no I/O.
 """
 
@@ -22,6 +27,8 @@ import re
 from collections.abc import Iterable, Mapping
 
 from .data_classes import MetricViewSpec, TableInfo
+from .mquery_parser import strip_m_comments
+from .pbi_only_ingestion import detect_pbi_only_source
 from .source_column_guard import guard_view
 from .source_layer_binding import normalized_name
 from .utils import to_snake_case
@@ -35,6 +42,22 @@ _PLACEHOLDER = (
     "sheet, a web source), and `{source}` is only the placeholder its ingestion task would "
     "create; load the table and list it in known_tables to keep the join"
 )
+_FILE_SOURCED = (
+    "no Unity Catalog source: the dimension's Power Query reads {kind}, not a warehouse "
+    "table, so `{source}` is no table of it; load the table and list it in known_tables "
+    "to keep the join"
+)
+
+
+def file_sourced_tables(mquery_expressions: Mapping[str, str]) -> dict[str, str]:
+    """``{PBI table (lower case): what its M reads}`` for the tables whose Power Query reads
+    a file, a sheet, a web source or rows of the model, not a warehouse table."""
+    out: dict[str, str] = {}
+    for table, mquery in (mquery_expressions or {}).items():
+        found = detect_pbi_only_source(strip_m_comments(str(mquery or "")))
+        if found is not None:
+            out[str(table).lower()] = getattr(found.kind, "value", str(found.kind))
+    return out
 
 
 def sourceless_leaves(
@@ -58,11 +81,13 @@ def unresolvable_reason(
     placeholders: Mapping[str, str],
     known_tables: Iterable[str] = (),
     views: Iterable[str] = (),
+    file_kind: str = "",
 ) -> str:
     """Why a join source has no Unity Catalog table, "" when it has one (or is inline SQL).
 
     ``namespace``: the target ``catalog.schema``; ``placeholders``: ``sourceless_leaves``;
-    ``views``: the source-layer views a join may read."""
+    ``views``: the source-layer views a join may read; ``file_kind``: what the joined
+    table's M reads when that is no warehouse table (``file_sourced_tables``)."""
     text = (source or "").strip()
     if not text or "(" in text or any(ch.isspace() for ch in text):
         return ""
@@ -75,6 +100,8 @@ def unresolvable_reason(
     space, leaf = name.rsplit(".", 1)
     if space == normalized_name(namespace) and leaf in placeholders:
         return _PLACEHOLDER.format(source=text)
+    if file_kind:
+        return _FILE_SOURCED.format(source=text, kind=file_kind)
     return ""
 
 
@@ -95,10 +122,12 @@ def drop_unresolvable_joins(
     known_tables: Iterable[str] = (),
     views: Iterable[str] = (),
     dimension_of: Mapping[str, str] | None = None,
+    file_sourced: Mapping[str, str] | None = None,
 ) -> DroppedJoins:
     """Remove each join without a Unity Catalog source, with what reads it.
 
-    ``dimension_of``: join alias to PBI table, for the report. The input specs are not mutated
+    ``dimension_of``: join alias to PBI table, for the report and to find the table of a
+    join; ``file_sourced``: ``file_sourced_tables``. The input specs are not mutated
     (their lists are replaced in copies); the removed measures are marked not translatable with
     the reason, as the source column guard does."""
     known = list(known_tables)
@@ -109,12 +138,15 @@ def drop_unresolvable_joins(
     for key, spec in specs.items():
         reasons = {}
         for join in spec.joins:
+            alias = str(join.get("name") or "")
+            table = str(join.get("_pbi_table") or (dimension_of or {}).get(alias) or "")
             reason = unresolvable_reason(
                 str(join.get("source") or ""),
                 namespace=namespace,
                 placeholders=placeholders,
                 known_tables=known,
                 views=view_names,
+                file_kind=(file_sourced or {}).get(table.lower(), ""),
             )
             if reason:
                 reasons[str(join.get("name") or "")] = reason

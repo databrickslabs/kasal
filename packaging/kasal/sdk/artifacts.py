@@ -31,6 +31,8 @@ Files written, each only when the run has it::
 The three files of one view share a file name. Views of every generator call
 of the run are written; when two calls produced the same view, the later wins,
 also when the later call left the view empty (it is then not written at all).
+When the generator ran its reconciliation loop, the loop's answer comes last: a
+view it healed after a failed deploy is written as healed, as it was deployed.
 The generator's worklist of measures it could not place
 (``none_allocated_measures``) is written as a file like a view, and left out of
 ``metric_views.json``: it is not something to deploy.
@@ -246,6 +248,12 @@ def _generator_answer(
         if found is not None:
             return found
     return {}
+
+
+def _is_loop_answer(answer: Mapping[str, Any]) -> bool:
+    """The answer of the generate, deploy and compare loop (``ucmv_iterative_recon``):
+    its ``yaml`` is what the loop deployed, after healing the views that failed."""
+    return "stop_reason" in answer and isinstance(answer.get("cycles"), list)
 
 
 def _rows(
@@ -591,9 +599,13 @@ def write_run_outputs(
     answers, unreadable = trace_tool_answers(traces)
     answer = _generator_answer(result, traces)
     stored = _rows(history, "uc_metrics")
-    # The history rows are the stored truth; the live answer is the fallback.
+    # The history rows are the stored truth; the live answer is the fallback. The answer
+    # of the reconciliation loop comes after every row: its views are the ones it
+    # deployed, healed where a deploy failed (the loop also stores them as the newest row).
     source: Sequence[Mapping[str, Any]] = (
-        stored if _merged(stored, "yaml") else [answer]
+        [*stored, answer]
+        if _is_loop_answer(answer)
+        else stored if _merged(stored, "yaml") else [answer]
     )
     skipped = _write_views(
         writer,

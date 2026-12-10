@@ -52,7 +52,11 @@ from .source_column_guard import guard_bound_spec, view_key_by_name
 from .sourceless_tables import demote_rooted, rooted_measures, sourceless_tables
 from .unplaced_measures import collect_unplaced
 from .table_unflatten import UnflattenPolicy
-from .unresolvable_joins import drop_unresolvable_joins, sourceless_leaves
+from .unresolvable_joins import (
+    drop_unresolvable_joins,
+    file_sourced_tables,
+    sourceless_leaves,
+)
 from .source_columns import (
     QUALIFIER,
     column_renames,
@@ -1294,6 +1298,7 @@ class MetricViewPipeline:
                 for k, v in jkm.items()
                 if isinstance(v, dict) and v.get("alias")
             },
+            file_sourced=file_sourced_tables(self._mquery_expressions),
         )
         seen = {(g["fact"], g["join"]) for g in self._unresolvable_join_gaps}
         self._unresolvable_join_gaps += [

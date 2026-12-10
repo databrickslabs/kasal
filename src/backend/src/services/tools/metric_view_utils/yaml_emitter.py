@@ -31,6 +31,7 @@ from .yaml_annotations import (
 from .yaml_annotations import _provenance_suffix as _provenance_suffix
 from .yaml_annotations import _usage_suffix as _usage_suffix
 from .yaml_annotations import _visual_usage_suffix as _visual_usage_suffix
+from .measure_column_binding import bind_measure_columns, rewrite_cross_table_refs
 from .yaml_known_columns import drop_phantom_dimensions
 from .yaml_known_columns import known_source_columns as _known_source_columns
 from .yaml_measure_render import (
@@ -505,30 +506,19 @@ def emit_yaml(
     # Fix cross-table column refs: source.col -> alias.col when col belongs
     # to a joined fact table, not the source table.
     fact_key = spec.fact_table_key
-    _join_col_to_alias: dict[str, str] = {}  # column_name -> join alias
-    if spec.joins:
-        for j in spec.joins:
-            alias = j["name"]
-            # Check if this join corresponds to a _FACT_JOIN_MAP entry
-            for pbi_name, cfg in _FACT_JOIN_MAP.items():
-                if cfg["alias"] == alias:
-                    for col in cfg.get("column_map", {}).values():
-                        _join_col_to_alias[col] = alias
-    for m in base_measures + dax_measures + switch_measures + implicit_measures:
-        if m.sql_expr and _join_col_to_alias:
-            for col, alias in _join_col_to_alias.items():
-                m.sql_expr = re.sub(
-                    rf"\bsource\.{re.escape(col)}\b", f"{alias}.{col}", m.sql_expr
-                )
+    _all = base_measures + dax_measures + switch_measures + implicit_measures
+    rewrite_cross_table_refs(spec, _all, _FACT_JOIN_MAP)
 
     # Clean FILTER clause prefixes: UC MV FILTER uses bare column names
     # Collect valid join aliases from the spec's declared joins
     _join_aliases = {j["name"].lower() for j in spec.joins} if spec.joins else set()
-    for m in base_measures + dax_measures + switch_measures + implicit_measures:
+    for m in _all:
         if m.sql_expr and "FILTER" in m.sql_expr:
             m.sql_expr = _clean_filter_prefixes(
                 m.sql_expr, fact_key, _join_aliases, _FACT_JOIN_MAP
             )
+    # A bare name a dimension shadows reads the table the DAX names (fact or dimension).
+    bind_measure_columns(spec, _all)
 
     # Strip SQL single-line comments (-- ...) from expressions — breaks YAML parser
     for m in base_measures + dax_measures + switch_measures + implicit_measures:
