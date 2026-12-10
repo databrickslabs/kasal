@@ -1447,9 +1447,19 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
                     comma_pos = pos
                 pos += 1
             if comma_pos is not None:
-                num = sql[start:comma_pos].strip()
-                den = sql[comma_pos + 1 : pos].strip()
-                replacement = f"{num} / NULLIF({den}, 0)"
+                # DIVIDE(a, b[, alt]): the alternate result is kept (sql_division), not
+                # folded into the denominator. A non-constant one leaves the DIVIDE as it
+                # is, and the guards refuse the measure.
+                args = split_top_level_args(sql[start:pos])
+                if len(args) > 3:
+                    break
+                replacement, _reason = divide_or_reason(
+                    args[0].strip(),
+                    args[1].strip(),
+                    args[2].strip() if len(args) == 3 else None,
+                )
+                if replacement is None:
+                    break
                 sql = sql[: m.start()] + replacement + sql[pos + 1 :]
         return sql
 

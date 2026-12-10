@@ -258,6 +258,36 @@ def placeholder_join_target(source: str, views: Mapping[str, str]) -> str | None
     return hits[0] if len(hits) == 1 else None
 
 
+def same_leaf_join_target(
+    source: str,
+    raw_by_key: Mapping[str, str],
+    views: Mapping[str, str],
+    alias_table: str | None = None,
+) -> str | None:
+    """The PBI table of a join that names its table under another catalog and schema.
+
+    A join source can carry the dimension's physical table name under a namespace the raw
+    source does not have: ``<target>.cat__sch__x_mapping`` where the PBI table reads
+    ``main.test.cat__sch__x_mapping`` (or ``test.cat__sch__x_mapping`` from a native query
+    with an implicit catalog). The leaf names one table; the source view of the PBI table
+    whose raw source has that leaf is the join's table. With several such PBI tables the
+    join's own alias decides; without it, nothing is guessed."""
+    text = (source or "").strip()
+    if not text or "(" in text or any(ch.isspace() for ch in text):
+        return None
+    leaf = normalized_name(text).rsplit(".", 1)[-1]
+    hits = [
+        key
+        for key, raw in raw_by_key.items()
+        if key in views and normalized_name(raw).rsplit(".", 1)[-1] == leaf
+    ]
+    if alias_table in hits:
+        return alias_table
+    if len(hits) == 1 and alias_table is None:
+        return hits[0]
+    return None
+
+
 def usable_source_layer_keys(
     source_layer: Mapping[str, Mapping[str, object]],
 ) -> set[str]:
@@ -378,7 +408,13 @@ def _rebind_joins(
             source, raw_by_key, (alias_tables or {}).get(alias)
         )
         if target is None or target not in views:
-            target = placeholder_join_target(source, views) or target
+            target = (
+                placeholder_join_target(source, views)
+                or same_leaf_join_target(
+                    source, raw_by_key, views, (alias_tables or {}).get(alias)
+                )
+                or target
+            )
         if alias in (shared or {}):
             target = shared_alias_target(spec, alias, shared, views, target)
         if target is not None and target in views:

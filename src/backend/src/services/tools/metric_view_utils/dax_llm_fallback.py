@@ -41,8 +41,10 @@ from .llm_answer_checks import (
     KnownNames,
     constant_violation,
     identifier_violation,
+    referenced_filter_violation,
 )
 from .llm_reference_check import column_violation, reference_violation
+from .sql_division import with_divide_alternate
 from .sql_measure_sanitizer import rejection_reason
 from .what_if_parameter_route import sentinel_violation, tokens_to_sentinels
 
@@ -188,6 +190,9 @@ def _apply_parsed(
             )
             measure.skip_reason = "LLM translation rejected: DAX left in the SQL"
             return
+        # DIVIDE(a, b, alt) answered as a / NULLIF(b, 0): the alternate is put back the way
+        # the rules write it where that is safe; otherwise rejection_reason refuses it.
+        sql_expr, _ = with_divide_alternate(measure.dax_expression, sql_expr)
         # The guards every translation passes (sql_measure_sanitizer): DAX left in the SQL,
         # malformed SQL, a component of the DAX the SQL dropped. The pipeline runs them on
         # the finished view as well; here the measure keeps the reason and no other measure
@@ -220,6 +225,13 @@ def _apply_parsed(
                 or sentinel_violation(measure.dax_expression, sql_expr)
                 or identifier_violation(
                     measure.dax_expression or "", sql_expr, known_names
+                )
+                # A referenced measure's own filter dropped (CALCULATE([M], ...)).
+                or referenced_filter_violation(
+                    measure.dax_expression or "",
+                    sql_expr,
+                    known_names,
+                    original_to_snake,
                 )
             )
         if violation:

@@ -12,6 +12,7 @@ import time
 from collections.abc import Mapping
 
 from .sql_helpers import SqlRunner, error_text, first_cell, quote_name
+from .transient import NOT_CHECKED, TransientFailure
 
 
 def window_orders(spec: Mapping[str, object]) -> dict[str, str]:
@@ -58,10 +59,17 @@ def check_view_measures(
     per_measure: dict[str, dict[str, object]] = {}
     failing = 0
     slow = 0
+    not_checked = 0
     for name in measures:
         dimension = (orders or {}).get(name) or group_by
         started = time.perf_counter()
-        outcome = run_sql(measure_statement(view_fqn, name, dimension))
+        try:
+            outcome = run_sql(measure_statement(view_fqn, name, dimension))
+        except TransientFailure as exc:
+            # The connection failed after retries: not a verdict on the measure.
+            not_checked += 1
+            per_measure[name] = {"status": NOT_CHECKED, "error": str(exc)}
+            continue
         seconds = time.perf_counter() - started
         entry: dict[str, object] = {"status": "ok"}
         if not outcome.get("success"):
@@ -84,5 +92,6 @@ def check_view_measures(
         "measures": len(measures),
         "failing": failing,
         "slow": slow,
+        NOT_CHECKED: not_checked,
         "per_measure": per_measure,
     }

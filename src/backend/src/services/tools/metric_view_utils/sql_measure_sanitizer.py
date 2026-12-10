@@ -22,7 +22,11 @@ from __future__ import annotations
 import re
 
 from .sql_blank_arithmetic import blank_as_zero_sums
-from .sql_division import null_safe_divisions, unguarded_divisions
+from .sql_division import (
+    dropped_divide_alternate,
+    null_safe_divisions,
+    unguarded_divisions,
+)
 
 # M8: a UC Metric View measure name must be a valid [a-z0-9_] identifier. PBI
 # names carry dots, parens, `&`, commas, `%`, spaces (e.g.
@@ -554,11 +558,17 @@ def rejection_reason(
             f"division not NULL-guarded (denominator {unguarded[0]!r} is not one operand "
             "the guard can read: it would divide by zero)"
         )
-    return detect_silent_wrong(emitted) or detect_lost_dax_component(
-        dax or "",
-        emitted,
-        windowed=windowed,
-        removal_windowed=removal_windowed,
+    # DIVIDE(a, b, 0) is 0 on a zero denominator; a / NULLIF(b, 0) is NULL there.
+    # The callers rewrite the quotient first where that is safe (with_divide_alternate).
+    return (
+        dropped_divide_alternate(dax, emitted or "")
+        or detect_silent_wrong(emitted)
+        or detect_lost_dax_component(
+            dax or "",
+            emitted,
+            windowed=windowed,
+            removal_windowed=removal_windowed,
+        )
     )
 
 

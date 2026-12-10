@@ -318,3 +318,175 @@ def divide_or_reason(
     if not usable:
         return None, "DIVIDE alternate result is not a constant"
     return divide_sql(num_sql, den_sql, alternate), ""
+
+
+# ── A DIVIDE's alternate result in a translation ─────────────────────────────
+
+_DAX_DIVIDE = re.compile(r"\bDIVIDE\s*\(", re.IGNORECASE)
+_DAX_COMMENT = re.compile(r"//[^\n]*|--[^\n]*|/\*.*?\*/", re.DOTALL)
+_RETURN_HEAD = re.compile(r"^(?:.*\bRETURN\b)?\s*", re.IGNORECASE | re.DOTALL)
+# The constant returned by a THEN / ELSE branch, or as the last argument of a call.
+_KEPT_FORM = re.compile(
+    r"(?:\b(?:THEN|ELSE)\s+|,\s*)\(?\s*(-?\d+(?:\.\d+)?)\s*\)?"
+    r"(?=\s*(?:\)|\bEND\b|\bELSE\b|\bWHEN\b|$))",
+    re.IGNORECASE,
+)
+
+
+def _split_args(text: str) -> list[str]:
+    from .dax_condition_sql import split_top_level_args
+
+    return split_top_level_args(text)
+
+
+def _dax_divides(dax: str) -> list[tuple[int, int, list[str]]]:
+    """``(start, end, arguments)`` of each ``DIVIDE(...)`` call in ``dax``."""
+    out = []
+    for match in _DAX_DIVIDE.finditer(dax):
+        close = _closing(dax, match.end() - 1)
+        if close is not None:
+            out.append(
+                (match.start(), close + 1, _split_args(dax[match.end() : close]))
+            )
+    return out
+
+
+def divide_alternates(dax: str | None) -> list[str]:
+    """The alternate results other than BLANK of the DIVIDE calls of ``dax``: the SQL of a
+    constant, or the text as written when it is not one (not a DAX construct)."""
+    text = _DAX_COMMENT.sub(" ", dax or "")
+    out: list[str] = []
+    for _start, _end, args in _dax_divides(text):
+        if len(args) < 3:
+            continue
+        usable, alternate = constant_alternate(args[2])
+        if not usable:
+            out.append(args[2].strip())
+        elif alternate is not None:
+            out.append(alternate)
+    return out
+
+
+def alternate_kept(sql: str, alternate: str) -> bool:
+    """Whether ``sql`` returns the constant ``alternate`` somewhere: ``THEN alt``, ``ELSE
+    alt`` or a last argument ``, alt)`` (``COALESCE``, ``IFNULL``, ``NVL``)."""
+    try:
+        wanted = float(alternate)
+    except ValueError:
+        return False
+    text = _without_nullif(sql or "")
+    return any(float(m.group(1)) == wanted for m in _KEPT_FORM.finditer(text))
+
+
+def _without_nullif(sql: str) -> str:
+    """``sql`` with each ``NULLIF(...)`` call cut to its name: its own ``, 0)`` is the guard,
+    not an alternate result."""
+    out = sql
+    while True:
+        head = re.search(r"\bNULLIF\s*\(", out, re.IGNORECASE)
+        if head is None:
+            return out
+        close = _closing(out, head.end() - 1)
+        if close is None:
+            return out
+        out = out[: head.start()] + "NULLIF_" + out[close + 1 :]
+
+
+def _top_level_slash(text: str) -> int | None:
+    """Where the one top-level ``/`` of ``text`` is; None when there is none, more than
+    one, or a binary ``+`` / ``-`` at the top level (the quotient is then not the result).
+    """
+    depth = 0
+    slash = None
+    pos = 0
+    while pos < len(text):
+        after = _skip_non_code(text, pos)
+        if after > pos:
+            pos = after
+            continue
+        ch = text[pos]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif (
+            depth == 0
+            and ch in "+-"
+            and text[:pos].rstrip()[-1:] not in ("", "(", "*", "/", ",")
+        ):
+            return None
+        elif depth == 0 and ch == "/":
+            if slash is not None:
+                return None
+            slash = pos
+        pos += 1
+    return slash
+
+
+def _single_quotient(sql: str) -> tuple[str, str] | None:
+    """``(numerator, denominator)`` when ``sql`` is exactly ``<num> / NULLIF(<den>, 0)``."""
+    text = sql.strip()
+    slash = _top_level_slash(text)
+    if slash is None:
+        return None
+    start = _skip_blank(text, slash + 1)
+    head = re.match(r"NULLIF\s*\(", text[start:], re.IGNORECASE)
+    if head is None:
+        return None
+    close = _closing(text, start + head.end() - 1)
+    if close is None or text[close + 1 :].strip():
+        return None
+    inner = _split_args(text[start + head.end() : close])
+    numerator = text[:slash].strip()
+    if len(inner) != 2 or inner[1].strip() != "0" or not numerator:
+        return None
+    return numerator, inner[0].strip()
+
+
+def _whole_divide(dax: str) -> bool:
+    """Whether the DAX's result is one ``DIVIDE`` call (after any ``VAR ... RETURN``)."""
+    text = _DAX_COMMENT.sub(" ", dax or "").strip()
+    calls = _dax_divides(text)
+    if len(calls) != 1:
+        return False
+    start, end, _args = calls[0]
+    head = _RETURN_HEAD.match(text[:start])
+    return head is not None and head.end() == start and not text[end:].strip()
+
+
+def with_divide_alternate(dax: str | None, sql: str) -> tuple[str, str | None]:
+    """``sql`` with the alternate result of the DAX's DIVIDE kept, or the reason it is not.
+
+    ``(sql, None)``: no alternate other than BLANK, or the SQL already returns it. When the
+    DAX is one ``DIVIDE(a, b, alt)`` and the SQL one ``a / NULLIF(b, 0)``, the quotient is
+    rewritten the way the rules write it (:func:`divide_sql`). Otherwise ``(sql, reason)``:
+    the SQL gives NULL where the DAX gives the alternate."""
+    reason = dropped_divide_alternate(dax, sql)
+    if reason is None:
+        return sql, None
+    alternates = divide_alternates(dax)
+    quotient = _single_quotient(sql) if len(alternates) == 1 else None
+    if (
+        quotient is not None
+        and _NUMBER.match(alternates[0])
+        and _whole_divide(dax or "")
+    ):
+        return divide_sql(quotient[0], quotient[1], alternates[0]), None
+    return sql, reason
+
+
+def dropped_divide_alternate(dax: str | None, sql: str) -> str | None:
+    """Why ``sql`` does not keep the alternate result of a DIVIDE of ``dax``; None when it
+    does, or when the DAX has none other than BLANK."""
+    alternates = divide_alternates(dax)
+    if not alternates:
+        return None
+    if any(not _NUMBER.match(a) for a in alternates):
+        return "DIVIDE alternate result is not a constant"
+    missing = [a for a in alternates if not alternate_kept(sql, a)]
+    if not missing:
+        return None
+    return (
+        f"DIVIDE alternate result {missing[0]} dropped: the DAX returns {missing[0]} for a "
+        "zero or blank denominator, the SQL returns NULL"
+    )

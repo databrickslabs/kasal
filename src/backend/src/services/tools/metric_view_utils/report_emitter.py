@@ -53,11 +53,13 @@ def _source_gap_sections(limitations: dict) -> list[str]:
             "These dimensions are referenced by measures but have no physical "
             "source the view can join safely, so the view does not offer them.",
             "",
-            "| Fact | Dimension | Reason |",
-            "|------|-----------|--------|",
+            "| Fact | Dimension | Reason | Measures that need it |",
+            "|------|-----------|--------|-----------------------|",
         ]
         lines += [
-            f"| {d['fact']} | {d['dimension']} | {d['reason']} |" for d in dropped
+            f"| {d['fact']} | {d['dimension']} | {d['reason']} | "
+            f"{', '.join(d.get('measures') or []) or '-'} |"
+            for d in dropped
         ]
         lines.append("")
     type_changes = limitations.get("type_conversions_not_applied") or {}

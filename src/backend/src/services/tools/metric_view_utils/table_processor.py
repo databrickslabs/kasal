@@ -23,9 +23,11 @@ from .m_transform_folder import MTransformFolder
 from .measure_arithmetic import resolve_measure_arithmetic
 from .pbi_parameter_resolver import PbiParameterResolver
 from .slicer_parameter_text import with_parameter_lines
+from .sql_division import with_divide_alternate
 from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .sql_post_processor import SqlPostProcessor
 from .table_structure import build_table_structure
+from .table_unflatten import UnflattenPolicy
 from .utils import (
     col_to_readable,
     free_name,
@@ -148,11 +150,22 @@ class TableProcessorContext:
     filter_warnings: list[str]
     limitations: dict[str, list]
     source_columns: dict[str, list[str]] = field(default_factory=dict)
+    # Where a flattened name may be rebuilt (table_unflatten); None: from the flag and config.
+    unflatten_policy: UnflattenPolicy | None = None
     # The view's selector parameters the LLM is told about (slicer_parameter_text).
     slicer_parameters: list[dict] = field(default_factory=list)
     # Measures the LLM fallback is not offered (original names, lower case): a what-if
     # parameter's value is decided by its own route (what_if_values.held_from_llm).
     llm_held: frozenset[str] = frozenset()
+
+
+def _unflatten_policy(ctx: TableProcessorContext) -> UnflattenPolicy:
+    """The run's unflatten policy; one from the flag and the config when none was given."""
+    if ctx.unflatten_policy is None:
+        ctx.unflatten_policy = UnflattenPolicy.from_inputs(
+            ctx.unflatten_tables, ctx.config
+        )
+    return ctx.unflatten_policy
 
 
 def expand_calculation_groups(
@@ -257,6 +270,11 @@ def _route_dax_measures(
                 for t in translated
             ):
                 result.measure_name = free_name(result.measure_name, base_names)
+            # A rule that dropped DIVIDE's alternate result gets it back where that is safe.
+            if result.sql_expr:
+                result.sql_expr = with_divide_alternate(
+                    result.dax_expression, result.sql_expr
+                )[0]
             if result.measure_name in base_names:
                 if not result.window_spec and plain_aggregate(result.sql_expr):
                     aggregates[result.original_name] = result.sql_expr
@@ -334,7 +352,9 @@ def _fact_table_context(
         _ctx_lines.append(
             f"- fact source columns (use as source.<col>): {', '.join(sorted(set(_agg_cols))[:60])}"
         )
-    if not view_columns and known_columns:  # the query's select list (llm_answer_checks)
+    if (
+        not view_columns and known_columns
+    ):  # the query's select list (llm_answer_checks)
         _ctx_lines.append(column_line(known_columns))
     if table_info.group_by_columns:
         _ctx_lines.append(
@@ -475,6 +495,9 @@ def _llm_fallback_step(
                         *(m.measure_name for m in [*translated, *untranslatable]),
                         *(str(p.get("name") or "") for p in ctx.slicer_parameters),
                     ],
+                ).with_measure_sql(
+                    # The rules' SQL of each translated measure: a reference keeps its filters.
+                    {m.original_name: m.sql_expr for m in translated if m.sql_expr}
                 ),
                 # The DAX of the view's measures, for the one-level reference rule: a
                 # measure a referenced measure reads is a legitimate MEASURE() target.
@@ -1168,6 +1191,7 @@ def process_table(
         folder = MTransformFolder()
         post_processor = SqlPostProcessor(
             unflatten_tables=ctx.unflatten_tables,
+            unflatten_policy=_unflatten_policy(ctx),
             expand_re_version=bool(
                 ctx.config.get("parameter_defaults", {}).get("RE_Version_ranges")
             ),
@@ -1384,19 +1408,11 @@ def process_table(
                 )
 
     # ── Step 7e: Unflatten join source table names ────────────────────
+    # Only where the rebuilt table is known to exist (table_unflatten).
     if ctx.unflatten_tables and joins:
+        policy = _unflatten_policy(ctx)
         for j in joins:
-            src = j.get("source", "")
-            if "__" in src and "\n" not in src:
-                parts = src.split(".")
-                if len(parts) == 3 and "__" in parts[2]:
-                    sub = parts[2].split("__")
-                    if len(sub) >= 3:
-                        j["source"] = ".".join(sub)
-                elif len(parts) == 2 and "__" in parts[1]:
-                    sub = parts[1].split("__")
-                    if len(sub) >= 3:
-                        j["source"] = ".".join(sub)
+            j["source"] = policy.rebuild(str(j.get("source", "")))
 
     # ── Build comment block ───────────────────────────────────────────
     t_count = len(translated)
