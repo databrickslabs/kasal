@@ -27,7 +27,11 @@ from pydantic import BaseModel, Field, PrivateAttr
 from src.services.powerbi.fabric_definition import fetch_report_parts
 from src.services.powerbi.http_retry import send_with_throttle_retry_async
 from src.services.powerbi.pbir_pages import is_pages_metadata, page_order
-from src.services.powerbi.visual_references import visual_output, visual_reference
+from src.services.powerbi.visual_references import (
+    visual_output,
+    visual_reference,
+    visual_type_of,
+)
 from src.services.tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -901,9 +905,7 @@ class PowerBIReportReferencesTool(BaseTool):
                         {
                             "id": visual_id,
                             "page_id": page_id,
-                            "type": visual_data.get("visual", {}).get(
-                                "visualType", "unknown"
-                            ),
+                            "type": visual_type_of(visual_data),
                             "name": visual_data.get("name", visual_id),
                             "config": visual_data,
                         }
@@ -1010,25 +1012,6 @@ class PowerBIReportReferencesTool(BaseTool):
                                             "visualType", "unknown"
                                         )
                                         parsed_config = vis_data
-
-                                    # Log first visual's parsed config structure for debugging
-                                    if vis_idx == 0:
-                                        logger.info(
-                                            f"[_parse_visuals_from_report_json] First visual parsed_config keys: {list(parsed_config.keys())}"
-                                        )
-                                        if "singleVisual" in parsed_config:
-                                            sv = parsed_config["singleVisual"]
-                                            logger.info(
-                                                f"[_parse_visuals_from_report_json] singleVisual keys: {list(sv.keys()) if isinstance(sv, dict) else 'not a dict'}"
-                                            )
-                                            if (
-                                                isinstance(sv, dict)
-                                                and "prototypeQuery" in sv
-                                            ):
-                                                pq = sv["prototypeQuery"]
-                                                logger.info(
-                                                    f"[_parse_visuals_from_report_json] prototypeQuery keys: {list(pq.keys()) if isinstance(pq, dict) else 'not a dict'}"
-                                                )
 
                                     visuals.append(
                                         {

@@ -384,6 +384,7 @@ def build_with_features(
     *,
     dataset_mode: str = METRIC_VIEW,
     features: Features | None = None,
+    page_order: list[str] | None = None,
 ) -> tuple[Dashboard, list[Outcome], list[Feature]]:
     """``(dashboard, visual outcomes, feature outcomes)``.
 
@@ -391,7 +392,9 @@ def build_with_features(
     """
     slicers = slicers or []
     if features is None or not features.report:
-        built = build_pages(mappings, slicers, dataset_mode=dataset_mode)
+        built = build_pages(
+            mappings, slicers, dataset_mode=dataset_mode, page_order=page_order
+        )
         return built.dashboard, built.outcomes, []
     pages = load_pages(features.report)
     dimensions = Dimensions.of(mappings, slicers, features.view_dimensions)
@@ -404,7 +407,11 @@ def build_with_features(
         mode = dataset_mode if dataset_mode in (METRIC_VIEW, SQL) else METRIC_VIEW
         drills, requests = _drill_fields(pages, by_page, dimensions, mode)
     built = build_pages(
-        mappings, slicers, dataset_mode=dataset_mode, extra_filters=requests
+        mappings,
+        slicers,
+        dataset_mode=dataset_mode,
+        extra_filters=requests,
+        page_order=page_order,
     )
     found = _drill_features(drills, built, dimensions)
     if features.bookmarks:

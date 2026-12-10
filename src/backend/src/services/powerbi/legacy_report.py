@@ -8,7 +8,7 @@ definition is fetched and converted here, so every reader works unchanged.
 
 Converted: pages (display name, visibility, type, page binding, filters), visuals (type, fields per role with
 ``queryRef`` resolved through the ``prototypeQuery``, aliases replaced by the table, objects, container objects,
-filters, group membership, hidden state), visual groups, bookmarks (groups flattened), report filters and the
+filters, group membership, hidden state, a slicer's sync group), visual groups, bookmarks (groups flattened), report filters and the
 page order. Layout, themes and resources are not needed by the readers and are not converted.
 
 Parts are ``{"path", "payload", "payloadType"}`` with base64 payloads, the shape the service returns, so this
@@ -148,12 +148,15 @@ def _visual(container: Json) -> Json:
             raw["isHidden"] = True
         return raw
     single = _as_dict(config.get("singleVisual"))
-    raw["visual"] = {
+    body: Json = {
         "visualType": single.get("visualType", "unknown"),
         "query": {"queryState": _query_state(single)},
         "objects": single.get("objects") or {},
         "visualContainerObjects": single.get("vcObjects") or {},
     }
+    if isinstance(single.get("syncGroup"), dict):
+        body["syncGroup"] = single["syncGroup"]
+    raw["visual"] = body
     if _as_dict(single.get("display")).get("mode") == "hidden":
         raw["isHidden"] = True
     filter_config = _filters(container.get("filters"))

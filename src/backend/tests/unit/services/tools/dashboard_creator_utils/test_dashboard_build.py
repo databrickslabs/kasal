@@ -6,7 +6,11 @@ from src.services.tools.dashboard_creator_utils.report_items import (
     resolve_slicers,
     split_report_items,
 )
-from src.services.tools.dashboard_creator_utils.visual_types import RULES, rule_for
+from src.services.tools.dashboard_creator_utils.visual_types import (
+    CUSTOM_RULES,
+    RULES,
+    rule_for,
+)
 
 VIEW = "main.sales.ucm_orders"
 
@@ -104,7 +108,9 @@ def test_an_html_content_custom_visual_is_reported_and_not_shown_as_a_table():
 
 def test_a_type_that_only_starts_like_a_custom_visual_is_not_taken_for_it():
     assert rule_for("htmlContents").status == "table_fallback"
-    assert rule_for("ChicletSlicerish").status == "table_fallback"
+    # not the ChicletSlicer rule, but a "...Slicer" by its name: a filter all the same
+    assert rule_for("ChicletSlicerish") is not CUSTOM_RULES["ChicletSlicer"]
+    assert rule_for("ChicletSlicerish").status == "filter"
 
 
 def test_widgets_read_the_metric_view_with_measure_fields():

@@ -285,6 +285,16 @@ class DatabricksDashboardCreatorTool(BaseTool):
         )
 
     @staticmethod
+    def _parse_pages(raw: object) -> list:
+        """The report's pages in order (tool 94 ``pages``), when present."""
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else raw
+        except (ValueError, TypeError):
+            return []
+        pages = data.get("pages") if isinstance(data, dict) else None
+        return [str(p) for p in pages if p] if isinstance(pages, list) else []
+
+    @staticmethod
     def _parse_skipped(raw: Any) -> list:
         """Visuals tool 94 did not map (decorative, no fields), for the coverage report."""
         try:
@@ -526,6 +536,7 @@ class DatabricksDashboardCreatorTool(BaseTool):
             self._parse_slicers(raw),
             dataset_mode=dataset_mode,
             features=extras.features,
+            page_order=self._parse_pages(raw),
         )
         for skipped in self._parse_skipped(raw):
             outcomes.append(

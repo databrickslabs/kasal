@@ -65,6 +65,41 @@ def _raw_visuals(
                     yield v, page_name
 
 
+def page_names(report_data: Mapping[str, object]) -> list[str]:
+    """The report's page names in order, pages without a visual included."""
+    names: list[str] = []
+    reports = report_data.get("reports")
+    for report in reports if isinstance(reports, list) else []:
+        pages = report.get("pages") if isinstance(report, dict) else None
+        for page in pages if isinstance(pages, list) else []:
+            if isinstance(page, dict):
+                names.append(
+                    str(
+                        page.get("page_display_name")
+                        or page.get("displayName")
+                        or page.get("page_name")
+                        or page.get("name")
+                        or ""
+                    )
+                )
+    flat = report_data.get("pages")
+    if not names and isinstance(flat, list):
+        names = [str(p.get("page_name") or "") for p in flat if isinstance(p, dict)]
+    names += [page for _, page in _raw_visuals(report_data)]
+    return [n for n in dict.fromkeys(names) if n]
+
+
+def _shown_columns(item: Item) -> list[str]:
+    """The columns a slicer shows (its roles); empty when the reference has no roles."""
+    roles = item.get("roles")
+    refs = [
+        str(r).split(".", 1)[-1]
+        for refs in (roles.values() if isinstance(roles, dict) else [])
+        for r in (refs if isinstance(refs, list) else [])
+    ]
+    return list(dict.fromkeys(r for r in refs if r))
+
+
 def split_report_items(
     report_data: Mapping[str, object],
 ) -> tuple[list[Item], list[Item], list[Item]]:
@@ -83,9 +118,15 @@ def split_report_items(
             "title": str(v.get("title") or ""),
             "title_shown": v.get("title_shown") is not False,
         }
+        roles = v.get("roles")
+        if isinstance(roles, dict) and roles:
+            item["roles"] = roles
+        if v.get("sync_group"):
+            item["sync_group"] = str(v["sync_group"])
         rule = rule_for(str(item["visual_type"]))
         if rule.status == "filter":
-            slicers.append(item)
+            shown = _shown_columns(item)
+            slicers.append({**item, "columns": shown} if shown else item)
         elif rule.status in ("decorative", "unsupported"):
             skipped.append({**item, "status": rule.status, "note": rule.note})
         elif not item["measures"] and not item["columns"]:

@@ -12,13 +12,14 @@ requests in the shape of resolved slicers; their outcomes come back apart from t
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from src.services.tools.metric_view_utils.sql_guard import is_read_only_select
 
 from . import calendar_rows_filter
 from .filters import filter_widget, slicer_fields
+from .sync_filters import global_filter_page, is_settled, text_page
 from .visual_types import rule_for
 from .widgets import (
     METRIC_VIEW,
@@ -56,16 +57,54 @@ def _quote_dotted(name: str) -> str:
     return ".".join("`" + p.replace("`", "``") + "`" for p in name.split("."))
 
 
-def _sql_for(view: str, dims: list[str], measures: list[str], where: str = "") -> str:
+def _sql_for(
+    view: str,
+    dims: list[str],
+    measures: list[str],
+    where: str = "",
+    params: Mapping[str, int] | None = None,
+) -> str:
+    """``params``: metric view parameters, passed as ``FROM <view>(<name> => <value>)``."""
     cols = [f"`{d.replace('`', '``')}`" for d in dims]
     cols += [
         f"MEASURE(`{m.replace('`', '``')}`) AS `{m.replace('`', '``')}`"
         for m in measures
     ]
-    sql = f"SELECT {', '.join(cols)} FROM {_quote_dotted(view)}"  # names back-quoted, gated below — nosemgrep: tmp.databricks.sql-injection.fstring-select
+    source = _quote_dotted(view)
+    if params:
+        source += (
+            "("
+            + ", ".join(f"{_param_name(k)} => {int(v)}" for k, v in params.items())
+            + ")"
+        )
+    sql = f"SELECT {', '.join(cols)} FROM {source}"  # names back-quoted, gated below — nosemgrep: tmp.databricks.sql-injection.fstring-select
     if where:
         sql += f" WHERE {where}"
     return sql + " GROUP BY ALL" if dims else sql
+
+
+def _param_name(name: str) -> str:
+    """A parameter name as the generator writes it (``[a-z0-9_]``); anything else is refused."""
+    if not re.fullmatch(r"[A-Za-z_]\w*", str(name)):
+        raise ValueError(f"not a parameter name: {name!r}")
+    return str(name)
+
+
+def _params(m: Mapping[str, object]) -> dict[str, int]:
+    raw = m.get("view_parameters")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        str(k): int(v)
+        for k, v in raw.items()
+        if isinstance(v, int) and re.fullmatch(r"[A-Za-z_]\w*", str(k))
+    }
+
+
+#: A widget that passes view parameters reads its own SQL dataset.
+_OWN_DATASET = (
+    "own SQL dataset (it passes view parameters), so page filters do not reach it"
+)
 
 
 class _Grid:
@@ -133,9 +172,11 @@ class _Datasets:
         dims: list[str],
         measures: list[str],
         where: str = "",
+        params: Mapping[str, int] | None = None,
     ) -> str:
-        """A SQL dataset grouped as the visual is; ``where`` filters the metric view first."""
-        sql = _sql_for(view, dims, measures, where)
+        """A SQL dataset grouped as the visual is; ``where`` filters the metric view first,
+        ``params`` are passed to it."""
+        sql = _sql_for(view, dims, measures, where, params)
         if not is_read_only_select(sql):
             return ""
         name = self._name(f"ds_{view.split('.')[-1]}_{visual_id}")
@@ -169,20 +210,22 @@ def _widget_for(
     view = str(m.get("ucmv_view") or "")
     fact_note = ""
     fact_dim = str(m.get("fact_row_dimension") or "")
+    params = _params(m)
     if fact_dim:
-        own = where is not None or datasets.mode == SQL
+        own = where is not None or datasets.mode == SQL or bool(params)
         if own or (filtered_views is not None and view not in filtered_views):
             clause = f"{quote(fact_dim)} = 1"
             where = f"({where}) AND {clause}" if where else clause
             fact_note = calendar_rows_filter.FILTERED
         else:
             fact_note = calendar_rows_filter.NOT_FILTERED
-    mode = datasets.mode if where is None else SQL
+    mode = datasets.mode if where is None and not params else SQL
     rule = rule_for(str(m.get("visual_type") or ""))
     if rule.status in ("decorative", "unsupported"):
         return None, _outcome(m, rule.status, note=rule.note), ""
     if not view:
-        return None, _outcome(m, "unmapped", note="no metric view matched"), ""
+        reason = str(m.get("unmapped_reason") or "no metric view matched")
+        return None, _outcome(m, "unmapped", note=reason), ""
     dims, measures = _strings(m.get("dimensions")), _strings(m.get("measures"))
     measure_formats = m.get("measure_formats")
     fields = VisualFields(
@@ -204,7 +247,12 @@ def _widget_for(
         ds = datasets.for_view(view)
     else:
         ds = datasets.for_visual(
-            view, f"{tag}{m.get('visual_id') or ''}", dims, measures, where or ""
+            view,
+            f"{tag}{m.get('visual_id') or ''}",
+            dims,
+            measures,
+            where or "",
+            params,
         )
         if not ds:
             return (
@@ -232,8 +280,22 @@ def _widget_for(
         "spec": spec,
     }
     layout = {"widget": widget, "position": grid.place(*widget_size(widget_type))}
-    note = "; ".join(n for n in (note, fact_note) if n)
+    status, note = _with_match(m, status, note, fact_note, bool(params))
     return layout, _outcome(m, status, widget_type, note), ds
+
+
+def _with_match(
+    m: Mapping[str, object], status: str, note: str, fact_note: str, own: bool
+) -> tuple[str, str]:
+    """The mapper's notes on the widget: what was not carried lowers ``mapped`` to
+    ``approximated``; parameters passed and the like are said without lowering it."""
+    lost = _strings(m.get("match_notes"))
+    said = _strings(m.get("match_info"))
+    if own:
+        said.append(_OWN_DATASET)
+    if lost and status == "mapped":
+        status = "approximated"
+    return status, "; ".join(n for n in (note, *lost, *said, fact_note) if n)
 
 
 def _filters_for_page(
@@ -244,6 +306,7 @@ def _filters_for_page(
     grid: _Grid,
     seen: set[str],
     tag: str = "",
+    settled: set[tuple[str, str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], list[Outcome]]:
     """Filter widgets of ``page``; ``seen`` holds the dimensions that already have one.
     ``tag`` keeps the widget names of a copy of the page apart from the original's."""
@@ -257,14 +320,12 @@ def _filters_for_page(
                 str(entry.get("column") or ""),
                 str(entry.get("dimension") or ""),
             )
+            if settled and is_settled(settled, slicer, column):
+                continue  # a synced slicer: one global filter (sync_filters)
             base = {**slicer, "visual_type": str(slicer.get("visual_type") or "slicer")}
             if not dim:
                 outcomes.append(
-                    _outcome(
-                        base,
-                        "unmapped",
-                        note=f"slicer column {column!r}: no metric view dimension",
-                    )
+                    _outcome(base, "unmapped", note=_no_dimension(slicer, column))
                 )
                 continue
             datasets = sorted(
@@ -308,6 +369,17 @@ def _filters_for_page(
     return layout, outcomes
 
 
+def _no_dimension(slicer: Mapping[str, object], column: str) -> str:
+    """Why a slicer column has no filter: no deployed view has it as a dimension."""
+    # a one-letter name is a query alias tool 78 lists with the tables, not a table
+    tables = [t for t in _strings(slicer.get("tables")) if len(t) > 1]
+    where = f" (table {', '.join(tables)})" if tables else ""
+    return (
+        f"slicer column {column!r}{where}: no metric view dimension; a table no "
+        "view reads (a disconnected selector or field parameter) has no rows to filter"
+    )
+
+
 def _views_filtered(
     page: str, slicers: Iterable[Mapping[str, object]]
 ) -> frozenset[str]:
@@ -345,12 +417,16 @@ def build_pages(
     *,
     dataset_mode: str = METRIC_VIEW,
     extra_filters: list[Mapping[str, object]] | None = None,
+    page_order: Sequence[str] | None = None,
 ) -> Built:
+    """``page_order``: the report's pages in order; a page that gets no widget is kept as a
+    text page (``sync_filters.text_page``)."""
     mode = dataset_mode if dataset_mode in (METRIC_VIEW, SQL) else METRIC_VIEW
     built = Built(_Datasets(mode))
     datasets = built.datasets
     for m in mappings:
         built.visuals.setdefault(str(m.get("page_name") or "Default"), []).append(m)
+    global_page, settled = _global_filters(built, slicers or [], mappings)
     for page, visuals in built.visuals.items():
         views = {str(m.get("ucmv_view")) for m in visuals if m.get("ucmv_view")}
         page_views = (
@@ -361,7 +437,7 @@ def build_pages(
         grid = _Grid()
         seen: set[str] = set()
         layout, filter_outcomes = _filters_for_page(
-            page, slicers or [], page_views, mode, grid, seen
+            page, slicers or [], page_views, mode, grid, seen, settled=settled
         )
         built.outcomes += filter_outcomes
         extra_layout, extra_outcomes = _filters_for_page(
@@ -385,7 +461,43 @@ def build_pages(
                     "layout": layout,
                 }
             )
+    _keep_pages(built, page_order or [])
+    if global_page:
+        built.pages.append(global_page)
     return built
+
+
+def _global_filters(
+    built: Built,
+    slicers: Sequence[Mapping[str, object]],
+    mappings: Sequence[Mapping[str, object]],
+) -> tuple[dict[str, object] | None, set[tuple[str, str, str]]]:
+    """The global filters page of the synced slicers (metric-view mode only)."""
+    if built.datasets.mode != METRIC_VIEW or not any(
+        s.get("sync_group") for s in slicers
+    ):
+        return None, set()
+    views = sorted({str(m.get("ucmv_view")) for m in mappings if m.get("ucmv_view")})
+    by_view = {v: built.datasets.for_view(v) for v in views}
+    page_views: dict[str, set[str]] = {}
+    for m in mappings:
+        if m.get("ucmv_view"):
+            name = str(m.get("page_name") or "Default")
+            page_views.setdefault(name, set()).add(str(m["ucmv_view"]))
+    page, outcomes, settled = global_filter_page(slicers, by_view, page_views)
+    built.outcomes += outcomes
+    return page, settled
+
+
+def _keep_pages(built: Built, page_order: Sequence[str]) -> None:
+    """Report pages without a widget become text pages; pages follow the report's order."""
+    have = {str(p.get("displayName")) for p in built.pages}
+    for page in page_order:
+        if page not in have:
+            built.pages.append(text_page(safe_name(f"page_{page}"), page))
+            have.add(page)
+    rank = {page: i for i, page in enumerate(page_order)}
+    built.pages.sort(key=lambda p: rank.get(str(p.get("displayName")), len(rank)))
 
 
 def build_dashboard(
