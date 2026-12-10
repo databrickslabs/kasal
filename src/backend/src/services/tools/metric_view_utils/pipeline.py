@@ -24,6 +24,7 @@ from . import (
     context_removal,
     disconnected_totals,
     helper_measures,
+    multi_fact_views,
     prior_year,
     prior_year_mixed,
     what_if_values,
@@ -137,6 +138,9 @@ class MetricViewPipeline:
     """
 
     _ARTIFACT_SKIP_KEYWORDS = _ARTIFACT_SKIP_KEYWORDS
+    # Multi-fact views (multi_fact_views.plan sets both each run): facts and union layout.
+    multi_fact_groups: dict[str, list[str]]
+    multi_fact_layouts: dict
 
     # Quick-reject patterns for PBI display-only measures (not worth multi-allocating)
     _PBI_ARTIFACT_PATTERNS = re.compile(
@@ -398,6 +402,7 @@ class MetricViewPipeline:
             self._collect_unassigned(unassigned)
 
         self._plan_cross_table_specs()
+        multi_fact_views.plan(self)  # option multi_fact_views (default off: no-op)
         windowed = prior_year.add_windows(self.all_specs, self.mapping, self.config)
         if windowed:
             self._limitations["prior_year_windows"] = windowed
@@ -758,6 +763,7 @@ class MetricViewPipeline:
             llm_enabled=llm,
             trivial_only=llm and mode == "llm_first",
             fact_keys=self._view_tables(),
+            **multi_fact_views.slicer_kwargs(self, table_key),
         )
 
     def _rehome_slicer_measures(self) -> None:
@@ -1438,8 +1444,10 @@ class MetricViewPipeline:
         for spec in self.all_specs.values():
             self._resolve_placeholders_in_spec(spec, catalog, schema)
             self._qualify_source_catalog(spec, default_src_catalog)
-        emit_specs = self._bind_source_layer(catalog, schema)
-        emit_specs = self._drop_unresolvable_joins(emit_specs, catalog, schema)
+        with multi_fact_views.set_aside(self) as combined:
+            emit_specs = self._bind_source_layer(catalog, schema)
+            emit_specs = self._drop_unresolvable_joins(emit_specs, catalog, schema)
+        emit_specs = multi_fact_views.reassemble(self, combined, emit_specs)
         self.replacing_rows = []
         for table_key, spec in self.all_specs.items():
             dim_meta = self._dimension_metadata.get(table_key, {})
