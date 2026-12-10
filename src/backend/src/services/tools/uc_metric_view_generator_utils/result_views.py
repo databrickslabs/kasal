@@ -9,11 +9,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from src.services.tools.metric_view_utils.prior_year import HELPER_OF
+
 from .shared_types import as_dict, as_list, as_str
 
 
-def build_untranslatable_items(specs: object) -> list[dict[str, object]]:
+def build_untranslatable_items(
+    specs: object, unplaced: object = None
+) -> list[dict[str, object]]:
     """Flatten every spec's untranslatable measures into one UI-ready list.
+
+    ``unplaced`` (the pipeline results' ``unplaced``) adds the measures that are in no view at
+    all, each with its reason, so every measure given to the generator is in a view or here.
 
     Feeds the validation-UI "Not transpiled" review panel: reviewers see the
     non-emitted measures as first-class rows (original DAX + why skipped +
@@ -51,8 +58,31 @@ def build_untranslatable_items(specs: object) -> list[dict[str, object]]:
             }
             count = referenced_by if isinstance(referenced_by, int) else 0
             ranked.append((count, item))
+    for row in as_list(unplaced):
+        item = {"proposal": "", "used_in_visuals": [], "indirect_visual_usage": []}
+        item.update(as_dict(row))
+        degree = item.get("referenced_by")
+        ranked.append((degree if isinstance(degree, int) else 0, item))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in ranked]
+
+
+def untranslatable_items_of(results: object) -> list[dict[str, object]]:
+    """``build_untranslatable_items`` of the pipeline results: the views' untranslated
+    measures and the measures in no view."""
+    found = as_dict(results)
+    return build_untranslatable_items(found.get("specs"), found.get("unplaced"))
+
+
+def measures_given(measures: object) -> list[object]:
+    """The measures the generator was given, as the answer's ``measures_with_dax``.
+
+    The pipeline appends to that list the prior-year helpers it adds for a measure that mixes
+    this year and the prior year; a helper is not a measure of the model, so it is left out.
+    """
+    return [
+        m for m in as_list(measures) if not (isinstance(m, dict) and m.get(HELPER_OF))
+    ]
 
 
 def build_raw_dax_extract(measures: object) -> list[dict[str, object]]:

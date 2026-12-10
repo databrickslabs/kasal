@@ -54,6 +54,9 @@ _QUAL_COL_REF = re.compile(r"(?:'([^']+)'|([A-Za-z_]\w*))\[([^\]]+)\]")
 BROKEN_KEY = "_allocation_broken"
 CROSS_FACT_KEY = "_allocation_cross_fact"
 REHOMED_KEY = "_allocation_rehomed"
+# What the references said, kept even when nothing was moved (a wildcard fact disables the
+# broken / cross-fact moves): the reason a measure left on a table with no view is reported with.
+VERDICT_KEY = "_allocation_verdict"
 UNASSIGNED = "__unassigned__"
 
 
@@ -334,6 +337,30 @@ def _referenced(
     return eff, fact_refs, dim_only, own_fact_keys, helper_fact_keys
 
 
+def sole_qualified_fact(
+    own: set[tuple[str, str]], helper: set[tuple[str, str]], owners: _Owners
+) -> str | None:
+    """The one fact every table-qualified reference reads, or None.
+
+    For a measure on a table with no view of its own (a measure container): its own
+    ``Table[col]`` references name that fact or a dimension, and the measures it reads name that
+    fact or a non-fact table. Any reference the model cannot place (a table with no known
+    columns) or a second fact leaves the verdict to the column names, as before.
+    """
+    facts: set[str] = set()
+    for refs, judge, other in (
+        (own, owners.own, _DIM),
+        (helper, owners.helper, _IGNORED),
+    ):
+        for table, _ in refs:
+            kind, key = judge(table)
+            if kind == _FACT and key is not None:
+                facts.add(key)
+            elif kind != other:
+                return None
+    return next(iter(facts)) if len(facts) == 1 else None
+
+
 def _home_keeps_measure(
     home: str,
     own: set[tuple[str, str]],
@@ -575,18 +602,26 @@ def _placement_confirmed(
     return needed <= real, needed
 
 
+_QUALIFIED_BASIS = (
+    "every table-qualified reference names this fact (its home has no view)"
+)
+
+
 def _keep_placement(
-    m: dict, home: str | None, kept: str, needed: set[str], report: dict, name: str
+    m: dict,
+    home: str | None,
+    kept: str,
+    needed: set[str],
+    report: dict,
+    name: str,
+    basis: str | None = "no-columns placement, confirmed by the view's real columns",
 ) -> None:
-    """Home the measure on ``kept`` (its no-columns placement) when it is not there already."""
+    """Home the measure on ``kept`` when it is not there already, recorded with ``basis``."""
     if kept == home:
         return
-    entry = {
-        "measure": name,
-        "to": kept,
-        "columns": sorted(needed),
-        "basis": "no-columns placement, confirmed by the view's real columns",
-    }
+    entry: dict = {"measure": name, "to": kept, "columns": sorted(needed)}
+    if basis:
+        entry["basis"] = basis
     _set_home(m, kept)
     if home is None:
         report["rescued"].append(entry)
@@ -695,6 +730,11 @@ def reallocate_by_columns(
             )
         ):
             continue  # the references read the home's columns: nothing to re-home
+        # A measure container (a home with no view): the fact its qualified references name.
+        sole = None if home in fact_index else sole_qualified_fact(own, helper, owners)
+        if sole is not None and (not source_columns or sole in source_columns):
+            _keep_placement(m, home, sole, fact_refs, report, name, _QUALIFIED_BASIS)
+            continue
         decision = allocate(
             eff,
             fact_index,
@@ -703,32 +743,19 @@ def reallocate_by_columns(
             fact_refs=fact_refs,
             dim_only_refs=dim_only,
         )
+        m[VERDICT_KEY] = {
+            "kind": decision.kind,
+            "facts": sorted(own_fact_keys | helper_fact_keys) or decision.facts,
+        }
         home_cols = fact_index.get(home, set()) if home else set()
         home_owns = bool(decision.fact_columns) and decision.fact_columns <= home_cols
 
         if decision.kind == "single":
-            if home == decision.fact or home_owns:
+            if home == decision.fact or home_owns or decision.fact is None:
                 continue  # already correct — leave untouched
-            if home is None:
-                _set_home(m, decision.fact)
-                report["rescued"].append(
-                    {
-                        "measure": name,
-                        "to": decision.fact,
-                        "columns": sorted(decision.fact_columns),
-                    }
-                )
-            else:
-                _set_home(m, decision.fact)
-                m[REHOMED_KEY] = {"from": home, "to": decision.fact}
-                report["rehomed"].append(
-                    {
-                        "measure": name,
-                        "from": home,
-                        "to": decision.fact,
-                        "columns": sorted(decision.fact_columns),
-                    }
-                )
+            _keep_placement(
+                m, home, decision.fact, decision.fact_columns, report, name, None
+            )
         elif decision.kind == "broken":
             if has_wildcard:
                 continue  # column may live on an unparsed (wildcard) source
@@ -763,17 +790,9 @@ def reallocate_by_columns(
             # exactly one of the facts that own the columns has a view, the measure goes there.
             viewed = [f for f in decision.facts if f in (source_columns or {})]
             if source_columns and home not in source_columns and len(viewed) == 1:
-                _set_home(m, viewed[0])
-                entry = {
-                    "measure": name,
-                    "to": viewed[0],
-                    "columns": sorted(decision.fact_columns),
-                }
-                if home is None:
-                    report["rescued"].append(entry)
-                else:
-                    m[REHOMED_KEY] = {"from": home, "to": viewed[0]}
-                    report["rehomed"].append({**entry, "from": home})
+                _keep_placement(
+                    m, home, viewed[0], decision.fact_columns, report, name, None
+                )
                 continue
             report["ambiguous"].append({"measure": name, "facts": decision.facts})
         # "no_columns" → leave as-is (existing routing / catch-all handles it)

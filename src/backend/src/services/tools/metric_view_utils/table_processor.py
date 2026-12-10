@@ -26,7 +26,13 @@ from .slicer_parameter_text import with_parameter_lines
 from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .sql_post_processor import SqlPostProcessor
 from .table_structure import build_table_structure
-from .utils import col_to_readable, run_async, spark_sql_compat, to_snake_case
+from .utils import (
+    col_to_readable,
+    free_name,
+    run_async,
+    spark_sql_compat,
+    to_snake_case,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +249,14 @@ def _route_dax_measures(
             )
         if result.is_translatable:
             result.sql_expr = clean_unresolved_vars_fn(result.sql_expr)
+            # Another Power BI measure has this view name ("OT BP" and "OT_BP"): a name of
+            # its own, so that neither is lost (a column sum of the name is still merged).
+            if any(
+                t.measure_name == result.measure_name
+                and t.original_name != result.original_name
+                for t in translated
+            ):
+                result.measure_name = free_name(result.measure_name, base_names)
             if result.measure_name in base_names:
                 if not result.window_spec and plain_aggregate(result.sql_expr):
                     aggregates[result.original_name] = result.sql_expr
@@ -515,6 +529,29 @@ def _llm_fallback_step(
     return translated, untranslatable
 
 
+_IDENTITY_RATIO = re.compile(r"^\(?(.*?)\)?\s*/\s*NULLIF\(\(?(\1)\)?,\s*0\)$")
+
+
+def _drop_switch_stubs(
+    translated: list[TranslationResult],
+    untranslatable: list[TranslationResult],
+    replaced: set[str],
+) -> list[TranslationResult]:
+    """``translated`` without the DAX stubs a SWITCH decomposition stands in for: a measure
+    the decomposition built under the same name (``replaced``), and an identity ratio (the
+    same expression over itself, always 1), which goes to ``untranslatable`` with the reason
+    (the decomposition's name, when it has one, says it is covered)."""
+    kept = []
+    for m in translated:
+        if _IDENTITY_RATIO.match(m.sql_expr or ""):
+            m.sql_expr, m.is_translatable = None, False
+            m.skip_reason = "the translation is a ratio of one expression to itself"
+            untranslatable.append(m)
+        elif m.measure_name not in replaced:
+            kept.append(m)
+    return kept
+
+
 def process_table(
     table_key: str,
     table_info: TableInfo,
@@ -770,23 +807,8 @@ def process_table(
             # a) identity ratios (num == den -> always 1.0) -- replaced by decomposed measures
             # b) duplicated by a SWITCH measure with same name
             switch_names = {d["name"] for d in entries}
-            added_switch_names = {sm.measure_name for sm in switch_measures}
-            filtered_translated = []
-            for m in translated:
-                expr = m.sql_expr or ""
-                # Detect identity ratio: same expression on both sides of / NULLIF(...)
-                identity_match = re.match(
-                    r"^\(?(.*?)\)?\s*/\s*NULLIF\(\(?(\1)\)?,\s*0\)$", expr
-                )
-                if identity_match:
-                    continue
-                if (
-                    m.measure_name in switch_names
-                    and m.measure_name in added_switch_names
-                ):
-                    continue
-                filtered_translated.append(m)
-            translated = filtered_translated
+            added = switch_names & {sm.measure_name for sm in switch_measures}
+            translated = _drop_switch_stubs(translated, untranslatable, added)
 
             # 6b. Reclassify untranslatable DAX measures covered by SWITCH decompositions
             reclassified_untranslatable = []

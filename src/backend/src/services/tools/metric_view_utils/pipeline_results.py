@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from .metadata_lint import LintConfig, lint_metric_view, summarize_findings
 from .report_emitter import build_proposal, emit_migration_report
 from .translation_source import translation_source
+from .unplaced_measures import unplaced_items
 
 if TYPE_CHECKING:
     from .pipeline import MetricViewPipeline
@@ -39,6 +40,8 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
         "stats": pipeline.stats,
         "cross_table_count": len(pipeline.cross_table_measures),
         "filter_warnings": pipeline._filter_warnings,
+        # Measures in no view, each with its reason (unplaced_measures.py).
+        "unplaced": unplaced_items(getattr(pipeline, "unplaced", [])),
     }
     _all_lint_findings: list = []
     _lint_config = LintConfig.from_dict(

@@ -69,6 +69,17 @@ A division whose denominator is not one operand the generator can guard (for exa
 
 A filtered aggregate equals Power BI wherever the report does not itself filter or group by the filtered column: a DAX filter argument replaces the report's filter on that column, a metric view filter narrows it.
 
+### Where each measure ends up
+
+Every measure in `measures_json` is in a view or in `untranslatable_items` with a reason; `measures_with_dax` lists exactly the measures given (the prior-year helpers the generator adds for a measure that mixes this year and the prior year are not in it). The benchmark checks this on every model (`tests/unit/services/tools/test_ucmv_measure_accounting.py`).
+
+- **Measure containers.** A measure on a table with no view of its own (a measure table with no rows, a mapping or slicer table with no readable source) goes on the fact its table-qualified references name: its own `Table[column]` references name that fact or a dimension, and the measures it reads name that fact. This holds when another fact has columns of the same names, which the column names alone cannot tell apart (`limitations.measure_allocation.rehomed`, basis `every table-qualified reference names this fact`).
+- **Measures in no view.** A measure still homed on a table that gets no view is listed in `untranslatable_items` with category `unplaced`, the table it was homed on (`table_key`) and the reason: the table has no readable source, or is not in the input (a calculation group, a table of another model); and what its references read (more than one fact, with their names; only columns of tables with no source; no fact column). When the translator says more, its reason for the DAX follows. `limitations.measures_on_no_view` counts them per table. A measure that reads a table without a source (directly or through a measure it reads) keeps that reason. Before, these measures were only in the `none_allocated_measures` worklist, as comments.
+- **Two measures with one view name.** `Order Total` and `Order_Total` both become `order_total`; the second gets `order_total_2` instead of being dropped as a duplicate of the first. A column sum with the measure's name is still merged with it.
+- **A ratio of one expression to itself.** A translation that reduced to `x / NULLIF(x, 0)` (always 1) is reported as untranslated with that reason instead of being dropped.
+
+`stats.<table>.translated` counts every measure of the view, the column sums (`base`) and the SWITCH branches included; the number of Power BI measures in the views is the benchmark record's `translated`.
+
 ---
 
 ## Two input modes

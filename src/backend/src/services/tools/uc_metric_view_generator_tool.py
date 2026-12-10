@@ -73,7 +73,8 @@ from src.services.tools.uc_metric_view_generator_utils.report_scope_step import 
 from src.services.tools.uc_metric_view_generator_utils.result_views import (
     build_fallback_extract,
     build_raw_dax_extract,
-    build_untranslatable_items,
+    measures_given,
+    untranslatable_items_of,
 )
 from src.services.tools.uc_metric_view_generator_utils.shared_types import (
     RawInputs,
@@ -856,7 +857,7 @@ class UCMetricViewGeneratorTool(BaseTool):
         validation_results = run_expression_validation(yaml_output, raw.measures)
 
         # Store measures with DAX for downstream validation
-        measures_for_validation = measures if isinstance(measures, list) else []
+        measures_for_validation = measures_given(measures)
         resolved_measures_by_table = build_resolved_measures_by_table(results)
 
         # Worst-case fallback: per-table tabular extract, populated regardless of
@@ -907,7 +908,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             pbi_api_base_url=_get("pbi_api_base_url"),
         )
 
-        untranslatable_items = build_untranslatable_items(results.get("specs", {}))
+        untranslatable_items = untranslatable_items_of(results)
 
         output = {
             "yaml": yaml_output,
