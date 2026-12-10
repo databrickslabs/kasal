@@ -379,3 +379,21 @@ def test_the_scope_option_is_validated_before_generation():
         overlay({}, "everything")
     assert round_scope({}) == "all"
     assert round_scope({"approximations": "off"}) == ""
+
+
+def test_a_rank_is_never_offered_to_the_approximation_round():
+    """A rank has no closest form that is still a rank (an answer gave the ranked value instead)."""
+    from src.services.tools.metric_view_utils.data_classes import TranslationResult
+    from src.services.tools.metric_view_utils.dax_llm_approximation import DECLINED, eligible
+
+    def declined(dax: str) -> TranslationResult:
+        return TranslationResult(
+            measure_name="store_top_n", original_name="Store Top N", sql_expr=None,
+            is_translatable=False, skip_reason=f"{DECLINED} no exact form", dax_expression=dax,
+            confidence="", category="dax",
+        )
+
+    assert not eligible(declined("RANKX(ALL(Store[Name]), [Net Sales])"), scope="all")
+    assert not eligible(declined("rankx ( ALLSELECTED(Store), [Net Sales] )"), scope="refused")
+    assert not eligible(declined("RANK.EQ([Net Sales], Store[Sales])"), scope="all")
+    assert eligible(declined("CALCULATE([Net Sales], ALLSELECTED(Store[Name]))"), scope="all")

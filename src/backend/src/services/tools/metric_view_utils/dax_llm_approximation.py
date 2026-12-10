@@ -81,6 +81,7 @@ _NOT_A_NUMBER = (
     "DAX expression not available",
     "EXTERNALMEASURE",
 )
+_RANKS = re.compile(r"\bRANK(?:X|\.EQ)?\s*\(", re.IGNORECASE)
 _REF = re.compile(r"\[([^\]]+)\]")
 #: An unqualified ``[Name]``: a measure reference in DAX (a column is written ``Table[col]``).
 _BARE_REF = re.compile(r"(?<![\w'\]\)])\[([^\]]+)\]")
@@ -120,6 +121,10 @@ def eligible(measure: TranslationResult, scope: str = "refused") -> bool:
     if any(mark in reason for mark in (REFUSED, DECLINED_AGAIN, NOT_OFFERED)):
         return False  # offered once already, or noted as never offered
     if (measure.dax_class or "") in _NOT_A_MEASURE:
+        return False
+    if _RANKS.search(measure.dax_expression or ""):
+        # A rank has no closest form that is still a rank: the model answered with the ranked
+        # value, a different business quantity. Ranks go to the static_ranks option instead.
         return False
     if scope == "all":
         # Every gap but text, a slicer or what-if value (a folded parameter) and an external one.
