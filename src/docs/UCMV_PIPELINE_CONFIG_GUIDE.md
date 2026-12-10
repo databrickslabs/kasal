@@ -23,6 +23,8 @@ These are extracted directly from PBI APIs (Admin Scanner, Execute Queries, XMLA
 | `column_overrides` | Extracted from DAX | Physical column name remappings |
 | `dim_alias_map` | Derived from relationships | PBI table name to SQL alias mapping |
 
+Two optional keys for the dimension tables a view joins (see "Dimension tables of a view" in [Tool 86](powerbi/tool-86-uc-metric-view-generator.md)): `max_dimension_table_columns` (default `30`; how many columns of one joined dimension table become dimensions, `0` for none) and `column_types` (`{"<table>": {"<column>": "<type>"}}`; the column types when no source view gives them, so a join of a number to a text key is compared as numbers).
+
 ---
 
 ## Config keys that cannot be fully automated

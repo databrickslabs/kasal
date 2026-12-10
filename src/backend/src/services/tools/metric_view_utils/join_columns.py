@@ -13,7 +13,7 @@ Pure functions: no I/O.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from .data_classes import MetricViewSpec, TableInfo
 
@@ -51,13 +51,16 @@ def _split_top_level(text: str) -> list[str]:
     return parts
 
 
-def select_list_columns(sql: str) -> set[str] | None:
-    """Output column names of a SELECT, or None when they cannot be known (``*``)."""
+def select_list_items(sql: str) -> list[tuple[str, bool]] | None:
+    """``[(output column, read as is)]`` of a SELECT in select-list order, or None when the
+    list cannot be known (``*``, an unnamed expression). "Read as is": the item is a bare
+    column (``t.col``, or ``col AS col``), so the table the SELECT reads has that column.
+    """
     without_comments = re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql or "", flags=re.DOTALL)
     match = _SELECT.match(without_comments)
     if not match:
         return None
-    names: set[str] = set()
+    items: list[tuple[str, bool]] = []
     for part in _split_top_level(match.group(1)):
         item = part.strip()
         if not item:
@@ -67,12 +70,22 @@ def select_list_columns(sql: str) -> set[str] | None:
         alias = _ALIAS.search(item)
         plain = _PLAIN.match(item)
         if alias:
-            names.add(alias.group(1).lower())
+            inner = _PLAIN.match(item[: alias.start()].strip())
+            same = (
+                inner is not None and inner.group(1).lower() == alias.group(1).lower()
+            )
+            items.append((alias.group(1).lower(), same))
         elif plain:
-            names.add(plain.group(1).lower())
+            items.append((plain.group(1).lower(), True))
         else:
             return None  # an unnamed expression: the list is not fully known
-    return names
+    return items
+
+
+def select_list_columns(sql: str) -> set[str] | None:
+    """Output column names of a SELECT, or None when they cannot be known (``*``)."""
+    items = select_list_items(sql)
+    return None if items is None else {name for name, _ in items}
 
 
 def final_select(sql: str) -> str:
@@ -141,7 +154,9 @@ def _loose(name: str) -> str:
 
 
 def add_join_key_dimensions(
-    spec: MetricViewSpec, excluded: Iterable[str] = ()
+    spec: MetricViewSpec,
+    excluded: Iterable[str] = (),
+    through_join: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Make the fact's own key of every join a dimension of the view.
 
@@ -150,7 +165,12 @@ def add_join_key_dimensions(
     only date the view has: nothing to slice by, and no period to compare with Power BI by.
     The fact's column itself is added (under the name the source gives it) unless a dimension
     already reads it, a dimension or measure has its name, or the pipeline config excludes it. Only
-    when the fact's columns are fully known. Returns the names it added."""
+    when the fact's columns are fully known. Returns the names it added.
+
+    ``through_join`` (``{join name: "<alias>.<dimension key>"}``, from
+    ``dimension_tables.through_join_keys``): the key of such a join is read from the
+    dimension table through the join, as Power BI groups by the dimension's column."""
+    through = dict(through_join or {})
     if not spec.fact_columns:
         return []
     by_loose: dict[str, list[str]] = {}
@@ -173,13 +193,19 @@ def add_join_key_dimensions(
             name = matches[0].lower()
             if name in read or name in taken:
                 continue
-            spec.dimensions.append(
-                {
-                    "name": name,
-                    "expr": f"source.{matches[0]}",
-                    "comment": f"{name.replace('_', ' ').capitalize()} (key to {join.get('name')})",
-                }
-            )
+            joined = through.get(str(join.get("name") or ""))
+            if joined and matches[0].lower() == key.lower():
+                expr = joined
+                comment = (
+                    f"{name.replace('_', ' ').capitalize()}: the key of "
+                    f"{join.get('name')}, read from it through the join"
+                )
+            else:
+                expr = f"source.{matches[0]}"
+                comment = (
+                    f"{name.replace('_', ' ').capitalize()} (key to {join.get('name')})"
+                )
+            spec.dimensions.append({"name": name, "expr": expr, "comment": comment})
             taken.add(name)
             added.append(name)
     return added

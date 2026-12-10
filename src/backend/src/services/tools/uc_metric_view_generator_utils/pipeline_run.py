@@ -29,6 +29,7 @@ def _build_and_run(
     unflatten_tables: bool,
     llm_config: dict | None,
     source_columns: dict[str, list[str]] | None = None,
+    source_column_types: dict[str, dict[str, str]] | None = None,
 ) -> MetricViewPipeline:
     from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 
@@ -49,6 +50,7 @@ def _build_and_run(
         rls_tables=scan_parser.get_rls_tables() or None,
         relationships=parsed.relationships or None,
         source_columns=source_columns,
+        source_column_types=source_column_types,
     )
     pipeline.run()
     return pipeline
@@ -83,15 +85,26 @@ def run_pipeline(
     unflatten_tables: bool,
     llm_config: dict | None,
     pins: Optional[PinPlan] = None,
-    source_columns: dict[str, list[str]] | None = None,
+    source_columns_json: object = None,
 ) -> MetricViewPipeline:
     """Build the pipeline from the parsed inputs and run it.
+
+    ``source_columns_json``: the source views' columns (``source_columns.parse_source_columns``),
+    with their types when given.
 
     With ``pins`` (rerun pins from a previous run): a pin that no longer fits the view it
     landed in is dropped, and the pipeline runs once more without it. The returned pipeline
     carries ``pin_outcome``. If the inputs cannot be copied for that second run, the pins are
     not used at all (a plain run is always correct).
     """
+
+    from src.services.tools.metric_view_utils.source_columns import (
+        parse_source_column_types,
+        parse_source_columns,
+    )
+
+    source_columns = parse_source_columns(source_columns_json)
+    source_column_types = parse_source_column_types(source_columns_json)
 
     def build(m: list[dict], p: ParsedModelInputs, c: dict) -> MetricViewPipeline:
         return _build_and_run(
@@ -102,6 +115,7 @@ def run_pipeline(
             unflatten_tables=unflatten_tables,
             llm_config=llm_config,
             source_columns=source_columns,
+            source_column_types=source_column_types,
         )
 
     if pins is None or not pins.pins:

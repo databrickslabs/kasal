@@ -126,13 +126,14 @@ def build_table_structure(
     for ej in enrichment_cfg:
         if ej["name"] in detected_aliases:
             continue  # DAX detector already added this join
-        joins.append(
-            {
-                "name": ej["name"],
-                "source": ej["source"],
-                "join_on": ej["join_on"],
-            }
-        )
+        enrichment_join = {
+            "name": ej["name"],
+            "source": ej["source"],
+            "join_on": ej["join_on"],
+        }
+        if ej.get("_pbi_table"):
+            enrichment_join["_pbi_table"] = ej["_pbi_table"]
+        joins.append(enrichment_join)
         detected_aliases.add(ej["name"])
         for col in ej.get("dim_columns", []):
             if isinstance(col, dict):

@@ -32,6 +32,7 @@ from .replacing_filters import ReplacingFilter
 from .dax_translator import DaxTranslator
 from .emitted_measures import report_unemitted
 from .dax_var_chain import extract_divide_args, resolve_var_chain
+from .dimension_tables import apply_dimension_tables
 from .join_detector import JoinDetector
 from .m_transform_folder import MTransformFolder
 from .metadata_generator import MetadataGenerator
@@ -140,6 +141,7 @@ class MetricViewPipeline:
         mquery_expressions: dict | None = None,
         relationships: list[dict] | None = None,
         source_columns: dict[str, list[str]] | None = None,
+        source_column_types: dict[str, dict[str, str]] | None = None,
     ):
         self.mapping = what_if_values.rewrite(mapping, config, relationships)
         for entry in mapping:
@@ -158,6 +160,10 @@ class MetricViewPipeline:
             if read_from_source_layer(self.config)
             and source_columns_enabled(self.config)
             else {}
+        )
+        # Their types, under the same condition: a join of a number to a text (dimension_tables).
+        self.source_column_types: dict[str, dict[str, str]] = (
+            dict(source_column_types or {}) if self.source_columns else {}
         )
         # Columns named like the fact alias are exposed under another name (source_columns.py).
         self.column_renames: dict[str, dict[str, str]] = column_renames(
@@ -782,7 +788,20 @@ class MetricViewPipeline:
         spec.fact_columns = self._fact_columns(table_key, table_info)
         if plan is not None:
             finish_view(plan, spec, self.translator, self._slicer)
-        add_join_key_dimensions(spec, self._dimension_exclusions.get(table_key, ()))
+        joined = apply_dimension_tables(
+            spec,
+            config=self.config,
+            mquery_tables=self.mquery_tables,
+            source_columns=renamed_columns(self.source_columns, self.column_renames),
+            source_types=self.source_column_types,
+            read_mode=read_from_source_layer(self.config),
+            fold=self.join_detector.fold_period_dimensions,
+        )
+        if joined.notes:
+            self._limitations.setdefault("dimension_tables", {})[table_key] = joined.notes
+        add_join_key_dimensions(
+            spec, self._dimension_exclusions.get(table_key, ()), joined.through
+        )
         return spec
 
     def _fact_columns(self, table_key: str, table_info: TableInfo) -> list[str]:
@@ -955,6 +974,7 @@ class MetricViewPipeline:
         lines.append(
             f"{len(spec.untranslatable)} untranslatable DAX measures (documented below)"
         )
+        lines += spec.dimension_notes  # before the list, which a long comment cuts
         if spec.untranslatable:
             lines.append("")
             lines.append("Untranslatable:")

@@ -258,6 +258,7 @@ class JoinDetector:
                     "name": alias,
                     "source": join_source,
                     "join_on": join_on,
+                    "_pbi_table": dim_name,
                 }
                 if inner_dim_joins:
                     join_entry["join_type"] = "inner"
@@ -642,6 +643,11 @@ class JoinDetector:
                             }
                         )
                     break
+        return self._fold_calendar_period_dims(dims)
+
+    def fold_period_dimensions(self, dims: list[dict]) -> list[dict]:
+        """``_fold_calendar_period_dims`` for dimensions added after the joins are final
+        (``dimension_tables``)."""
         return self._fold_calendar_period_dims(dims)
 
     def _fold_calendar_period_dims(self, dims: list[dict]) -> list[dict]:

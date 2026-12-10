@@ -159,6 +159,9 @@ class MetricViewSpec:
     # The source is a query that passes a table's columns through, with rank attributes added
     # (static_ranks.py). Which columns the table has is not known, so no column is checked.
     static_rank_source: bool = False
+    # Notes on the view's dimension tables (dimension_tables.py: key casts, column caps). Kept
+    # here so a rebuilt comment keeps them.
+    dimension_notes: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -13,9 +13,6 @@ from typing import Any, Callable, ClassVar, Dict, Optional, Tuple, Type, Union
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
-from src.services.tools.metric_view_utils.source_columns import (
-    parse_source_columns,
-)
 from src.services.tools.uc_metric_view_generator_utils.best_effort_step import (
     apply_best_effort,
 )
@@ -808,7 +805,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             unflatten_tables=unflatten,
             llm_config=llm_config,
             pins=pin_plan,
-            source_columns=parse_source_columns(_get_json("source_columns_json")),
+            source_columns_json=_get_json("source_columns_json"),
         )
 
         # Visual usage: tag measures (direct, indirect), optional triage, then the

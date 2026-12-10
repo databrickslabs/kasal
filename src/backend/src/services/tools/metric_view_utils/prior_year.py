@@ -64,6 +64,7 @@ from .measure_allocator import (
     measure_home,
     move_measure_home,
 )
+from .dimension_tables import TABLE_COLUMN
 from .prior_year_dax import refusal, unshifted
 
 MARK = "_prior_year"
@@ -146,7 +147,7 @@ def _period_dimension(
     known = {str(c).lower() for c in spec.fact_columns}
     for name, step in steps.items():
         dimension = by_name.get(name.lower())
-        if dimension is None or not dimension.get("expr"):
+        if dimension is None or not dimension.get("expr") or dimension.get(TABLE_COLUMN):
             continue
         # A period the fact is known not to have is not emitted (a phantom dimension).
         read = re.findall(r"\bsource\.`?(\w+)`?", str(dimension["expr"]))
