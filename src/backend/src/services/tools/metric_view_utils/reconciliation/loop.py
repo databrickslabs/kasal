@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..raw_fields import RawMap, as_int, as_list, as_map, opt_float, str_or
+from .view_status import status_counts
 
 # A reconciliation report / generation output: a JSON-shaped mapping.
 GenerateFn = Callable[[Optional[list[RawMap]]], Mapping[str, object] | None]
@@ -52,6 +53,8 @@ class CycleResult:
     deploy_healed: dict[str, list[str]] = field(default_factory=dict)
     # {view: error} for the deployed views the comparison with Power BI failed on.
     reconcile_errors: dict[str, str] = field(default_factory=dict)
+    # {view: reason} for the views compared without an error but with no compared cell.
+    not_compared: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -252,6 +255,12 @@ def run_reconciliation_loop(
                 for view, out in as_map(report.get("views")).items()
                 if as_map(out).get("error")
             },
+            not_compared={
+                str(view): str(as_map(out).get("reason"))
+                for view, out in as_map(report.get("views")).items()
+                if as_map(out).get("status") == "not_compared"
+                and not as_map(out).get("error")
+            },
         )
         result.cycles.append(cr)
 
@@ -309,14 +318,21 @@ def _keep_best_views(
 def _merge_best_views(
     result: "LoopResult", best: dict[str, tuple[float, int, object, RawMap]]
 ) -> None:
-    """The result carries every view's best version and an overall from exactly those."""
+    """The result carries every view's best version and an overall from exactly those.
+    A view no cycle scored keeps its entry from the chosen cycle's report (its status and
+    reason), so the final reconciliation lists every view that was compared or tried."""
     if not best:
         return
     result.final_yaml = {
         **result.final_yaml,
         **{v: y for v, (_p, _c, y, _d) in best.items() if y is not None},
     }
-    views = {v: d for v, (_p, _c, _y, d) in best.items()}
+    unscored = {
+        str(v): d
+        for v, d in as_map(result.final_reconciliation.get("views")).items()
+        if v not in best
+    }
+    views = {**unscored, **{v: d for v, (_p, _c, _y, d) in best.items()}}
     total = sum(
         as_int(as_map(as_map(d).get("summary")).get("cells_total"))
         for d in views.values()
@@ -338,6 +354,7 @@ def _merge_best_views(
         "views": views,
         "overall": {
             "views": len(views),
+            "views_by_status": status_counts(views),
             "cells_total": total,
             "cells_aligned": aligned,
             "overall_cell_pct": round(100.0 * aligned / total, 2) if total else 0.0,

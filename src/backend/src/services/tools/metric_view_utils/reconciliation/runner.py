@@ -73,12 +73,33 @@ class PbiRunReport:
     timed_out: set[str] = field(default_factory=set)
     skipped_periods: dict[str, list[str]] = field(default_factory=dict)
     errored: dict[str, str] = field(default_factory=dict)
+    # {measure: cells}: Power BI returned text that is not a number in that many cells (an
+    # error value, "N/A", a label). Such a measure is left out, with the count as reason.
+    text_values: dict[str, int] = field(default_factory=dict)
 
     def absorb(self, other: "PbiRunReport") -> None:
         """Add what a second run of the same view (prior-year pass) left out."""
         self.timed_out.update(other.timed_out)
         self.skipped_periods.update(other.skipped_periods)
         self.errored.update(other.errored)
+        for name, cells in other.text_values.items():
+            self.text_values[name] = self.text_values.get(name, 0) + cells
+
+    def note_text(self, measure: str, raw: pd.Series, parsed: pd.Series) -> None:
+        """Count the cells Power BI returned a value for that did not parse as a number."""
+        unreadable = int((_has_value(raw) & parsed.isna()).sum())
+        if unreadable:
+            self.text_values[measure] = self.text_values.get(measure, 0) + unreadable
+
+    def left_out(self) -> set[str]:
+        """The measures this run cannot compare: timed out, an error, or text."""
+        return self.timed_out | set(self.errored) | set(self.text_values)
+
+
+def _has_value(series: pd.Series) -> pd.Series:
+    """Cells holding something other than a blank (None/NaN/NA, or empty text)."""
+    present = series.notna()
+    return present & ~series.astype(str).str.strip().eq("")
 
 
 def _execute_many(
@@ -149,13 +170,17 @@ def _keyed_frame(
 
 
 def _parse_measures(
-    df: pd.DataFrame, measures: Iterable[Measure], strict: bool = False
+    df: pd.DataFrame,
+    measures: Iterable[Measure],
+    strict: bool = False,
+    report: Optional[PbiRunReport] = None,
 ) -> pd.DataFrame:
     for m in measures:
         if m.ucmv_measure in df.columns:
-            df[m.ucmv_measure] = parse_value(
-                df[m.ucmv_measure], m.value_format, strict=strict
-            )
+            raw = df[m.ucmv_measure]
+            df[m.ucmv_measure] = parse_value(raw, m.value_format, strict=strict)
+            if report is not None:
+                report.note_text(m.ucmv_measure, raw, df[m.ucmv_measure])
     return df
 
 
@@ -279,7 +304,9 @@ def _run_direct_queries(
 
     def frames_for(group: list[Measure]) -> Callable[[pd.DataFrame], pd.DataFrame]:
         def convert(raw: pd.DataFrame) -> pd.DataFrame:
-            return _parse_measures(_keyed_frame(raw, dimension_name, td), group, strict)
+            return _parse_measures(
+                _keyed_frame(raw, dimension_name, td), group, strict, report
+            )
 
         return convert
 
@@ -305,6 +332,8 @@ def _run_direct_queries(
             recovery, errored = isolate_errors(ladder, ms, build, err)
             report.errored.update(errored)
             result = _absorb(result, recovery, frames_for(ms), dimension_name, report)
+        elif err is None or not str(err).strip():
+            continue  # no row and no error: every measure of the query is blank
         else:
             raise RuntimeError(f"DAX query failed (direct measures): {err}")
     if result is None and report.errored and len(pending) == len(groups):
@@ -387,12 +416,14 @@ def _context_group_frame(
     rows: list[pd.DataFrame] = []
     for (_, period), (df, err) in zip(built, outcomes):
         if chunk_by is None and df is not None and not df.empty:
-            rows.append(_context_frame(df, dimension_name, period, measures, strict))
+            rows.append(
+                _context_frame(df, dimension_name, period, measures, strict, report)
+            )
         elif chunk_by is not None or is_timeout(err):
             recovery = ladder.recover_period(measures, build, period, chunk_by)
             report.timed_out.update(recovery.timed_out)
             rows.extend(
-                _context_frame(raw, dimension_name, period, measures, strict)
+                _context_frame(raw, dimension_name, period, measures, strict, report)
                 for raw in recovery.frames
             )
         elif is_measure_error(err):
@@ -400,7 +431,7 @@ def _context_group_frame(
             report.errored.update(errored)
             report.timed_out.update(recovery.timed_out)
             rows.extend(
-                _context_frame(raw, dimension_name, period, measures, strict)
+                _context_frame(raw, dimension_name, period, measures, strict, report)
                 for raw in recovery.frames
             )
     return _stack_by_key(rows, dimension_name)
@@ -412,12 +443,13 @@ def _context_frame(
     period: str,
     measures: list[Measure],
     strict: bool,
+    report: Optional[PbiRunReport] = None,
 ) -> pd.DataFrame:
     """A per-period context result: the dimension, and the period it was queried for."""
     df = raw.rename(columns={c: pq.strip_table_prefix(c) for c in raw.columns})
     df = df.rename(columns={df.columns[0]: dimension_name})
     df["period"] = period
-    return _parse_measures(df, measures, strict)
+    return _parse_measures(df, measures, strict, report)
 
 
 def _run_switch_queries(
@@ -706,7 +738,7 @@ def run_pbi_queries_reported(
         if result is not None
         else pd.DataFrame(columns=[dimension_name, "period"])
     )
-    left_out = report.timed_out | set(report.errored)
+    left_out = report.left_out()
     for measure_name in failed + sorted(left_out - set(result.columns)):
         result[measure_name] = pd.NA
     return result, report

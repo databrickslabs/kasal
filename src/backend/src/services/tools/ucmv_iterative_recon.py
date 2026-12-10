@@ -35,6 +35,9 @@ from src.services.tools.metric_view_utils.reconciliation.review_list import (
     review_bar,
     with_review,
 )
+from src.services.tools.metric_view_utils.reconciliation.view_status import (
+    run_statuses,
+)
 from src.services.tools.metric_view_utils.translation_source import (
     CARRIED_FORWARD_COMMENT,
 )
@@ -284,8 +287,9 @@ def run_iterative_ucmv_generation(
         assembled, gaps = _assembled_mappings(yaml_specs, out, context, deploy_base)
         # A mapping the generator was given under the view's own key (supplied or
         # corrected by hand) still applies where none could be assembled.
-        given = as_map(out.get("pbi_ucmv_mapping"))
-        mappings = {**{k: v for k, v in given.items() if k in yaml_specs}, **assembled}
+        given, unfit = _fitting_given(as_map(out.get("pbi_ucmv_mapping")), yaml_specs)
+        mappings = {**given, **assembled}
+        gaps = {**gaps, **{k: r for k, r in unfit.items() if k not in gaps}}
         mapping_state["gaps"] = {k: r for k, r in gaps.items() if k not in mappings}
         cycle_mappings.append(dict(mappings))
         return {"yaml": yaml_specs, "mappings": mappings}
@@ -363,11 +367,14 @@ def run_iterative_ucmv_generation(
         # The source views' columns as read from the warehouse (absent without read mode).
         "source_columns_probe": probe_state.get("report"),
     }
+    # Every view ends with a status: compared, not deployed, or not compared and why.
+    output["reconciliation_status"] = run_statuses(output)
     # The approximated measures with their match share, apart from the rest (approximations.py).
     approximated = approximations.reconciled(output)
     if approximated is not None:
         output["approximations_reconciled"] = approximated
     problems = run_problems(as_map(source_layer.get("report")), result.stop_reason)
+    problems += _uncompared_warning(as_map(output["reconciliation_status"]))
     if problems:
         # A headless run lists these under tool_warnings (kasal.sdk.tool_flags).
         output["warnings"] = [*as_list(output.get("warnings")), *problems]
@@ -403,6 +410,23 @@ def run_problems(layer_report: RawMap, stop_reason: str) -> list[str]:
             f"(stop_reason {stop_reason}) — see cycles[] for the reasons"
         )
     return problems
+
+
+def _uncompared_warning(status: RawMap) -> list[str]:
+    """One warning naming the views that were not compared with Power BI (any reason)."""
+    views = as_map(status.get("views"))
+    names = sorted(
+        v for v, entry in views.items() if as_map(entry).get("status") != "compared"
+    )
+    if not names:
+        return []
+    shown = ", ".join(names[:_MAX_NAMES_IN_WARNING])
+    more = len(names) - _MAX_NAMES_IN_WARNING
+    return [
+        f"reconciliation: {len(names)} of {len(views)} view(s) not compared with Power BI "
+        f"({shown}" + (f" and {more} more" if more > 0 else "") + ") — see "
+        "reconciliation_status for each reason"
+    ]
 
 
 # Power BI credential/id fields on the generator → the reconciliation tool's
@@ -495,6 +519,32 @@ def _assembled_mappings(
         ),
         pbi_fact_by_view=_combined_pbi_facts(generated),
     )
+
+
+def _fitting_given(
+    given: RawMap, yaml_specs: RawMap
+) -> tuple[dict[str, object], dict[str, str]]:
+    """The supplied mappings of this cycle's views that fit their deployed YAML, and why
+    the others do not (a dimension the view no longer has under that name)."""
+    from src.services.tools.metric_view_utils.reconciliation.mapping_assembly import (
+        mapping_fits_view,
+    )
+
+    fitting: dict[str, object] = {}
+    unfit: dict[str, str] = {}
+    for key, mapping in given.items():
+        if key not in yaml_specs:
+            continue
+        reason = (
+            mapping_fits_view(mapping, yaml_specs[key])
+            if isinstance(mapping, Mapping)
+            else ""
+        )
+        if reason:
+            unfit[str(key)] = reason
+        else:
+            fitting[str(key)] = mapping
+    return fitting, unfit
 
 
 def _combined_pbi_facts(generated: RawMap) -> dict[str, str]:
