@@ -69,6 +69,31 @@ def parse_source_columns(raw: object) -> dict[str, list[str]]:
     return out
 
 
+def parse_source_column_types(raw: object) -> dict[str, dict[str, str]]:
+    """``{table key: {column (lower case): data type (lower case)}}`` from the same JSON input
+    as ``parse_source_columns``. Only entries that carry a ``type`` are kept: a plain list of
+    names gives no types."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for key, columns in raw.items():
+        for column in columns if isinstance(columns, list) else []:
+            if not isinstance(column, Mapping):
+                continue
+            name, dtype = column.get("name"), column.get("type")
+            if isinstance(name, str) and name.strip() and isinstance(dtype, str):
+                if dtype.strip():
+                    out.setdefault(str(key), {})[name.strip().lower()] = (
+                        dtype.strip().lower()
+                    )
+    return out
+
+
 def column_renames(columns: Mapping[str, list[str]]) -> dict[str, dict[str, str]]:
     """``{table key: {column (lower case): new name}}`` for each view with a column named
     like the fact alias. The new name is ``source_`` (or more underscores when that is taken).
