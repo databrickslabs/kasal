@@ -354,3 +354,21 @@ class TestShiftColumnMustBeADate:
         spec = _period_key_view("CALCULATE([Sales], DATEADD(Calendar[Date], -1, YEAR))")
         assert [m.measure_name for m in spec.measures] == ["sales", "sales_py"]
         assert spec.measures[1].window_spec["order"] == "fiscper_key"
+
+    def test_a_window_of_one_measure_reads_it_through_measure_not_its_sql(self):
+        mapping = [_entry("Sales PY", PY, "Fact")]
+        prior_year.take_out_shifts(mapping, {})
+        spec = _spec(
+            [
+                {"name": "fiscper", "expr": "cal.fiscper"},
+                {"name": "country", "expr": "source.country"},
+            ],
+            [
+                _measure("sales", "SUM(source.amount)", original="Sales"),
+                _measure("sales_py", "SUM(source.amount)", "", "Sales PY"),
+            ],
+        )
+        prior_year.add_windows({"Fact": spec}, mapping, {})
+        assert spec.measures[0].sql_expr == "SUM(source.amount)"
+        assert spec.measures[1].sql_expr == "MEASURE(sales)"
+        assert spec.measures[1].window_spec["order"] == "fiscper_key"

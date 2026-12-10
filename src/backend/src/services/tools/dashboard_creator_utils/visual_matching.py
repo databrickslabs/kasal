@@ -82,9 +82,29 @@ class ViewInfo:
     parameters: dict[str, str] = field(default_factory=dict)
     #: measure -> the Power BI measure it translates (from its comment)
     pbi_names: dict[str, str] = field(default_factory=dict)
+    #: ``_pbi_key`` of a Power BI name -> measure (measures with a ``PBI:`` comment)
+    pbi_measures: dict[str, str] = field(default_factory=dict)
+    #: normalised name -> every measure name (or Power BI name) that normalises to it
+    claimed: dict[str, set[str]] = field(default_factory=dict)
 
     def measure(self, name: str) -> str:
-        return self.measures.get(norm(name), "")
+        """The view's measure for a Power BI name: the measure whose comment carries that exact
+        name; else, for a measure without one, its normalised name, unless another measure
+        shares that normalised name (then none: a collision is not a match)."""
+        exact = self.pbi_measures.get(_pbi_key(name))
+        if exact:
+            return exact
+        key = norm(name)
+        if len(self.claimed.get(key, ())) > 1:
+            return ""
+        return self.measures.get(key, "")
+
+    def collisions(self, name: str) -> list[str]:
+        """The other names in this view that normalise to the same name as ``name``."""
+        key = norm(name)
+        return sorted(
+            x for x in self.claimed.get(key, ()) if _pbi_key(x) != _pbi_key(name)
+        )
 
     def dimension(self, column: str, tables: Sequence[str] = ()) -> str:
         short = column.split(".")[-1]
@@ -95,6 +115,11 @@ class ViewInfo:
 def _add(aliases: dict[str, str], alias: str, name: str) -> None:
     if alias and alias not in aliases:
         aliases[alias] = name
+
+
+def _pbi_key(name: str) -> str:
+    """A Power BI name as DAX compares it: case-insensitive, outer blanks ignored."""
+    return str(name).strip().lower()
 
 
 def _selector_dimension(info: ViewInfo, selector: str) -> str:
@@ -131,11 +156,16 @@ def view_info(view: str, spec: Mapping[str, object], yaml_text: str = "") -> Vie
             continue
         name = str(m["name"])
         info.expressions[name] = str(m.get("expr") or "")
-        _add(info.measures, norm(name), name)
         pbi = _PBI_NAME.match(str(m.get("comment") or ""))
-        if pbi:
-            _add(info.measures, norm(pbi.group(1)), name)
+        if (
+            pbi
+        ):  # the comment is the Power BI name: matched exactly, never by its snake name
             info.pbi_names[name] = pbi.group(1)
+            info.pbi_measures.setdefault(_pbi_key(pbi.group(1)), name)
+            info.claimed.setdefault(norm(pbi.group(1)), set()).add(pbi.group(1))
+        else:
+            _add(info.measures, norm(name), name)
+            info.claimed.setdefault(norm(name), set()).add(name)
     dims = spec.get("dimensions")
     entries = [
         d for d in (dims if isinstance(dims, list) else []) if isinstance(d, Mapping)
@@ -284,6 +314,12 @@ def _missing_note(name: str, chosen: str, catalog: Sequence[ViewInfo]) -> str:
     other = next((i.view for i in catalog if i.view != chosen and i.measure(name)), "")
     if other:
         return f"measure {name} is in {other.split('.')[-1]}, not in this view"
+    clash = sorted({x for i in catalog for x in i.collisions(name)})
+    if clash:
+        return (
+            f"measure {name} is in no deployed metric view by its Power BI name; "
+            f"its normalised name is shared with {_some(clash)}, so it is not matched"
+        )
     return f"measure {name} is in no deployed metric view"
 
 
@@ -359,7 +395,7 @@ def check_answer(
         f"{x} (translates {info.pbi_names[x]})"
         for x in measures
         if x in info.pbi_names
-        and norm(info.pbi_names[x]) not in {norm(n) for n in f.measures}
+        and _pbi_key(info.pbi_names[x]) not in {_pbi_key(n) for n in f.measures}
     ]
     if other:
         return None, (

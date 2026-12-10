@@ -77,6 +77,7 @@ from .runner import (
     run_pbi_queries_reported,
     run_ucmv_query,
 )
+from .calendar_probe import check_calendar_match, warnings_of
 from .scale_check import (
     DEFAULT_SCALE_THRESHOLD,
     build_scale_query,
@@ -141,6 +142,9 @@ __all__ = [
     "CELL_BOTH_EMPTY",
     # statistics
     "statistics_by_measure",
+    # calendar match (window keys vs fact rows)
+    "check_calendar_match",
+    "warnings_of",
     # scale check
     "DEFAULT_SCALE_THRESHOLD",
     "build_scale_query",

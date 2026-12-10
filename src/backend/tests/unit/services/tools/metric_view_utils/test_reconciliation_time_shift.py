@@ -265,7 +265,11 @@ def test_the_second_pass_is_merged_into_the_view_report(monkeypatch):
     assert view["measures"]["sales"]["pct_aligned"] == 100.0
     assert view["measures"]["sales_py"]["pct_aligned"] == 100.0
     assert view["measures"]["growth"]["pct_aligned"] == 0.0
-    assert len(sql.queries) == 2 and len(pbi.queries) == 2
+    # The calendar probe's DESCRIBE and COUNT are not the comparison's queries (own tests).
+    comparison = [
+        q for q in sql.queries if not q.startswith("DESCRIBE") and "fact_rows" not in q
+    ]
+    assert len(comparison) == 2 and len(pbi.queries) == 2
     # the second pass has no year filter: last year's rows must be in the query
     second = next(q for q in sql.queries if "`fiscper_key` AS period" in q)
     assert "WHERE" not in second.replace("WHERE `country`", "")

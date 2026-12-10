@@ -148,7 +148,11 @@ def _period_dimension(
     known = {str(c).lower() for c in spec.fact_columns}
     for name, step in steps.items():
         dimension = by_name.get(name.lower())
-        if dimension is None or not dimension.get("expr") or dimension.get(TABLE_COLUMN):
+        if (
+            dimension is None
+            or not dimension.get("expr")
+            or dimension.get(TABLE_COLUMN)
+        ):
             continue
         # A period the fact is known not to have is not emitted (a phantom dimension).
         read = re.findall(r"\bsource\.`?(\w+)`?", str(dimension["expr"]))
@@ -398,6 +402,28 @@ def _no_window_reason(measure: TranslationResult, info: Mapping[str, object]) ->
     )
 
 
+def _base_of_window(
+    spec: MetricViewSpec, info: Mapping[str, object]
+) -> TranslationResult | None:
+    """The measure of this view a window reads, when the measure without its shift is a bare
+    reference to it (``[Sales]`` for ``[Sales PY]``): no column, no other measure. None
+    otherwise."""
+    shift = unshifted(str(info.get("dax") or ""))
+    if shift is None:
+        return None
+    dax = shift.dax
+    references = extract_measure_refs(dax)
+    if len(references) != 1 or extract_column_refs(dax):
+        return None
+    wanted = next(iter(references))
+    for candidate in spec.measures:
+        if wanted in (_key(candidate.original_name), _key(candidate.measure_name)):
+            return (
+                candidate if candidate.is_translatable and candidate.sql_expr else None
+            )
+    return None
+
+
 def _window_one_view(
     spec: MetricViewSpec,
     marked: Mapping[str, Mapping[str, object]],
@@ -433,6 +459,13 @@ def _window_one_view(
         if reason:
             measure.skip_reason = reason
     _demote_dependents(spec, gone)
+    # A window of one measure reads that measure: MEASURE(base), not the base's SQL again. Set
+    # before the calendar limit below, which wraps the reads it is given.
+    for measure, info in placed:
+        if measure in spec.measures:
+            base = _base_of_window(spec, info)
+            if base is not None and base is not measure:
+                measure.sql_expr = f"MEASURE({base.measure_name})"
     # Time intelligence filters the calendar: an unmatched fact row never counts. After every
     # window is placed, so a measure read through MEASURE() is known to be a window or not.
     for measure, info in placed:
