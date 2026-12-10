@@ -10,8 +10,16 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from . import ratio_under_removal, share_of_total, stated_differences, static_ranks, what_if_values
-from .data_classes import MetricViewSpec
+from . import (
+    calendar_rows,
+    disconnected_totals,
+    ratio_under_removal,
+    share_of_total,
+    stated_differences,
+    static_ranks,
+    what_if_values,
+)
+from .data_classes import MetricViewSpec, TableInfo
 
 
 class _HelperHost(Protocol):
@@ -21,6 +29,7 @@ class _HelperHost(Protocol):
     _limitations: dict
     mapping: list[dict]
     config: dict
+    mquery_tables: dict[str, TableInfo]
 
 
 def add_helpers(host: _HelperHost) -> list[str]:
@@ -35,5 +44,17 @@ def add_helpers(host: _HelperHost) -> list[str]:
     )
     # After the what-if pass: the rank pass reads each measure's own DAX, which that pass restores.
     changed.update(static_ranks.add_static_ranks(host.all_specs, host.config, host._limitations))
+    # After the ranks (their source is the body the calendar rows wrap), before the totals (a total
+    # is on every row, the calendar's rows included).
+    changed.update(calendar_rows.add_calendar_rows(host.all_specs, host.config, host._limitations))
+    changed.update(
+        disconnected_totals.add_totals(
+            host.all_specs,
+            host.mapping,
+            host.mquery_tables,
+            host._limitations,
+            static_ranks.fact_query,
+        )
+    )
     stated_differences.apply(host.all_specs)
     return sorted(changed)

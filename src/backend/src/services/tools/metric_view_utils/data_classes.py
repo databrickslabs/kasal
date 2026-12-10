@@ -159,6 +159,9 @@ class MetricViewSpec:
     # The source is a query that passes a table's columns through, with rank attributes added
     # (static_ranks.py). Which columns the table has is not known, so no column is checked.
     static_rank_source: bool = False
+    # Columns a source query added to the fact's own (calendar_rows.py, disconnected_totals.py):
+    # a measure or join may read them although the fact has no such column.
+    derived_source_columns: list[str] = field(default_factory=list)
 
 
 @dataclass

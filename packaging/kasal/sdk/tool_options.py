@@ -73,6 +73,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "admin_client_secret",
             "allow_best_effort",
             "auth_method",
+            "calendar_rows",
             "catalog",
             "client_id",
             "client_secret",

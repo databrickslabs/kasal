@@ -236,8 +236,8 @@ def test_the_example_sales_spec_names_measures_and_columns_of_the_model() -> Non
         for m in json.loads((MODEL_DIR / "measures.json").read_text(encoding="utf-8"))
     }
     assert set(loaded.measures) <= measures
-    # The one measure left out is the cross-fact one, which no view holds.
-    assert measures - set(loaded.measures) == {"Revenue vs Target %"}
+    # Every measure is compared, the one over the targets table with no relationship included.
+    assert measures == set(loaded.measures)
     mquery = (MODEL_DIR / "mquery.json").read_text(encoding="utf-8")
     for column in loaded.dimensions.values():
         table, name = column.rstrip("]").split("[")

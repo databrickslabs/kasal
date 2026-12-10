@@ -19,7 +19,14 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from . import context_removal, helper_measures, prior_year, prior_year_mixed, what_if_values
+from . import (
+    context_removal,
+    disconnected_totals,
+    helper_measures,
+    prior_year,
+    prior_year_mixed,
+    what_if_values,
+)
 from .artifact_cascade import (
     collect_unassigned,
     count_artifacts,
@@ -321,6 +328,11 @@ class MetricViewPipeline:
             )
         prior_year_mixed.split_mixed_shifts(self.mapping, self.config)
         prior_year.take_out_shifts(self.mapping, self.config)
+        # A total over a table with no relationship to the rest of the measure is a constant
+        # column of the fact's source (disconnected_totals.py).
+        disconnected_totals.take_out(
+            self.mapping, self.mquery_tables, self._model_relationships, self.config
+        )
         self._allocate_by_columns()
         self._rehome_slicer_measures()
         prior_year.follow_base_measures(self.mapping)

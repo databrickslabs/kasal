@@ -148,3 +148,26 @@ class TestOneImplementationOnEveryPath:
         assert measure.is_translatable
         emitted, _ = sanitize_measure_sql(measure.sql_expr, is_base=False)
         assert emitted.startswith(f"CASE WHEN COALESCE({A}, {B}) IS NOT NULL THEN (")
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        # 1 - DIVIDE(BLANK, BLANK) is 1 in DAX.
+        (
+            "1 - MEASURE(n) / NULLIF(MEASURE(g), 0)",
+            "(1 - COALESCE(MEASURE(n) / NULLIF(MEASURE(g), 0), 0))",
+        ),
+        (
+            "MEASURE(a) - MEASURE(b) / MEASURE(c)",
+            "CASE WHEN COALESCE(MEASURE(a), MEASURE(b) / MEASURE(c)) IS NOT NULL "
+            "THEN (COALESCE(MEASURE(a), 0) - COALESCE(MEASURE(b) / MEASURE(c), 0)) END",
+        ),
+        # A product is not a quotient: left as it is.
+        ("1 - MEASURE(n) * MEASURE(g)", "1 - MEASURE(n) * MEASURE(g)"),
+    ],
+)
+def test_quotient_terms_only_when_asked(sql, expected):
+    assert blank_as_zero_sums(sql) == sql  # off by default: unchanged
+    assert blank_as_zero_sums(sql, quotients=True) == expected
+    assert blank_as_zero_sums(expected, quotients=True) == expected  # idempotent

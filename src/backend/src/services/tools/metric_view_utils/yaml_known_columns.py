@@ -41,6 +41,8 @@ def known_source_columns(
     for d in spec.dimensions:
         _known_source_cols.update(re.findall(r"\bsource\.(\w+)", d["expr"]))
     _known_source_cols.update(spec.fact_columns)  # the native query's output columns
+    if _known_source_cols:  # an empty set checks nothing: the added columns must not start a check
+        _known_source_cols.update(spec.derived_source_columns)  # added by a source query
     # Also pull columns from FILTER clauses in switch measures
     for m in switch_measures:
         if m.sql_expr:

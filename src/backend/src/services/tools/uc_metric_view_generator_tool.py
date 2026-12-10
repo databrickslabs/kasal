@@ -110,6 +110,7 @@ def _overlay_options(
         "what_if_raw": get_json("what_if_values"),
         "what_if_mode_raw": get("what_if_mode"),
         "static_ranks_raw": get("static_ranks"),
+        "calendar_rows_raw": get("calendar_rows"),
     }
 
 
@@ -314,6 +315,15 @@ class UCMetricViewGeneratorSchema(BaseModel):
             "does not react to the query's filters."
         ),
     )
+    calendar_rows: Optional[str] = Field(
+        None,
+        description=(
+            "off (default) | calendar: give each view whose window measures order by the calendar "
+            "a row for every calendar key without facts, as Power BI evaluates every calendar "
+            "period (a to-date total carries on, a prior-year value shows after the last order). "
+            "Base measures stay blank on those rows."
+        ),
+    )
     inner_dim_joins: Optional[bool] = Field(
         None, description="Use INNER JOIN for dimensions (default: false)"
     )
@@ -461,6 +471,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             "fact_source_map",
             "what_if_mode",
             "static_ranks",
+            "calendar_rows",
         )
         default_config = {}
         for key in config_keys:

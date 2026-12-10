@@ -127,8 +127,27 @@ def _is_aggregate(term: str) -> bool:
     )
 
 
-def _chain(text: str) -> str | None:
-    """``text`` as a DAX-style sum when it is nothing but ``term (+|-) term ...``; else None."""
+_NULLIF_ZERO = re.compile(r"NULLIF\s*\((.*),\s*0\s*\)", re.IGNORECASE | re.DOTALL)
+
+
+def _is_quotient(term: str) -> bool:
+    """A quotient of aggregates (``MEASURE(a) / NULLIF(MEASURE(b), 0)``): blank when either is."""
+    pieces = _split(_unwrapped(term), "/")
+    if pieces is None or len(pieces) < 2:
+        return False
+    for _, piece in pieces:
+        text = _unwrapped(piece)
+        guarded = _NULLIF_ZERO.fullmatch(text)
+        if guarded is not None and _closing(text, text.index("(")) == len(text) - 1:
+            text = guarded.group(1)
+        if not (_is_aggregate(text) or _NUMBER.fullmatch(text.strip())):
+            return False
+    return True
+
+
+def _chain(text: str, quotients: bool = False) -> str | None:
+    """``text`` as a DAX-style sum when it is nothing but ``term (+|-) term ...``; else None.
+    With ``quotients``, a quotient of aggregates is a term too (blank when DAX's DIVIDE is)."""
     pieces = _split(text, "+-")
     if pieces is None or len(pieces) < 2:
         return None
@@ -137,7 +156,7 @@ def _chain(text: str) -> str | None:
     if first[:1] in ("+", "-"):
         sign, first = first[0] if first[0] == "-" else "", first[1:]
     terms = [first] + [piece.strip() for _, piece in pieces[1:]]
-    aggregates = [t for t in terms if _is_aggregate(t)]
+    aggregates = [t for t in terms if _is_aggregate(t) or (quotients and _is_quotient(t))]
     numbers = [t for t in terms if _NUMBER.fullmatch(t)]
     if not aggregates or len(aggregates) + len(numbers) != len(terms):
         return None
@@ -150,10 +169,10 @@ def _chain(text: str) -> str | None:
     return f"CASE WHEN COALESCE({', '.join(aggregates)}) IS NOT NULL THEN ({total}) END"
 
 
-def _whole(text: str) -> str | None:
+def _whole(text: str, quotients: bool = False) -> str | None:
     """The rewrite of an expression that is one chain, or ``(chain)`` scaled by a number."""
     body = text.strip()
-    chain = _chain(body)
+    chain = _chain(body, quotients)
     if chain is not None:
         return chain
     if not body.startswith("("):
@@ -161,13 +180,13 @@ def _whole(text: str) -> str | None:
     close = _closing(body, 0)
     if close < 0 or not _SCALE.fullmatch(body[close + 1 :]):
         return None
-    chain = _chain(body[1:close])
+    chain = _chain(body[1:close], quotients)
     if chain is None or not chain.startswith("CASE"):
         return None
     return f"{chain[: -len(' END')]} {body[close + 1 :].strip()} END"
 
 
-def _inside(text: str) -> str:
+def _inside(text: str, quotients: bool = False) -> str:
     """``text`` with the chains inside its parentheses rewritten (an operand of a division,
     an argument of a function)."""
     out: list[str] = []
@@ -183,9 +202,9 @@ def _inside(text: str) -> str:
                 break
             arguments = _split(text[i + 1 : close], ",") or []
             rewritten = ",".join(
-                piece if (new := _chain(piece)) is None
+                piece if (new := _chain(piece, quotients)) is None
                 else piece[: len(piece) - len(piece.lstrip())] + new
-                for piece in (_inside(argument) for _, argument in arguments)
+                for piece in (_inside(argument, quotients) for _, argument in arguments)
             )
             out.append(text[last : i + 1] + rewritten)
             i = last = close
@@ -195,9 +214,13 @@ def _inside(text: str) -> str:
     return "".join(out)
 
 
-def blank_as_zero_sums(sql: str) -> str:
-    """``sql`` with its sums and differences of aggregates made blank-as-zero (see module)."""
+def blank_as_zero_sums(sql: str, *, quotients: bool = False) -> str:
+    """``sql`` with its sums and differences of aggregates made blank-as-zero (see module).
+
+    ``quotients`` also takes a quotient of aggregates as a term (``1 - a / NULLIF(b, 0)`` is 1
+    where ``a`` is blank, as ``1 - DIVIDE(a, b)`` is in DAX). Off by default: the calendar rows
+    (``calendar_rows.py``) turn it on for their views, where such a group is one with no rows."""
     if not sql or ("+" not in sql and "-" not in sql):
         return sql
-    whole = _whole(sql)
-    return whole if whole is not None else _inside(sql)
+    whole = _whole(sql, quotients)
+    return whole if whole is not None else _inside(sql, quotients)
