@@ -84,12 +84,11 @@ from .source_layer_binding import (
     read_from_source_layer,
     source_layer_naming,
 )
-from .selection_measures import resolve_dependents
+from .slicer_reoffer import settle_selection
 from .slicer_parameters import (
     SlicerReport,
     ViewSlicerPlan,
     connected_tables,
-    finish_view,
     plan_view,
     slicer_parameters_enabled,
     rehome_candidates,
@@ -860,9 +859,8 @@ class MetricViewPipeline:
         spec.fact_columns = self._fact_columns(table_key, table_info)
         spec.column_spellings = spellings(self._exposed_columns().get(table_key, []))
         if plan is not None:
-            resolve_dependents(
-                spec,
-                finish_view(plan, spec, self.translator, self._slicer),
+            settle_selection(
+                plan, spec, self.translator, self._slicer, ctx, table_key, table_info,
                 resolve_var_chain_fn=MetricViewPipeline._resolve_var_chain,
                 extract_divide_args_fn=MetricViewPipeline._extract_divide_args_static,
             )

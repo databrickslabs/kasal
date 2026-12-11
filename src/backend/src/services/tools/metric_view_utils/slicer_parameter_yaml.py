@@ -58,6 +58,18 @@ def _grouping_lines(param: dict) -> list[str]:
     ]
 
 
+def _number_selector_lines(param: dict, unset: str) -> list[str]:
+    """A numeric selector's parameter: a bare number default (``data_type`` int or double)."""
+    options = ", ".join(str(v) for v in param["allowed_values"])
+    return [
+        f"  # {param['selector']}: allowed values {options}; "
+        f"default {param['default']}{unset}",
+        f"  - name: {param['name']}",
+        f"    data_type: {param['data_type']}",
+        f"    default: {param['default']}",
+    ]
+
+
 def parameter_block_lines(
     parameters: list[dict], written_sql: Iterable[str]
 ) -> list[str]:
@@ -78,8 +90,11 @@ def parameter_block_lines(
         if param.get("kind") == "grouping":
             lines.extend(_grouping_lines(param))
             continue
-        options = ", ".join(_quote(v) for v in param["allowed_values"])
         unset = " (nothing selected)" if param.get("nothing_selected") else ""
+        if param.get("numeric"):
+            lines.extend(_number_selector_lines(param, unset))
+            continue
+        options = ", ".join(_quote(v) for v in param["allowed_values"])
         lines.append(
             f"  # {param['selector']}: allowed values {options}; "
             f"default {_quote(str(param['default']))}{unset}"

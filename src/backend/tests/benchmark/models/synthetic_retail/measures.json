@@ -162,6 +162,12 @@
     "proposed_allocation": "Sales"
   },
   {
+    "measure_name": "selected_metric_by_number",
+    "original_name": "Selected Metric By Number",
+    "dax_expression": "SWITCH(SELECTEDVALUE(Metric_Number[number]), 1, [Sales Amount], 2, [Gross Margin], 3, [Units Sold], [Sales Amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
     "measure_name": "channel_weighted_sales",
     "original_name": "Channel Weighted Sales",
     "dax_expression": "SUMX(Sales, SWITCH(Sales[channel], \"Online\", Sales[sales_amount] * 0.9, \"Outlet\", Sales[sales_amount] * 0.8, Sales[sales_amount]))",

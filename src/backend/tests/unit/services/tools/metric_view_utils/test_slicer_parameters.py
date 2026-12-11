@@ -434,7 +434,7 @@ def test_external_measure_is_declined():
     assert report.best["Revenue External"] == ("declined", "reads an EXTERNALMEASURE")
 
 
-def test_numeric_selector_is_declined_as_not_a_text_parameter():
+def test_numeric_selector_choice_is_a_numeric_parameter_with_a_default_no_option_carries():
     rows = _mapping(
         [
             _row(
@@ -443,10 +443,13 @@ def test_numeric_selector_is_declined_as_not_a_text_parameter():
             )
         ]
     )
-    _, _, report = _run(rows)
-    outcome, reason = report.best["Revenue Index"]
-    assert outcome == "declined"
-    assert "numeric selector" in reason
+    _, spec, report = _run(rows)
+    assert report.best["Revenue Index"][0] == "rule"
+    param = next(p for p in spec.parameters if p["name"] == "pick_num_index")
+    assert param["data_type"] == "int"
+    assert param["default"] == -1
+    assert param["allowed_values"] == ["1", "2"]
+    assert "CASE pick_num_index WHEN 1" in _named(spec, "revenue_index").sql_expr
 
 
 def test_on_by_default_and_the_old_switch_still_turns_it_off():

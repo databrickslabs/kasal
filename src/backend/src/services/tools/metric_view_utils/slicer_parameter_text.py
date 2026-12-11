@@ -50,15 +50,17 @@ def parameter_context_lines(params: Iterable[dict]) -> list[str]:
     if not items:
         return []
     lines = [
-        "- slicer parameters of this view (string constants, NOT columns): in the DAX the "
+        "- slicer parameters of this view (constants, NOT columns): in the DAX the "
         'literal "__sel_<name>" stands for the parameter <name>. Write the bare name <name> '
         "in the SQL, unquoted and without a source. prefix."
     ]
     for param in items:
-        values = ", ".join(f"'{v}'" for v in param.get("allowed_values") or [])
+        numeric = bool(param.get("numeric"))
+        shown = (lambda v: str(v)) if numeric else (lambda v: f"'{v}'")
+        values = ", ".join(shown(v) for v in param.get("allowed_values") or [])
         lines.append(
             f"  {param['name']}: values {values or '(none listed)'}; "
-            f"default '{param.get('default')}'"
+            f"default {shown(param.get('default'))}"
         )
     return lines
 

@@ -55,10 +55,11 @@ from .slicer_parameter_dax import (
     DispatchDecline,
     SelectorRef,
     expanded_body,
+    live_selector_refs,
+    live_token_names,
     parse_case,
     reads_query_grouping,
     rewrite_selectors,
-    selector_refs,
 )
 from .slicer_parameter_model import (  # noqa: F401 - re-exported
     NOTHING_SELECTED,
@@ -165,8 +166,10 @@ class ViewSlicerPlan:
             self.params[name] = param
         if ref.alternate is None:
             param.bare_reads += 1
-        elif ref.alternate not in param.alternates:
-            param.alternates.append(ref.alternate)
+        else:
+            param.kinds.add(ref.numeric)
+            if ref.alternate not in param.alternates:
+                param.alternates.append(ref.alternate)
         return param.name
 
     def _fits(self, ref: SelectorRef) -> bool:
@@ -206,7 +209,7 @@ class ViewSlicerPlan:
         if row is None:
             raise DispatchDecline(f"branch [{name}] is not a measure of this model")
         dax = _dax(row)
-        if not selector_refs(dax):
+        if not live_selector_refs(dax):
             return dax
         reason = _hard_decline(dax, self.connected, {})
         if reason:
@@ -221,7 +224,7 @@ class ViewSlicerPlan:
             return self.register(ref)
 
         rewritten = rewrite_selectors(dax, register)
-        cand = _Candidate(name, rewritten, sorted(token_names(rewritten)))
+        cand = _Candidate(name, rewritten, live_token_names(rewritten))
         _collect_values(self, cand)
         unusable = [p for p in cand.params if self.params[p].default is None]
         if unusable:
@@ -235,9 +238,10 @@ def _hard_decline(
     dax: str, connected: set[str], dax_by_name: dict[str, dict[str, str]]
 ) -> str:
     """The reason a candidate is never translated as a parameter ("" when it may be)."""
-    if selector_refs(dax) and not connected:
+    reads = live_selector_refs(dax)
+    if reads and not connected:
         return "no relationships supplied: a selector table cannot be told from a dimension"
-    if any(ref.table in connected for ref in selector_refs(dax)):
+    if any(ref.table in connected for ref in reads):
         return "a selector of this measure has a relationship to the model"
     if EXTERNAL_MEASURE.search(dax) or reaches_external_measure(dax, dax_by_name):
         return "reads an EXTERNALMEASURE"
@@ -317,9 +321,7 @@ def plan_view(
             plan.declined[name] = str(exc)
             dispositions.append((row, None))
             continue
-        found = _Candidate(
-            name, rewritten, sorted(token_names(rewritten)), original=dax
-        )
+        found = _Candidate(name, rewritten, live_token_names(rewritten), original=dax)
         found.grouping = shape
         dispositions.append((row, found))
 
@@ -333,6 +335,15 @@ def plan_view(
         unusable = [p for p in cand.params if plan.params[p].default is None]
         if unusable:
             plan.declined[cand.name] = plan.params[unusable[0]].unusable_reason()
+            plan.process_rows.append(row)
+            continue
+        numeric = [p for p in cand.params if plan.params[p].numeric]
+        if numeric and cand.shape is None:
+            # A number is a parameter only as the choice it selects (SWITCH / IF over it).
+            plan.declined[cand.name] = (
+                f"numeric selector {plan.params[numeric[0]].selector} is not read by a "
+                f"SWITCH or IF on it: {cand.shape_reason}"
+            )
             plan.process_rows.append(row)
             continue
         plan.candidates.setdefault(cand.name, cand)
@@ -354,15 +365,16 @@ def _collect_values(plan: ViewSlicerPlan, cand: _Candidate) -> None:
             )
         else:
             for value, _ in cand.shape.options:
-                _add_value(plan.params[cand.shape.param], value)
+                _add_value(plan.params[cand.shape.param], value, cand.shape.numeric)
     for match in _EQ_LITERAL.finditer(cand.rewritten):
         if match.group(1):
-            _add_value(plan.params[match.group(1)], match.group(2))
+            _add_value(plan.params[match.group(1)], match.group(2), False)
         else:
-            _add_value(plan.params[match.group(4)], match.group(3))
+            _add_value(plan.params[match.group(4)], match.group(3), False)
 
 
-def _add_value(param: SelectorParameter, value: str) -> None:
+def _add_value(param: SelectorParameter, value: str, numeric: bool) -> None:
+    param.kinds.add(numeric)
     if value not in param.values:
         param.values.append(value)
 
@@ -649,7 +661,8 @@ def _case_rule(
                 raise DispatchDecline(
                     f'option "{value}" cannot be written as a literal'
                 )
-            pieces.append(f"WHEN {_sql_string(value)} THEN {branch(value, text)}")
+            literal = value if shape.numeric else _sql_string(value)
+            pieces.append(f"WHEN {literal} THEN {branch(value, text)}")
         if shape.otherwise is not None:
             pieces.append(f"ELSE {branch(None, shape.otherwise)}")
     except DispatchDecline as exc:
@@ -732,9 +745,9 @@ def _comment(plan: ViewSlicerPlan, cand: _Candidate, how: str) -> str:
     parts = []
     for param_name in cand.params:
         param = plan.params[param_name]
-        options = ", ".join(f"'{v}'" for v in param.values)
+        options = ", ".join(param.show(v) for v in param.values)
         parts.append(
-            f"{param.name} ({param.selector}): options {options}, default '{param.default}'"
+            f"{param.name} ({param.selector}): options {options}, default {param.show(str(param.default))}"
         )
     return f"Slicer parameter, read by {how}: " + "; ".join(parts)
 
