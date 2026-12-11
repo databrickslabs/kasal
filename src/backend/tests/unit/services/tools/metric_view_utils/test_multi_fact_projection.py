@@ -77,10 +77,14 @@ def test_the_combined_view_writes_the_measure_in_the_other_case() -> None:
 
 
 def test_a_view_the_writer_cannot_write_is_not_generated_nor_listed() -> None:
-    """With the spelling switched off (the defect), the writer drops every measure of the
-    combined view: the view is not generated and not listed, and its measure has a reason.
-    Both spellings are off: the combined view's own and the writer's (which would heal it).
+    """A combined view whose only measures read a column the fact does not have: the writer drops
+    them, so the view is not generated and not listed, and its measure has a reason. (Column case
+    no longer makes a measure unwritable; a missing column still does.)
     """
+    measures_in = [
+        ("Z Total", "SUM(F2[Z])", "F2"),
+        ("Mixed", "SUM(F1[X]) + [Z Total]", "F1"),
+    ]
     with (
         patch(
             "src.services.tools.metric_view_utils.multi_fact_views.spell_all",
@@ -91,11 +95,13 @@ def test_a_view_the_writer_cannot_write_is_not_generated_nor_listed() -> None:
             lambda spec, refs: None,
         ),
     ):
-        answer = _answer()
+        answer = model.generate(
+            ON, measures_in=measures_in, sql=SQL, relationships=RELATIONSHIPS
+        )
     assert not any(k.startswith("multi_fact_") for k in answer["yaml"])
     mf = answer["limitations"]["multi_fact_views"]
     assert VIEW not in mf.get("views", {})
-    assert "depends on [y_total], which is not translated" in mf["refused"]["Mixed"]
+    assert "reads columns of none of its facts" in mf["refused"]["Mixed"]
     assert "Mixed" in _unplaced(answer)
 
 

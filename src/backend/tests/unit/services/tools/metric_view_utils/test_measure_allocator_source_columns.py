@@ -86,7 +86,9 @@ def test_a_column_no_view_has_breaks_the_measure_when_all_views_are_known():
     assert report["broken"] and report["broken"][0]["measure"] == "m"
 
 
-def test_a_column_on_two_known_facts_is_ambiguous_and_not_moved():
+def test_a_column_on_two_known_facts_is_homed_on_the_fact_the_reference_names():
+    # The DAX reads Fact_B only (qualified), so it is Fact_B's measure even though Fact_A also has
+    # a column of that name: the reference, not the name, decides.
     tables = {"Fact_A": _table("Fact_A"), "Fact_B": _table("Fact_B")}
     mapping = [_measure("m", "SUM(Fact_B[amount])", "Fact_A")]
     report = reallocate_by_columns(
@@ -94,8 +96,8 @@ def test_a_column_on_two_known_facts_is_ambiguous_and_not_moved():
         tables,
         source_columns={"Fact_A": ["amount"], "Fact_B": ["amount"]},
     )
-    assert _home(mapping[0]) == "Fact_A"
-    assert report["ambiguous"]
+    assert _home(mapping[0]) == "Fact_B"
+    assert report["ambiguous"] == []
 
 
 def test_an_ambiguous_measure_homed_on_a_table_with_no_view_goes_to_the_viewed_fact():

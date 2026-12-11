@@ -13,6 +13,14 @@ from .data_classes import MetricViewSpec
 from .measure_order import order_by_dependencies
 
 
+def unknown_column_refs(refs: set[str], known: set[str]) -> set[str]:
+    """The references no known column matches. Column names are case-insensitive in the
+    warehouse, but a fact's columns come lower-cased (``fact_columns``) while a reference keeps
+    the spelling the model wrote: ``Amount_Sum`` is the column ``amount_sum``."""
+    folded = {c.lower() for c in known}
+    return {r for r in refs if r.lower() not in folded}
+
+
 def known_source_columns(
     spec: MetricViewSpec,
     base_measures: list,
@@ -136,7 +144,7 @@ def drop_phantom_dimensions(
                 continue
             src_refs = set(re.findall(r"\bsource\.(\w+)", d["expr"]))
             if src_refs:
-                unknown_dim_cols = src_refs - _base_only_cols_early
+                unknown_dim_cols = unknown_column_refs(src_refs, _base_only_cols_early)
                 if unknown_dim_cols:
                     continue  # phantom dimension — skip
                 if (
