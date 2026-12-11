@@ -38,7 +38,7 @@ from .yaml_annotations import _provenance_suffix as _provenance_suffix
 from .yaml_annotations import _usage_suffix as _usage_suffix
 from .yaml_annotations import _visual_usage_suffix as _visual_usage_suffix
 from .measure_column_binding import bind_measure_columns, rewrite_cross_table_refs
-from .yaml_known_columns import drop_phantom_dimensions
+from .yaml_known_columns import drop_phantom_dimensions, unknown_column_refs
 from .yaml_known_columns import known_source_columns as _known_source_columns
 from .yaml_measure_render import (
     render_base_measures,
@@ -585,7 +585,7 @@ def emit_yaml(
             for i, m in enumerate(measure_list):
                 if m.sql_expr:
                     src_refs = set(re.findall(r"\bsource\.(\w+)", m.sql_expr))
-                    unknown = src_refs - _known_source_cols
+                    unknown = unknown_column_refs(src_refs, _known_source_cols)
                     if unknown:
                         m.is_translatable = False
                         m.skip_reason = f"References unknown source columns: {unknown}"
