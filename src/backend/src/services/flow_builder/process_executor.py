@@ -168,9 +168,9 @@ def run_flow_in_process(
 
     # Pin this interpreter's engine from the payload — same contract as the crew
     # subprocess; see services/execution/harness_choice.py.
-    from src.services.execution.harness_choice import adopt_in_subprocess
+    from src.services.execution.subprocess_bootstrap import adopt_payload
 
-    adopt_in_subprocess(flow_config if isinstance(flow_config, dict) else None)
+    adopt_payload(flow_config if isinstance(flow_config, dict) else None)
 
     # Early validation of parameters
     import json

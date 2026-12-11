@@ -211,7 +211,7 @@ ENGINE_INPUT_KEYS = frozenset(
         "trigger_hops",
     }
 )
-RUN_BODY_KEYS = frozenset({"inputs", "model"})
+RUN_BODY_KEYS = frozenset({"inputs", "model", "run_timeout_seconds"})
 
 
 def _is_uuid(value: str) -> bool:

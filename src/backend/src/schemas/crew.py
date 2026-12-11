@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.llm.effort import EffortSettings
 from src.schemas.chat_asset import ImageAssetRef
+from src.schemas.run_timeout import RunTimeoutSeconds
 
 # Node data models
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
@@ -233,6 +234,7 @@ class CrewRunRequest(BaseModel):
             "model saved on them."
         ),
     )
+    run_timeout_seconds: RunTimeoutSeconds = None
 
 
 # Properties shared by models stored in DB

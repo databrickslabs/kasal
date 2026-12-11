@@ -331,6 +331,7 @@ async def run_crew(
         inputs=request.inputs,
         model=request.model,
         background_tasks=background_tasks,
+        run_timeout_seconds=request.run_timeout_seconds,
     )
     return ExecutionCreateResponse.model_validate(created)
 

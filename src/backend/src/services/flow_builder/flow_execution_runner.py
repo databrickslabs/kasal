@@ -14,6 +14,7 @@ from src.services.execution.finalization import (
     ExecutionOutcome,
     persist_execution_outcome,
 )
+from src.services.execution.run_timeout import resolve_run_timeout
 from src.services.flow_builder.process_executor import process_flow_executor
 from src.utils.user_context import GroupContext
 
@@ -145,7 +146,7 @@ async def run_flow_in_process(
             flow_config=config,
             group_context=group_context,
             inputs=user_inputs,
-            timeout=3600,  # 1 hour timeout
+            timeout=resolve_run_timeout(config.get("run_timeout_seconds")),
         )
 
         logger.info(

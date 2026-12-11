@@ -165,6 +165,7 @@ async def saved_crew_run_config(
     group_context: Optional[GroupContext],
     inputs: Optional[Mapping[str, object]] = None,
     model: Optional[str] = None,
+    run_timeout_seconds: Optional[int] = None,
 ) -> CrewConfig:
     """The run configuration of the saved crew, as it is saved now.
 
@@ -205,6 +206,7 @@ async def saved_crew_run_config(
         inputs={**caller_inputs, **crew_setting_inputs(crew)},
         reasoning=bool(crew.reasoning),
         model=model or None,
+        run_timeout_seconds=run_timeout_seconds,
         execution_type="crew",
         crew_id=str(crew.id),
     )

@@ -264,6 +264,10 @@ def test_unknown_keys_are_errors_that_name_file_and_key(tmp_path, text, key):
             "runs.a.timeout_minutes must be a whole number above zero",
         ),
         (
+            "version: 1\nruns: {a: {definition: c.json, timeout_minutes: 721}}\n",
+            "runs.a.timeout_minutes must be at most 720 \\(12 hours\\)",
+        ),
+        (
             "version: 1\nserver: {url: null, data_dir: {}}\n",
             "server.data_dir must be text",
         ),
