@@ -310,12 +310,9 @@ def test_the_fresh_scaffold_can_run_and_says_what_is_still_an_example(
         assert any(
             f"variables.{name} is still the example id" in line for line in lines
         )
-    # Only the runs that really are long get the reminder about the profile's token.
-    reminder = next(line for line in lines if "may run longer than" in line)
-    assert reminder.startswith(
-        "settings: warning: generate, benchmark, pipeline may run longer"
-    )
-    assert len(problems) == 6
+    # No reminder about the profile's token: it is asked again on each use.
+    assert not any("may run longer than" in line for line in lines)
+    assert len(problems) == 5
 
 
 def test_a_real_deploy_from_the_scaffold_needs_the_warehouse(scaffold: Path) -> None:

@@ -167,6 +167,12 @@ class MetricViewDeployerTool(BaseTool):
             val = kwargs.pop(key, None)
             if val is not None:
                 default_config[key] = val
+        # The deployer's result is the step's answer, never an observation for
+        # the model: it carries every spec (`yaml`), which the flow reads, and
+        # returning it to the model put the whole map into the next request
+        # (refused as context_length_exceeded). Not a setting: a configuration
+        # cannot turn it off.
+        kwargs["result_as_answer"] = True
         super().__init__(**kwargs)
         self._default_config = default_config
 

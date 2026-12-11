@@ -921,11 +921,11 @@ def local_dev_pat() -> Optional[str]:
     """A PAT from ``DATABRICKS_TOKEN`` / ``DATABRICKS_API_KEY`` — local dev only.
 
     A developer running Kasal outside Databricks Apps may export a PAT in their
-    shell; that is single-user, so honouring it is safe. Inside Apps this always
-    returns None: the environment there is shared by every workspace, and a PAT
-    comes only from the workspace's own API keys.
+    shell, or name a CLI profile (renewed on each use, see local_profile_auth);
+    both are single-user. Inside Apps this always returns None.
     """
     from src.core.databricks_app import is_databricks_app
+    from src.utils.local_profile_auth import local_profile_token
 
     if is_databricks_app():
         return None
@@ -936,7 +936,7 @@ def local_dev_pat() -> Optional[str]:
                 f"[AUTH] Priority 2b: PAT from environment ({env_key}), local dev"
             )
             return env_val
-    return None
+    return local_profile_token()
 
 
 def extract_user_token_from_request(request: Any) -> Optional[str]:

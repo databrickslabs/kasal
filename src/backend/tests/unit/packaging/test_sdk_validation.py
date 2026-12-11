@@ -735,13 +735,9 @@ def long_run(tmp_path: Path, extra: str = "") -> list[Problem]:
     )
 
 
-def test_a_long_run_on_a_profile_sign_in_is_a_reminder(tmp_path: Path) -> None:
-    """The profile's token lasts about an hour and an in-process run gets it once."""
-    problem = one(long_run(tmp_path))
-
-    assert not problem.blocking
-    assert problem.message.startswith("a may run longer than 45 minutes")
-    assert "auth: env" in problem.message
+def test_a_long_run_on_a_profile_sign_in_gets_no_reminder(tmp_path: Path) -> None:
+    """The profile's token is asked again on each use, so a long run is not at risk."""
+    assert long_run(tmp_path) == []
 
 
 @pytest.mark.parametrize(

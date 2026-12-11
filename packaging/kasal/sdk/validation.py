@@ -63,7 +63,7 @@ from kasal.sdk.secrets import (
     over_redaction_note,
     warns_over_redaction,
 )
-from kasal.sdk.server_checks import server_problems, sign_in_problems
+from kasal.sdk.server_checks import server_problems
 from kasal.sdk.settings import (
     MIN_SECRET_LENGTH,
     ModelSpec,
@@ -197,7 +197,6 @@ def validate(
         earlier.append(spec.name)
     problems.extend(chain_problems(settings, specs))
     problems.extend(server_problems(settings, allow_hosts))
-    problems.extend(sign_in_problems(settings, specs))
     problems.extend(
         _per_model(
             settings,

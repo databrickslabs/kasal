@@ -127,23 +127,17 @@ def _bearer_token(config: Any, profile: str | None) -> str:
 
 
 def databricks_env(profile: str) -> dict[str, str]:
-    """``DATABRICKS_HOST`` and a short-lived ``DATABRICKS_TOKEN`` from a CLI profile.
+    """``DATABRICKS_HOST`` and the name of the CLI profile, for the backend in-process.
 
-    The backend running outside Databricks Apps takes its workspace credential
-    from these two variables (``local_dev_pat`` in the backend's
-    ``utils/databricks_auth``). Pass the result to ``local_app`` as
-    ``extra_env``; it is never logged, and must not be written to a file.
+    The backend running outside Databricks Apps asks the Databricks SDK for a
+    token of this profile each time one is needed (``local_profile_auth`` in
+    the backend). No token is returned or stored, so none can go stale: the
+    OAuth token of a profile lasts about an hour, and a run that outlasts it
+    keeps its access because each use asks the SDK again, which renews it.
 
-    **The token is fetched once and is not renewed.** It is the profile's
-    OAuth token, valid for about an hour. A run that outlasts it loses access
-    to models and SQL; for long runs sign in with a service principal in the
-    environment (``databricks.auth: env``), which the backend renews itself.
-
-    **Who can read it.** While ``local_app`` is open the two variables are in
-    this process's environment, so every process started in that time inherits
-    them: the run's own child process, and anything a tool launches. They are
-    removed from this process when ``local_app`` exits, also on an error; a
-    child that is still running keeps its copy.
+    The sign-in is checked here, once, so a profile that cannot sign in fails
+    the start instead of the first model call. Pass the result to ``local_app``
+    as ``extra_env``.
 
     Raises:
         TransportError: the profile does not exist or cannot sign in.
@@ -152,7 +146,8 @@ def databricks_env(profile: str) -> dict[str, str]:
     host = str(getattr(config, "host", "") or "")
     if not host:
         raise TransportError(f"Databricks profile {profile!r} names no workspace host")
-    return {"DATABRICKS_HOST": host, "DATABRICKS_TOKEN": _bearer_token(config, profile)}
+    _bearer_token(config, profile)  # the sign-in check; the token is not kept
+    return {"DATABRICKS_HOST": host, "KASAL_LOCAL_PROFILE": profile}
 
 
 class _ProfileAuth(httpx.Auth):

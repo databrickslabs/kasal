@@ -35,6 +35,8 @@ ENV_FIELDS = frozenset(
         "KASAL_EVENT_TRIGGERS_ALLOW_PRIVATE_WEBHOOKS",
         # Set by the server for the run subprocesses it starts.
         "KASAL_BOOT_ID",
+        # Set by the headless SDK for a local run signed in with a CLI profile.
+        "KASAL_LOCAL_PROFILE",
     }
 )
 
@@ -182,6 +184,11 @@ class Settings(BaseSettings):
     # check). A local-dev convenience for a localhost receiver; refused inside
     # Databricks Apps.
     KASAL_EVENT_TRIGGERS_ALLOW_PRIVATE_WEBHOOKS: bool = False
+
+    # Local development only: the Databricks CLI profile this process signs in
+    # with, asked for a fresh token on every use (utils/local_profile_auth). Set
+    # by the headless SDK; empty means no profile. Never set in Databricks Apps.
+    KASAL_LOCAL_PROFILE: str = ""
 
     # Which server process started this run subprocess, so the approval gates
     # it raises name their owner (services/hitl/boot.py). Empty in the server.
