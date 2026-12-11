@@ -372,3 +372,204 @@ def test_top_level_terms_split_at_plus_and_minus_outside_brackets(dax, parts):
 
 def test_a_leading_sign_is_not_split():
     assert cross_fact_parts._terms("-SUM(a[x]) + SUM(b[y])") is None
+
+
+# --- multi_fact_views off, a measure homed on no table, many facts -------------------------------
+
+OFF = {"approximations": "label", "multi_fact_views": "off"}
+
+
+def _bare(name, dax):
+    """A measure the planner did not refuse (multi_fact_views off): no reason, no home."""
+    return {
+        "measure_name": name.lower().replace(" ", "_"),
+        "original_name": name,
+        "dax_expression": dax,
+        "proposed_allocation": "__unassigned__",
+    }
+
+
+def _star(others):
+    """Sales (store, product; qty, amount) and ``others`` facts F00.. each joined to store only."""
+    sales, si = _fact(
+        "Sales",
+        [
+            _join("store", "main.made_up.store", ["store_id"]),
+            _join("product", "main.made_up.product", ["product_id"]),
+        ],
+        ["qty", "amount"],
+        "SELECT store_id, product_id, qty, amount FROM sales",
+    )
+    specs, infos = {"Sales": sales}, {"Sales": si}
+    for i in range(others):
+        key = f"F{i:02d}"
+        spec, info = _fact(
+            key,
+            [_join("store", "main.made_up.store", ["store_id"])],
+            [f"v{i:02d}"],
+            f"SELECT store_id, v{i:02d} FROM f{i:02d}",
+        )
+        specs[key], infos[key] = spec, info
+    return specs, infos
+
+
+def _star_database(others):
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "CREATE TABLE sales (store_id TEXT, product_id TEXT, qty INT, amount INT)"
+    )
+    db.executemany(
+        "INSERT INTO sales VALUES (?,?,?,?)",
+        [("S1", "P1", 2, 1), ("S1", "P2", 3, 1), ("S2", "P1", 5, 1)],
+    )
+    for i in range(others):
+        db.execute(f"CREATE TABLE f{i:02d} (store_id TEXT, v{i:02d} INT)")
+        # Two rows for S1 (pre-aggregated per key), one for S2, one for S3 (not a key of Sales).
+        db.executemany(
+            f"INSERT INTO f{i:02d} VALUES (?,?)",
+            [("S1", i + 1), ("S1", 1), ("S2", 10), ("S3", 100)],
+        )
+    return db
+
+
+def test_six_facts_homed_on_no_table_are_placed_with_views_off_and_summed_in_sqlite():
+    others = 5
+    specs, infos = _star(others)
+    dax = "SUM(Sales[qty]) + SUM(Sales[amount]) + " + " + ".join(
+        f"SUM(F{i:02d}[v{i:02d}])" for i in range(others)
+    )
+    rows = [_bare("Grand Gap", dax)]
+    changed, limitations = _place(specs, infos, rows, OFF)
+
+    assert changed == ["Sales"]
+    assert REASON_KEY not in rows[0]
+    spec = specs["Sales"]
+    measure = _placed(spec, "Grand Gap")
+    assert measure is not None and measure.sql_expr
+    # Every other fact and its key is named, once each.
+    for i in range(others):
+        assert f"the part from F{i:02d} is joined on store_id" in measure.approximation
+    assert measure.approximation.count("the part from ") == others
+    assert limitations["cross_fact_parts"][0]["facts"] == [
+        f"F{i:02d}" for i in range(others)
+    ]
+    assert spec.source_sql.count("LEFT JOIN") == others
+
+    db = _star_database(others)
+    assert db.execute(f"SELECT COUNT(*) FROM ({spec.source_sql})").fetchone()[0] == 3
+    # Sales 10 (qty) + 3 (amount); each fact's part is its S1 sum (i + 1 + 1) and its S2 row (10).
+    expected = 13 + sum((i + 2) + 10 for i in range(others))
+    assert _run(db, spec, measure.sql_expr) == [(expected,)]
+
+
+def test_the_main_fact_is_the_one_read_most():
+    specs, infos = _triangle()
+    rows = [
+        _bare(
+            "Shipped Twice",
+            "SUM(Shipments[shipped_qty]) + SUM(Shipments[shipped_qty]) + SUM(Orders[qty])",
+        )
+    ]
+    changed, _ = _place(specs, infos, rows, OFF)
+    assert changed == ["Shipments"]
+    assert _placed(specs["Shipments"], "Shipped Twice") is not None
+    assert _placed(specs["Orders"], "Shipped Twice") is None
+
+
+def test_a_tie_on_reads_goes_to_the_fact_sharing_keys_with_most_others():
+    # Returns shares store with Sales only; Stock shares product with Sales only; Sales shares
+    # with both. Each is read once, so Sales (sharing with two) wins over Returns (first by name).
+    specs, infos = _star(0)
+    returns, ri = _fact(
+        "Returns",
+        [_join("store", "main.made_up.store", ["store_id"])],
+        ["returned"],
+        "SELECT store_id, returned FROM returns",
+    )
+    stock, ti = _fact(
+        "Stock",
+        [_join("product", "main.made_up.product", ["product_id"])],
+        ["on_hand"],
+        "SELECT product_id, on_hand FROM stock",
+    )
+    specs.update(Returns=returns, Stock=stock)
+    infos.update(Returns=ri, Stock=ti)
+    rows = [
+        _bare(
+            "Returns Less Stock",
+            "SUM(Returns[returned]) + SUM(Sales[qty]) + SUM(Stock[on_hand])",
+        )
+    ]
+    changed, _ = _place(specs, infos, rows, OFF)
+    assert changed == ["Sales"]
+    measure = _placed(specs["Sales"], "Returns Less Stock")
+    assert "the part from Returns is joined on store_id" in measure.approximation
+    assert "the part from Stock is joined on product_id" in measure.approximation
+
+
+def test_a_tie_on_reads_and_sharing_goes_to_the_name():
+    specs, infos = _triangle()
+    rows = [
+        _bare(
+            "Three Way",
+            "SUM(Shipments[shipped_qty]) + SUM(Orders[qty]) + SUM(Stock[on_hand])",
+        )
+    ]
+    changed, _ = _place(specs, infos, rows, OFF)
+    assert changed == ["Orders"]
+
+
+def test_reads_count_the_facts_of_referenced_measures_once_each():
+    by_name = {
+        "Shipped Once": {
+            "original_name": "Shipped Once",
+            "dax_expression": "SUM(Shipments[shipped_qty])",
+        },
+        "Shipped Also": {
+            "original_name": "Shipped Also",
+            "dax_expression": "SUM(Shipments[shipped_qty]) * 2",
+        },
+    }
+    fact_keys = {"Shipments", "Orders"}
+    counts = cross_fact_parts._reads(
+        "[Shipped Once] + [Shipped Also] + SUM(Orders[qty]) + [Shipped Once]",
+        by_name,
+        fact_keys,
+    )
+    # Shipments: one read in each of the two measures; the second [Shipped Once] is not counted again.
+    assert counts == {"Shipments": 2, "Orders": 1}
+
+
+def test_sixteen_other_facts_are_placed_and_seventeen_are_refused():
+    # Sales is read twice, so it is the main fact whatever the sharing of the others.
+    specs, infos = _star(16)
+    dax = "SUM(Sales[qty]) + SUM(Sales[amount]) + " + " + ".join(
+        f"SUM(F{i:02d}[v{i:02d}])" for i in range(16)
+    )
+    changed, _ = _place(specs, infos, [_bare("Sixteen", dax)], OFF)
+    assert changed == ["Sales"]
+
+    specs, infos = _star(17)
+    dax = "SUM(Sales[qty]) + SUM(Sales[amount]) + " + " + ".join(
+        f"SUM(F{i:02d}[v{i:02d}])" for i in range(17)
+    )
+    rows = [_bare("Seventeen", dax)]
+    changed, _ = _place(specs, infos, rows, OFF)
+    assert changed == []
+    assert "takes at most 16 parts" in rows[0][REASON_KEY]
+    assert "not placed as an approximation" in rows[0][REASON_KEY]
+
+
+def test_a_selector_wrapper_over_facts_stays_refused():
+    specs, infos = _triangle()
+    rows = [
+        _bare(
+            "Picked",
+            "SWITCH(SELECTEDVALUE(Pick[Index]), 1, SUM(Orders[qty]) - SUM(Shipments[shipped_qty]), "
+            "2, SUM(Stock[on_hand]) + SUM(Orders[qty]))",
+        )
+    ]
+    changed, _ = _place(specs, infos, rows, OFF)
+    assert changed == []
+    assert _placed(specs["Orders"], "Picked") is None
+    assert "not placed as an approximation" in rows[0][REASON_KEY]
