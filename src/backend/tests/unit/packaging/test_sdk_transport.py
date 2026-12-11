@@ -62,11 +62,14 @@ def test_app_dir_says_where_it_looked_when_there_is_no_backend(monkeypatch, tmp_
 # --------------------------------------------------------------- databricks_env
 
 
-def test_databricks_env_gives_host_and_token(profile):
-    assert transport.databricks_env("DEFAULT") == {
+def test_databricks_env_gives_host_and_profile_name_not_a_token(profile):
+    env = transport.databricks_env("DEFAULT")
+    assert env == {
         "DATABRICKS_HOST": "https://example.com",
-        "DATABRICKS_TOKEN": TOKEN,
+        "KASAL_LOCAL_PROFILE": "DEFAULT",
     }
+    assert TOKEN not in str(env), "a token copied at start expires in a long run"
+    assert profile.calls == 1, "the sign-in is checked once, at start"
 
 
 def test_databricks_env_does_not_change_the_process_environment(profile, monkeypatch):
