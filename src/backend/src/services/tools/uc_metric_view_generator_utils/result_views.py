@@ -55,6 +55,8 @@ def build_untranslatable_items(
                 # Backtraced usage: a visual-placed KPI references this
                 # non-emitted measure — surfaced in the review panel too.
                 "indirect_visual_usage": m.get("indirect_visual_usage") or [],
+                # The refused LLM proposal (review_drafts.py): shown for review, never placed.
+                "review_draft": m.get("review_draft"),
             }
             count = referenced_by if isinstance(referenced_by, int) else 0
             ranked.append((count, item))

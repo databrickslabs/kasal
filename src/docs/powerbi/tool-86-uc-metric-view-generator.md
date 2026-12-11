@@ -648,6 +648,25 @@ A measure still declined after its route says so: `...; <kind> route tried once`
 
 A BLANK against 0 is not judged: a group with rows but no match counts 0 in SQL where DAX gives BLANK. The table is small and fixed, so a wrong answer that agrees on these rows passes. The DAX is computed with `CALCULATE` filter replacement, but not with replacement over a table filter.
 
+### Review drafts (`review_drafts.py`)
+
+When a guard refuses an LLM answer that proposed SQL, the proposal is kept as a **review draft** on the measure, so a reviewer does not write it from scratch. The guards that refuse are the ones above: the sanitizer and answer checks of `_apply_parsed`, the borrowed-filter check, the shape test, and the approximation round's text rule. The draft holds three things:
+
+- the proposed SQL (redacted with the backend's secret detector, and capped at 2,000 characters, ending in `…` when cut);
+- the model's own `approximation` or `explanation` line, when it gave one;
+- the guard's objection, the reason the answer was refused.
+
+A plain decline has no draft: the model offered no SQL. A draft that a later answer places as a translation is discarded.
+
+**A draft is not a translation, and is never deployed.** It does not set `is_translatable`, it is not emitted as a measure, and it is not counted as translated, approximated or a stated difference, in the reports, the limitations, the benchmark or the reconciliation. The deployed measures are the same with and without drafts. A draft appears only in:
+
+- the view's YAML, in the commented *Not emitted as measures* block under the measure's DAX: `Draft SQL (not deployed, needs review): <sql>` and `Not placed because: <objection>`;
+- `review.csv`, columns `draft_sql` and `draft_objection`, on the `not_translated` row of the measure;
+- `report.md`, section **Review drafts**, with the count and a pointer to `review.csv`;
+- `limitations["review_drafts"]`: the count, and each measure with its objection.
+
+**How a reviewer accepts one.** Read the objection first: it names what the guard found (DAX left in the SQL, an unknown column, a filter borrowed from another measure, a shape mismatch). If the proposed SQL is right, copy it into the view's measures in the YAML, deploy the view, and run the reconciliation against Power BI. Only the reconciliation says whether the copied measure matches the Power BI value. Until then the measure is still a gap, and the draft is never placed by Kasal.
+
 ## Configuration
 
 | Parameter | Required | Default | Description |

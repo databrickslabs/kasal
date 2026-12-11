@@ -49,6 +49,9 @@ from .llm_answer_checks import (
     referenced_filter_violation,
 )
 from .llm_reference_check import column_violation, reference_violation
+from .review_drafts import capture as capture_draft
+from .review_drafts import discard as discard_draft
+from .review_drafts import model_note
 from .sql_division import with_divide_alternate
 from .sql_measure_sanitizer import rejection_reason
 from .what_if_parameter_route import sentinel_violation, tokens_to_sentinels
@@ -170,6 +173,18 @@ def _llm_declined_reason(dax_class: str | None, detail: str) -> str:
     return f"LLM declined{cls}{suffix}"
 
 
+def _refuse(
+    measure: TranslationResult,
+    violation: str,
+    sql_expr: str,
+    parsed: Mapping[str, object],
+) -> None:
+    """A guard refused the answer: the reason stays the measure's skip_reason, and the proposed
+    SQL is kept as a review draft (review_drafts), never placed."""
+    measure.skip_reason = f"LLM translation rejected: {violation}"
+    capture_draft(measure, sql_expr, violation, model_note(parsed))
+
+
 def _apply_parsed(
     measure: TranslationResult,
     parsed: dict,
@@ -197,7 +212,7 @@ def _apply_parsed(
             logger.warning(
                 f"[DAX_LLM] LLM output contains DAX constructs for {measure.original_name}"
             )
-            measure.skip_reason = "LLM translation rejected: DAX left in the SQL"
+            _refuse(measure, "DAX left in the SQL", sql_expr, parsed)
             return
         # DIVIDE(a, b, alt) answered as a / NULLIF(b, 0): the alternate is put back the way
         # the rules write it where that is safe; otherwise rejection_reason refuses it.
@@ -268,7 +283,7 @@ def _apply_parsed(
                 measure.original_name,
                 violation,
             )
-            measure.skip_reason = f"LLM translation rejected: {violation}"
+            _refuse(measure, violation, sql_expr, parsed)
             return
         measure.sql_expr = sql_expr
         measure.removed_context = removed
@@ -279,6 +294,7 @@ def _apply_parsed(
         measure.dax_class = parsed.get("dax_class")
         measure.explanation = parsed.get("explanation")
         measure.skip_reason = ""
+        discard_draft(measure)
         usage = usage or {}
         tokens = usage.get("total_tokens", 0)
         cache_read = usage.get("cache_read_input_tokens", 0)

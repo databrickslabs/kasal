@@ -40,6 +40,8 @@ from . import approximations
 from .data_classes import TranslationResult
 from .dax_llm_prompt_builders import _build_batch_user_prompt
 from .llm_batch_filter_check import borrowed_filter_violation
+from .review_drafts import capture as capture_draft
+from .review_drafts import model_note
 
 logger = logging.getLogger(__name__)
 
@@ -203,9 +205,9 @@ def settle(
         return False
     text = approximations.one_line(answer.get("approximation"))
     if not text:
-        measure.skip_reason = (
-            f"{previous}; {REFUSED}the answer does not state what differs from the DAX"
-        )
+        objection = "the answer does not state what differs from the DAX"
+        measure.skip_reason = f"{previous}; {REFUSED}{objection}"
+        capture_draft(measure, answer.get("sql_expr"), objection, model_note(answer))
         return False
     apply(measure, {**answer, approximations.APPROXIMATING: True}, dict(usage or {}))
     if not measure.is_translatable:
@@ -286,11 +288,13 @@ async def approximate_declined(
                     measure_dax,
                 )
                 if borrowed:
+                    proposal = measure.sql_expr
                     for name, value in before.items():
                         setattr(measure, name, value)
                     measure.skip_reason = (
                         f"{before['skip_reason']}; {REFUSED}{borrowed}"
                     )
+                    capture_draft(measure, proposal, borrowed, model_note(answer))
                     continue
                 placed.add(_key(measure))
     if offered:

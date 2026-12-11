@@ -37,6 +37,8 @@ from .dax_llm_prompt_builders import _build_batch_user_prompt
 from .dax_llm_shape_tests import shape_test
 from .llm_answer_checks import KnownNames
 from .llm_batch_filter_check import borrowed_filter_violation
+from .review_drafts import capture as capture_draft
+from .review_drafts import model_note
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +158,8 @@ class BatchRound:
             return "", ""
         reason, case = self._check(m, family)
         if reason:
+            # The proposal is kept as a review draft before the undo takes the SQL back.
+            capture_draft(m, m.sql_expr, reason, model_note(answer))
             _restore(m, before)
             m.skip_reason = f"{REJECTED}{reason}"
             logger.warning(

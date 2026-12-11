@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from . import review_drafts
 from .metadata_lint import LintConfig, lint_metric_view, summarize_findings
 from .report_emitter import build_proposal, emit_migration_report
 from .translation_source import translation_source
@@ -133,6 +134,8 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
                     ),
                     "used_in_visuals": m.used_in_visuals,
                     "indirect_visual_usage": getattr(m, "indirect_visual_usage", []),
+                    # The refused LLM proposal for a reviewer (review_drafts.py); not a translation.
+                    "review_draft": m.review_draft,
                 }
                 for m in spec.untranslatable
             ],
@@ -194,6 +197,7 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
         "warnings": _lint_summary.warning_count,
         "by_rule": _lint_summary.by_rule,
     }
+    pipeline._limitations["review_drafts"] = review_drafts.listing(pipeline.all_specs)
     results["limitations"] = pipeline._limitations
     results["migration_report"] = emit_migration_report(
         pipeline.all_specs,

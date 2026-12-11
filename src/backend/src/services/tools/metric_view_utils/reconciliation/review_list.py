@@ -54,6 +54,9 @@ REVIEW_FIELDS = (
     "approximation",
     "used_on_visuals",
     "reason",
+    # A refused LLM proposal for a not-translated measure (review_drafts.py): for review only.
+    "draft_sql",
+    "draft_objection",
 )
 _STATUS_ORDER = (
     "not_deployed",
@@ -315,6 +318,7 @@ def build_review_list(
             str(item.get("original_name") or ""), set()
         ) - {view}:
             scope = "counted_elsewhere"
+        draft = as_map(item.get("review_draft"))
         rows.append(
             _row(
                 view,
@@ -326,6 +330,8 @@ def build_review_list(
                 used_on_visuals=len(as_list(item.get("used_in_visuals")))
                 + len(as_list(item.get("indirect_visual_usage"))),
                 reason=_short(item.get("skip_reason")),
+                draft_sql=str(draft.get("sql") or ""),
+                draft_objection=str(draft.get("objection") or ""),
             )
         )
     from_measures = _power_bi_measures(output)
