@@ -403,6 +403,21 @@ def render_implicit_measures(
         lines.append("")
 
 
+def _review_draft_lines(lines: list[str], m: TranslationResult) -> None:
+    """The refused LLM proposal under a not-emitted measure's DAX (review_drafts.py): a comment,
+    never a measure. Each line is a YAML comment line, like the DAX above it."""
+    draft = getattr(m, "review_draft", None) or {}
+    if not draft.get("sql"):
+        return
+    sql_lines = yaml_lines(draft["sql"])
+    lines.append(f"  #       Draft SQL (not deployed, needs review): {sql_lines[0]}")
+    for sql_line in sql_lines[1:]:
+        lines.append(f"  #         {sql_line}")
+    lines.append(
+        f"  #       Not placed because: {one_line(str(draft.get('objection') or ''))}"
+    )
+
+
 def render_untranslatable_comments(lines: list[str], spec: MetricViewSpec) -> None:
     """Append the commented-out ``Not emitted as measures`` block with DAX + drafts."""
     lines.append(
@@ -458,6 +473,7 @@ def render_untranslatable_comments(lines: list[str], spec: MetricViewSpec) -> No
                 lines.append("  #       DAX:")
                 for dax_line in yaml_lines(dax):
                     lines.append(f"  #         {dax_line}")
+            _review_draft_lines(lines, m)
             # Best-effort, UNVERIFIED source-view SQL scaffold for the cross-fact /
             # multi-stage cases — a starting point to build a new view + UCMV on it.
             # Never an emitted measure; the reviewer completes + verifies it.

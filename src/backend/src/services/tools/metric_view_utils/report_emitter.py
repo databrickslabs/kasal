@@ -284,6 +284,27 @@ def _untranslatable_lines(all_specs: dict[str, MetricViewSpec]) -> list[str]:
     return lines
 
 
+def _review_draft_lines(all_specs: dict[str, MetricViewSpec]) -> list[str]:
+    """Review drafts (review_drafts.py): the SQL a guard refused, for a reviewer. Not placed, not
+    deployed, not counted as translated, approximated or a stated difference."""
+    count = sum(
+        1 for spec in all_specs.values() for m in spec.untranslatable if m.review_draft
+    )
+    lines = ["", "## Review drafts", ""]
+    if not count:
+        lines.append("None: no LLM proposal was refused by a guard.")
+        return lines
+    lines.append(
+        f"{count} measure(s) carry a review draft: SQL an LLM proposed that a guard refused. "
+        "The draft is not deployed and is not a translation. Its SQL and the guard's objection "
+        "are in review.csv (`draft_sql`, `draft_objection`)."
+    )
+    lines.append(
+        "To accept one: copy its SQL into the view's measures, then run the reconciliation."
+    )
+    return lines
+
+
 def _business_usage_lines(all_specs: dict[str, MetricViewSpec]) -> list[str]:
     """Visual references (pages and roles) for each translated measure."""
     lines: list[str] = []
@@ -704,6 +725,7 @@ def emit_migration_report(
     lines.extend(_join_map_lines(all_specs))
     lines.extend(_inactive_relationship_lines(lim))
     lines.extend(_untranslatable_lines(all_specs))
+    lines.extend(_review_draft_lines(all_specs))
     lines.extend(approximations.report_lines(lim))
     lines.extend(["", *_source_gap_sections(lim)])
     lines.extend(_business_usage_lines(all_specs))

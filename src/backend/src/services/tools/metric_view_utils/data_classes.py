@@ -101,6 +101,10 @@ class TranslationResult:
     # ``approximations``, approximations.py): what differs from the DAX, in one line. "" otherwise.
     # Set only where no exact or stated-difference translation exists; counted apart from both.
     approximation: str = ""
+    # A review draft (review_drafts.py): the SQL an LLM answer proposed and a guard refused, for a
+    # reviewer to copy in by hand. {"sql", "note", "objection"}; None when there is none. Never a
+    # translation: nothing reads it to place a measure or to count one.
+    review_draft: dict | None = None
 
 
 @dataclass
