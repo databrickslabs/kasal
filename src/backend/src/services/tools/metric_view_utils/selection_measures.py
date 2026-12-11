@@ -70,14 +70,21 @@ def selector_difference(params: Iterable[Mapping[str, object]]) -> str:
     for param in params:
         values = param.get("allowed_values")
         cases = list(values) if isinstance(values, (list, tuple)) else []
-        allowed = ", ".join(f"'{v}'" for v in cases)
+        numeric = bool(param.get("numeric"))
+        allowed = ", ".join(str(v) if numeric else f"'{v}'" for v in cases)
         listed = f" (the cases {allowed})" if allowed else ""
+        shown = str(param.get("default")) if numeric else f"'{param.get('default')}'"
         if param.get("nothing_selected"):
             unset = "with no value passed it is Power BI's result with nothing selected"
+            if numeric:
+                unset += (
+                    f" (the default {shown} stands for it: no case takes it, so the ELSE "
+                    "branch, or BLANK, answers)"
+                )
         else:
             unset = (
                 f"with no value passed it is Power BI's result with nothing selected, where "
-                f"SELECTEDVALUE returns its alternate '{param.get('default')}'"
+                f"SELECTEDVALUE returns its alternate {shown}"
             )
         parts.append(
             f"equals Power BI when the report's slicer on {param.get('selector')} has the value "

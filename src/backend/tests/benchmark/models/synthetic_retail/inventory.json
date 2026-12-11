@@ -27,6 +27,7 @@
     "Sales Rolling 3 Months": "time_intelligence",
     "Margin Band": "display",
     "Selected Metric": "selected_value",
+    "Selected Metric By Number": "selected_value",
     "Channel Weighted Sales": "switch",
     "Returned Units": "aggregate",
     "Return Rate": "cross_fact",
@@ -44,11 +45,11 @@
     "display": 3,
     "iterator": 1,
     "renamed_column": 1,
-    "selected_value": 1,
+    "selected_value": 2,
     "switch": 1,
     "time_intelligence": 5
   },
-  "measure_count": 34,
+  "measure_count": 35,
   "calculation_groups": 1,
   "calculation_items": 3,
   "rls_roles": 2

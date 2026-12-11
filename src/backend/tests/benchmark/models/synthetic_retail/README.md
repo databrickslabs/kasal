@@ -4,7 +4,7 @@
 
 ## Origin and license
 
-- **Origin.** Written from scratch for Kasal. Two facts (`Sales`, `Returns`), three dimensions (`Product`, `Store`, `Calendar`), one table with renamed columns (`Orders_Renamed`) and 34 measures.
+- **Origin.** Written from scratch for Kasal. Two facts (`Sales`, `Returns`), three dimensions (`Product`, `Store`, `Calendar`), one table with renamed columns (`Orders_Renamed`) and 35 measures.
 - **Data.** None in this folder. `source_tables.sql` generates every row, for a live run.
 - **License.** Covered by the repository's license (`src/LICENSE`). It contains nothing from a third party.
 - **Why not a Microsoft sample.** The plan for this benchmark names Microsoft's public sample reports. Their repository is public and MIT-licensed, but it holds the reports as binary `.pbix` files only, with no model definition as text. Reading a `.pbix` needs Power BI Desktop or an extraction library, and neither was available when this benchmark was set up. No Microsoft content was copied or reconstructed from memory. See [Adding a Microsoft sample](#adding-a-microsoft-sample).
@@ -13,7 +13,7 @@
 
 | File | Generator argument | Content |
 |---|---|---|
-| `measures.json` | `measures_json` | The 34 measures with their DAX and the table each is allocated to |
+| `measures.json` | `measures_json` | The 35 measures with their DAX and the table each is allocated to |
 | `mquery.json` | `mquery_json` | One query per Power BI table, already as SQL |
 | `relationships.json` | `relationships_json` | Both facts to `Product`, `Store` and `Calendar` |
 | `config.json` | `config_json` | The calculation group `Time Calculation` (Current, YTD, PY) |
@@ -23,7 +23,7 @@
 
 ## Expected inventory
 
-34 measures, one calculation group with three items, two RLS roles.
+35 measures, one calculation group with three items, two RLS roles.
 
 | Class | Measures | Names |
 |---|---|---|
@@ -35,7 +35,7 @@
 | `display` | 3 | Sales Label, Margin Colour, Margin Band |
 | `iterator` | 1 | Discounted Sales |
 | `renamed_column` | 1 | Net Value (renamed columns) |
-| `selected_value` | 1 | Selected Metric |
+| `selected_value` | 2 | Selected Metric, Selected Metric By Number |
 | `switch` | 1 | Channel Weighted Sales |
 | `time_intelligence` | 5 | Sales YTD, Sales PY, Sales YoY %, Sales Previous Month, Sales Rolling 3 Months |
 
@@ -53,7 +53,7 @@ What the classes stand for:
 - `renamed_column`: reads a column whose Power BI name differs from the source column (`Net Value` for `net_value`).
 - `display`: formatting, colour logic or a text result (`SWITCH(TRUE())` returning a band name), not a number. A correct migration leaves these out, so "untranslated" is the expected outcome for this class.
 
-The calculation group and the RLS roles are part of the model and are not measures: a benchmark record counts the 34 measures only. The generator expands the calculation group into extra measures of its own, which are not counted either.
+The calculation group and the RLS roles are part of the model and are not measures: a benchmark record counts the 35 measures only. The generator expands the calculation group into extra measures of its own, which are not counted either.
 
 `tests/unit/services/tools/test_ucmv_benchmark_offline.py` fails when `inventory.json` and `measures.json` disagree.
 

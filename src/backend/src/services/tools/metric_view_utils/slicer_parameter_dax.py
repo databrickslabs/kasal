@@ -22,7 +22,7 @@ from src.services.powerbi.switch_decomposition import (
     _split_balanced_args,
 )
 
-from .slicer_parameter_text import TOKEN_PREFIX
+from .slicer_parameter_text import TOKEN_PREFIX, token_names
 
 
 class DispatchDecline(Exception):
@@ -35,18 +35,22 @@ class SelectorRef:
 
     table: str
     column: str
-    alternate: str | None  # the text literal of the second argument, when given
+    # The literal of the second argument, when given (text or number).
+    alternate: str | None
+    numeric: bool = False  # the alternate is a number literal (not a text literal)
 
 
 @dataclass(frozen=True)
 class CaseShape:
     """A choice on one parameter: ``options`` are (value, DAX result) pairs in order and
-    ``otherwise`` the DAX result when no option matches (None: no such branch)."""
+    ``otherwise`` the DAX result when no option matches (None: no such branch). ``numeric``:
+    the options are number literals (``a = 1``), not text."""
 
     param: str
     options: tuple[tuple[str, str], ...]
     otherwise: str | None
     shape: str  # "SWITCH" or "IF"
+    numeric: bool = False
 
 
 _SELECTOR_CALL = re.compile(
@@ -69,6 +73,25 @@ def selector_refs(dax: str) -> list[SelectorRef]:
         SelectorRef(table=m.group(1) or m.group(2), column=m.group(3), alternate=None)
         for m in _SELECTOR_CALL.finditer(dax or "")
     ]
+
+
+def live_selector_refs(dax: str) -> list[SelectorRef]:
+    """The ``SELECTEDVALUE`` calls the measure's result reads: those of its RETURN expression
+    with the VARs inlined. A VAR that no branch uses (a label read and never compared) does
+    not change the value, so its selector is not a read the view has to carry."""
+    try:
+        return selector_refs(expanded_body(dax))
+    except DispatchDecline:
+        return selector_refs(dax)
+
+
+def live_token_names(rewritten: str) -> list[str]:
+    """The parameter names whose token the rewritten DAX's result reads (see ``live_selector_refs``)."""
+    try:
+        body = expanded_body(rewritten)
+    except DispatchDecline:
+        body = rewritten
+    return sorted(token_names(body))
 
 
 def reads_query_grouping(dax: str) -> bool:
@@ -98,13 +121,13 @@ def rewrite_selectors(dax: str, register: Callable[[SelectorRef], str]) -> str:
         column = _COLUMN_ARG.fullmatch(args[0])
         if column is None:
             raise DispatchDecline("SELECTEDVALUE does not name a table column")
-        alternate = (
-            _text_literal(args[1], "the SELECTEDVALUE alternate")
+        alternate, numeric = (
+            _literal(args[1], "the SELECTEDVALUE alternate")
             if len(args) == 2
-            else None
+            else (None, False)
         )
         ref = SelectorRef(
-            column.group(1) or column.group(2), column.group(3), alternate
+            column.group(1) or column.group(2), column.group(3), alternate, numeric
         )
         name = register(ref)
         pieces.append(dax[pos : head.start()])
@@ -137,35 +160,51 @@ def _switch_case(args: list[str]) -> CaseShape:
         # SWITCH(TRUE(), <param> = "A", x, <param> = "B", y, [otherwise])
         params: set[str] = set()
         options = []
+        kinds: set[bool] = set()
         for i in range(0, len(pairs), 2):
-            name, value = _equality(pairs[i])
+            name, value, numeric = _equality(pairs[i])
             params.add(name)
+            kinds.add(numeric)
             options.append((value, pairs[i + 1]))
         if len(params) != 1:
             raise DispatchDecline(
                 "the conditions read more than one selector parameter"
             )
-        return CaseShape(params.pop(), tuple(options), otherwise, "SWITCH")
+        _one_kind(kinds)
+        return CaseShape(
+            params.pop(), tuple(options), otherwise, "SWITCH", kinds == {True}
+        )
     param = _token_name(first)
     if param is None:
         raise DispatchDecline("SWITCH is not on a selector parameter")
-    choices = tuple(
-        (_text_literal(pairs[i], "a SWITCH option value"), pairs[i + 1])
-        for i in range(0, len(pairs), 2)
-    )
-    return CaseShape(param, choices, otherwise, "SWITCH")
+    choices = []
+    kinds = set()
+    for i in range(0, len(pairs), 2):
+        value, numeric = _literal(pairs[i], "a SWITCH option value")
+        kinds.add(numeric)
+        choices.append((value, pairs[i + 1]))
+    _one_kind(kinds)
+    return CaseShape(param, tuple(choices), otherwise, "SWITCH", kinds == {True})
 
 
 def _if_case(args: list[str]) -> CaseShape:
     if len(args) not in (2, 3):
         raise DispatchDecline("IF without a true and a false branch")
-    name, value = _equality(args[0])
+    name, value, numeric = _equality(args[0])
     otherwise = args[2] if len(args) == 3 else None
-    return CaseShape(name, ((value, args[1]),), otherwise, "IF")
+    return CaseShape(name, ((value, args[1]),), otherwise, "IF", numeric)
 
 
-def _equality(condition: str) -> tuple[str, str]:
-    """``(parameter, value)`` of ``<param> = "value"`` (either side); raises otherwise."""
+def _one_kind(kinds: set[bool]) -> None:
+    """The options of one choice are all text or all numbers; a mix cannot be one parameter."""
+    if len(kinds) > 1:
+        raise DispatchDecline(
+            "the choice compares the selector with text and with numbers"
+        )
+
+
+def _equality(condition: str) -> tuple[str, str, bool]:
+    """``(parameter, value, value is a number)`` of ``<param> = literal`` (either side)."""
     text = _strip_parens(condition)
     eq = _top_level_equals(text)
     if eq is None:
@@ -177,9 +216,10 @@ def _equality(condition: str) -> tuple[str, str]:
     for param_side, value_side in ((left, right), (right, left)):
         name = _token_name(param_side)
         if name is not None:
-            return name, _text_literal(
+            value, numeric = _literal(
                 value_side, "the value compared with the selector"
             )
+            return name, value, numeric
     raise DispatchDecline("a condition is not an equality with a selector parameter")
 
 
@@ -257,11 +297,22 @@ def _strip_parens(text: str) -> str:
     return text
 
 
-def _text_literal(text: str, what: str) -> str:
+_NUMBER_LITERAL = re.compile(r"\s*(-?\d+(?:\.\d+)?)\s*")
+
+
+def _literal(text: str, what: str) -> tuple[str, bool]:
+    """``(value, is a number)`` of a text literal ("A") or a number literal (1, -2.5).
+    A number is returned in its canonical text (``2.50`` is ``2.5``, ``3`` is ``3``)."""
     match = _TEXT_LITERAL.fullmatch(text)
-    if match is None:
-        raise DispatchDecline(f"{what} is not a text literal: {text.strip()[:60]}")
-    return match.group(1)
+    if match is not None:
+        return match.group(1), False
+    number = _NUMBER_LITERAL.fullmatch(text)
+    if number is not None:
+        raw = number.group(1)
+        return (str(int(raw)) if "." not in raw else repr(float(raw))), True
+    raise DispatchDecline(
+        f"{what} is not a text or number literal: {text.strip()[:60]}"
+    )
 
 
 def _top_level_equals(text: str) -> int | None:
