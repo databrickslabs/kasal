@@ -80,6 +80,7 @@ def _builder():
         "Shipments": {"cost": "cost", "company_code": "company_code"},
     }
     b.joiners = {"product": {"Orders"}, "company": {"Orders", "Shipments"}}
+    b.joins = []  # no join of its own: an alias a fact does not join has no twin here
     return b
 
 

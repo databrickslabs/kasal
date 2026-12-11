@@ -36,6 +36,9 @@ _BARE = re.compile(r"(?<![\w.`])(?:`([^`]+)`|([A-Za-z_]\w*))(?![\w`(])")
 _MEASURE_REF = re.compile(
     r"(?<![\w.`])MEASURE\s*\(\s*(?:`([^`]+)`|([A-Za-z_]\w*))\s*\)", re.IGNORECASE
 )
+_TAG_VALUE = re.compile(rf"source\.{TAG}\s*=\s*'((?:[^']|'')*)'", re.IGNORECASE)
+# SQL keywords that a bare identifier scan meets (``IS NULL``) and that name no column.
+_KEYWORDS = frozenset({"null", "true", "false"})
 
 
 def _close(sql: str, open_idx: int) -> int:
@@ -188,12 +191,32 @@ def alias_refs(text: str) -> set[str]:
 
 
 def bare_names(text: str) -> set[str]:
-    """The unqualified identifiers of ``text`` (outside string literals), lower case."""
+    """The unqualified identifiers of ``text`` (outside string literals), lower case. A bare
+    SQL keyword (``IS NULL``) is not a name, unless it is backticked."""
     spans = _string_spans(text)
     return {
         (m.group(1) or m.group(2)).lower()
         for m in _BARE.finditer(text)
         if not _in_spans(m.start(), spans)
+        and (m.group(1) or m.group(2).lower() not in _KEYWORDS)
+    }
+
+
+def aggregate_fact(call_text: str) -> str | None:
+    """The fact a tagged aggregate reads (its ``FILTER (WHERE source.<TAG> = '<fact>')``), or
+    None when the aggregate is not tagged."""
+    m = _TAG_VALUE.search(call_text)
+    return m.group(1).replace("''", "'") if m else None
+
+
+def source_reads(text: str) -> set[str]:
+    """The lower-case fact columns ``text`` reads as ``source.<col>``. The union's tag and the
+    generator's own helper columns (``_kasal_*``: the calendar row marker, the calendar key)
+    are not fact columns and are left out."""
+    return {
+        c.lower()
+        for c in source_columns(text)
+        if c.lower() != TAG.lower() and not c.lower().startswith("_kasal_")
     }
 
 

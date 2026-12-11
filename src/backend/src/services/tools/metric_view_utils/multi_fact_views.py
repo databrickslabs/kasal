@@ -82,7 +82,13 @@ from .multi_fact_builder import (
     mode,
     table_roles,
 )
-from .multi_fact_projection import join_key_dimensions, settle, spell_all
+from .multi_fact_projection import (
+    arm_columns,
+    join_key_dimensions,
+    settle,
+    spell_all,
+    unreadable_reason,
+)
 from .multi_fact_sql import (
     TAG,
     Arm,
@@ -365,15 +371,44 @@ def _layout(b: _Builder) -> Layout:
     )
 
 
+def _fact_columns(
+    pipeline: MetricViewPipeline, bound: Mapping[str, MetricViewSpec], facts: list[str]
+) -> dict[str, frozenset[str] | None]:
+    """Per fact, the lower-case columns its emitted source has (None: not known). The same
+    columns the source column guard checked the fact's items against."""
+    exposed = pipeline._exposed_columns()
+    have: dict[str, frozenset[str] | None] = {}
+    for fact in facts:
+        cols = exposed.get(fact)
+        if not cols:
+            have[fact] = None
+            continue
+        names = {c.lower() for c in cols}
+        spec = bound[fact]
+        if spec.source_template and spec.source_sql:
+            names |= {c.lower() for c in spec.derived_source_columns}
+        have[fact] = frozenset(names)
+    return have
+
+
 def _union(
     layout: Layout,
     specs: Mapping[str, MetricViewSpec],
     tables: Mapping[str, TableInfo],
     names: Names,
+    have: Mapping[str, frozenset[str] | None] | None = None,
 ) -> str:
-    """The facts' tagged ``UNION ALL``, with the disconnected tables' totals as columns."""
+    """The facts' tagged ``UNION ALL``, with the disconnected tables' totals as columns. A
+    column a fact's emitted source lacks is NULL in its arm (``have``, see ``arm_columns``)."""
+    have = have or {}
     arms = [
-        _arm(f, specs[f], layout.columns[f], layout.via.get(f)) for f in layout.facts
+        _arm(
+            f,
+            specs[f],
+            arm_columns(layout.columns[f], layout.via.get(f, {}), have.get(f)),
+            layout.via.get(f),
+        )
+        for f in layout.facts
     ]
     return _with_totals(union_sql(arms, layout.order), layout.totals, tables, names)
 
@@ -689,10 +724,16 @@ def reassemble(
         dims = [
             d for d in spec.dimensions if not (alias_refs(str(d.get("expr"))) & dropped)
         ]
+        have = _fact_columns(pipeline, bound, layout.facts)
         measures, gaps = [], list(spec.untranslatable)
         for m in spec.measures:
-            if alias_refs(str(m.sql_expr or "")) & dropped:
-                gaps.append(_to_gap(m, "it reads a dimension no fact's view keeps"))
+            why = (
+                "it reads a dimension no fact's view keeps"
+                if alias_refs(str(m.sql_expr or "")) & dropped
+                else unreadable_reason(str(m.sql_expr or ""), have)
+            )
+            if why:
+                gaps.append(_to_gap(m, why))
             else:
                 measures.append(m)
         if not measures:
@@ -703,7 +744,11 @@ def reassemble(
             source_sql = _wrapped(
                 spec,
                 _union(
-                    layout, bound, pipeline.mquery_tables, EmittedNames(_sources(out))
+                    layout,
+                    bound,
+                    pipeline.mquery_tables,
+                    EmittedNames(_sources(out)),
+                    have,
                 ),
                 joins,
                 _sources(out),

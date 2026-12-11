@@ -27,7 +27,12 @@ from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TranslationResult
 from .emitted_measures import _written, unwritten_reason
-from .multi_fact_sql import spell_source_refs
+from .multi_fact_sql import (
+    aggregate_calls,
+    aggregate_fact,
+    source_reads,
+    spell_source_refs,
+)
 from .utils import col_to_readable, to_snake_case
 
 if TYPE_CHECKING:
@@ -77,6 +82,39 @@ def _key_pairs(join: _Join) -> list[tuple[int, str]]:
     return pairs
 
 
+def arm_columns(
+    columns: Mapping[str, str], via: Mapping[str, str], have: frozenset[str] | None
+) -> dict[str, str]:
+    """The union columns one fact's arm reads from its own columns. A column its emitted
+    source does not have is NULL in that arm, not ``f.<col>``: the item that read it was
+    removed at emit (``source_column_guard``), so the union cannot read it either. Columns
+    read through a join (``via``) are kept. ``have`` None: the fact's columns are unknown."""
+    if have is None:
+        return dict(columns)
+    return {
+        out: own for out, own in columns.items() if out in via or own.lower() in have
+    }
+
+
+def unreadable_reason(sql: str, have: Mapping[str, frozenset[str] | None]) -> str:
+    """Why a combining measure cannot be written on the union, or ``""``: an aggregate of one
+    fact reads a column that fact's emitted source lacks. Its arm pads that column with NULL,
+    so the measure would be a silent wrong value rather than an error."""
+    for call in aggregate_calls(sql):
+        text = call.text(sql)
+        fact = aggregate_fact(text)
+        cols = have.get(fact) if fact else None
+        if cols is None:
+            continue
+        gone = sorted(source_reads(text) - cols)
+        if gone:
+            return (
+                f"reads column {', '.join(gone)}, which the source view of {fact} "
+                "does not have"
+            )
+    return ""
+
+
 def join_key_dimensions(
     joins: Sequence[_Join],
     joiners: Mapping[str, set[str]],
@@ -95,6 +133,11 @@ def join_key_dimensions(
                 continue
             own = join.own_keys[sorted(join.own_keys)[0]][index]
             name = to_snake_case(own)
+            twins = _twins(join, joins, dim_col)
+            if len(twins) > 1:
+                expr = (
+                    "COALESCE(" + ", ".join(f"{t.alias}.{dim_col}" for t in twins) + ")"
+                )
             if name.lower() in taken:
                 name = f"{name}_{join.alias}"
             if name.lower() in taken:
@@ -111,8 +154,26 @@ def join_key_dimensions(
                     ),
                 }
             )
-            reach[name] = set(joiners.get(join.alias, set()))
+            reach[name] = set().union(
+                *(set(joiners.get(t.alias, set())) for t in twins)
+            )
     return new, reach
+
+
+def _twins(join: _Join, joins: Sequence[_Join], dim_col: str) -> list[_Join]:
+    """``join`` and every other join of the view that reads the same column (``dim_col``)
+    of the same dimension table: a fact that reaches the table through its own join (a cast
+    key is a separate union join) reads the same value through its alias."""
+    source = str(join.join.get("source") or "").lower()
+    out = [join]
+    for other in joins:
+        if other is join or str(other.join.get("source") or "").lower() != source:
+            continue
+        on = str(other.join.get("join_on") or other.join.get("on") or "")
+        reads = re.findall(rf"(?<![\w.`]){re.escape(other.alias)}\.`?(\w+)`?", on)
+        if any(col.lower() == dim_col.lower() for col in reads):
+            out.append(other)
+    return out
 
 
 def settle(
