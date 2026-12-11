@@ -1,0 +1,56 @@
+[
+  {
+    "from_table": "Orders",
+    "from_column": "store_id",
+    "to_table": "Store",
+    "to_column": "store_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Orders",
+    "from_column": "product_id",
+    "to_table": "Product",
+    "to_column": "product_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Shipments",
+    "from_column": "store_id",
+    "to_table": "Store",
+    "to_column": "store_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Shipments",
+    "from_column": "ship_date",
+    "to_table": "Calendar",
+    "to_column": "date",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Stock",
+    "from_column": "product_id",
+    "to_table": "Product",
+    "to_column": "product_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Stock",
+    "from_column": "snapshot_date",
+    "to_table": "Calendar",
+    "to_column": "date",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  }
+]

@@ -369,6 +369,39 @@ measures:
     assert review_overview(rows)["total"]["in_scope"] == 1
 
 
+def test_an_approximated_measure_is_labelled_in_its_row_and_counted_in_the_overview():
+    from src.services.tools.metric_view_utils.reconciliation.review_list import (
+        review_overview,
+    )
+
+    view = """version: '1.1'
+source: prod.fm.orders
+measures:
+  - name: gap
+    expr: SUM(source.qty) - SUM(source.part)
+    comment: "PBI: Gap · APPROXIMATION: the part from Shipments is joined on store_id: equal to Power BI at the grand total · Used on 1 visual"
+  - name: plain
+    expr: SUM(source.amount)
+    comment: "PBI: Plain"
+"""
+    measures = {
+        "gap": {"pct_aligned": 95.0, "cells_total": 4, "cells_aligned": 4},
+        "plain": {"pct_aligned": 100.0, "cells_total": 4, "cells_aligned": 4},
+    }
+    output = {
+        "yaml": {"Fact_Orders": view},
+        "reconciliation": {"views": {"Fact_Orders": {"measures": measures}}},
+    }
+    rows = build_review_list(output, bar=90)
+    gap = _status(rows, "Fact_Orders", "gap")
+    assert gap["approximation"] == (
+        "the part from Shipments is joined on store_id: equal to Power BI at the grand total"
+    )
+    assert _status(rows, "Fact_Orders", "plain")["approximation"] == ""
+    assert review_overview(rows)["total"]["approximated"] == 1
+    assert "the part from Shipments" in review_csv(rows)
+
+
 def test_the_headline_says_the_run_in_five_numbers():
     from src.services.tools.metric_view_utils.reconciliation.review_list import (
         review_headline,

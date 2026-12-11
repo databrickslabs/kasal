@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "model": "multi_fact_retail",
+  "date": "2026-12-11",
+  "kasal_commit": "5ebc3bc90",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 13,
+  "business_translated": 13,
+  "business_share_translated": 100.0,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 8,
+  "business_translated_with_stated_difference": 5,
+  "business_translated_approximated": 0,
+  "measures_in_scope": 13,
+  "translated": 13,
+  "translated_exact": 8,
+  "translated_with_stated_difference": 5,
+  "translated_approximated": 0,
+  "approximated_at_or_above_bar": null,
+  "untranslated": 0,
+  "untranslated_by_reason": {},
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "aggregate": {
+      "business": true,
+      "in_scope": 6,
+      "translated": 6,
+      "at_or_above_bar": null
+    },
+    "arithmetic": {
+      "business": true,
+      "in_scope": 5,
+      "translated": 5,
+      "at_or_above_bar": null
+    },
+    "cross_fact": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 2,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 0.09,
+  "measures": [
+    {
+      "name": "Order Amount",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Order Qty",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Average Order Value",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Shipped",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Freight Cost",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Stock on Hand",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Fill Rate",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "multi-fact view: equals Power BI grouped and filtered by dimensions that reach Orders, Shipments; by category, product_id, product_name the part of Shipments is blank (those dimensions do not reach it; Power BI shows that part unfiltered by them)"
+    },
+    {
+      "name": "Amount Plus Freight",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "multi-fact view: equals Power BI grouped and filtered by dimensions that reach Orders, Shipments; by category, product_id, product_name the part of Shipments is blank (those dimensions do not reach it; Power BI shows that part unfiltered by them)"
+    },
+    {
+      "name": "Net Units",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Stock Cover",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "multi-fact view: equals Power BI grouped and filtered by dimensions that reach Orders, Stock; by month, order_date, region, region_id, return_date, ship_date, store_id, store_name and 1 more the part of Stock is blank (those dimensions do not reach it; Power BI shows that part unfiltered by them)"
+    },
+    {
+      "name": "Stock Gap",
+      "class": "cross_fact",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "multi-fact view: equals Power BI grouped and filtered by dimensions that reach Orders, Stock; by month, order_date, region, region_id, return_date, ship_date, store_id, store_name and 1 more the part of Stock is blank (those dimensions do not reach it; Power BI shows that part unfiltered by them)"
+    },
+    {
+      "name": "Shipped Against Stock",
+      "class": "cross_fact",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "multi-fact view: equals Power BI grouped and filtered by dimensions that reach Shipments, Stock; by category, product_id, product_name the part of Shipments is blank; by month, order_date, region, region_id, return_date, ship_date, store_id, store_name and 1 more the part of Stock is blank (those dimensions do not reach it; Power BI shows that part unfiltered by them)"
+    }
+  ]
+}

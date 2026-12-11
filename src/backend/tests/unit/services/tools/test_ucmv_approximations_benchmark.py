@@ -1,4 +1,4 @@
-"""The option ``approximations`` on the four benchmark models, offline (rules only, no LLM).
+"""The option ``approximations`` on the benchmark models, offline (rules only, no LLM).
 
 ``off`` writes what the generator wrote before the option existed: no approximation anywhere in the
 answer. ``label`` (the default) only adds: every measure ``off`` translates is in the ``label``
@@ -36,12 +36,18 @@ def _answer(model: str, mode: str) -> dict:
     return json.loads(raw)
 
 
+#: The placeholder of the catch-all view (``none_allocated_emitter``) when nothing in it translates.
+#: It is not a measure of the model: placing the measures the catch-all held removes it.
+_PLACEHOLDER = "_documented_only_placeholder"
+
+
 def _measures(answer: dict) -> dict[str, dict]:
     found: dict[str, dict] = {}
     for table, text in (answer.get("yaml") or {}).items():
         parsed = yaml.safe_load(text) if isinstance(text, str) else None
         for measure in (parsed or {}).get("measures") or []:
-            found[f"{table}.{measure['name']}"] = measure
+            if measure["name"] != _PLACEHOLDER:
+                found[f"{table}.{measure['name']}"] = measure
     return found
 
 
