@@ -34,6 +34,7 @@ from collections.abc import Mapping
 
 import yaml
 
+from .. import approximations
 from ..raw_fields import RawMap, as_list, as_map
 from .healed_measures import REMOVED_KEY, healed_by_name, with_heal_reasons
 from .mapping_assembly import is_column_aggregate
@@ -50,6 +51,7 @@ REVIEW_FIELDS = (
     "cells_aligned",
     "cells_total",
     "classification",
+    "approximation",
     "used_on_visuals",
     "reason",
 )
@@ -64,6 +66,16 @@ _STATUS_ORDER = (
 _REASON_CHARS = 300
 _HEALED_MEASURE = re.compile(r"^measure\s+(\S+)")
 _USED_ON = re.compile(r"Used on (\d+) visual")
+#: The label of an approximated measure, as the view's comment carries it (``approximations``).
+_APPROXIMATION = re.compile(
+    re.escape(approximations.COMMENT_MARKER) + r"(.*?)(?=\s·\s|\n|$)"
+)
+
+
+def _approximation_of(comment: object) -> str:
+    """The approximation's label in a view's comment; "" for a measure that is not approximated."""
+    found = _APPROXIMATION.search(str(comment or ""))
+    return found.group(1).strip() if found else ""
 
 
 def _number(value: object) -> float | None:
@@ -177,6 +189,7 @@ def _compared_rows(
         common: dict[str, object] = {
             "kind": _kind(spec),
             "power_bi": _power_bi_name(as_map(mapped.get(name))),
+            "approximation": _approximation_of(spec.get("comment")),
             "used_on_visuals": int(used.group(1)) if used else 0,
         }
         result = as_map(results.get(name))
@@ -379,6 +392,7 @@ _OVERVIEW_KEYS = (
     "not_compared",
     "lost_on_deploy",
     "not_translated",
+    "approximated",
     "column_sums",
     "column_sums_match",
     "display",
@@ -409,6 +423,9 @@ def review_overview(rows: list[dict[str, object]]) -> dict[str, dict[str, int]]:
                 counts["not_compared"] += status in ("not_compared", "not_deployed")
                 counts["lost_on_deploy"] += status == "removed_on_deploy"
                 counts["not_translated"] += status == "not_translated"
+                counts["approximated"] += (
+                    bool(row.get("approximation")) and status in _IN_VIEW
+                )
     return overview
 
 

@@ -16,6 +16,8 @@ the option existed: nothing in the answer, the views or the report changes.
 
 The approximations the rules write:
 
+* a measure over several facts, placed on its main fact with the part of each other fact joined on
+  the keys the facts share (``cross_fact_parts``): "the part from <fact> is joined on <keys>".
 * a table whose source reads all rows where the model keeps only the first N (a row-limit
   parameter that has a value, ``source_approximation``): every measure on the table, and every
   measure whose DAX reads it.
@@ -48,6 +50,11 @@ APPROXIMATING = "_approximating"
 COMMENT_MARKER = "APPROXIMATION: "
 #: Where an approximation came from, in the answer's list.
 RULE, LLM, INHERITED, SOURCE = "rule", "llm", "inherited", "source"
+CROSS_FACT = "cross_fact"
+#: How the text of a measure over several facts placed on its main fact begins and what it names
+#: (``cross_fact_parts``); the other text that begins "the part from" (``slicer_homed``) does not
+#: name a join.
+CROSS_FACT_HEAD, CROSS_FACT_MARK = "the part from ", " is joined on "
 #: How the approximation of a table whose source reads all rows past a row limit begins
 #: (``m_combine``, ``source_approximation``).
 ROW_LIMIT_TEXT = "the model limits each source query to the first "
@@ -197,6 +204,9 @@ def _source(measure: TranslationResult) -> str:
         return INHERITED
     if measure.approximation.startswith(ROW_LIMIT_TEXT):
         return SOURCE
+    text = measure.approximation
+    if text.startswith(CROSS_FACT_HEAD) and CROSS_FACT_MARK in text:
+        return CROSS_FACT
     return LLM if measure.category == "llm_translated" else RULE
 
 

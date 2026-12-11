@@ -13,6 +13,7 @@ from typing import Protocol
 from . import (
     approximations,
     calendar_rows,
+    cross_fact_parts,
     disconnected_totals,
     ratio_under_removal,
     selection_measures,
@@ -33,6 +34,9 @@ class _HelperHost(Protocol):
     mapping: list[dict]
     config: dict
     mquery_tables: dict[str, TableInfo]
+
+    @property
+    def translator(self) -> cross_fact_parts.Translator: ...
 
 
 def add_helpers(host: _HelperHost) -> list[str]:
@@ -61,6 +65,19 @@ def add_helpers(host: _HelperHost) -> list[str]:
             host.mquery_tables,
             host._limitations,
             static_ranks.fact_query,
+        )
+    )
+    # A measure over several facts that no combined view holds: its main fact's view, with the part
+    # of each other fact joined on the keys they share (cross_fact_parts.py). After the totals and
+    # the calendar, whose source queries it wraps.
+    changed.update(
+        cross_fact_parts.place(
+            host.mapping,
+            host.all_specs,
+            host.mquery_tables,
+            host.translator,
+            host.config,
+            host._limitations,
         )
     )
     stated_differences.apply(host.all_specs)
