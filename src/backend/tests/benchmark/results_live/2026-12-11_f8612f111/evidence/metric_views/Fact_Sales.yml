@@ -1,0 +1,231 @@
+version: '1.1'
+
+source: |-
+  SELECT _kt_src.*, (SELECT SUM(_kt_t.`target_revenue`) FROM (
+  SELECT region, year, SUM(target_revenue) AS target_revenue FROM main.kasal_bench_hl6.src_sales_targets GROUP BY region, year
+  ) _kt_t) AS _kasal_total_sales_targets_target_revenue_sum
+  FROM (
+  SELECT _cr_f.*, COALESCE(_cr_f.order_date, _cr_c._cr_key) AS _kasal_calendar_key
+  FROM (SELECT _cr_b.*, 1 AS _kasal_fact_row FROM (
+  SELECT * FROM main.kasal_bench_hl6.src_fact_sales
+  ) _cr_b) _cr_f
+  FULL OUTER JOIN (SELECT DISTINCT _cr_cs.date AS _cr_key FROM main.kasal_bench_hl6.src_dim_calendar _cr_cs) _cr_c
+    ON _cr_f.order_date = _cr_c._cr_key
+  ) _kt_src
+
+comment: |-
+  SALES — UC Metric View (Fact_Sales)
+  Auto-generated from MQuery Conversion Report + DAX translation.
+  
+  Source: src_fact_sales
+  Target catalog/schema: main.kasal_bench_hl6
+  
+  3 base measures (from MQuery SUM columns)
+  7 DAX-translated measures
+  0 untranslatable DAX measures (documented below)
+
+# ─── Joins ────────────────────────────────────────────────────────────────────
+
+joins:
+  - name: dim_customer
+    source: main.kasal_bench_hl6.src_dim_customer
+    "on": source.customer_key = dim_customer.customer_key
+  - name: dim_calendar
+    source: main.kasal_bench_hl6.src_dim_calendar
+    "on": source._kasal_calendar_key = dim_calendar.date
+
+# ─── Dimensions ───────────────────────────────────────────────────────────────
+
+dimensions:
+  - name: customer_key
+    expr: dim_customer.customer_key
+    comment: Customer key; read from dim_customer through the join, as Power BI groups by the dimension's column
+    display_name: Customer Key
+  - name: order_date
+    expr: dim_calendar.date
+    comment: Order date; read from dim_calendar through the join, as Power BI groups by the dimension's column
+    display_name: Order Date
+  - name: customer_name
+    expr: dim_customer.customer_name
+    comment: Customer name from Dim_Customer
+    display_name: Customer Name
+  - name: market_segment
+    expr: dim_customer.market_segment
+    comment: Market segment from Dim_Customer
+    display_name: Market Segment
+  - name: nation
+    expr: dim_customer.nation
+    comment: Nation from Dim_Customer
+    display_name: Nation
+  - name: dim_customer_region
+    expr: dim_customer.region
+    comment: Region from Dim_Customer
+    display_name: Dim Customer Region
+  - name: year
+    expr: dim_calendar.year
+    comment: Year from Dim_Calendar
+    display_name: Year
+  - name: month
+    expr: dim_calendar.month
+    comment: Month from Dim_Calendar
+    display_name: Month
+  - name: year_month
+    expr: dim_calendar.year_month
+    comment: Year month from Dim_Calendar
+    display_name: Year Month
+  - name: period_label
+    expr: dim_calendar.period_label
+    comment: Period label from Dim_Calendar
+    display_name: Period Label
+  - name: date_month
+    expr: "DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))"
+    comment: "Month of the calendar date. Prior-year and previous-period measures are read by it: group by it, and by no other time dimension."
+    display_name: Date Month
+  - name: date_year
+    expr: "DATE_TRUNC('YEAR', TRY_CAST(dim_calendar.date AS DATE))"
+    comment: "Period of the calendar date, for to-date measures (year, quarter or month to date): they reset in it. Group by the month (or the day, for a month to date), and by no coarser time dimension."
+    display_name: Date Year
+  - name: kasal_fact_row
+    expr: COALESCE(source._kasal_fact_row, 0)
+    comment: "1 on the fact's rows, 0 on the calendar's rows without facts. Grouped by a dimension that is not the calendar's, those rows form one group with an empty member that Power BI does not have: filter kasal_fact_row = 1 to leave it out (no other value changes)"
+    display_name: Kasal Fact Row
+  - name: kasal_fact_date_month
+    expr: "CASE WHEN source._kasal_fact_row = 1 THEN DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE)) END"
+    comment: "date_month on the fact's rows, NULL on the calendar's rows without facts: the order of the prior-year and previous-period windows when a query does not read one date_month (internal)"
+    display_name: Kasal Fact Date Month
+
+# ─── Base Measures (3) ─────────────────────────────────────────────────────────
+
+measures:
+  - name: quantity
+    expr: SUM(COALESCE(source.quantity, 0)) FILTER (WHERE _kasal_fact_row = 1)
+    comment: Quantity
+    display_name: Quantity
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: gross_revenue
+    expr: SUM(COALESCE(source.gross_revenue, 0)) FILTER (WHERE _kasal_fact_row = 1)
+    comment: Gross revenue
+    display_name: Gross Revenue
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: net_revenue
+    expr: SUM(COALESCE(source.net_revenue, 0)) FILTER (WHERE _kasal_fact_row = 1)
+    comment: Net revenue
+    display_name: Net Revenue
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  # ─── DAX-Translated Measures (9) ─────────────────────────────────────────────────
+
+  - name: net_revenue_py_calendar_rows
+    expr: "(SUM(COALESCE(source.net_revenue, 0)) FILTER (WHERE (dim_calendar.date IS NOT NULL) AND (source._kasal_fact_row = 1)))"
+    window:
+      - order: date_month
+        range: current
+        offset: -1 year
+        semiadditive: last
+    comment: "PBI: Net Revenue PY (per period) · dax#b625b949 · prior year: the value one year before each date_month. Group by date_month and by no other time dimension"
+    display_name: Net Revenue Py Calendar Rows
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: net_revenue_py_fact_rows
+    expr: "(SUM(COALESCE(source.net_revenue, 0)) FILTER (WHERE (dim_calendar.date IS NOT NULL) AND (source._kasal_fact_row = 1)))"
+    window:
+      - order: kasal_fact_date_month
+        range: current
+        offset: -1 year
+        semiadditive: last
+    comment: "PBI: Net Revenue PY (fact rows) · dax#b625b949 · prior year: the value one year before each kasal_fact_date_month. Group by kasal_fact_date_month and by no other time dimension"
+    display_name: Net Revenue Py Fact Rows
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: order_count
+    expr: "NULLIF(COUNT(*) FILTER (WHERE _kasal_fact_row = 1), 0)"
+    comment: "PBI: Order Count · dax#f7fe550e — referenced by 1 measure"
+    display_name: Order Count
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: avg_order_value
+    expr: MEASURE(net_revenue) / NULLIF(MEASURE(order_count), 0)
+    comment: "PBI: Avg Order Value · dax#26296e78"
+    display_name: Avg Order Value
+
+  - name: discount_pct
+    expr: (1 - COALESCE(MEASURE(net_revenue) / NULLIF(MEASURE(gross_revenue), 0), 0))
+    comment: "PBI: Discount % · dax#848f1dcc · stated difference: calendar rows: grouped by a dimension that is not the calendar's, the calendar's rows without facts form one group with an empty member, where this measure shows its value over no rows; Power BI has no such member (leave it out with WHERE kasal_fact_row = 1)"
+    display_name: Discount Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: net_revenue_ytd
+    expr: "((SUM(COALESCE(source.net_revenue, 0)) FILTER (WHERE (dim_calendar.date IS NOT NULL) AND (source._kasal_fact_row = 1))))"
+    window:
+      - order: date_month
+        range: cumulative
+      - order: date_year
+        range: current
+    comment: "PBI: Net Revenue YTD · dax#ccbd2187 · to date: the running total of date_month from the start of each date_year. Group by date_month; grouped by a coarser period it is not the to-date value"
+    display_name: Net Revenue Ytd
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: net_revenue_py
+    expr: "CASE WHEN MIN(DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))) = MAX(DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))) THEN MEASURE(net_revenue_py_calendar_rows) ELSE MEASURE(net_revenue_py_fact_rows) END"
+    comment: "PBI: Net Revenue PY · dax#b625b949 · stated difference: prior year: correct only when grouped by date_month and by no other time dimension"
+    display_name: Net Revenue Py
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: revenue_vs_target_pct
+    expr: MEASURE(net_revenue) / NULLIF(MAX(source._kasal_total_sales_targets_target_revenue_sum), 0)
+    comment: "PBI: Revenue vs Target % · dax#3abbc8ae"
+    display_name: Revenue Vs Target Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: old_margin_pct
+    expr: (CASE WHEN COALESCE(MEASURE(net_revenue), MEASURE(gross_revenue)) IS NOT NULL THEN (COALESCE(MEASURE(net_revenue), 0) - COALESCE(MEASURE(gross_revenue), 0)) END) / NULLIF(MEASURE(gross_revenue), 0)
+    comment: "PBI: Old Margin % · dax#d10d3a0e"
+    display_name: Old Margin Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
