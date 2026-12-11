@@ -381,11 +381,17 @@ class KasalClient:
         *,
         inputs: Mapping[str, Any] | None = None,
         model: str | None = None,
+        run_timeout_seconds: int | None = None,
     ) -> str:
-        """Start a saved crew; the server builds the run from the crew as saved."""
+        """Start a saved crew; the server builds the run from the crew as saved.
+
+        ``run_timeout_seconds`` is the whole-run limit the server enforces.
+        """
         body: dict[str, Any] = {"inputs": dict(inputs or {})}
         if model:
             body["model"] = model
+        if run_timeout_seconds is not None:
+            body["run_timeout_seconds"] = run_timeout_seconds
         created = await self.request("POST", f"/crews/{crew_id}/run", json=body)
         return _execution_id(created)
 
@@ -395,11 +401,13 @@ class KasalClient:
         *,
         inputs: Mapping[str, Any] | None = None,
         model: str | None = None,
+        run_timeout_seconds: int | None = None,
     ) -> str:
         """Start a saved flow.
 
         No nodes are sent: the server then loads the flow as saved, where the
-        credentials of its crews decrypt on load.
+        credentials of its crews decrypt on load. ``run_timeout_seconds`` is the
+        whole-run limit the server enforces.
         """
         body: dict[str, Any] = {
             "execution_type": "flow",
@@ -410,6 +418,8 @@ class KasalClient:
         }
         if model:
             body["model"] = model
+        if run_timeout_seconds is not None:
+            body["run_timeout_seconds"] = run_timeout_seconds
         created = await self.request("POST", "/executions", json=body)
         return _execution_id(created)
 

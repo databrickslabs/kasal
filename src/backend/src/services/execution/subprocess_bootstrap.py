@@ -18,6 +18,19 @@ from src.services.execution.logs.context import (
 )
 
 
+def adopt_payload(payload: Union[dict, None]) -> None:
+    """Pin the harness and the run's own time limit from the payload a child got.
+
+    Both are decided by the parent for THIS run, so the payload is the only
+    source a spawned interpreter should trust for them.
+    """
+    from src.services.execution.harness_choice import adopt_in_subprocess
+    from src.services.execution.run_timeout import adopt_run_timeout
+
+    adopt_in_subprocess(payload)
+    adopt_run_timeout(payload)
+
+
 def prepare_child_environment(execution_id: str, process_type: str = "crew") -> None:
     """The first thing a spawned crew/flow interpreter does with its environment.
 

@@ -106,6 +106,11 @@ class Settings(BaseSettings):
     # with LLM DAX translation + reconciliation cycles legitimately run long.
     KASAL_FLOW_CREW_TIMEOUT_SECONDS: float = 2400.0
 
+    # Whole-run wall clock for a crew or flow run (seconds), counted from when
+    # its process starts. A run may carry its own value (``run_timeout_seconds``,
+    # capped at ``src/schemas/run_timeout.py``); this default applies otherwise.
+    KASAL_CREW_RUN_TIMEOUT_SECONDS: float = 3600.0
+
     # Database file path for SQLite.
     #
     # The default is ABSOLUTE on purpose. It used to be "./app.db", which

@@ -67,6 +67,7 @@ class SavedCrewRunService:
         group_context: GroupContext,
         inputs: Optional[Mapping[str, object]] = None,
         model: Optional[str] = None,
+        run_timeout_seconds: Optional[int] = None,
     ) -> CrewConfig:
         """The run configuration of the saved crew, as it is saved now.
 
@@ -78,7 +79,7 @@ class SavedCrewRunService:
                 read, or two rows sharing a name).
         """
         return await saved_crew_run_config(
-            self.session, crew_id, group_context, inputs, model
+            self.session, crew_id, group_context, inputs, model, run_timeout_seconds
         )
 
     async def start(
@@ -88,9 +89,12 @@ class SavedCrewRunService:
         inputs: Optional[Mapping[str, object]] = None,
         model: Optional[str] = None,
         background_tasks: Optional["BackgroundTasks"] = None,
+        run_timeout_seconds: Optional[int] = None,
     ) -> Dict[str, object]:
         """Start the run and return what ``POST /executions`` returns."""
-        config = await self.build_config(crew_id, group_context, inputs, model)
+        config = await self.build_config(
+            crew_id, group_context, inputs, model, run_timeout_seconds
+        )
         created: Dict[str, object] = await ExecutionService(
             session=self.session
         ).create_execution(

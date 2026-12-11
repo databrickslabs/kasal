@@ -295,6 +295,16 @@ async def test_run_crew_leaves_the_model_out_when_none_is_given(client, server):
     assert server.bodies[-1][2] == {"inputs": {}}
 
 
+async def test_run_crew_sends_its_own_time_limit(client, server):
+    await client.run_crew(CREW_ID, run_timeout_seconds=10800)
+    assert server.bodies[-1][2] == {"inputs": {}, "run_timeout_seconds": 10800}
+
+
+async def test_run_flow_sends_its_own_time_limit(client, server):
+    await client.run_flow(FLOW_ID, run_timeout_seconds=7200)
+    assert server.bodies[-1][2]["run_timeout_seconds"] == 7200
+
+
 async def test_run_crew_reports_an_id_the_server_refuses(client):
     with pytest.raises(KasalError) as caught:
         await client.run_crew("not-a-uuid")

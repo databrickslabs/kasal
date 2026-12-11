@@ -8,7 +8,7 @@ import asyncio
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from src.config.settings import settings
+from src.services.execution.run_timeout import flow_crew_kickoff_timeout
 from src.core.llm.output_cap import output_cap
 from src.core.logger import LoggerManager
 from src.services.execution.harnesses import active_harness
@@ -29,11 +29,6 @@ from .flow_conditions import state_snapshot
 
 # Initialize logger - use flow logger for flow execution
 logger = LoggerManager.get_instance().flow
-
-# Per-crew kickoff timeout for flow execution. Large Power BI models (LLM DAX
-# translation + reconciliation cycles) legitimately run long: 40 min by default,
-# KASAL_FLOW_CREW_TIMEOUT_SECONDS in config/settings.py for extreme cases.
-CREW_KICKOFF_TIMEOUT_SECONDS = float(settings.KASAL_FLOW_CREW_TIMEOUT_SECONDS)
 
 
 def extract_final_answer(results: Any) -> str:
@@ -908,7 +903,7 @@ class FlowMethodFactory:
 
                 logger.info(f"📝 Total tasks: {len(task_list)}")
                 logger.info(
-                    f"⏱️ Calling crew.kickoff_async() with {CREW_KICKOFF_TIMEOUT_SECONDS / 60:.0f} minute timeout..."
+                    f"⏱️ Calling crew.kickoff_async() with {flow_crew_kickoff_timeout() / 60:.0f} minute timeout..."
                 )
 
                 # Flow state IS the crew's inputs — this is what interpolates
@@ -922,7 +917,7 @@ class FlowMethodFactory:
                     )
                 result = await asyncio.wait_for(
                     crew.kickoff_async(inputs=crew_inputs),
-                    timeout=CREW_KICKOFF_TIMEOUT_SECONDS,
+                    timeout=flow_crew_kickoff_timeout(),
                 )
 
                 elapsed_time = time.time() - start_time
@@ -1039,10 +1034,10 @@ class FlowMethodFactory:
             except asyncio.TimeoutError:
                 elapsed_time = time.time() - start_time if "start_time" in dir() else 0
                 logger.exception(
-                    f"❌ Crew '{crew_name}' execution timed out after {elapsed_time:.2f} seconds (limit: {CREW_KICKOFF_TIMEOUT_SECONDS:.0f}s)"
+                    f"❌ Crew '{crew_name}' execution timed out after {elapsed_time:.2f} seconds (limit: {flow_crew_kickoff_timeout():.0f}s)"
                 )
                 raise TimeoutError(
-                    f"Crew '{crew_name}' execution timed out after {CREW_KICKOFF_TIMEOUT_SECONDS / 60:.0f} minutes"
+                    f"Crew '{crew_name}' execution timed out after {flow_crew_kickoff_timeout() / 60:.0f} minutes"
                 )
             except Exception as e:
                 elapsed_time = time.time() - start_time if "start_time" in dir() else 0
@@ -1687,14 +1682,14 @@ class FlowMethodFactory:
                     )
 
                 logger.info(
-                    f"⏱️ Calling listener crew.kickoff_async() with {CREW_KICKOFF_TIMEOUT_SECONDS / 60:.0f} minute timeout..."
+                    f"⏱️ Calling listener crew.kickoff_async() with {flow_crew_kickoff_timeout() / 60:.0f} minute timeout..."
                 )
 
                 # The SECOND crew call site (listener crews). Same reason.
                 crew_inputs = crew_inputs_from_state(self)
                 result = await asyncio.wait_for(
                     crew.kickoff_async(inputs=crew_inputs),
-                    timeout=CREW_KICKOFF_TIMEOUT_SECONDS,
+                    timeout=flow_crew_kickoff_timeout(),
                 )
 
                 elapsed_time = time.time() - start_time
@@ -1760,7 +1755,7 @@ class FlowMethodFactory:
                 # With the traceback: it names the timeout's true source (a run/agent
                 # deadline vs a DB call hung on a dropped idle connection).
                 logger.exception(
-                    f"❌ Listener crew execution timed out after {elapsed_time:.2f} seconds (limit: {CREW_KICKOFF_TIMEOUT_SECONDS:.0f}s)"
+                    f"❌ Listener crew execution timed out after {elapsed_time:.2f} seconds (limit: {flow_crew_kickoff_timeout():.0f}s)"
                 )
                 raise TimeoutError("Listener crew execution timed out")
             except Exception as e:

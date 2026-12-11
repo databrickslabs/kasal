@@ -25,6 +25,8 @@ import yaml
 
 SETTINGS_VERSION = 1
 DEFAULT_TIMEOUT_MINUTES = 120
+#: The server's per-run ceiling (``schemas/run_timeout.MAX_RUN_TIMEOUT_SECONDS``).
+MAX_TIMEOUT_MINUTES = 720
 AUTH_MODES = ("profile", "env")
 
 # Environment variables that override single values of the file.
@@ -425,13 +427,22 @@ def _run(root: _Section, name: str, raw: object, base: Path) -> RunSpec:
         inputs=section.mapping("inputs"),
         model=section.text("model"),
         auto_approve=section.flag("auto_approve", False),
-        timeout_minutes=section.whole_number(
-            "timeout_minutes", DEFAULT_TIMEOUT_MINUTES
-        ),
+        timeout_minutes=_timeout_minutes(section),
         dashboard=section.flag("dashboard", False),
     )
     section.done()
     return spec
+
+
+def _timeout_minutes(section: "_Section") -> int:
+    """A run's limit in minutes. The server refuses more than MAX_TIMEOUT_MINUTES."""
+    minutes = section.whole_number("timeout_minutes", DEFAULT_TIMEOUT_MINUTES)
+    if minutes > MAX_TIMEOUT_MINUTES:
+        raise section.error(
+            "timeout_minutes",
+            f"must be at most {MAX_TIMEOUT_MINUTES} (12 hours)",
+        )
+    return minutes
 
 
 #: The two ids every Power BI model has; a model may give them beside its name.

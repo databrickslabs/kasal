@@ -110,6 +110,7 @@ class FakeClient:
         self.asked: list[tuple[str, Any]] = []
         self.imported: list[Any] = []
         self.started: dict[str, str] = {}
+        self.run_timeouts: dict[str, Any] = {}
         self.history_rows: dict[str, list[dict[str, Any]]] = {}
         self.results: dict[str, Any] = {}
         self.raise_on_wait: BaseException | None = None
@@ -152,19 +153,21 @@ class FakeClient:
         return f"flow-{defn.name}"
 
     async def run_crew(
-        self, crew_id: str, *, inputs: Any = None, model: Any = None
+        self, crew_id: str, *, inputs: Any = None, model: Any = None, **options: Any
     ) -> str:
         self.calls.append(("run_crew", (crew_id, dict(inputs or {}), model)))
         execution_id = f"exec-{len(self.started) + 1}"
         self.started[execution_id] = crew_id.removeprefix("id-")
+        self.run_timeouts[execution_id] = options.get("run_timeout_seconds")
         return execution_id
 
     async def run_flow(
-        self, flow_id: str, *, inputs: Any = None, model: Any = None
+        self, flow_id: str, *, inputs: Any = None, model: Any = None, **options: Any
     ) -> str:
         self.calls.append(("run_flow", (flow_id, dict(inputs or {}), model)))
         execution_id = f"exec-{len(self.started) + 1}"
         self.started[execution_id] = flow_id.removeprefix("flow-")
+        self.run_timeouts[execution_id] = options.get("run_timeout_seconds")
         return execution_id
 
     def _record(self, execution_id: str) -> dict[str, Any]:
@@ -349,6 +352,16 @@ def test_inputs_and_model_reach_the_run(two_runs: Any) -> None:
     assert ("run_crew", ("id-Generate crew", {"topic": "sales"}, "example-model")) in (
         client.calls
     )
+
+
+def test_each_run_is_sent_its_timeout_minutes_as_seconds(two_runs: Any) -> None:
+    client = FakeClient()
+    client.history_rows["exec-1"] = [config_row({"fact_tables": []})]
+
+    execute(two_runs, ["config", "generate"], client)
+
+    assert client.run_timeouts
+    assert set(client.run_timeouts.values()) == {120 * 60}
 
 
 def test_a_flow_imports_its_crews_then_itself(tmp_path: Path) -> None:

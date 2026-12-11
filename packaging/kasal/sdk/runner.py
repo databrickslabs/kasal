@@ -134,6 +134,8 @@ __all__ = [
 ]
 
 _POLL_SECONDS = 2.0
+# Extra time the client waits past a run's limit, see _finish.
+_WAIT_GRACE_SECONDS = 300.0
 # How a run is recorded that this command asked the server to stop.
 STOPPED = "STOPPED"
 
@@ -609,9 +611,15 @@ async def _start(
         if not context.replace:
             context.saved_here.add(("crew", crew.name))
         emit(f"{name}: imported crew {imported_crews[-1].name!r}")
+    # The server enforces the same limit the wait below does, so the run is
+    # stopped by the server when it is due, not by this command giving up.
+    run_timeout = spec.timeout_minutes * 60
     if definition.kind == "crew":
         return await client.run_crew(
-            imported_crews[0].crew_id, inputs=inputs, model=model
+            imported_crews[0].crew_id,
+            inputs=inputs,
+            model=model,
+            run_timeout_seconds=run_timeout,
         )
     # The flow file names its crews without the model.
     links = flow_links(imported_crews, context.model) if context.model else None
@@ -622,7 +630,9 @@ async def _start(
     if not context.replace:
         context.saved_here.add(("flow", definition.name))
     emit(f"{name}: imported flow {definition.name!r}")
-    return await client.run_flow(flow_id, inputs=inputs, model=model)
+    return await client.run_flow(
+        flow_id, inputs=inputs, model=model, run_timeout_seconds=run_timeout
+    )
 
 
 async def _finish(
@@ -651,7 +661,10 @@ async def _finish(
         record = await client.wait(
             execution_id,
             poll_seconds=_POLL_SECONDS,
-            timeout_seconds=spec.timeout_minutes * 60.0,
+            # Longer than the server's own limit: the queue and the build come
+            # before the server's clock starts, and the server's timeout message
+            # (not this command's) should be what reaches the user.
+            timeout_seconds=spec.timeout_minutes * 60.0 + _WAIT_GRACE_SECONDS,
             auto_approve=spec.auto_approve,
             on_status=on_status,
         )

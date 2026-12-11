@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.execution_status import ExecutionStatus
 from src.services.agent_builder.process_executor import process_crew_executor
+from src.services.execution.run_timeout import resolve_run_timeout
 from src.services.execution.finalization import (
     ExecutionOutcome,
     persist_execution_outcome,
@@ -199,7 +200,7 @@ async def run_crew_in_process(
             crew_config=config,
             group_context=group_context,  # MANDATORY for tenant isolation
             inputs=user_inputs,
-            timeout=3600,  # 1 hour timeout
+            timeout=resolve_run_timeout(config.get("run_timeout_seconds")),
         )
 
         logger.info(

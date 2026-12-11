@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from src.core.llm.effort import apply_effort_to_config
 from src.models.execution_status import ExecutionStatus as ExecutionStatus
+from src.schemas.run_timeout import RunTimeoutSeconds
 
 
 class ExecutionNameGenerationRequest(BaseModel):
@@ -91,6 +92,7 @@ class CrewConfig(BaseModel):
         False, description="Whether to enable the model's native reasoning budget"
     )
     model: Optional[str] = Field(None, description="LLM model to use")
+    run_timeout_seconds: RunTimeoutSeconds = None
     harness: Optional[str] = Field(
         None,
         description=(
