@@ -2,9 +2,13 @@
 
 A measure whose columns are in more than one fact has no view of its own: a view reads one fact.
 With ``multi_fact_views: conformed`` a combined view may hold it. When none does (the facts share
-no conformed dimension as a group, or the group placed nothing), the measure is in no view and says
-why (``multi_fact_builder.REASON_KEY``). This pass places such a measure on its main fact (the fact
-its DAX reads most often), as an approximation, when each other fact shares a key with it:
+no conformed dimension as a group, or the group placed nothing, or ``multi_fact_views`` is ``off``),
+the measure is in no view. This pass takes every such measure that reads two facts (through its own
+DAX or the measures it references) and places it on its main fact, as an approximation, when each
+other fact shares a key with it. A measure the planner homed on a fact keeps that home (the fact its
+DAX reads most often, as before). A measure homed on no table takes the fact it reads most through its
+DAX and the measures it references; a tie goes to the fact sharing keys with most of the others, then
+to the name. A measure takes at most ``MAX_PARTS`` other facts (one LEFT JOIN each):
 
 * the key of a pair of facts is a direct join of both to one dimension on the same dimension column
   (``multi_fact_builder._identity``): the facts are conformed on it;
@@ -52,6 +56,10 @@ _SUM = re.compile(
 )
 _BARE = re.compile(r"(?<![\w'\]])\[([^\]]+)\]")
 _PLAIN = re.compile(r"^[A-Za-z_]\w*$")
+_FACT_REF = re.compile(r"(?:'((?:[^']|'')+)'|([A-Za-z_]\w*))\s*\[")
+#: Most other facts a measure's parts may come from: one LEFT JOIN of a pre-aggregated subquery each.
+MAX_PARTS = 16
+_MAX_HOPS = 8
 
 
 class Translator(Protocol):
@@ -145,6 +153,71 @@ def _shared_keys(
     return tuple(m for m, _ in unique), tuple(o for _, o in unique)
 
 
+def _reads(
+    dax: str,
+    by_name: Mapping[str, Mapping[str, object]],
+    fact_keys: set[str],
+    seen: set[str] | None = None,
+    depth: int = 0,
+) -> dict[str, int]:
+    """How often each fact the DAX reads as ``Table[col]``: its own references, and those of each
+    measure it references as ``[Name]`` (each measure once, at most ``_MAX_HOPS`` deep).
+    """
+    seen = set() if seen is None else seen
+    counts: dict[str, int] = {}
+    if depth > _MAX_HOPS:
+        return counts
+    for match in _FACT_REF.finditer(dax):
+        table = _table_of(match)
+        if table in fact_keys:
+            counts[table] = counts.get(table, 0) + 1
+    for ref in _BARE.finditer(dax):
+        name = ref.group(1).strip()
+        row = by_name.get(name)
+        if row is None or name in seen:
+            continue
+        seen.add(name)
+        for fact, n in _reads(
+            _dax_of(row), by_name, fact_keys, seen, depth + 1
+        ).items():
+            counts[fact] = counts.get(fact, 0) + n
+    return counts
+
+
+def _main_by_reads(
+    dax: str,
+    homes: list[str],
+    specs: Mapping[str, MetricViewSpec],
+    by_name: Mapping[str, Mapping[str, object]],
+    fact_keys: set[str],
+) -> str:
+    """The main fact of a measure homed on no table: the fact it reads most (``_reads``); a tie goes
+    to the fact sharing keys with most of the other facts it reads (``_shared_keys``); then to the
+    name. ``homes`` are the facts with a view that the measure reads."""
+    counts = _reads(dax, by_name, fact_keys)
+
+    def sharing(fact: str) -> int:
+        return sum(
+            1
+            for other in homes
+            if other != fact and _shared_keys(specs[fact], specs[other])[0]
+        )
+
+    return min(homes, key=lambda fact: (-counts.get(fact, 0), -sharing(fact), fact))
+
+
+def _two_facts(
+    row: Mapping[str, object],
+    by_name: Mapping[str, Mapping[str, object]],
+    fact_keys: set[str],
+) -> bool:
+    """Whether the measure reads two facts (its own references and those of the measures it
+    references), so it is a candidate of this pass whether or not the planner refused it.
+    """
+    facts = facts_read(_dax_of(row), by_name, fact_keys)
+    return facts is not None and len(facts) >= 2
+
+
 def _expand(
     dax: str, by_name: Mapping[str, Mapping[str, object]], others: set[str]
 ) -> str:
@@ -202,7 +275,11 @@ def _plan(
     homes = sorted(f for f in facts if f in specs)
     if not homes:
         raise Refused("none of its facts has a view")
-    main = main_fact(dax, homes)
+    homed = str(row.get("proposed_allocation") or "")
+    if homed in homes:
+        main = main_fact(dax, homes)
+    else:
+        main = _main_by_reads(dax, homes, specs, by_name, fact_keys)
     others = {_key(f): f for f in facts if f != main}
     if any(f not in specs for f in others.values()):
         raise Refused("a fact it reads has no view")
@@ -213,6 +290,11 @@ def _plan(
         extra = sorted((left or set()) - {main}) or sorted(others.values())
         raise Refused(
             f"it reads {', '.join(extra)} other than as a SUM of one of its columns"
+        )
+    if len(parts) > MAX_PARTS:
+        raise Refused(
+            f"it reads {len(parts)} other facts ({', '.join(sorted(parts))}), and a measure "
+            f"takes at most {MAX_PARTS} parts (one LEFT JOIN each)"
         )
     found: list[_Other] = []
     for fact in sorted(parts):
@@ -419,7 +501,10 @@ def place(
     seen: set[str] = set()
     for row in mapping:
         name = _name(row)
-        if not row.get(REASON_KEY) or not name or name in placed or name in seen:
+        if not name or name in placed or name in seen:
+            continue
+        # A refusal of the planner (conformed mode) or a measure that reads two facts (any mode).
+        if not row.get(REASON_KEY) and not _two_facts(row, by_name, fact_keys):
             continue
         seen.add(name)
         try:
@@ -427,8 +512,11 @@ def place(
                 _placeable(row, specs, infos, by_name, fact_keys, translator)
             )
         except Refused as refused:
+            prior = row.get(REASON_KEY)
             row[REASON_KEY] = (
-                f"{row[REASON_KEY]}; not placed as an approximation: {refused}"
+                f"{prior}; not placed as an approximation: {refused}"
+                if prior
+                else f"not placed as an approximation: {refused}"
             )
     return _attach(accepted, specs, infos, limitations, fact_query)
 
