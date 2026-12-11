@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .disconnected_totals import _Model as _TotalsModel
 from .multi_fact_chains import Chain, chains
+from .multi_fact_dimension_names import dimension_names
 from .multi_fact_dimensions import conformed_dimensions, disconnected_tables
 from .multi_fact_sql import (
     aggregate_calls,
@@ -115,10 +116,16 @@ class Layout:
     via: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
-def _identity(join: Mapping[str, object]) -> tuple[str, str, str]:
+def _identity(
+    join: Mapping[str, object], names: Mapping[tuple[str, str], str] | None = None
+) -> tuple[str, str, str]:
     """A join with its fact-side columns and its alias abstracted: two facts with the same
-    identity join the same dimension table on the same dimension column (conformed)."""
+    identity join the same dimension table on the same dimension column (conformed). The
+    table is the one ``names`` (``multi_fact_dimension_names``) gives the join, when it does."""
     alias = str(join.get("name") or "")
+    table = (names or {}).get((alias, str(join.get("source") or "").lower()))
+    if table is not None:
+        join = {**join, "source": table}
     on = _on(join)
     count = iter(range(1000))
     template = re.sub(
@@ -173,6 +180,7 @@ def _merge_joins(
     facts: list[str],
     specs: Mapping[str, MetricViewSpec],
     chain_map: Mapping[str, list[Chain]] | None = None,
+    names: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[list[_Join], dict[str, dict[str, str]]]:
     """The view's joins (each identity once) and, per fact, its alias -> the view's alias.
     A fact that reaches a dimension through a snowflake chain joins it on the key it reads
@@ -184,7 +192,7 @@ def _merge_joins(
     for fact in facts:
         for raw in specs[fact].joins or []:
             alias = str(raw.get("name") or "")
-            ident = _identity(raw)
+            ident = _identity(raw, names)
             keys = _fact_keys_of(raw)
             if not alias or not keys:
                 continue
@@ -197,7 +205,7 @@ def _merge_joins(
     for fact in facts:
         for chain in (chain_map or {}).get(fact, []):
             raw = chain.join()
-            ident = _identity(raw)
+            ident = _identity(raw, names)
             found = by_identity.get(ident) or _adopt(
                 raw, fact, ident, joins, by_identity, taken
             )
@@ -311,8 +319,10 @@ def _by_name(mapping: list[dict]) -> dict[str, dict]:
     return rows
 
 
-def _join_identities(spec: MetricViewSpec) -> set[tuple[str, str, str]]:
-    return {_identity(j) for j in spec.joins or [] if _fact_keys_of(j)}
+def _join_identities(
+    spec: MetricViewSpec, names: Mapping[tuple[str, str], str] | None = None
+) -> set[tuple[str, str, str]]:
+    return {_identity(j, names) for j in spec.joins or [] if _fact_keys_of(j)}
 
 
 def _candidates(
@@ -373,10 +383,11 @@ def _groups(
 ) -> tuple[list[_Group], dict[str, str]]:
     """The groups of facts the combining measures connect, and the measures refused (no
     conformed dimension)."""
-    identities = {f: _join_identities(pipeline.all_specs[f]) for f in facts}
+    table_names = dimension_names(pipeline)
+    identities = {f: _join_identities(pipeline.all_specs[f], table_names) for f in facts}
     # A dimension a fact reaches through a snowflake chain is one it joins (multi_fact_chains).
     for fact, found in chains(pipeline, sorted(facts)).items():
-        identities[fact] |= {_identity(chain.join()) for chain in found}
+        identities[fact] |= {_identity(chain.join(), table_names) for chain in found}
     parent = {f: f for f in facts}
 
     def find(f: str) -> str:
@@ -530,7 +541,10 @@ class _Builder:
         self.specs = {f: pipeline.all_specs[f] for f in group.facts}
         self.known = {f: _known_columns(pipeline, f) for f in group.facts}
         self.joins, self.renames = _merge_joins(
-            group.facts, self.specs, chains(pipeline, group.facts)
+            group.facts,
+            self.specs,
+            chains(pipeline, group.facts),
+            dimension_names(pipeline),
         )
         self.joiners = {j.alias: set(j.own_keys) for j in self.joins}
         self.used: dict[str, dict[str, str]] = {f: {} for f in group.facts}
