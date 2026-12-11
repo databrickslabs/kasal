@@ -26,7 +26,7 @@
   "src/backend/src/services/databricks/lakebase/migration.py": 877,
   "src/backend/src/services/databricks/lakebase/service.py": 2079,
   "src/backend/src/services/execution/history.py": 994,
-  "src/backend/src/services/execution/kasal_service.py": 1002,
+  "src/backend/src/services/execution/kasal_service.py": 1001,
   "src/backend/src/services/execution/service.py": 2288,
   "src/backend/src/services/execution/status.py": 838,
   "src/backend/src/services/export/databricks_app_exporter.py": 909,

@@ -427,11 +427,10 @@ class KasalExecutionService:
                 "crew": crew_config_dict,
             }
 
-            # Memory scoping (chat): carry the chat session id + the recall-scope
-            # toggle through to the engine so CrewMemoryService can scope memory
-            # recall. This dict is built fresh here (not via adapt_config), so
-            # without these two lines the fields are dropped and recall always
-            # defaults to workspace-wide — even when the user picked "Session only".
+            # Built fresh here, not via adapt_config: each run field must be copied
+            # (memory scoping; the run's own time limit, else the 3600 s default).
+            if getattr(config, "run_timeout_seconds", None) is not None:
+                execution_config["run_timeout_seconds"] = config.run_timeout_seconds
             session_id = getattr(config, "session_id", None)
             if session_id:
                 execution_config["session_id"] = session_id
