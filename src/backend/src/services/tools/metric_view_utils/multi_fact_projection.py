@@ -133,6 +133,11 @@ def join_key_dimensions(
                 continue
             own = join.own_keys[sorted(join.own_keys)[0]][index]
             name = to_snake_case(own)
+            twins = _twins(join, joins, dim_col)
+            if len(twins) > 1:
+                expr = (
+                    "COALESCE(" + ", ".join(f"{t.alias}.{dim_col}" for t in twins) + ")"
+                )
             if name.lower() in taken:
                 name = f"{name}_{join.alias}"
             if name.lower() in taken:
@@ -149,8 +154,26 @@ def join_key_dimensions(
                     ),
                 }
             )
-            reach[name] = set(joiners.get(join.alias, set()))
+            reach[name] = set().union(
+                *(set(joiners.get(t.alias, set())) for t in twins)
+            )
     return new, reach
+
+
+def _twins(join: _Join, joins: Sequence[_Join], dim_col: str) -> list[_Join]:
+    """``join`` and every other join of the view that reads the same column (``dim_col``)
+    of the same dimension table: a fact that reaches the table through its own join (a cast
+    key is a separate union join) reads the same value through its alias."""
+    source = str(join.join.get("source") or "").lower()
+    out = [join]
+    for other in joins:
+        if other is join or str(other.join.get("source") or "").lower() != source:
+            continue
+        on = str(other.join.get("join_on") or other.join.get("on") or "")
+        reads = re.findall(rf"(?<![\w.`]){re.escape(other.alias)}\.`?(\w+)`?", on)
+        if any(col.lower() == dim_col.lower() for col in reads):
+            out.append(other)
+    return out
 
 
 def settle(

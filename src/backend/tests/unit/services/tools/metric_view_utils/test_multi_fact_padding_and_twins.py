@@ -201,3 +201,61 @@ def test_every_column_a_combined_measure_reads_is_projected_by_the_union() -> No
         reads |= source_reads(str(item.get("expr") or ""))
     assert reads, "the made-up combined view reads no fact column"
     assert reads <= projected, sorted(reads - projected)
+
+
+def test_comp_code_is_read_through_each_facts_own_join_on_sqlite() -> None:
+    """Fact A joins the dimension table plainly, fact B through a cast join of the same
+    column (a separate union join). The conformed key dimension must be filled for the rows
+    of both facts, so it is run on SQLite with both joins."""
+    from src.services.tools.metric_view_utils.multi_fact_projection import (
+        join_key_dimensions,
+    )
+
+    table = "cat.sch.dim_geo"
+    plain = _Join(
+        "dim_geo",
+        {
+            "name": "dim_geo",
+            "source": table,
+            "join_on": "source.kasal_k_a = dim_geo.comp_code",
+        },
+        ["kasal_k_a"],
+        own_keys={"A": ["comp_code"]},
+    )
+    twin = _Join(
+        "dim_geo_b",
+        {
+            "name": "dim_geo_b",
+            "source": table,
+            "join_on": "source.kasal_k_b = TRY_CAST(dim_geo_b.comp_code AS INT)",
+        },
+        ["kasal_k_b"],
+        own_keys={"B": ["k_b"]},
+    )
+    joiners = {"dim_geo": {"A"}, "dim_geo_b": {"B"}}
+    extra, reach = join_key_dimensions([plain, twin], joiners, [])
+    (dim,) = extra
+    assert dim["name"] == "comp_code"
+    assert dim["expr"] == "COALESCE(dim_geo.comp_code, dim_geo_b.comp_code)"
+    assert reach["comp_code"] == {"A", "B"}
+
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE geo (comp_code TEXT)")
+    con.executemany("INSERT INTO geo VALUES (?)", [("1001",), ("1002",)])
+    con.execute(
+        "CREATE TABLE union_src (kasal_fact TEXT, kasal_k_a TEXT, kasal_k_b INTEGER)"
+    )
+    con.executemany(
+        "INSERT INTO union_src VALUES (?, ?, ?)",
+        [("A", "1001", None), ("B", None, 1002)],
+    )
+    sql = (
+        f"SELECT source.kasal_fact, {dim['expr']} AS comp_code "
+        "FROM union_src AS source "
+        "LEFT JOIN geo AS dim_geo ON source.kasal_k_a = dim_geo.comp_code "
+        "LEFT JOIN geo AS dim_geo_b ON source.kasal_k_b = CAST(dim_geo_b.comp_code AS INT) "
+        "ORDER BY source.kasal_fact"
+    )
+    rows = con.execute(sql).fetchall()
+    assert rows == [("A", "1001"), ("B", "1002")]
+    assert all(value is not None for _, value in rows)
