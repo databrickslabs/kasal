@@ -405,7 +405,8 @@ class TestLakeviewJsonBuilding:
         result = tool._build_lakeview_json(SAMPLE_VISUAL_MAPPINGS, "wh-123")
         for ds in result["datasets"]:
             assert "name" in ds
-            assert "query" in ds
+            # metric-view datasets name the view; SQL datasets carry their query
+            assert ds.get("asset_name") or ds.get("query")
 
     def test_pages_grouped_by_page_name(self):
         """Visuals from same page_name are on the same page."""
@@ -491,12 +492,22 @@ class TestDashboardCreation:
         assert "dash-xyz" in data["dashboard_url"]
 
     def test_dashboard_update_when_exists(self):
-        """If dashboard with same name exists, PUT is used (updated status)."""
+        """A dashboard of that name in the target folder is updated (PATCH), not created.
+
+        The lookup is the status of the dashboard's workspace file. The response shape is
+        the one a workspace returned on 2026-12-07 (identifiers replaced); before, the tool
+        read the first page of the dashboard list and a second run failed with
+        ``ALREADY_EXISTS`` in a workspace with more dashboards than one page holds.
+        """
         tool = DatabricksDashboardCreatorTool()
         auth = _mock_auth()
-        existing = [
-            {"display_name": "My PBI Dashboard", "dashboard_id": "existing-001"}
-        ]
+        status = {
+            "object_type": "DASHBOARD",
+            "path": "/Workspace/Shared/My PBI Dashboard.lvdash.json",
+            "modified_at": 1700000000000,
+            "object_id": 1234567890,
+            "resource_id": "existing-001",
+        }
 
         with (
             patch.object(tool, "_authenticate", return_value=auth),
@@ -504,11 +515,11 @@ class TestDashboardCreation:
                 tool,
                 "_api_request",
                 side_effect=[
-                    (200, {"dashboards": existing}),
+                    (200, status),
                     (200, {"dashboard_id": "existing-001"}),
                     (200, {}),
                 ],
-            ),
+            ) as api,
         ):
             result = tool._run(
                 visual_mappings_json=SAMPLE_TOOL94_OUTPUT,
@@ -516,7 +527,41 @@ class TestDashboardCreation:
             )
 
         data = json.loads(result)
-        assert data["status"] == "updated"
+        assert data["status"] == "updated" and data["dashboard_id"] == "existing-001"
+        lookup, update = api.call_args_list[0].args, api.call_args_list[1].args
+        assert lookup[0] == "GET" and lookup[1].endswith(
+            "/api/2.0/workspace/get-status"
+            "?path=/Workspace/Shared/My%20PBI%20Dashboard.lvdash.json"
+        )
+        assert update[0] == "PATCH" and update[1].endswith("/dashboards/existing-001")
+        assert "parent_path" not in update[3]  # create-only
+
+    def test_a_missing_or_other_workspace_object_means_create(self):
+        tool = DatabricksDashboardCreatorTool()
+        missing = {
+            "error_code": "RESOURCE_DOES_NOT_EXIST",
+            "message": "Path (/Workspace/Shared/x.lvdash.json) doesn't exist.",
+        }
+        for answer in (
+            (404, missing),
+            (200, {"object_type": "NOTEBOOK", "resource_id": "9"}),
+            (403, {"error_code": "PERMISSION_DENIED"}),
+        ):
+            with patch.object(
+                tool,
+                "_api_request",
+                side_effect=[answer, (201, {"dashboard_id": "new-1"})],
+            ) as api:
+                created = tool._create_or_update_dashboard(
+                    "https://test.azuredatabricks.net",
+                    {},
+                    "x",
+                    "{}",
+                    "wh",
+                    "/Workspace/Shared/",
+                )
+            assert created[0] == "new-1" and created[2] == "created"
+            assert api.call_args_list[1].args[0] == "POST"
 
     def test_api_error_returns_error(self):
         """Dashboard API returns 500 → error in output."""

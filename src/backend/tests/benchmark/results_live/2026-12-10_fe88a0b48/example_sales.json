@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "model": "example_sales",
+  "date": "2026-12-10",
+  "kasal_commit": "fe88a0b48",
+  "llm_endpoint": null,
+  "run_kind": "live",
+  "label": "live: deployed, checked and compared with Power BI",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 9,
+  "business_translated": 9,
+  "business_share_translated": 100.0,
+  "business_measures_at_or_above_bar": 9,
+  "business_share_at_bar": 100.0,
+  "business_translated_exact": 6,
+  "business_translated_with_stated_difference": 3,
+  "business_translated_approximated": 0,
+  "measures_in_scope": 9,
+  "translated": 9,
+  "translated_exact": 6,
+  "translated_with_stated_difference": 3,
+  "translated_approximated": 0,
+  "approximated_at_or_above_bar": 0,
+  "untranslated": 0,
+  "untranslated_by_reason": {},
+  "compared": 9,
+  "cells_compared": 727,
+  "cells_matching": 727,
+  "measures_at_or_above_bar": 9,
+  "share_at_bar": 100.0,
+  "by_class": {
+    "aggregate": {
+      "business": true,
+      "in_scope": 3,
+      "translated": 3,
+      "at_or_above_bar": 3
+    },
+    "arithmetic": {
+      "business": true,
+      "in_scope": 3,
+      "translated": 3,
+      "at_or_above_bar": 3
+    },
+    "cross_fact": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": 1
+    },
+    "time_intelligence": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 2,
+      "at_or_above_bar": 2
+    }
+  },
+  "run_time_seconds": 78.5,
+  "measures": [
+    {
+      "name": "Order Count",
+      "class": "aggregate",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Gross Revenue",
+      "class": "aggregate",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Revenue",
+      "class": "aggregate",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Avg Order Value",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Discount %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "calendar rows: grouped by a dimension that is not the calendar's, the calendar's rows without facts form one group with an empty member, where this measure shows its value over no rows; Power BI has no such member (leave it out with WHERE kasal_fact_row = 1)"
+    },
+    {
+      "name": "Net Revenue YTD",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "to-date total: correct only when grouped by date_month; grouped by a coarser period it is not the to-date value"
+    },
+    {
+      "name": "Net Revenue PY",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "prior year: correct only when grouped by date_month and by no other time dimension"
+    },
+    {
+      "name": "Revenue vs Target %",
+      "class": "cross_fact",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Old Margin %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    }
+  ]
+}

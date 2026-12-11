@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "model": "regional_sales_sample",
+  "date": "2026-12-11",
+  "kasal_commit": "b6b47a11d",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 13,
+  "business_translated": 6,
+  "business_share_translated": 46.2,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 6,
+  "business_translated_with_stated_difference": 0,
+  "business_translated_approximated": 0,
+  "measures_in_scope": 15,
+  "translated": 7,
+  "translated_exact": 7,
+  "translated_with_stated_difference": 0,
+  "translated_approximated": 0,
+  "approximated_at_or_above_bar": null,
+  "untranslated": 8,
+  "untranslated_by_reason": {
+    "No matching pattern": 3,
+    "a conditional text result (display only, not a number)": 1,
+    "a row iterator over a measure (AVERAGEX / SUMX of [Measure]): a view aggregate cannot iterate a measure": 1,
+    "depends on [Revenue In Pipeline], which is not translated": 2,
+    "depends on [Revenue Open], which is not translated": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "aggregate": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "arithmetic": {
+      "business": true,
+      "in_scope": 5,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "calculate_filter": {
+      "business": true,
+      "in_scope": 3,
+      "translated": 3,
+      "at_or_above_bar": null
+    },
+    "iterator": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "display": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "selected_value": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 0.03,
+  "measures": [
+    {
+      "name": "Revenue Won",
+      "class": "iterator",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Revenue In Pipeline",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Forecast %",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Revenue In Pipeline], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Forecast",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Revenue In Pipeline], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Opportunity Count In Pipeline",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Opportunity Count",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Count of Won",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Count of Lost",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Close %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Revenue Open",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Rev Goal",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Forecast Adjustment Value",
+      "class": "selected_value",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Revenue Won Average Deal Size",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a row iterator over a measure (AVERAGEX / SUMX of [Measure]): a view aggregate cannot iterate a measure",
+      "stated_difference": null
+    },
+    {
+      "name": "Forecast by Win/Loss Ratio",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Revenue Open], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Fcst adj slicer alt text",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a conditional text result (display only, not a number)",
+      "stated_difference": null
+    }
+  ]
+}

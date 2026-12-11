@@ -35,6 +35,8 @@ ENV_FIELDS = frozenset(
         "KASAL_EVENT_TRIGGERS_ALLOW_PRIVATE_WEBHOOKS",
         # Set by the server for the run subprocesses it starts.
         "KASAL_BOOT_ID",
+        # Set by the headless SDK for a local run signed in with a CLI profile.
+        "KASAL_LOCAL_PROFILE",
     }
 )
 
@@ -99,6 +101,15 @@ class Settings(BaseSettings):
     POSTGRES_PASSWORD: str = "postgres"  # fmt: skip  # local-dev default for a localhost Postgres — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
     POSTGRES_DB: str = "kasal"
     POSTGRES_PORT: str = "5432"
+
+    # Per-crew kickoff timeout inside a flow run (seconds). Large Power BI models
+    # with LLM DAX translation + reconciliation cycles legitimately run long.
+    KASAL_FLOW_CREW_TIMEOUT_SECONDS: float = 2400.0
+
+    # Whole-run wall clock for a crew or flow run (seconds), counted from when
+    # its process starts. A run may carry its own value (``run_timeout_seconds``,
+    # capped at ``src/schemas/run_timeout.py``); this default applies otherwise.
+    KASAL_CREW_RUN_TIMEOUT_SECONDS: float = 3600.0
 
     # Database file path for SQLite.
     #
@@ -178,6 +189,11 @@ class Settings(BaseSettings):
     # check). A local-dev convenience for a localhost receiver; refused inside
     # Databricks Apps.
     KASAL_EVENT_TRIGGERS_ALLOW_PRIVATE_WEBHOOKS: bool = False
+
+    # Local development only: the Databricks CLI profile this process signs in
+    # with, asked for a fresh token on every use (utils/local_profile_auth). Set
+    # by the headless SDK; empty means no profile. Never set in Databricks Apps.
+    KASAL_LOCAL_PROFILE: str = ""
 
     # Which server process started this run subprocess, so the approval gates
     # it raises name their owner (services/hitl/boot.py). Empty in the server.

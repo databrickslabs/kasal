@@ -8,6 +8,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import ShowResult from './ShowResult';
+import { findDashboardCoverage } from './dashboardCoverage';
 
 // ShowResult uses react-router's useNavigate; these tests don't exercise
 // navigation, so stub the hook to avoid needing a Router wrapper.
@@ -255,3 +256,47 @@ describe('ShowResult renders HTML surfaces the way the chat does', () => {
   });
 });
 
+
+describe('ShowResult dashboard coverage report', () => {
+  const dashboardResult = {
+    dashboard_id: 'abc123',
+    dashboard_url: 'https://example.com/dashboardsv3/abc123',
+    display_name: 'Sales Overview',
+    coverage_report: '## Dashboard Rebuild Coverage\n\n| Page | Rebuilt |\n|---|---|\n| Overview | 3/4 |',
+  };
+
+  it('offers the Dashboard Creator coverage report as a markdown download', () => {
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:coverage');
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('sales_overview_dashboard_coverage.md');
+    });
+
+    // The tool output usually arrives as a JSON string under a result key.
+    render(
+      <ShowResult open={true} onClose={vi.fn()} result={{ output: JSON.stringify(dashboardResult) }} run={baseRun} />,
+    );
+    fireEvent.click(screen.getByText('Dashboard coverage report'));
+
+    expect(click).toHaveBeenCalledTimes(1);
+    const blob = createObjectURL.mock.calls[0][0];
+    expect(blob.type).toBe('text/markdown;charset=utf-8');
+    expect(blob.size).toBe(dashboardResult.coverage_report.length);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:coverage');
+    click.mockRestore();
+  });
+
+  it('finds the report in a nested JSON-string tool output, once per dashboard', () => {
+    const nested = { text: 'done', crews: [{ raw: JSON.stringify(dashboardResult) }, dashboardResult] };
+    expect(findDashboardCoverage(nested)).toEqual([
+      { name: 'Sales Overview', markdown: dashboardResult.coverage_report },
+    ]);
+  });
+
+  it('offers nothing when the result is not a dashboard with a coverage report', () => {
+    const withoutCoverage = { ...dashboardResult, coverage_report: '' };
+    render(<ShowResult open={true} onClose={vi.fn()} result={withoutCoverage} run={baseRun} />);
+    expect(screen.queryByText('Dashboard coverage report')).toBeNull();
+  });
+});

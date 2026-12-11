@@ -23,6 +23,8 @@ These are extracted directly from PBI APIs (Admin Scanner, Execute Queries, XMLA
 | `column_overrides` | Extracted from DAX | Physical column name remappings |
 | `dim_alias_map` | Derived from relationships | PBI table name to SQL alias mapping |
 
+Two optional keys for the dimension tables a view joins (see "Dimension tables of a view" in [Tool 86](powerbi/tool-86-uc-metric-view-generator.md)): `max_dimension_table_columns` (default `30`; how many columns of one joined dimension table become dimensions, `0` for none) and `column_types` (`{"<table>": {"<column>": "<type>"}}`; the column types when no source view gives them, so a join of a number to a text key is compared as numbers).
+
 ---
 
 ## Config keys that cannot be fully automated
@@ -383,6 +385,7 @@ builds the metric views from `measures_json` + `mquery_json` and your enrichment
 
 - [Power BI tools reference](./powerbi/README.md): the tools that extract and translate PBI metadata
 - [Example crews and flows](./examples/README.md): importable UCMV pipeline definitions
+- [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md): the same config as a file on disk (`out/config/pipeline_config.json`) that you edit between `kasal run config` and `kasal run generate`
 - [PBI → UCMV pipeline architecture](./powerbi/ucmv-pipeline-architecture.md): end-to-end walkthrough of the extraction → config → generation → deploy flow, with the code location of each stage
 
 Back to the [documentation hub](./README.md).

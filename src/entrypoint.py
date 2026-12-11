@@ -339,6 +339,21 @@ class SPAMiddleware:
         await self.app(scope, receive, send)
 
 
+def _docs_file(docs_dir: str, name: str) -> "Path | None":
+    """The markdown page ``name`` under ``docs_dir``, or None.
+
+    A page may sit in a subfolder (``powerbi/README.md``). Anything that is not a
+    ``.md`` file, or that resolves outside ``docs_dir``, is not served.
+    """
+    if not name.endswith(".md"):
+        return None
+    root = Path(docs_dir).resolve()
+    candidate = (root / name).resolve()
+    if root not in candidate.parents or not candidate.is_file():
+        return None
+    return candidate
+
+
 def _apply_environment(updates: "dict[str, str]") -> None:
     """Export ``updates``, and push the database ones into ``Settings`` if it was
     already built (an import above can create it before the flags are read)."""
@@ -441,12 +456,11 @@ def build_app():
         docs_dir = os.path.join(frontend_static_dir, "docs")
         if os.path.exists(docs_dir):
 
-            @app.get("/docs/{filename}")
+            @app.get("/docs/{filename:path}")
             async def serve_docs(filename: str):
-                if filename.endswith(".md"):
-                    file_path = os.path.join(docs_dir, filename)
-                    if os.path.exists(file_path):
-                        return FileResponse(file_path, media_type="text/markdown")
+                file_path = _docs_file(docs_dir, filename)
+                if file_path is not None:
+                    return FileResponse(file_path, media_type="text/markdown")
                 raise HTTPException(status_code=404, detail="File not found")
 
     # Add middleware to serve frontend for all non-API routes

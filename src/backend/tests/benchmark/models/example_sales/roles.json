@@ -1,0 +1,11 @@
+[
+  {
+    "name": "Region",
+    "table_permissions": [
+      {
+        "table": "Dim_Customer",
+        "filter_expression": "Dim_Customer[region] = USERPRINCIPALNAME()"
+      }
+    ]
+  }
+]

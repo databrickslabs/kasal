@@ -1,0 +1,20 @@
+[
+  {
+    "from_table": "Fact_Sales",
+    "from_column": "customer_key",
+    "to_table": "Dim_Customer",
+    "to_column": "customer_key",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Fact_Sales",
+    "from_column": "order_date",
+    "to_table": "Dim_Calendar",
+    "to_column": "date",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  }
+]

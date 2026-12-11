@@ -40,7 +40,6 @@ from src.services.external.state import (
     is_terminal,
     to_external_state,
 )
-from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
 
@@ -320,34 +319,31 @@ async def start_run(
     if entity_type == "flow":
         return await _start_flow(caller, publication, entity_id, inputs, session)
 
-    from src.services.catalog.crews import CrewService
-    from src.services.catalog.run_lookup import crew_for_run
+    from src.services.catalog.crew_run_config import (
+        SavedCrewNotFound,
+        saved_crew_run_config,
+    )
     from src.services.execution.service import ExecutionService
 
-    # Read in the publication's workspace (the caller is narrowed to it above),
-    # like the agents and tasks the crew lists. crew_for_run coerces the string
-    # entity_id to the UUID the column binds; another workspace's crew, or an
-    # id that is not a UUID, reads as gone.
-    crew = await crew_for_run(CrewService(session), entity_id, caller.group_context)
-    if crew is None:
-        raise ValueError(f"Published crew {entity_id} no longer exists")
-
-    agents_yaml, tasks_yaml = await _crew_to_yaml(crew, session, caller.group_context)
-    if not agents_yaml or not tasks_yaml:
-        raise ValueError(
-            f"Published crew {publication.external_name!r} has no agents or tasks"
+    # The crew as it is saved, by the projection every launcher of a saved
+    # crew shares: its agents and tasks, the settings saved on it (process,
+    # manager model, reasoning) and its crew_id, all or nothing. Read in the
+    # publication's workspace (the caller is narrowed to it above); another
+    # workspace's crew, or an id that is not a UUID, reads as gone.
+    #
+    # The caller's arguments fill the crew's placeholders and nothing else. An
+    # argument naming an engine setting (ENGINE_INPUT_KEYS), or a crew that
+    # lost an agent or task row, is a BadRequestError: a 400 over A2A and the
+    # REST surface, a client error over MCP JSON-RPC. Before, reasoning_config
+    # was sent whether or not reasoning was on, and a caller could replace it.
+    try:
+        config = await saved_crew_run_config(
+            session, entity_id, caller.group_context, inputs
         )
-
-    config = CrewConfig(
-        agents_yaml=agents_yaml,
-        tasks_yaml=tasks_yaml,
-        inputs={
-            "reasoning_config": getattr(crew, "reasoning_config", None) or {},
-            **(inputs or {}),
-            "external_origin": caller.origin,
-        },
-        execution_type="crew",
-    )
+    except SavedCrewNotFound as gone:
+        raise ValueError(f"Published crew {entity_id} no longer exists") from gone
+    # Stamped after the check, so it is the server's value and not the caller's.
+    config.inputs = {**(config.inputs or {}), "external_origin": caller.origin}
 
     service = ExecutionService(session)
     created = await service.create_execution(
@@ -419,25 +415,6 @@ async def cancel_run(
         db=session,
     )
     return InvocationResult(run_id=run_id, state=ExternalTaskState.CANCELED)
-
-
-async def _crew_to_yaml(
-    crew: Any, session: Any, group_context: Optional[GroupContext]
-) -> tuple:
-    """A saved crew -> the agents_yaml/tasks_yaml the engine takes.
-
-    Delegates to ``catalog/crew_config.py``, which owns the projection because
-    the crews domain owns the data. Resume needs the same one — it rebuilds a
-    run from the crew as it is now — and two copies is two ways for an
-    externally-started run to differ from a resumed or a UI one.
-
-    ``group_context`` is the caller's, narrowed to the publication's workspace:
-    an imported crew can still list another workspace's agent and task ids, and
-    those must project as missing rows, not as that workspace's definitions.
-    """
-    from src.services.catalog.crew_config import build_crew_execution_config
-
-    return await build_crew_execution_config(session, crew, group_context)
 
 
 async def _start_flow(

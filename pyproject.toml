@@ -40,9 +40,16 @@ path = "hatch_build.py"
 [tool.hatch.build.targets.wheel]
 packages = ["packaging/kasal"]
 
+# Everything under packaging/kasal ships, data files included (hatchling takes
+# the whole package directory, so kasal/sdk/templates/* needs no extra entry).
+#
+# kasal/_examples carries the example crew and flow definitions that
+# `kasal init` copies into a new project. They live with the documentation
+# (src/docs/examples) and are mapped in rather than duplicated.
 [tool.hatch.build.targets.wheel.force-include]
 "src/backend/src" = "kasal/_app/src"
 "src/frontend_static" = "kasal/_app/frontend_static"
+"src/docs/examples" = "kasal/_examples"
 
 # The sdist carries only what the wheel build needs — never node_modules or
 # the dev tree. frontend_static is a gitignored build artifact, and hatchling
@@ -58,6 +65,7 @@ include = [
   "packaging/kasal/**",
   "src/backend/pyproject.toml",
   "src/backend/src/**",
+  "src/docs/examples/**",
 ]
 exclude = ["**/__pycache__", "**/.DS_Store"]
 

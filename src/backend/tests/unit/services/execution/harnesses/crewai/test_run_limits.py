@@ -15,6 +15,7 @@ only the HTTP client faked. Four things are pinned:
 """
 
 import itertools
+import json
 import threading
 import time
 from types import SimpleNamespace
@@ -58,14 +59,20 @@ class _Search(KasalBaseTool):
         return self.reply
 
 
-def _tool_calls(*names):
-    calls = [
-        SimpleNamespace(
-            id=f"call-{next(_ids)}",
-            function=SimpleNamespace(name=name, arguments='{"q":"x"}'),
+def _tool_calls(*names, fixed=False):
+    """One round of calls. By default every call asks a new question, because
+    CrewAI stops an agent that makes the same call, with the same result, five
+    times (see ``TestRepeatedCallStop``). ``fixed`` repeats one call on purpose."""
+    calls = []
+    for name in names:
+        n = next(_ids)
+        query = "x" if fixed else f"query {n}"
+        calls.append(
+            SimpleNamespace(
+                id=f"call-{n}",
+                function=SimpleNamespace(name=name, arguments=json.dumps({"q": query})),
+            )
         )
-        for name in names
-    ]
     message = SimpleNamespace(content=None, tool_calls=calls, reasoning_content=None)
     return SimpleNamespace(
         choices=[SimpleNamespace(message=message, finish_reason="tool_calls")],
@@ -85,12 +92,16 @@ class _Client:
     """A model that wants ``tool_rounds`` searches, then answers.
 
     Honest about tools: offered none, it can only answer in text — which is
-    what the cap forced, and how a real model behaves.
+    what the cap forced, and how a real model behaves. ``fixed`` makes every
+    search the same call (a model stuck in a loop).
     """
 
-    def __init__(self, tool_rounds=10_000, per_round=1, delay=0.0, final=None):
+    def __init__(
+        self, tool_rounds=10_000, per_round=1, delay=0.0, final=None, fixed=False
+    ):
         self.tool_rounds, self.per_round, self.delay = tool_rounds, per_round, delay
         self.final = final or "finished after every search"
+        self.fixed = fixed
         self.requests = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -101,7 +112,7 @@ class _Client:
         if not params.get("tools"):
             return _text("forced answer without tools")
         if sum(self.requests) <= self.tool_rounds:
-            return _tool_calls(*["search"] * self.per_round)
+            return _tool_calls(*["search"] * self.per_round, fixed=self.fixed)
         return _text(self.final)
 
 
@@ -195,6 +206,60 @@ class TestToolsArePastTheOldCap:
         result, _ = _kickoff(harness, transport, client, crew)
 
         assert len(tool.runs) == 16
+        assert result.raw == "finished after every search"
+
+
+class _Progress(_Search):
+    """Same call every time, but each answer says something new."""
+
+    def _run(self, q: str) -> str:
+        self.runs.append(threading.current_thread().name)
+        return f"still running: {len(self.runs)} of 9 steps done"
+
+
+class TestRepeatedCallStop:
+    """CrewAI 1.15 stops an agent that makes the same call, with the same
+    arguments and the same result, for the fifth time in one execution
+    (``MAX_REPEATED_TOOL_CALLS``). Kasal keeps that stop: the run ends with
+    the message, not with a silent loop. These pin where it sits."""
+
+    def test_the_fifth_identical_call_ends_the_task_with_the_message(self):
+        from crewai.tools.tool_failure import ToolExecutionFailedError
+
+        transport, tool = LLM(model="gpt-4o"), _Search()
+        harness, _, _, crew = _crew(transport, tool)
+
+        with pytest.raises(ToolExecutionFailedError) as raised:
+            _kickoff(harness, transport, _Client(fixed=True), crew)
+
+        assert len(tool.runs) == 5, "the fifth call ran, then the stop"
+        record = raised.value.record
+        assert record.tool_name == "search"
+        assert record.agent_role == "R"
+        assert "same arguments 5 times" in str(raised.value)
+        assert "not making progress" in str(raised.value)
+
+    def test_four_identical_calls_are_still_allowed(self):
+        transport, tool = LLM(model="gpt-4o"), _Search()
+        harness, _, tasks, crew = _crew(transport, tool)
+
+        result, _ = _kickoff(
+            harness, transport, _Client(tool_rounds=4, fixed=True), crew
+        )
+
+        assert len(tool.runs) == 4
+        assert result.raw == "finished after every search"
+        assert getattr(tasks[0].output, "degraded", None) is not True
+
+    def test_identical_calls_with_new_answers_are_not_stopped(self):
+        transport, tool = LLM(model="gpt-4o"), _Progress()
+        harness, _, _, crew = _crew(transport, tool)
+
+        result, _ = _kickoff(
+            harness, transport, _Client(tool_rounds=7, fixed=True), crew
+        )
+
+        assert len(tool.runs) == 7
         assert result.raw == "finished after every search"
 
 

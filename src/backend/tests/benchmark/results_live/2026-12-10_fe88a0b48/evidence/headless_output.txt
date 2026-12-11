@@ -1,0 +1,109 @@
+## run (a): kasal run config (Power BI model -> proposed config; the config's model read has inline rows and is not used for generate, see the record's note)
+config: COMPLETED
+config: COMPLETED — 9 file(s) in <project>/out_a/config
+## run (a), default options: kasal run generate deploy check --out out_a
+START 2026-12-10T19:52:03Z
+generate: warning: ${output:config/visual_usage_index.json}, ${output:config/implicit_column_measures.json}, ${output:config/report_scope.json} use the existing files from an earlier invocation — name 'config' before 'generate' to write them anew
+settings: warning: generate may run longer than 45 minutes (timeout_minutes) and sign in with a CLI profile, whose token lasts about an hour and is not renewed — for a long run use databricks.auth: env with a service principal
+  func_info = _get_func_info_if_type_hint_supported(predict_attr)
+(Background on this error at: https://<workspace-host>/...)
+    raise SeederIncomplete("tools", tools_error, len(tools_data))
+    raise SeederIncomplete("tools", tools_error, len(tools_data))
+starting Kasal in-process (data in <project>/.kasal)
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: RUNNING
+generate: COMPLETED
+generate: COMPLETED — 11 file(s) in <project>/out_a/generate
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: RUNNING
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_a/deploy
+dashboard_report: enabled tool(s) 78 for this workspace
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: RUNNING
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_a/dashboard_report
+dashboard_mapping: enabled tool(s) 94 for this workspace
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: RUNNING
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_a/dashboard_mapping
+dashboard_publish: enabled tool(s) 95 for this workspace
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: RUNNING
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_a/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl5 example_sales' at /Workspace/Shared/kasal_bench_hl5 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_a/dashboard_publish/coverage.md
+check: imported crew 'Metric View Deployer'
+check: started as <id>
+check: RUNNING
+check: COMPLETED
+check: COMPLETED — 2 file(s) in <project>/out_a/check
+2026-12-10 20:54:30,125 - WARNING - Process execution CANCELLED for <id>
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+check            COMPLETED              <id>
+Dashboard: 'kasal_bench_hl5 example_sales' at /Workspace/Shared/kasal_bench_hl5 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_a/dashboard_publish/coverage.md
+Output: <project>/out_a
+client_session: <aiohttp.client.ClientSession object at 0x31c627010>
+EXIT 0
+END 2026-12-10T19:54:36Z
+## run (b), calendar_rows: calendar: kasal run generate deploy check --out out_b --var calendar_rows=calendar
+START 2026-12-10T19:55:27Z
+generate: warning: ${output:config/visual_usage_index.json}, ${output:config/implicit_column_measures.json}, ${output:config/report_scope.json} use the existing files from an earlier invocation — name 'config' before 'generate' to write them anew
+settings: warning: generate may run longer than 45 minutes (timeout_minutes) and sign in with a CLI profile, whose token lasts about an hour and is not renewed — for a long run use databricks.auth: env with a service principal
+  func_info = _get_func_info_if_type_hint_supported(predict_attr)
+starting Kasal in-process (data in <project>/.kasal)
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: RUNNING
+generate: COMPLETED
+generate: COMPLETED — 11 file(s) in <project>/out_b/generate
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: RUNNING
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_b/deploy
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: RUNNING
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_b/dashboard_report
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: RUNNING
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_b/dashboard_mapping
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: RUNNING
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_b/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl5 example_sales' at /Workspace/Shared/kasal_bench_hl5 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_b/dashboard_publish/coverage.md
+check: imported crew 'Metric View Deployer'
+check: started as <id>
+check: RUNNING
+check: COMPLETED
+check: COMPLETED — 2 file(s) in <project>/out_b/check
+Task was destroyed but it is pending!
+task: <Task pending name='Task-8' coro=<logs_writer_loop() running at /private/tmp/hl5/wt/src/backend/src/services/execution/logs/writer.py:379> wait_for=<Future pending cb=[Task.task_wakeup()]> cb=[gather.<locals>._done_callback() at /Library/Frameworks/Python.framework/Versions/3.11/lib/python3.11/asyncio/tasks.py:764]>
+2026-12-10 20:57:55,413 - WARNING - Process execution CANCELLED for <id>
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+check            COMPLETED              <id>
+Dashboard: 'kasal_bench_hl5 example_sales' at /Workspace/Shared/kasal_bench_hl5 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_b/dashboard_publish/coverage.md
+Output: <project>/out_b
+client_session: <aiohttp.client.ClientSession object at 0x324f5e690>
+EXIT 0
+END 2026-12-10T19:57:56Z

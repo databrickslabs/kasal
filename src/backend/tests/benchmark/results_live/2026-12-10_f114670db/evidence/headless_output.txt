@@ -1,0 +1,65 @@
+## run (a), default options: kasal run generate deploy
+generate: enabled tool(s) 86 for this workspace
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: COMPLETED
+generate: COMPLETED — 10 file(s) in <project>/out_a/generate
+deploy: enabled tool(s) 88 for this workspace
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_a/deploy
+dashboard_report: enabled tool(s) 78 for this workspace
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: COMPLETED
+dashboard_report: FAILED — the Power BI Report References Tool gave no report as JSON (set output_format: json and result_as_answer: true for it); its answer: { "value": "I'll help you extract visual-to-measure and visual-to-table references from Power BI reports. However, I need you to provide the configuration parameters first.\n\nPlease provide the follo (details: <project>/.kasal/logs/crew.log)
+dashboard_report: did not succeed; skipping dashboard_mapping, dashboard_publish
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report FAILED                 <id>
+dashboard_mapping SKIPPED                -
+dashboard_publish SKIPPED                -
+
+## run (a), dashboard steps named again
+dashboard_mapping: warning: ${output:deploy/deployed_views.json} uses the existing file from an earlier invocation — name 'deploy' before 'dashboard_mapping' to write it anew
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: COMPLETED
+dashboard_report: FAILED — the Power BI Report References Tool gave no report as JSON (set output_format: json and result_as_answer: true for it); its answer: { "value": "I'll help you extract visual-to-measure and visual-to-table references from Power BI reports. However, I need you to provide the configuration parameters first.\n\nPlease provide the follo (details: <project>/.kasal/logs/crew.log)
+dashboard_report: did not succeed; skipping dashboard_mapping, dashboard_publish
+dashboard_report FAILED                 <id>
+dashboard_mapping SKIPPED                -
+dashboard_publish SKIPPED                -
+
+## run (b), calendar_rows: calendar, report crew prompt patched in the project: kasal run generate deploy
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: COMPLETED
+generate: COMPLETED — 10 file(s) in <project>/out_b/generate
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_b/deploy
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_b/dashboard_report
+dashboard_mapping: enabled tool(s) 94 for this workspace
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_b/dashboard_mapping
+dashboard_publish: enabled tool(s) 95 for this workspace
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_b/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl example_sales' at /Workspace/Shared/kasal_bench_hl example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_b/dashboard_publish/coverage.md
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+Dashboard: 'kasal_bench_hl example_sales' at /Workspace/Shared/kasal_bench_hl example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_b/dashboard_publish/coverage.md
+Output: <project>/out_b

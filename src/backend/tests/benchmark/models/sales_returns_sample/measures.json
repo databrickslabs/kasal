@@ -1,0 +1,350 @@
+[
+  {
+    "measure_name": "net_sales",
+    "original_name": "Net Sales",
+    "dax_expression": "CALCULATE(SUM(Sales[Amount]),Sales[Status]=\"Sold\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "product_top_n",
+    "original_name": "Product Top N",
+    "dax_expression": "SWITCH( TRUE(), ISINSCOPE('Product'[Product]), RANKX(ALL('Product'[Product]),[Net Sales],,DESC), ISINSCOPE('Product'[Segment]), RANKX(ALL('Product'[Segment]),[Net Sales],,DESC), RANKX(ALL('Product'[Category]),[Net Sales],,DESC) )",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "product_sales_top_3",
+    "original_name": "Product Sales Top 3",
+    "dax_expression": "IF([Product Top N]<4,[Net Sales],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "product_sales_other",
+    "original_name": "Product Sales Other",
+    "dax_expression": "IF([Product Top N]>3,[Net Sales],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_sales_pm",
+    "original_name": "Net Sales PM",
+    "dax_expression": "CALCULATE([Net Sales],PREVIOUSMONTH('Calendar'[Date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "last_2_months_net_sales",
+    "original_name": "Last 2 Months Net Sales",
+    "dax_expression": "[Net Sales]+[Net Sales PM]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "store_top_n",
+    "original_name": "Store Top N",
+    "dax_expression": "RANKX(ALL('Store'[Store]),[Net Sales],,DESC)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "store_sales_other",
+    "original_name": "Store Sales Other",
+    "dax_expression": "IF([Store Top N]>3,[Net Sales],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "store_sales_top_3",
+    "original_name": "Store Sales Top 3",
+    "dax_expression": "IF([Store Top N]<4,[Net Sales],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_sales_variance",
+    "original_name": "Net Sales Variance",
+    "dax_expression": "[Net Sales]-[Net Sales PM]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_sales_variance_pct",
+    "original_name": "Net Sales Variance %",
+    "dax_expression": "DIVIDE([Net Sales],[Net Sales PM],0)-1",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_sales_indicator",
+    "original_name": "Net Sales Indicator",
+    "dax_expression": "CONCATENATE(IF([Net Sales Variance %]<=0,\"\",\"+\"),FORMAT([Net Sales Variance %],\"0.0%\"))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_sold",
+    "original_name": "Units Sold",
+    "dax_expression": "CALCULATE(SUM(Sales[Unit]),Sales[Status]=\"Sold\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_sold_pm",
+    "original_name": "Units Sold PM",
+    "dax_expression": "CALCULATE([Units Sold],PREVIOUSMONTH('Calendar'[Date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_sold_variance_pct",
+    "original_name": "Units Sold Variance %",
+    "dax_expression": "DIVIDE([Units Sold],[Units Sold PM],0)-1",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_sold_indicator",
+    "original_name": "Units Sold Indicator",
+    "dax_expression": "CONCATENATE(IF([Units Sold Variance %]<=0,\"\",\"+\"),FORMAT([Units Sold Variance %],\"0.0%\"))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returns",
+    "original_name": "Returns",
+    "dax_expression": "CALCULATE(SUM(Sales[Amount]),Sales[Status]=\"Returned\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returns_pm",
+    "original_name": "Returns PM",
+    "dax_expression": "CALCULATE([Returns],PREVIOUSMONTH('Calendar'[Date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "last_2_months_returns",
+    "original_name": "Last 2 Months Returns",
+    "dax_expression": "[Returns]+[Returns PM]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returns_variance",
+    "original_name": "Returns Variance",
+    "dax_expression": "[Returns]-[Returns PM]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returns_variance_pct",
+    "original_name": "Returns Variance %",
+    "dax_expression": "(DIVIDE([Returns],[Returns PM],0)-1)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_returned",
+    "original_name": "Units Returned",
+    "dax_expression": "CALCULATE(SUM(Sales[Unit]),Sales[Status]=\"Returned\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_returned_pm",
+    "original_name": "Units Returned PM",
+    "dax_expression": "CALCULATE([Units Returned],PREVIOUSMONTH('Calendar'[Date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_returned_variance_pct",
+    "original_name": "Units Returned Variance %",
+    "dax_expression": "DIVIDE([Units Returned],[Units Returned PM],0)-1",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returns_indicator",
+    "original_name": "Returns Indicator",
+    "dax_expression": "CONCATENATE(IF([Returns Variance %]<=0,\"\",\"+\"),FORMAT([Returns Variance %],\"0.0%\"))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "productr_top_n",
+    "original_name": "ProductR Top N",
+    "dax_expression": "SWITCH( TRUE(), ISINSCOPE('Product'[Product]), RANKX(ALL('Product'[Product]),[Returns],,DESC), ISINSCOPE('Product'[Segment]), RANKX(ALL('Product'[Segment]),[Returns],,DESC), RANKX(ALL('Product'[Category]),[Returns],,DESC) )",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "product_returns_other",
+    "original_name": "Product Returns Other",
+    "dax_expression": "IF([ProductR Top N]>3,[Returns],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "product_returns_top_3",
+    "original_name": "Product Returns Top 3",
+    "dax_expression": "IF([ProductR Top N]<4,[Returns],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "storer_top_n",
+    "original_name": "StoreR Top N",
+    "dax_expression": "RANKX(ALL('Store'[Store]),[Returns],,DESC)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "store_returns_other",
+    "original_name": "Store Returns Other",
+    "dax_expression": "IF([StoreR Top N]>3,[Returns],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returns_sales_top_3",
+    "original_name": "Returns Sales Top 3",
+    "dax_expression": "IF([StoreR Top N]<4,[Returns],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_returned_indicator",
+    "original_name": "Units Returned Indicator",
+    "dax_expression": "CONCATENATE(IF([Returns Variance %]<=0,\"\",\"+\"),FORMAT([Returns Variance %],\"0.0%\"))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "return_rate",
+    "original_name": "Return Rate",
+    "dax_expression": "DIVIDE((ROUND(((DIVIDE([Returns],SUM(Sales[Amount]),0))*100),0)),100,0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "pct_return_rate_value",
+    "original_name": "% Return Rate Value",
+    "dax_expression": "SELECTEDVALUE('% Return Rate'[% Return Rate])/100",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_units_returned",
+    "original_name": "WIF Units Returned",
+    "dax_expression": "IF([Units Returned]-[WIF Units Returned Average]<0,0,[Units Returned]-[WIF Units Returned Average])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_units_returned_average",
+    "original_name": "WIF Units Returned Average",
+    "dax_expression": "DIVIDE([WIF Units Returned Difference],CALCULATE(DISTINCTCOUNT('Calendar'[Date]), ALL('Calendar')),0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_units_returned_difference",
+    "original_name": "WIF Units Returned Difference",
+    "dax_expression": "[WIF Units Returned_1]-[WIF Units Returned_2]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_units_returned_1",
+    "original_name": "WIF Units Returned_1",
+    "dax_expression": "CALCULATE([Units Returned], ALLSELECTED('Calendar'[Date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_units_returned_2",
+    "original_name": "WIF Units Returned_2",
+    "dax_expression": "CALCULATE([WIF Adjusted Units Returned], ALLSELECTED('Calendar'[Date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_adjusted_units_returned",
+    "original_name": "WIF Adjusted Units Returned",
+    "dax_expression": "DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_adjusted_net_sales",
+    "original_name": "WIF Adjusted Net Sales",
+    "dax_expression": "(SUM(Sales[Unit])*[WIF Price per Unit])-DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)*[WIF Price per Unit]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_price_per_unit",
+    "original_name": "WIF Price per Unit",
+    "dax_expression": "DIVIDE([Net Sales],[Units Sold],0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_profit",
+    "original_name": "WIF Profit",
+    "dax_expression": "IF([WIF Same]=0,0,IF(ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)<0,0,ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "profit_difference",
+    "original_name": "Profit Difference",
+    "dax_expression": "DIVIDE([WIF Adjusted Sales],[Net Sales],0)-1",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_adjusted_sales",
+    "original_name": "WIF Adjusted Sales",
+    "dax_expression": "[WIF Units Returned_1]*[WIF Price per Unit]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_sales",
+    "original_name": "WIF Sales",
+    "dax_expression": "CALCULATE([Net Sales],ALL('Calendar'[Date].[Month]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_same",
+    "original_name": "WIF Same",
+    "dax_expression": "IF([% Return Rate Value]>=CALCULATE([Return Rate],ALL(Store[Type]),ALL(Store[Store])),0,1)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_forecast",
+    "original_name": "WIF Forecast",
+    "dax_expression": "[Net Sales]+[WIF Profit]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_total_forecast",
+    "original_name": "WIF Total Forecast",
+    "dax_expression": "CALCULATE([WIF Forecast],ALL('Calendar'[Date].[Month]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_total_profit",
+    "original_name": "WIF Total Profit",
+    "dax_expression": "CALCULATE([WIF Profit],ALL('Calendar'[Date].[Month]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_sales_label",
+    "original_name": "Net Sales Label",
+    "dax_expression": "CONCATENATE(\"\",FORMAT([Net Sales],\"$0,000\"))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "wif_profit_difference",
+    "original_name": "WIF Profit Difference",
+    "dax_expression": "DIVIDE([WIF Forecast],[Net Sales],0)-1",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "profit_indicator",
+    "original_name": "Profit Indicator",
+    "dax_expression": "CONCATENATE(IF([WIF Profit Difference]<=0,\"\",\"+\"),FORMAT([WIF Profit Difference],\"0.0%\"))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "total_return_rate",
+    "original_name": "Total Return Rate",
+    "dax_expression": "CALCULATE([Return Rate],ALL('Calendar'[Date].[Month]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "association",
+    "original_name": "Association",
+    "dax_expression": "VALUE(CONCATENATE([Product Top N],(SUM(Association[Importance]))))",
+    "proposed_allocation": "Association"
+  },
+  {
+    "measure_name": "info_tooltip",
+    "original_name": "Info Tooltip",
+    "dax_expression": "\"image link removed\"",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "lift_label",
+    "original_name": "Lift Label",
+    "dax_expression": "CONCATENATE(FORMAT(SUM(Association[Importance]),\"0.0\"),\"x\")",
+    "proposed_allocation": "Association"
+  },
+  {
+    "measure_name": "info_tooltip_2",
+    "original_name": "Info Tooltip 2",
+    "dax_expression": "\"image link removed\"",
+    "proposed_allocation": "Sales"
+  }
+]

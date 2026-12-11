@@ -1,0 +1,559 @@
+{
+  "schema_version": 1,
+  "model": "sales_returns_sample",
+  "date": "2026-12-09",
+  "kasal_commit": "e8edb21f8",
+  "llm_endpoint": null,
+  "run_kind": "reference",
+  "label": "live: deployed, checked and compared with reference SQL on the source tables, not with Power BI",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 47,
+  "business_translated": 33,
+  "business_share_translated": 70.2,
+  "business_measures_at_or_above_bar": 33,
+  "business_share_at_bar": 70.2,
+  "business_translated_exact": 17,
+  "business_translated_with_stated_difference": 16,
+  "measures_in_scope": 58,
+  "translated": 34,
+  "translated_exact": 18,
+  "translated_with_stated_difference": 16,
+  "untranslated": 24,
+  "untranslated_by_reason": {
+    "ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)": 2,
+    "DIVIDE sub-expression not translatable": 1,
+    "FORMAT function (display-only)": 7,
+    "a text literal (display only, not a number)": 2,
+    "depends on [Product Top N], which is not translated": 1,
+    "depends on [WIF Adjusted Sales], which is not translated": 1,
+    "depends on [WIF Units Returned Average], which is not translated": 1,
+    "depends on [WIF Units Returned Difference], which is not translated": 1,
+    "depends on [WIF Units Returned_1], which is not translated": 2,
+    "return_rate is not one aggregate: a window applies to one aggregate only": 1,
+    "uses a measure with removed filter context that is not in this view": 3,
+    "wif_forecast is not one aggregate: a window applies to one aggregate only": 1,
+    "wif_profit is not one aggregate: a window applies to one aggregate only": 1
+  },
+  "compared": 34,
+  "cells_compared": 869,
+  "cells_matching": 869,
+  "measures_at_or_above_bar": 34,
+  "share_at_bar": 58.6,
+  "by_class": {
+    "arithmetic": {
+      "business": true,
+      "in_scope": 20,
+      "translated": 18,
+      "at_or_above_bar": 18
+    },
+    "calculate_filter": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": 4
+    },
+    "context_removal": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 2,
+      "at_or_above_bar": 2
+    },
+    "rank": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": 4
+    },
+    "time_intelligence": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": 4
+    },
+    "what_if": {
+      "business": true,
+      "in_scope": 11,
+      "translated": 1,
+      "at_or_above_bar": 1
+    },
+    "display": {
+      "business": false,
+      "in_scope": 10,
+      "translated": 0,
+      "at_or_above_bar": 0
+    },
+    "selected_value": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": 1
+    }
+  },
+  "run_time_seconds": 103.9,
+  "measures": [
+    {
+      "name": "Net Sales",
+      "class": "calculate_filter",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Top N",
+      "class": "rank",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a product member; group by product · Power BI ranks the Product level's other branches at the other visual levels; this view ranks the members of the dimension only"
+    },
+    {
+      "name": "Product Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    },
+    {
+      "name": "Product Sales Other",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    },
+    {
+      "name": "Net Sales PM",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Last 2 Months Net Sales",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Top N",
+      "class": "rank",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a store member; group by store"
+    },
+    {
+      "name": "Store Sales Other",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    },
+    {
+      "name": "Store Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    },
+    {
+      "name": "Net Sales Variance",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Variance %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold",
+      "class": "calculate_filter",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold PM",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Sold Variance %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns",
+      "class": "calculate_filter",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns PM",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Last 2 Months Returns",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns Variance",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns Variance %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned",
+      "class": "calculate_filter",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned PM",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Returned Variance %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "ProductR Top N",
+      "class": "rank",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a product member; group by product · Power BI ranks the Product level's other branches at the other visual levels; this view ranks the members of the dimension only"
+    },
+    {
+      "name": "Product Returns Other",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    },
+    {
+      "name": "Product Returns Top 3",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    },
+    {
+      "name": "StoreR Top N",
+      "class": "rank",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a store member; group by store"
+    },
+    {
+      "name": "Store Returns Other",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    },
+    {
+      "name": "Returns Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": "rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    },
+    {
+      "name": "Units Returned Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Return Rate",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "% Return Rate Value",
+      "class": "selected_value",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Units Returned Average], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned Average",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Units Returned Difference], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned Difference",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Units Returned_1], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned_1",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned_2",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "DIVIDE sub-expression not translatable",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Net Sales",
+      "class": "what_if",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Price per Unit",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Profit",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "uses a measure with removed filter context that is not in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Adjusted Sales], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Sales",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Units Returned_1], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Sales",
+      "class": "context_removal",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Same",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "return_rate is not one aggregate: a window applies to one aggregate only",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Forecast",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "uses a measure with removed filter context that is not in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Total Forecast",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "wif_forecast is not one aggregate: a window applies to one aggregate only",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Total Profit",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "wif_profit is not one aggregate: a window applies to one aggregate only",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "uses a measure with removed filter context that is not in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "Profit Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Total Return Rate",
+      "class": "context_removal",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": "",
+      "stated_difference": null
+    },
+    {
+      "name": "Association",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Product Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Info Tooltip",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a text literal (display only, not a number)",
+      "stated_difference": null
+    },
+    {
+      "name": "Lift Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Info Tooltip 2",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a text literal (display only, not a number)",
+      "stated_difference": null
+    }
+  ]
+}

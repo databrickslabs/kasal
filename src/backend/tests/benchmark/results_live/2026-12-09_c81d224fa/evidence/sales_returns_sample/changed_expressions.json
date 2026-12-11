@@ -1,0 +1,30 @@
+{
+  "changed": [
+    {
+      "measure": "Sales.last_2_months_net_sales",
+      "now": "CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0) + COALESCE(MEASURE(net_sales_pm), 0)) END",
+      "previous": "CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0)+COALESCE(MEASURE(net_sales_pm), 0)) END",
+      "whitespace_only": true
+    },
+    {
+      "measure": "Sales.last_2_months_returns",
+      "now": "CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0) + COALESCE(MEASURE(returns_pm), 0)) END",
+      "previous": "CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0)+COALESCE(MEASURE(returns_pm), 0)) END",
+      "whitespace_only": true
+    },
+    {
+      "measure": "Sales.net_sales_variance",
+      "now": "CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0) - COALESCE(MEASURE(net_sales_pm), 0)) END",
+      "previous": "CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0)-COALESCE(MEASURE(net_sales_pm), 0)) END",
+      "whitespace_only": true
+    },
+    {
+      "measure": "Sales.returns_variance",
+      "now": "CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0) - COALESCE(MEASURE(returns_pm), 0)) END",
+      "previous": "CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0)-COALESCE(MEASURE(returns_pm), 0)) END",
+      "whitespace_only": true
+    }
+  ],
+  "compared_with": "2026-12-09_e8edb21f8/evidence/metric_views",
+  "expressions_compared": 44
+}

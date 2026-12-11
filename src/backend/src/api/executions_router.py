@@ -85,6 +85,14 @@ async def create_execution(
     Returns:
         Dict with execution_id, status, and run_name
     """
+    # Admins, editors and operators: every role may run (core/permissions.py),
+    # whatever the execution_type (a chat turn, a crew, a flow). What this
+    # refuses is a caller with NO resolved role, for whom the resolver failed
+    # closed (utils/user_context._least_privileged_role). Runs started inside
+    # the server (schedules, triggers, chat generation) call the service.
+    if not check_role_in_context(group_context, ["admin", "editor", "operator"]):
+        raise ForbiddenError("Only admins, editors and operators can start a run")
+
     # Get appropriate logger based on config type (flow vs crew)
     exec_logger = get_execution_logger(
         config.model_dump() if hasattr(config, "model_dump") else {}

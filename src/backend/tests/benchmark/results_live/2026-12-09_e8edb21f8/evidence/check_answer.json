@@ -1,0 +1,149 @@
+{
+ "mode": "check",
+ "results": {
+  "Sales": {
+   "failing": 0,
+   "measures": 36,
+   "per_measure": {
+    "amount_all": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    },
+    "last_2_months_net_sales": {
+     "status": "ok"
+    },
+    "last_2_months_returns": {
+     "status": "ok"
+    },
+    "net_sales": {
+     "status": "ok"
+    },
+    "net_sales_pm": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    },
+    "net_sales_variance": {
+     "status": "ok"
+    },
+    "net_sales_variance_pct": {
+     "status": "ok"
+    },
+    "pct_return_rate_value": {
+     "status": "ok"
+    },
+    "product_returns_other": {
+     "status": "ok"
+    },
+    "product_returns_top_3": {
+     "status": "ok"
+    },
+    "product_sales_other": {
+     "status": "ok"
+    },
+    "product_sales_top_3": {
+     "status": "ok"
+    },
+    "product_top_n": {
+     "status": "ok"
+    },
+    "productr_top_n": {
+     "status": "ok"
+    },
+    "return_rate": {
+     "status": "ok"
+    },
+    "returns": {
+     "status": "ok"
+    },
+    "returns_all": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    },
+    "returns_pm": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    },
+    "returns_sales_top_3": {
+     "status": "ok"
+    },
+    "returns_variance": {
+     "status": "ok"
+    },
+    "returns_variance_pct": {
+     "status": "ok"
+    },
+    "store_returns_other": {
+     "status": "ok"
+    },
+    "store_sales_other": {
+     "status": "ok"
+    },
+    "store_sales_top_3": {
+     "status": "ok"
+    },
+    "store_top_n": {
+     "status": "ok"
+    },
+    "storer_top_n": {
+     "status": "ok"
+    },
+    "total_return_rate": {
+     "status": "ok"
+    },
+    "units_returned": {
+     "status": "ok"
+    },
+    "units_returned_pm": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    },
+    "units_returned_variance_pct": {
+     "status": "ok"
+    },
+    "units_sold": {
+     "status": "ok"
+    },
+    "units_sold_pm": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    },
+    "units_sold_variance_pct": {
+     "status": "ok"
+    },
+    "wif_adjusted_net_sales": {
+     "status": "ok"
+    },
+    "wif_price_per_unit": {
+     "status": "ok"
+    },
+    "wif_sales": {
+     "grouped_by": "Date_month",
+     "groups": 35,
+     "status": "ok"
+    }
+   },
+   "slow": 0,
+   "status": "ok",
+   "view_name": "main.kasal_bench_ms.sales"
+  }
+ },
+ "summary": {
+  "differs": 0,
+  "error": 0,
+  "external_additive_change": 0,
+  "failing": 0,
+  "measures_failing": 0,
+  "missing": 0,
+  "not_metric_view": 0,
+  "ok": 1,
+  "skipped": 0,
+  "total": 1,
+  "verified": 0
+ }
+}

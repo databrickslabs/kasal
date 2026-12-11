@@ -1,0 +1,394 @@
+# Kasal without the UI: the Power BI -> Unity Catalog Metric View pipeline.
+#
+#   kasal validate              check this file and the crew / flow files (offline)
+#   kasal run config            1. read the Power BI model, propose the pipeline config
+#   kasal run generate          2. write the metric views (YAML + SQL)
+#   kasal run deploy            3. dry run: list what would be created. Nothing is sent to Databricks
+#                                  With dry_run: false it creates the views and then, in the same
+#                                  command, the AI/BI dashboard of the report (`dashboard: true`)
+#   kasal run config generate deploy
+#                               the whole migration, in order, stopping at the first run that fails
+#   kasal run pipeline          config -> generate -> validate -> Genie space as ONE flow run
+#   kasal run config generate --models models.csv
+#                               the same runs once per Power BI model of a list (see `models` below)
+#   kasal run config benchmark benchmark_check --results results --var benchmark_model=NAME
+#                               measure what is translated and how much agrees with Power BI
+#                               (see the `benchmark` run below)
+#
+# Values in ${...} are filled in when a run starts:
+#   ${var:NAME}         a value from `variables` below (or --var NAME=VALUE)
+#   ${secret:NAME}      a credential: the environment variable KASAL_SECRET_<NAME> if set,
+#                       otherwise the key `secrets.keys.NAME` of the Databricks secret scope
+#   ${env:NAME}         an environment variable
+#   ${file:PATH}        the content of a file of yours, relative to this file
+#   ${output:RUN/FILE}  a file another run wrote: <output_dir>/RUN/FILE (follows --out)
+# This file holds no secret. `kasal validate` warns about a credential typed in here.
+#
+# When a run has started, the files the last run of that name wrote under output_dir are
+# removed, so what is there is the result of this run and never a leftover. A run that could
+# not start (no sign-in, a secret that cannot be read) leaves the last result where it was.
+# Only files this command writes are removed; anything else in the folder is yours and stays.
+#
+# Four things can only be said on the command line, never here or in the environment,
+# because this file may come from someone else and must not decide them for itself:
+#   --allow-host HOST   confirm the host of server.url (needed for any server but this machine:
+#                       the run and its credentials are sent there)
+#   --trust             allow what only a file you wrote or reviewed should do: a crew that
+#                       executes code, ${env:} / ${file:} in `inputs`, a ${file:} outside this
+#                       folder, an address in a crew file on a tool that gets a credential
+#   --replace           on a deployed server: overwrite a crew / flow of the same name
+#   --enable-tools      on a deployed server: switch on the tools a run needs (admin)
+# Without the flag the run is refused, nothing is changed, and the message names the flag.
+
+version: 1
+
+server:
+  url: ""              # empty: run in-process, no port and no UI. Or the URL of a deployed Kasal;
+                       # then pass --allow-host <its host> to `kasal run` and `kasal validate`.
+                       # [KASAL_SERVER_URL] sets it from the environment: check it is not set by accident.
+  data_dir: .kasal     # in-process only: the local database and logs. One command at a time uses it.
+
+databricks:
+  profile: DEFAULT     # Databricks CLI profile (`databricks auth login --profile ...`). [DATABRICKS_CONFIG_PROFILE]
+  auth: profile        # profile: sign in with that profile. Its token lasts about an hour and is not
+                       #          renewed during an in-process run.
+                       # env:     use DATABRICKS_* as they are (CI, a service principal). No profile is
+                       #          read, for secrets either. Use this for runs longer than 45 minutes.
+
+secrets:
+  scope: powerbi       # Databricks secret scope that holds the Power BI credentials. [KASAL_SECRET_SCOPE]
+  keys:                # name used in ${secret:NAME} -> key inside the scope
+    tenant_id: tenant-id
+    client_id: client-id                    # service principal that reads the semantic model
+    client_secret: client-secret
+    admin_client_id: admin-client-id        # service principal allowed to call the Power BI admin scanner
+    admin_client_secret: admin-client-secret
+
+variables:
+  # From the report's Power BI URL: /groups/<workspace_id>/reports/<report_id>; the dataset is under its settings.
+  # These three are examples: `kasal validate` reminds you until they are yours.
+  workspace_id: 00000000-0000-0000-0000-000000000001
+  dataset_id: 00000000-0000-0000-0000-000000000002
+  report_id: 00000000-0000-0000-0000-000000000003
+  # Where the metric views go.
+  catalog: main
+  schema_name: example_schema
+  warehouse_id: ""     # SQL warehouse id. Needed to create the views (`deploy` with dry_run: false)
+  # The AI/BI dashboard the migration builds after a real deploy, and the workspace folder it
+  # is filed in. A dashboard of the same name in that folder is updated in place.
+  dashboard_title: Migrated Power BI report
+  dashboard_folder: /Workspace/Shared
+
+# Many Power BI models with one command. With a list here (or in a file: --models models.csv)
+# every run named on the command line is executed once per model, with that model's variables
+# over the ones above (--var still wins), and writes to <output_dir>/<run>/<model>/. A file
+# one run hands to the next stays inside the model: ${output:config/pipeline_config.json}
+# reads <output_dir>/config/<model>/pipeline_config.json. ${var:model_name} is the model's name.
+#   - The command carries on after a model that fails (--fail-fast stops instead) and ends
+#     with one row per model; the same rows are in <output_dir>/<run>/summary.md and .json.
+#     The exit code is 0 only when every model succeeded.
+#   - --resume does not run again what succeeded in the last command.
+#   - --parallel N runs N models side by side (at most 8), on a deployed Kasal only. In-process
+#     the models run one after another: data_dir serves one run at a time.
+#   - Each model gets crews of its own on the server, saved as "<crew name> [<model>]", and
+#     they stay there, updated in place by the next command.
+# The name becomes a folder name (letters, digits, . _ -); without one, the dataset id is used.
+#
+# models:
+#   - name: sales
+#     workspace_id: 00000000-0000-0000-0000-000000000011
+#     dataset_id: 00000000-0000-0000-0000-000000000012
+#     variables:
+#       report_id: 00000000-0000-0000-0000-000000000013
+#       schema_name: sales_metrics
+#   - name: finance
+#     workspace_id: 00000000-0000-0000-0000-000000000011
+#     dataset_id: 00000000-0000-0000-0000-000000000022
+#     variables:
+#       report_id: 00000000-0000-0000-0000-000000000023
+#       schema_name: finance_metrics
+
+# Run-level model: used where a run needs a model that no agent names (a crew manager,
+# guardrails). It does NOT replace an agent's own model: that is the `llm` of each agent in
+# the crew file (the examples use databricks-claude-sonnet-4-5). Change it there.
+model: ""
+output_dir: out        # each run writes to <output_dir>/<run name>/ (relative to this file)
+
+runs:
+  # 1. Power BI model -> proposed pipeline config (out/config/pipeline_config.json), and what
+  #    was read from the model on the way: measures.json (each measure with its DAX),
+  #    mquery.json, relationships.json, visual_usage_index.json, implicit_column_measures.json
+  #    and report_scope.json, all in out/config/. `generate` reads them.
+  config:
+    definition: crews/crew_ucmv_pipeline_config_generator.json
+    timeout_minutes: 30
+    tool_configs:
+      Pipeline Config Generator:
+        # The run's result is the tool's answer as it is, not the agent's summary of it:
+        # the files above are written from that answer.
+        result_as_answer: true
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        report_id: ${var:report_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+
+  # 2. Pipeline config -> metric views (out/generate/metric_views/*.yml, out/generate/sql/*.sql,
+  #    and out/generate/metric_views.json, the same views as one file for `deploy`).
+  #
+  #    To review or edit the proposed config first: copy out/config/pipeline_config.json to a
+  #    file of your own (it is replaced by the next `kasal run config`), edit that, and read it
+  #    here instead:
+  #        config_json: ${file:pipeline_config.reviewed.json}
+  generate:
+    definition: crews/crew_uc_metric_view_generator.json
+    timeout_minutes: 180       # longer than a profile's token lasts: see databricks.auth above
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${output:config/pipeline_config.json}
+        # The model as the config run read it, so the generator does not read it again with
+        # less detail: read a second time through the Power BI API, many measures come back
+        # as a bare column name instead of their DAX and cannot be translated. This is what a
+        # flow hands from the config crew to this one. Keep the six lines together; to feed
+        # an edited copy, read your own file instead: measures_json: ${file:measures.reviewed.json}
+        measures_json: ${output:config/measures.json}
+        mquery_json: ${output:config/mquery.json}
+        relationships_json: ${output:config/relationships.json}
+        visual_usage_index: ${output:config/visual_usage_index.json}
+        implicit_column_measures: ${output:config/implicit_column_measures.json}
+        report_scope: ${output:config/report_scope.json}
+        # The crew file sets this already; said here too, because the report files
+        # (report.md, review.csv, scope.csv) are written from the tool's own answer.
+        result_as_answer: true
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        # Table names as the model reads them. true turns a flattened name such as
+        # main.test.prod__md__dim_company back into prod.md.dim_company, and only does so
+        # for a name listed in the pipeline config's known_tables (or with
+        # flattened_by_source_layer: true there); any other name is kept as given and
+        # listed under limitations.unflatten_kept. The original is usually a production
+        # name the target workspace does not have, so false is the safe default.
+        unflatten_tables: false
+        # Only used when measures.json or mquery.json came out empty: the generator then
+        # reads the model from Power BI itself, as it did before.
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        # Used to read the queries through the admin scanner when the first principal may not.
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+        # No workspace URL or token for the translation model: it is called with the run's
+        # own Databricks sign-in (`databricks` above).
+
+  # 3. Metric views -> Databricks.
+  #    dry_run: true sends nothing: the result lists the views and where they would go.
+  #    dry_run: false creates them, and then warehouse_id must be set. The views it created
+  #    are written to out/deploy/deployed_views.json, which the dashboard steps read.
+  deploy:
+    definition: crews/crew_metric_view_deployer.json
+    timeout_minutes: 30
+    # After a real deploy, the same command builds the AI/BI dashboard of the report: the
+    # runs dashboard_report, dashboard_mapping and dashboard_publish below follow this one,
+    # as the product's Import BI does in one action. A dry run builds none (and says so).
+    # They have no approval gate; to review the mapping first, set this to false and run
+    # the `dashboard` flow at the end of this file.
+    dashboard: true
+    tool_configs:
+      Metric View Deployer:
+        yaml_specs_json: ${output:generate/metric_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        dry_run: true
+
+  # 4. The dashboard, in three steps that follow a real deploy (see `dashboard: true` above).
+  #    Each hands its result to the next through its folder, as config hands to generate.
+  #    a. The report's pages and visuals -> out/dashboard_report/report_references.json
+  dashboard_report:
+    definition: crews/crew_pbi_report_references.json
+    timeout_minutes: 30
+    tool_configs:
+      Power BI Report References Tool:
+        result_as_answer: true
+        output_format: json
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        report_id: ${var:report_id}
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+
+  #    b. Each visual onto the views the deploy created -> out/dashboard_mapping/visual_mappings.json
+  #       The views are the deploy's own (deployed_views.json): no name is typed here.
+  dashboard_mapping:
+    definition: crews/crew_pbi_visual_ucmv_mapper.json
+    timeout_minutes: 30
+    tool_configs:
+      PBI Visual-UCMV Mapper:
+        result_as_answer: true
+        report_references_json: ${output:dashboard_report/report_references.json}
+        ucmv_output: ${output:deploy/deployed_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        dashboard_title: ${var:dashboard_title}
+
+  #    c. The dashboard, created (or updated) and published -> out/dashboard_publish/dashboard.json
+  #       and coverage.md: every visual of the report and what became of it. A visual that maps
+  #       to no view is listed there and left out of the dashboard; the rest is published.
+  dashboard_publish:
+    definition: crews/crew_databricks_dashboard_creator.json
+    timeout_minutes: 30
+    tool_configs:
+      Databricks Dashboard Creator:
+        result_as_answer: true
+        visual_mappings_json: ${output:dashboard_mapping/visual_mappings.json}
+        dashboard_title: ${var:dashboard_title}
+        parent_path: ${var:dashboard_folder}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        publish_dashboard: true
+
+  # Benchmark: how many measures of a model are translated, and how many agree with Power BI.
+  # `benchmark` is `generate` with the comparison switched on: the generator creates the views
+  # in the schema below (use a scratch schema), compares every measure with Power BI and
+  # reports the cells that agree. `benchmark_check` then reads each measure of the created
+  # views once. Both need warehouse_id. Run them with the flags that record the result:
+  #     kasal run config benchmark benchmark_check --results results \
+  #         --var benchmark_model=NAME [--compare-to results/<date>_<commit>] [--margin 2]
+  # --results writes results/<date>_<commit>/<model>.json and summary.md; --compare-to fails
+  # the command (exit 1) when the result is worse than that earlier one. With a model list
+  # there is one result per model and no benchmark_model is needed. The class of each measure
+  # is taken from the file named by the variable benchmark_inventory, when there is one.
+  benchmark:
+    definition: crews/crew_uc_metric_view_generator.json
+    timeout_minutes: 240       # longer than a profile's token lasts: see databricks.auth above
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${output:config/pipeline_config.json}
+        measures_json: ${output:config/measures.json}
+        mquery_json: ${output:config/mquery.json}
+        relationships_json: ${output:config/relationships.json}
+        visual_usage_index: ${output:config/visual_usage_index.json}
+        implicit_column_measures: ${output:config/implicit_column_measures.json}
+        report_scope: ${output:config/report_scope.json}
+        result_as_answer: true
+        unflatten_tables: false    # see the generate run above
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        # The result names this endpoint as the one that translated the DAX. With
+        # use_llm_fallback: false only the rules translate, and the result says so.
+        use_llm_fallback: true
+        llm_model: databricks-claude-sonnet-4-5
+        enable_reconciliation: true
+        # 1 records the first translation. More cycles let the generator correct the
+        # measures that disagree, which makes two results harder to compare.
+        max_reconciliation_cycles: 1
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+
+  benchmark_check:
+    definition: crews/crew_metric_view_deployer.json
+    timeout_minutes: 45
+    tool_configs:
+      Metric View Deployer:
+        yaml_specs_json: ${output:benchmark/metric_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        mode: check
+        # A check creates nothing, whatever dry_run says. It is set so that `kasal validate`
+        # does not ask for the warehouse of a deploy before warehouse_id is filled in.
+        dry_run: true
+
+  # The same pipeline as ONE run: a flow of four crews, each handing its result to the next
+  # (config -> metric views -> validation -> Genie space). `crews` lists the crew files the
+  # flow is built from; the flow file names them by id.
+  #
+  # This flow stops twice for a person: after the metric views are generated and after they
+  # are validated. With auto_approve: false the run ends at the first stop and tells you so
+  # (on a deployed Kasal the step can then be approved in the UI). auto_approve: true passes
+  # both stops unattended; use it once you trust the output.
+  pipeline:
+    definition: flows/flow_ucmv_full_pipeline.json
+    crews:
+      - crews/crew_ucmv_pipeline_config_generator.json
+      - crews/crew_uc_metric_view_generator.json
+      - crews/crew_ucmv_quality_validator.json
+      - crews/crew_genie_space_generator.json
+    auto_approve: false
+    timeout_minutes: 240
+    tool_configs:
+      Pipeline Config Generator:
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        report_id: ${var:report_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+      UC Metric View Generator:
+        # Empty on purpose. The flow hands the first crew's pipeline config to this one, and
+        # it only does so when the crew brings no pipeline config of its own. The example
+        # crew file carries a sample one, which this line clears.
+        config_json: "{}"
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+      Genie Space Generator:
+        space_title: Example metrics
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+
+  # The dashboard as a flow, for a review before it is made: report visuals -> mapping to
+  # metric views -> AI/BI dashboard. It maps the visuals to the metric views of the latest
+  # `generate` (or `pipeline`) run in this project's data folder, so run one of those first:
+  # on its own the mapping step answers "No ucmv_output available". It stops twice for
+  # approval (after the report is read, and after the mapping); with auto_approve: false an
+  # in-process run ends at the first stop. Use it with `dashboard: false` on `deploy`.
+  dashboard:
+    definition: flows/flow_pbi_to_dashboard_pipeline.json
+    crews:
+      - crews/crew_pbi_report_references.json
+      - crews/crew_pbi_visual_ucmv_mapper.json
+      - crews/crew_databricks_dashboard_creator.json
+    auto_approve: false
+    timeout_minutes: 45
+    tool_configs:
+      Power BI Report References Tool:
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        report_id: ${var:report_id}
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+      PBI Visual-UCMV Mapper:
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+      Databricks Dashboard Creator:
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}

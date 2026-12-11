@@ -1,0 +1,3 @@
+example_sales: same 9 translated measures in both runs
+sales_returns_sample: same 23 translated measures in both runs
+Two runs of the same commit (5729ab267): the second run is in 2026-12-10_5729ab267-repeat2/. Both runs made through `kasal run benchmark` (in-process, scratch project outside the repository), endpoint databricks-claude-sonnet-4-5.

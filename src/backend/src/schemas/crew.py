@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.llm.effort import EffortSettings
 from src.schemas.chat_asset import ImageAssetRef
+from src.schemas.run_timeout import RunTimeoutSeconds
 
 # Node data models
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
@@ -197,6 +198,43 @@ class CrewUpdate(BaseModel):
     memory: Optional[bool] = None
     verbose: Optional[bool] = None
     max_rpm: Optional[int] = None
+
+
+class CrewCloneRequest(BaseModel):
+    """Request to clone a crew into a new, independent crew ("Save as new crew")."""
+
+    name: Optional[str] = Field(
+        None,
+        description="Name for the cloned crew. Defaults to '<original> (copy)' when omitted.",
+    )
+
+
+class CrewRunRequest(BaseModel):
+    """Request to run a saved crew by id (``POST /crews/{crew_id}/run``).
+
+    Unknown keys are refused: a misspelt ``inputs`` would otherwise start a run
+    with no inputs and report success.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    inputs: Dict[str, object] = Field(
+        default_factory=dict,
+        description=(
+            "Values for the {placeholders} in the crew's agent and task text. "
+            "The crew's own settings (process, manager_llm, reasoning_llm, "
+            "reasoning_config) come from the saved crew and are refused here."
+        ),
+    )
+    model: Optional[str] = Field(
+        None,
+        description=(
+            "Run-level model: recorded on the run and used as the manager "
+            "model of a hierarchical crew that saved none. Agents keep the "
+            "model saved on them."
+        ),
+    )
+    run_timeout_seconds: RunTimeoutSeconds = None
 
 
 # Properties shared by models stored in DB

@@ -13,11 +13,47 @@ Bugs addressed (from the reference iom35 output review):
   3. Base measures not NULL-safe — wrap a bare ``SUM(source.col)`` as
      ``SUM(COALESCE(source.col, 0))`` so NULLs sum to 0 (matches the customer's
      ground-truth convention). Only applied to base measures.
+  4. ``SUM(a) FILTER (...) - SUM(b) FILTER (...)`` — NULL when one side has no rows, where
+     DAX counts the blank side as 0 (``sql_blank_arithmetic``). Not applied to base measures.
 """
 
 from __future__ import annotations
 
 import re
+
+from .sql_blank_arithmetic import blank_as_zero_sums
+from .sql_division import (
+    dropped_divide_alternate,
+    null_safe_divisions,
+    unguarded_divisions,
+)
+from .sql_filter_clause import misplaced_filter, move_into_aggregate
+
+# M8: a UC Metric View measure name must be a valid [a-z0-9_] identifier. PBI
+# names carry dots, parens, `&`, commas, `%`, spaces (e.g.
+# `cycle_time(order intake to settlement)`, `DSD ... & settled ...`,
+# `Touchless settlement, billing ...`). Left unsanitized they produce invalid
+# YAML / a rejected metric view.
+_INVALID_NAME_CHARS = re.compile(r"[^a-z0-9_]")
+_MULTI_UNDERSCORE = re.compile(r"_+")
+
+
+def sanitize_measure_name(name: str) -> str:
+    """Return a valid ``[a-z0-9_]`` measure identifier (M8).
+
+    Lower-cases, maps ``&`` to ``and`` (a common, meaning-preserving name part),
+    replaces every remaining invalid char with ``_``, collapses runs of ``_`` and
+    trims leading/trailing ``_``. Idempotent and a no-op on names that are already
+    valid, so it is safe to layer on top of ``to_snake_case``.
+    """
+    if not name:
+        return name
+    s = name.strip().lower()
+    s = s.replace("&", " and ")
+    s = _INVALID_NAME_CHARS.sub("_", s)
+    s = _MULTI_UNDERSCORE.sub("_", s).strip("_")
+    return s
+
 
 # x / NULLIF(1, 0)  → x   (denominator is a literal 1; the divide is a no-op)
 _NULLIF_ONE = re.compile(r"\s*/\s*NULLIF\(\s*1\s*,\s*0\s*\)")
@@ -114,10 +150,31 @@ _SILENT_WRONG_CHECKS: list[tuple[str, "re.Pattern[str]"]] = [
             r"SAMEPERIODLASTYEAR|DATEADD|PARALLELPERIOD|SAMEPERIOD", re.IGNORECASE
         ),
     ),
+    # A SQL window function (LAG(...) OVER (ORDER BY ...)). A metric view measure cannot
+    # hold one: the whole view fails with MISSING_AGGREGATION, which names no measure. A
+    # shift in time is a window measure (prior_year.py), not an OVER clause.
+    ("SQL window function (OVER)", re.compile(r"\)\s*OVER\s*\(", re.IGNORECASE)),
+    # a DAX VAR block emitted as it stood ("var ret = MEASURE(x) ret")
+    (
+        "untranslated DAX variable",
+        re.compile(r"^\s*var\s+\w+\s*=", re.IGNORECASE),
+    ),
     # raw DAX constructs that never got translated
     (
         "untranslated DAX (SUMX/FILTER/CALCULATE)",
         re.compile(r"\b(SUMX|CALCULATE)\s*\(|FILTER\s*\(\s*\w+\s*,", re.IGNORECASE),
+    ),
+    # DAX filter-context and time-intelligence functions: none is a SQL function, so a
+    # measure that still calls one was not translated (``TOTALYTD(MEASURE(x), source.date)``)
+    (
+        "untranslated DAX function",
+        re.compile(
+            r"\b(TOTAL[YQM]TD|DATES[YQM]TD|DATESINPERIOD|DATESBETWEEN|"
+            r"PREVIOUS(?:DAY|MONTH|QUARTER|YEAR)|NEXT(?:DAY|MONTH|QUARTER|YEAR)|"
+            r"REMOVEFILTERS|ALLEXCEPT|ALLSELECTED|KEEPFILTERS|USERELATIONSHIP|"
+            r"SELECTEDVALUE|HASONEVALUE|ISFILTERED|ISINSCOPE|SELECTEDMEASURE)\s*\(",
+            re.IGNORECASE,
+        ),
     ),
     # dangling bare single-letter var identifiers (a, b) left in arithmetic
     (
@@ -141,7 +198,110 @@ _SILENT_WRONG_CHECKS: list[tuple[str, "re.Pattern[str]"]] = [
 ]
 
 
-def detect_lost_dax_component(dax: str, sql: str | None) -> str | None:
+_PERIOD_FUNCTION = re.compile(
+    r"\b(TOTAL[YQM]TD|DATES[YQM]TD|DATESINPERIOD|DATESBETWEEN|"
+    r"PREVIOUS(?:DAY|MONTH|QUARTER)|NEXT(?:DAY|MONTH|QUARTER|YEAR))\s*\(",
+    re.IGNORECASE,
+)
+_PERIOD_SQL = re.compile(
+    r"\bLAG\s*\(|\bLEAD\s*\(|DATE_ADD|ADD_MONTHS|DATE_TRUNC|OVER\s*\(|WINDOW|"
+    r"\b(?:YEAR|QUARTER|MONTH)\s*\(",
+    re.IGNORECASE,
+)
+_CALCULATE_CALL = re.compile(r"\bCALCULATE\s*\(", re.IGNORECASE)
+_CONTEXT_REMOVAL = re.compile(
+    r"^\s*(ALL|ALLSELECTED|ALLEXCEPT|ALLNOBLANKROW|REMOVEFILTERS)\s*\(", re.IGNORECASE
+)
+_LOD_SIGNAL = re.compile(
+    r"WINDOW|RANGE:\s*ALL|MEASURE\s*\(\s*\w*_ALL\w*\s*\)", re.IGNORECASE
+)
+
+
+def _call_arguments(text: str, open_at: int) -> list[str] | None:
+    """The top-level arguments of the call whose ``(`` is at ``open_at``, None when it
+    does not close (strings and brackets are skipped)."""
+    depth = 0
+    in_string = False
+    start = open_at + 1
+    arguments: list[str] = []
+    for i in range(open_at, len(text)):
+        char = text[i]
+        if char == '"':
+            in_string = not in_string
+        elif in_string:
+            continue
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                arguments.append(text[start:i])
+                return arguments
+        elif char == "," and depth == 1:
+            arguments.append(text[start:i])
+            start = i + 1
+    return None
+
+
+def _only_removes_context(dax: str) -> bool:
+    """Whether a ``CALCULATE`` of the DAX has filter arguments and every one of them only
+    removes filter context (``ALL``, ``REMOVEFILTERS``, ...)."""
+    for call in _CALCULATE_CALL.finditer(dax):
+        arguments = _call_arguments(dax, call.end() - 1)
+        filters = [a for a in (arguments or [])[1:] if a.strip()]
+        if filters and all(_CONTEXT_REMOVAL.match(a) for a in filters):
+            return True
+    return False
+
+
+_ROW_FILTER_CALL = re.compile(r"\bFILTER\s*\(", re.IGNORECASE)
+_SQL_CONDITIONAL = re.compile(
+    r"\bFILTER\s*\(\s*WHERE\b|\bCASE\s+WHEN\b|\bIN\s*\(", re.IGNORECASE
+)
+_ROW_ITERATOR = re.compile(
+    r"\b(SUMX|AVERAGEX|COUNTX|COUNTAX|MINX|MAXX)\s*\(", re.IGNORECASE
+)
+_BARE_BRACKET_REF = re.compile(r"(?<![\w'\]\)])\[[^\]]+\]")
+_NOT_A_ROW_PREDICATE = re.compile(
+    r"^\s*(ALL|ALLSELECTED|ALLEXCEPT|ALLNOBLANKROW|REMOVEFILTERS|USERELATIONSHIP|"
+    r"CROSSFILTER|TREATAS|VALUES|SAMEPERIODLASTYEAR|DATEADD|PARALLELPERIOD|PREVIOUS\w+|"
+    r"NEXT\w+|\w*YTD|\w*QTD|\w*MTD|DATESINPERIOD|DATESBETWEEN)\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _has_row_predicate(dax: str) -> bool:
+    """Whether the DAX filters rows: a ``FILTER(...)``, or a ``CALCULATE`` argument that is a
+    condition (not a context removal, a relationship modifier or a period function)."""
+    if _ROW_FILTER_CALL.search(dax):
+        return True
+    for call in _CALCULATE_CALL.finditer(dax):
+        for argument in (_call_arguments(dax, call.end() - 1) or [])[1:]:
+            text = argument.strip()
+            if text and not _NOT_A_ROW_PREDICATE.match(text):
+                return True
+    return False
+
+
+def _iterator_over_bare_reference(dax: str) -> bool:
+    """Whether an iterator (``SUMX(T, [X])``) evaluates a bare ``[X]`` per row: a measure, or
+    a column of the row. The SQL aggregate of the rows is not that value, and a bare name
+    cannot be told apart from a column without the model, so the measure is a gap."""
+    for call in _ROW_ITERATOR.finditer(dax):
+        arguments = _call_arguments(dax, call.end() - 1) or []
+        if len(arguments) >= 2 and _BARE_BRACKET_REF.search(arguments[-1]):
+            return True
+    return False
+
+
+def detect_lost_dax_component(
+    dax: str,
+    sql: str | None,
+    *,
+    windowed: bool = False,
+    removal_windowed: bool = False,
+    iterator_stated: bool = False,
+) -> str | None:
     """Compare the ORIGINAL DAX against the GENERATED SQL and return a reason when
     the SQL silently DROPPED a component the DAX clearly had — producing valid
     SQL that returns a WRONG number.
@@ -168,6 +328,44 @@ def detect_lost_dax_component(dax: str, sql: str | None) -> str | None:
                 "prior-year shift dropped — SQL emits the current-period value "
                 "(SAMEPERIODLASTYEAR/DATEADD in DAX not reflected in SQL)"
             )
+
+    # 1b. A period function of the DAX (year to date, previous month, a rolling period)
+    #     with nothing in the SQL that moves or bounds a period: the SQL is the measure
+    #     over the periods of the query, not over the ones the DAX selects.
+    if not windowed and _PERIOD_FUNCTION.search(dax) and not _PERIOD_SQL.search(sql):
+        return (
+            "time intelligence dropped — the DAX selects other periods "
+            "(TOTALYTD / PREVIOUSMONTH / DATESINPERIOD ...) and the SQL does not"
+        )
+
+    # 1c. A CALCULATE whose only filter arguments remove filter context (ALL,
+    #     REMOVEFILTERS, ...). An aggregate cannot ignore the query's filters: only a
+    #     window measure can, so SQL without one is the measure with its filters kept.
+    if (
+        not (windowed or removal_windowed)
+        and _only_removes_context(dax)
+        and not _LOD_SIGNAL.search(sql)
+    ):
+        return (
+            "filter-context removal dropped — the DAX ignores a filter (ALL / "
+            "REMOVEFILTERS) and the SQL is the measure with that filter still applied"
+        )
+
+    # 1d. A row predicate (FILTER, or a CALCULATE condition) and no condition in the SQL: the
+    #     rows the DAX selects are the rows of the query, the measure is the unfiltered one.
+    if not windowed and _has_row_predicate(dax) and not _SQL_CONDITIONAL.search(sql):
+        return (
+            "filter dropped — the DAX filters rows (FILTER / a CALCULATE condition) and the "
+            "SQL has no condition (the unfiltered measure would be emitted)"
+        )
+
+    # 1e. An iterator over a bare [X]: the measure (or a column) is evaluated per row, and no
+    #     aggregate of the rows is that (an approximation states it: ``iterator_stated``).
+    if not iterator_stated and _iterator_over_bare_reference(dax):
+        return (
+            "row iterator over a bare [name] — the value is evaluated per row (a measure "
+            "or a column of the row), not an aggregate of the rows"
+        )
 
     # 2. DAX is a DIVIDE/ratio but the SQL has no division at all → the whole
     #    denominator was dropped, leaving a bare numerator.
@@ -270,7 +468,33 @@ def detect_silent_wrong(sql: str | None) -> str | None:
     for reason, pat in _SILENT_WRONG_CHECKS:
         if pat.search(sql):
             return reason
-    return None
+    if _has_nested_aggregate(sql):
+        return "aggregate inside an aggregate"
+    return misplaced_filter(sql)  # FILTER (WHERE ...) on NULLIF(...) and the like
+
+
+_AGGREGATE = re.compile(r"\b(SUM|AVG|MIN|MAX|COUNT)\s*\(", re.IGNORECASE)
+_AGGREGATED = re.compile(r"\b(SUM|AVG|MIN|MAX|COUNT|MEASURE)\s*\(", re.IGNORECASE)
+
+
+def _has_nested_aggregate(sql: str) -> bool:
+    """Whether an aggregate's argument holds another aggregate or a ``MEASURE()``
+    (``SUM(MEASURE(x) * source.y)``). Databricks rejects the whole view for it
+    (NESTED_AGGREGATE_FUNCTION) without naming the measure, and finding it by
+    deploying halves removed measures that were fine."""
+    for call in _AGGREGATE.finditer(sql):
+        depth, i = 0, call.end() - 1
+        while i < len(sql):
+            if sql[i] == "(":
+                depth += 1
+            elif sql[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        if _AGGREGATED.search(sql[call.end() : i]):
+            return True
+    return False
 
 
 def sanitize_measure_sql(sql: str, *, is_base: bool) -> tuple[str | None, str | None]:
@@ -292,9 +516,81 @@ def sanitize_measure_sql(sql: str, *, is_base: bool) -> tuple[str | None, str | 
 
     # Bug 1: no-op division by NULLIF(1, 0).
     sql = strip_nullif_one(sql)
+    # NULLIF(SUM(x), 0) FILTER (WHERE c), refused by Unity Catalog: the clause goes on the one
+    # aggregate it can filter (sql_filter_clause); any other misplaced clause is refused.
+    sql = move_into_aggregate(sql) or sql
+
+    # A sum or difference of aggregates adds as DAX does: a blank operand counts as 0 and
+    # the result is NULL only when every operand is (sql_blank_arithmetic.py). Whichever
+    # path wrote the SQL: a rule, the measure arithmetic or an LLM answer.
+    if not is_base:
+        sql = blank_as_zero_sums(sql)
+
+    # Every bare quotient divides by NULLIF(b, 0): a zero denominator is NULL (DAX BLANK)
+    # instead of DIVIDE_BY_ZERO under ANSI (sql_division.py).
+    sql = null_safe_divisions(sql)
 
     # Bug 3: NULL-safe base aggregates.
     if is_base:
         sql = coalesce_wrap_base(sql)
 
     return sql, note
+
+
+NOT_EMITTED_PREFIX = "TODO — not emitted (would be silently wrong/invalid: "
+
+
+def rejection_reason(
+    dax: str | None,
+    sql: str | None,
+    *,
+    windowed: bool = False,
+    removal_windowed: bool = False,
+    approximated: bool = False,
+) -> str | None:
+    """Why a translated (non-base) measure must not be emitted, None when it may be.
+
+    The one verdict every translation path asks for: the rules and the measure arithmetic
+    before the LLM step (so a rejected measure is still offered to the LLM), the LLM's own
+    answer, and the pipeline once more on the finished view. The SQL is judged as it would
+    be emitted (after ``sanitize_measure_sql``). ``windowed``: the measure carries a
+    window, which the SQL text does not show. ``approximated``: the answer is a labelled
+    approximation, whose statement says the iterator is read at the query's grain; only the
+    row-iterator check is lifted for it, every other check applies."""
+    if not sql:
+        return None
+    emitted, _note = sanitize_measure_sql(sql, is_base=False)
+    unguarded = unguarded_divisions(emitted or "")
+    if unguarded:
+        # A division whose denominator is not one operand the guard can read is emitted as it
+        # is: it would divide by zero (an ANSI error) where DAX gives BLANK.
+        return (
+            f"division not NULL-guarded (denominator {unguarded[0]!r} is not one operand "
+            "the guard can read: it would divide by zero)"
+        )
+    # DIVIDE(a, b, 0) is 0 on a zero denominator; a / NULLIF(b, 0) is NULL there.
+    # The callers rewrite the quotient first where that is safe (with_divide_alternate).
+    return (
+        dropped_divide_alternate(dax, emitted or "")
+        or detect_silent_wrong(emitted)
+        or detect_lost_dax_component(
+            dax or "",
+            emitted,
+            windowed=windowed,
+            removal_windowed=removal_windowed,
+            iterator_stated=approximated,
+        )
+    )
+
+
+def not_emitted_reason(bad: str) -> str:
+    """The skip reason of a measure a guard rejected (``bad``: ``rejection_reason``)."""
+    return f"{NOT_EMITTED_PREFIX}{bad}). Original DAX needs manual translation."
+
+
+def rejected_because(skip_reason: str | None) -> str | None:
+    """The guard's finding in a ``not_emitted_reason`` text, None for any other reason."""
+    text = skip_reason or ""
+    if not text.startswith(NOT_EMITTED_PREFIX):
+        return None
+    return text[len(NOT_EMITTED_PREFIX) :].split("). Original DAX", 1)[0]

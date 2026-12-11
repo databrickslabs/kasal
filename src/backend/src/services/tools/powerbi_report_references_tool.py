@@ -24,6 +24,14 @@ from typing import Any, Coroutine, Dict, List, Optional, Set, Type
 import httpx
 from pydantic import BaseModel, Field, PrivateAttr
 
+from src.services.powerbi.fabric_definition import fetch_report_parts
+from src.services.powerbi.http_retry import send_with_throttle_retry_async
+from src.services.powerbi.pbir_pages import is_pages_metadata, page_order
+from src.services.powerbi.visual_references import (
+    visual_output,
+    visual_reference,
+    visual_type_of,
+)
 from src.services.tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -271,11 +279,11 @@ class PowerBIReportReferencesTool(BaseTool):
             logger.info(f"  tenant_id: {auth_config.get('tenant_id')}")
             logger.info(f"  client_id: {auth_config.get('client_id')}")
             logger.info(
-                f"  client_secret: {'*' * len(auth_config.get('client_secret') or '') if auth_config.get('client_secret') else 'None'}"
+                f"  client_secret: {'set' if auth_config.get('client_secret') else 'None'}"
             )
-            logger.info(f"  username: {auth_config.get('username')}")
+            logger.info(f"  username set: {bool(auth_config.get('username'))}")
             logger.info(
-                f"  password: {'*' * len(auth_config.get('password') or '') if auth_config.get('password') else 'None'}"
+                f"  password: {'set' if auth_config.get('password') else 'None'}"
             )
             logger.info(
                 f"  auth_method: {auth_config.get('auth_method')} (type: {type(auth_config.get('auth_method'))})"
@@ -601,7 +609,9 @@ class PowerBIReportReferencesTool(BaseTool):
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             try:
-                response = await client.get(url, headers=headers)
+                response = await send_with_throttle_retry_async(
+                    lambda: client.get(url, headers=headers), "report listing"
+                )
                 response.raise_for_status()
                 data = response.json()
                 reports: List[Dict[str, Any]] = data.get("value", [])
@@ -616,90 +626,24 @@ class PowerBIReportReferencesTool(BaseTool):
         report_id: str,
         access_token: str,
     ) -> List[Dict[str, Any]]:
-        """Fetch report definition from Fabric API."""
+        """Fetch the report's PBIR parts (base64 payloads) from the Fabric API.
+
+        Shared with the pipeline config: throttling retry, the 202 operation, and the
+        PBIR-Legacy fallback (``fabric_definition.fetch_report_parts``) run in a worker
+        thread. A report whose legacy definition is converted locally is logged as a warning.
+        Returns [] when the definition cannot be read.
+        """
         url = f"https://api.fabric.microsoft.com/v1/workspaces/{workspace_id}/reports/{report_id}/getDefinition"
-
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-        }
-
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            try:
-                # POST to initiate getDefinition
-                response = await client.post(url, headers=headers)
-
-                if response.status_code == 202:
-                    # Long-running operation
-                    location = response.headers.get("Location")
-                    if not location:
-                        logger.error("No Location header in 202 response")
-                        return []
-
-                    # Poll until complete
-                    for attempt in range(60):
-                        await asyncio.sleep(2)
-                        poll_response = await client.get(location, headers=headers)
-                        poll_data = poll_response.json()
-                        status = poll_data.get("status", "")
-
-                        if status == "Succeeded":
-                            logger.info(
-                                f"Report definition fetch succeeded after {attempt + 1} poll(s)"
-                            )
-                            result_url = location + "/result"
-                            result_response = await client.get(
-                                result_url, headers=headers
-                            )
-                            result_response.raise_for_status()
-                            definition = result_response.json()
-                            parts: List[Dict[str, Any]] = definition.get(
-                                "definition", {}
-                            ).get("parts", [])
-                            # Log the paths found for debugging
-                            if parts:
-                                paths = [p.get("path", "") for p in parts[:20]]
-                                logger.info(
-                                    f"Report definition paths (first 20): {paths}"
-                                )
-                            else:
-                                logger.warning(
-                                    f"Report definition returned no parts for report {report_id}"
-                                )
-                            return parts
-                        elif status == "Failed":
-                            error = poll_data.get("error", {})
-                            logger.error(f"Report definition fetch failed: {error}")
-                            return []
-
-                    logger.error("Report definition fetch timed out")
-                    return []
-
-                elif response.status_code == 200:
-                    definition = response.json()
-                    parts = definition.get("definition", {}).get("parts", [])
-                    # Log the paths found for debugging
-                    if parts:
-                        paths = [p.get("path", "") for p in parts[:20]]
-                        logger.info(f"Report definition paths (first 20): {paths}")
-                    else:
-                        logger.warning(
-                            f"Report definition returned no parts for report {report_id}"
-                        )
-                    return parts
-                else:
-                    logger.error(f"Unexpected status code: {response.status_code}")
-                    logger.error(f"Response: {response.text}")
-                    return []
-
-            except httpx.HTTPStatusError as e:
-                logger.error(
-                    f"HTTP error: {e.response.status_code} - {e.response.text}"
-                )
-                return []
-            except Exception as e:
-                logger.error(f"Error fetching report definition: {e}")
-                return []
+        try:
+            parts, used_legacy = await asyncio.to_thread(fetch_report_parts, url, access_token)
+        except (OSError, ValueError, RuntimeError) as e:
+            logger.error("Error fetching report definition for %s: %s", report_id, e)
+            return []
+        if used_legacy:
+            logger.warning("Report %s: legacy definition converted to PBIR parts", report_id)
+        if not parts:
+            logger.warning("Report definition returned no parts for report %s", report_id)
+        return parts
 
     def _parse_report_info(self, report_parts: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Parse report.json to get report metadata."""
@@ -723,17 +667,15 @@ class PowerBIReportReferencesTool(BaseTool):
         2. Embedded in report.json: pages array inside the report.json file
         """
         pages = []
-
-        # Log all paths for debugging if no pages found
         all_paths = [part.get("path", "") for part in report_parts]
-        logger.info(
-            f"[_parse_pages] Total parts: {len(report_parts)}, paths: {all_paths[:10]}..."
-        )
+        order = page_order(report_parts)
 
         # Method 1: Look for separate page.json files
         for part in report_parts:
             path = part.get("path", "")
             path_lower = path.lower()
+            if is_pages_metadata(path):
+                continue  # the list of pages, not a page
 
             # Look for page.json files with flexible path matching
             # Patterns: definition/pages/{pageId}/page.json, pages/{pageId}/page.json,
@@ -784,13 +726,11 @@ class PowerBIReportReferencesTool(BaseTool):
                             "displayName": page_data.get(
                                 "displayName", page_data.get("name", page_id)
                             ),
-                            "ordinal": page_data.get("ordinal", 0),
+                            "ordinal": order.get(
+                                str(page_id), page_data.get("ordinal", 0)
+                            ),
                             "config": page_data,
                         }
-                    )
-
-                    logger.info(
-                        f"Found page: {page_data.get('displayName', page_id)} from path: {path}"
                     )
 
                 except Exception as e:
@@ -965,9 +905,7 @@ class PowerBIReportReferencesTool(BaseTool):
                         {
                             "id": visual_id,
                             "page_id": page_id,
-                            "type": visual_data.get("visual", {}).get(
-                                "visualType", "unknown"
-                            ),
+                            "type": visual_type_of(visual_data),
                             "name": visual_data.get("name", visual_id),
                             "config": visual_data,
                         }
@@ -1075,25 +1013,6 @@ class PowerBIReportReferencesTool(BaseTool):
                                         )
                                         parsed_config = vis_data
 
-                                    # Log first visual's parsed config structure for debugging
-                                    if vis_idx == 0:
-                                        logger.info(
-                                            f"[_parse_visuals_from_report_json] First visual parsed_config keys: {list(parsed_config.keys())}"
-                                        )
-                                        if "singleVisual" in parsed_config:
-                                            sv = parsed_config["singleVisual"]
-                                            logger.info(
-                                                f"[_parse_visuals_from_report_json] singleVisual keys: {list(sv.keys()) if isinstance(sv, dict) else 'not a dict'}"
-                                            )
-                                            if (
-                                                isinstance(sv, dict)
-                                                and "prototypeQuery" in sv
-                                            ):
-                                                pq = sv["prototypeQuery"]
-                                                logger.info(
-                                                    f"[_parse_visuals_from_report_json] prototypeQuery keys: {list(pq.keys()) if isinstance(pq, dict) else 'not a dict'}"
-                                                )
-
                                     visuals.append(
                                         {
                                             "id": visual_id,
@@ -1136,47 +1055,6 @@ class PowerBIReportReferencesTool(BaseTool):
                         f"[_extract_visual_references] Failed to parse config string for visual {visual.get('id')}"
                     )
                     config = {}
-
-            # Log the config structure for debugging (first visual only to avoid spam)
-            if visuals.index(visual) == 0:
-                config_keys = list(config.keys()) if isinstance(config, dict) else []
-                logger.info(
-                    f"[_extract_visual_references] First visual config keys: {config_keys}"
-                )
-                if "singleVisual" in config:
-                    sv = config["singleVisual"]
-                    sv_keys = list(sv.keys()) if isinstance(sv, dict) else []
-                    logger.info(
-                        f"[_extract_visual_references] singleVisual keys: {sv_keys}"
-                    )
-                    if isinstance(sv, dict):
-                        # Log prototypeQuery structure
-                        if "prototypeQuery" in sv:
-                            pq = sv["prototypeQuery"]
-                            pq_keys = list(pq.keys()) if isinstance(pq, dict) else []
-                            logger.info(
-                                f"[_extract_visual_references] prototypeQuery keys: {pq_keys}"
-                            )
-                            if isinstance(pq, dict):
-                                from_clause = pq.get("From", [])
-                                select_clause = pq.get("Select", [])
-                                logger.info(
-                                    f"[_extract_visual_references] prototypeQuery.From: {len(from_clause)} items, Select: {len(select_clause)} items"  # log text, not SQL — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                                )
-                                if from_clause:
-                                    logger.info(
-                                        f"[_extract_visual_references] First From item: {from_clause[0] if from_clause else 'none'}"
-                                    )
-                                if select_clause:
-                                    logger.info(
-                                        f"[_extract_visual_references] First Select item: {select_clause[0] if select_clause else 'none'}"  # log text, not SQL — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                                    )
-                        # Log projections structure
-                        if "projections" in sv:
-                            proj = sv["projections"]
-                            logger.info(
-                                f"[_extract_visual_references] projections keys: {list(proj.keys()) if isinstance(proj, dict) else 'not a dict'}"
-                            )
 
             # Try different config structures
             visual_config = config.get("visual", {})
@@ -1230,12 +1108,6 @@ class PowerBIReportReferencesTool(BaseTool):
                     prototype_query, measures, tables, columns
                 )
 
-            # Log extraction results for first visual
-            if visuals.index(visual) == 0:
-                logger.info(
-                    f"[_extract_visual_references] First visual extraction results - tables: {tables}, measures: {measures}, columns: {columns}"
-                )
-
             # Clean up extracted values - remove trailing parentheses
             def clean_value(val: str) -> str:
                 """Remove trailing parentheses from field names."""
@@ -1245,18 +1117,23 @@ class PowerBIReportReferencesTool(BaseTool):
 
             cleaned_measures = sorted(set(clean_value(m) for m in measures))
             cleaned_tables = sorted(set(clean_value(t) for t in tables))
-            cleaned_columns = sorted(set(clean_value(c) for c in columns))
+            # A measure's name is also found as a plain field (its Property, its
+            # queryRef); it is a measure, not a column.
+            cleaned_columns = sorted(
+                set(clean_value(c) for c in columns) - set(cleaned_measures)
+            )
 
             references.append(
-                {
-                    "visual_id": visual.get("id"),
-                    "page_id": visual.get("page_id"),
-                    "visual_type": visual.get("type"),
-                    "visual_name": visual.get("name"),
-                    "measures": cleaned_measures,
-                    "tables": cleaned_tables,
-                    "columns": cleaned_columns,
-                }
+                visual_reference(
+                    visual_id=visual.get("id"),
+                    page_id=visual.get("page_id"),
+                    visual_type=visual.get("type"),
+                    visual_name=visual.get("name"),
+                    measures=cleaned_measures,
+                    tables=cleaned_tables,
+                    columns=cleaned_columns,
+                    config=config,
+                )
             )
 
         return references
@@ -1552,10 +1429,14 @@ class PowerBIReportReferencesTool(BaseTool):
                     if isinstance(value, str) and value and not value.startswith("_"):
                         tables.add(value)
 
-                # Measure references
+                # Measure references (PBIR: {"Measure": {"Expression": ..., "Property": name}})
                 elif key_lower in ("measure", "measurename"):
                     if isinstance(value, str) and value:
                         measures.add(value)
+                    elif isinstance(value, dict) and isinstance(
+                        value.get("Property"), str
+                    ):
+                        measures.add(value["Property"])
 
                 # Column references
                 elif key_lower in ("column", "property", "field", "columnname"):
@@ -2094,13 +1975,7 @@ class PowerBIReportReferencesTool(BaseTool):
                 page_id = p["id"]
                 # Get visuals for this page
                 page_visuals = [
-                    {
-                        "visual_id": v.get("visual_id"),
-                        "visual_type": v.get("visual_type"),
-                        "measures": v.get("measures", []),
-                        "tables": v.get("tables", []),
-                        "columns": v.get("columns", []),
-                    }
+                    visual_output(v)
                     for v in visual_references
                     if v.get("page_id") == page_id
                 ]

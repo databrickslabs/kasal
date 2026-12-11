@@ -1,0 +1,212 @@
+[
+  {
+    "measure_name": "sales_amount",
+    "original_name": "Sales Amount",
+    "dax_expression": "SUM(Sales[sales_amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "total_cost",
+    "original_name": "Total Cost",
+    "dax_expression": "SUM(Sales[cost_amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "units_sold",
+    "original_name": "Units Sold",
+    "dax_expression": "SUM(Sales[quantity])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "order_lines",
+    "original_name": "Order Lines",
+    "dax_expression": "COUNTROWS(Sales)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "distinct_customers",
+    "original_name": "Distinct Customers",
+    "dax_expression": "DISTINCTCOUNT(Sales[customer_id])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "average_unit_price",
+    "original_name": "Average Unit Price",
+    "dax_expression": "AVERAGE(Sales[unit_price])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "largest_order_line",
+    "original_name": "Largest Order Line",
+    "dax_expression": "MAX(Sales[sales_amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "gross_margin",
+    "original_name": "Gross Margin",
+    "dax_expression": "[Sales Amount] - [Total Cost]",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "gross_margin",
+    "original_name": "Gross Margin %",
+    "dax_expression": "DIVIDE([Gross Margin], [Sales Amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "average_selling_price",
+    "original_name": "Average Selling Price",
+    "dax_expression": "DIVIDE([Sales Amount], [Units Sold], 0)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "sales_per_customer",
+    "original_name": "Sales per Customer",
+    "dax_expression": "VAR Customers = [Distinct Customers]\nRETURN IF(Customers > 0, [Sales Amount] / Customers)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "discounted_sales",
+    "original_name": "Discounted Sales",
+    "dax_expression": "SUMX(Sales, Sales[quantity] * Sales[unit_price] * (1 - Sales[discount_rate]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "online_sales",
+    "original_name": "Online Sales",
+    "dax_expression": "CALCULATE([Sales Amount], Sales[channel] = \"Online\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "store_sales",
+    "original_name": "Store Sales",
+    "dax_expression": "CALCULATE([Sales Amount], Sales[channel] IN {\"Store\", \"Outlet\"})",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "online_sales",
+    "original_name": "Online Sales %",
+    "dax_expression": "DIVIDE([Online Sales], [Sales Amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "bike_sales",
+    "original_name": "Bike Sales",
+    "dax_expression": "CALCULATE([Sales Amount], Product[category] = \"Bikes\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "large_order_sales",
+    "original_name": "Large Order Sales",
+    "dax_expression": "CALCULATE([Sales Amount], Sales[quantity] >= 10, Sales[channel] <> \"Outlet\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returned_online_units",
+    "original_name": "Returned Online Units",
+    "dax_expression": "CALCULATE(SUM(Returns[return_quantity]), KEEPFILTERS(Returns[return_channel] = \"Online\"))",
+    "proposed_allocation": "Returns"
+  },
+  {
+    "measure_name": "sales_all_channels",
+    "original_name": "Sales All Channels",
+    "dax_expression": "CALCULATE([Sales Amount], ALL(Sales[channel]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "share_of_all_products",
+    "original_name": "Share of All Products",
+    "dax_expression": "DIVIDE([Sales Amount], CALCULATE([Sales Amount], REMOVEFILTERS(Product)))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "sales_ytd",
+    "original_name": "Sales YTD",
+    "dax_expression": "TOTALYTD([Sales Amount], Calendar[date])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "sales_py",
+    "original_name": "Sales PY",
+    "dax_expression": "CALCULATE([Sales Amount], SAMEPERIODLASTYEAR(Calendar[date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "sales_yoy",
+    "original_name": "Sales YoY %",
+    "dax_expression": "VAR Prior = CALCULATE([Sales Amount], DATEADD(Calendar[date], -1, YEAR))\nRETURN DIVIDE([Sales Amount] - Prior, Prior)",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "sales_previous_month",
+    "original_name": "Sales Previous Month",
+    "dax_expression": "CALCULATE([Sales Amount], PREVIOUSMONTH(Calendar[date]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "sales_rolling_3_months",
+    "original_name": "Sales Rolling 3 Months",
+    "dax_expression": "CALCULATE([Sales Amount], DATESINPERIOD(Calendar[date], MAX(Calendar[date]), -3, MONTH))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "margin_band",
+    "original_name": "Margin Band",
+    "dax_expression": "SWITCH(TRUE(), [Gross Margin %] >= 0.4, \"High\", [Gross Margin %] >= 0.2, \"Medium\", \"Low\")",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "selected_metric",
+    "original_name": "Selected Metric",
+    "dax_expression": "SWITCH(SELECTEDVALUE(Metric_Selector[metric]), \"Sales\", [Sales Amount], \"Margin\", [Gross Margin], \"Units\", [Units Sold], [Sales Amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "selected_metric_by_number",
+    "original_name": "Selected Metric By Number",
+    "dax_expression": "SWITCH(SELECTEDVALUE(Metric_Number[number]), 1, [Sales Amount], 2, [Gross Margin], 3, [Units Sold], [Sales Amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "channel_weighted_sales",
+    "original_name": "Channel Weighted Sales",
+    "dax_expression": "SUMX(Sales, SWITCH(Sales[channel], \"Online\", Sales[sales_amount] * 0.9, \"Outlet\", Sales[sales_amount] * 0.8, Sales[sales_amount]))",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "returned_units",
+    "original_name": "Returned Units",
+    "dax_expression": "SUM(Returns[return_quantity])",
+    "proposed_allocation": "Returns"
+  },
+  {
+    "measure_name": "return_rate",
+    "original_name": "Return Rate",
+    "dax_expression": "DIVIDE([Returned Units], [Units Sold])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_sales_after_returns",
+    "original_name": "Net Sales After Returns",
+    "dax_expression": "[Sales Amount] - SUM(Returns[refund_amount])",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "net_value_renamed_columns",
+    "original_name": "Net Value (renamed columns)",
+    "dax_expression": "SUM(Orders_Renamed[Net Value])",
+    "proposed_allocation": "Orders_Renamed"
+  },
+  {
+    "measure_name": "sales_label",
+    "original_name": "Sales Label",
+    "dax_expression": "FORMAT([Sales Amount], \"#,##0\") & \" USD\"",
+    "proposed_allocation": "Sales"
+  },
+  {
+    "measure_name": "margin_colour",
+    "original_name": "Margin Colour",
+    "dax_expression": "IF([Gross Margin %] < 0.2, \"#D64550\", \"#1AAB40\")",
+    "proposed_allocation": "Sales"
+  }
+]

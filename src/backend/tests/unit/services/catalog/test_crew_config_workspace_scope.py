@@ -274,3 +274,37 @@ async def test_a_resume_reads_its_crew_only_in_the_runs_workspace(db):
     but not the run's, so the resume falls back to the stored snapshot."""
     source = SimpleNamespace(crew_id=B_CREW, job_id="run-a", group_id=A)
     assert await _resumed_roles(db, source, [B, A]) == ["old"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [10800, None])
+async def test_a_runs_own_time_limit_reaches_the_engine(db, limit):
+    """prepare_and_run_crew builds the engine config field by field: a run's
+    ``run_timeout_seconds`` must be copied, or the runner falls back to 3600 s."""
+    agents_yaml, tasks_yaml = await _project(db, A_CREW)
+    engine = MagicMock()
+    engine._init_task.done.return_value = True
+    engine.run_execution = AsyncMock()
+    config = SimpleNamespace(
+        agents_yaml=agents_yaml,
+        tasks_yaml=tasks_yaml,
+        agents=None,
+        tasks=None,
+        inputs=None,
+        model="m",
+        run_timeout_seconds=limit,
+    )
+    with (
+        patch(
+            "src.services.execution.kasal_service.routed_scoped_session",
+            routed_to(db),
+        ),
+        patch.object(
+            KasalExecutionService, "_prepare_engine", AsyncMock(return_value=engine)
+        ),
+    ):
+        await KasalExecutionService().prepare_and_run_crew(
+            "run-1", config, group_context=CALLER_A
+        )
+    execution_config = engine.run_execution.await_args.args[1]
+    assert execution_config.get("run_timeout_seconds") == limit

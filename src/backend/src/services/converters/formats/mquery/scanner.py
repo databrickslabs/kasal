@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional, Self, Tuple
 
 import httpx
 
+from src.services.powerbi.http_retry import send_with_throttle_retry_async
+
 from .models import (
     MQueryConversionConfig,
     PowerBITable,
@@ -87,6 +89,17 @@ class PowerBIAdminScanner:
             "Content-Type": "application/json",
         }
 
+    async def _get(self, url: str, timeout: float, label: str) -> httpx.Response:
+        """GET with the shared Power BI retry (throttling and transient failures)."""
+
+        async def send() -> httpx.Response:
+            if not self._client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    return await client.get(url, headers=self._get_headers())
+            return await self._client.get(url)
+
+        return await send_with_throttle_retry_async(send, label)
+
     def _build_scan_url(self) -> str:
         """Build the scanning URL with query parameters"""
         params = []
@@ -121,14 +134,15 @@ class PowerBIAdminScanner:
         logger.info(f"Initiating scan for {len(workspace_ids)} workspace(s)")
         logger.debug(f"Scan URL: {url}")
 
-        if not self._client:
-            async with httpx.AsyncClient(timeout=180.0) as client:
-                response = await client.post(
-                    url, headers=self._get_headers(), json=payload
-                )
-        else:
-            response = await self._client.post(url, json=payload)
+        async def send() -> httpx.Response:
+            if not self._client:
+                async with httpx.AsyncClient(timeout=180.0) as client:
+                    return await client.post(
+                        url, headers=self._get_headers(), json=payload
+                    )
+            return await self._client.post(url, json=payload)
 
+        response = await send_with_throttle_retry_async(send, "Admin scan trigger")
         response.raise_for_status()
         data = response.json()
 
@@ -151,12 +165,7 @@ class PowerBIAdminScanner:
         """
         url = f"{self.API_BASE}/admin/workspaces/scanStatus/{scan_id}"
 
-        if not self._client:
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                response = await client.get(url, headers=self._get_headers())
-        else:
-            response = await self._client.get(url)
-
+        response = await self._get(url, 60.0, "Admin scan poll")
         response.raise_for_status()
         data = response.json()
 
@@ -178,12 +187,7 @@ class PowerBIAdminScanner:
         """
         url = f"{self.API_BASE}/admin/workspaces/scanResult/{scan_id}"
 
-        if not self._client:
-            async with httpx.AsyncClient(timeout=180.0) as client:
-                response = await client.get(url, headers=self._get_headers())
-        else:
-            response = await self._client.get(url)
-
+        response = await self._get(url, 180.0, "Admin scan result")
         response.raise_for_status()
         result: Dict[str, Any] = response.json()
         return result

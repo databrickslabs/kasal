@@ -18,6 +18,19 @@ from src.services.execution.logs.context import (
 )
 
 
+def adopt_payload(payload: Union[dict, None]) -> None:
+    """Pin the harness and the run's own time limit from the payload a child got.
+
+    Both are decided by the parent for THIS run, so the payload is the only
+    source a spawned interpreter should trust for them.
+    """
+    from src.services.execution.harness_choice import adopt_in_subprocess
+    from src.services.execution.run_timeout import adopt_run_timeout
+
+    adopt_in_subprocess(payload)
+    adopt_run_timeout(payload)
+
+
 def prepare_child_environment(execution_id: str, process_type: str = "crew") -> None:
     """The first thing a spawned crew/flow interpreter does with its environment.
 
@@ -264,10 +277,6 @@ def configure_subprocess_logging(
         "src.services.agent_builder.execution_runner",  # Add execution runner logger
         "src.services.knowledge.databricks_service",  # Add knowledge service logger for search debugging
         "src.services.tools.tool_factory",  # Tool factory creation + config injection logs
-        "src.services.tools.powerbi_analysis_tool",  # Add PowerBI tool logger
-        "src.services.tools.powerbi_semantic_model_dax_tool",  # DAX Generator tool logs
-        "src.services.tools.powerbi_metadata_reducer_tool",  # Metadata Reducer tool logs
-        "src.services.tools.powerbi_semantic_model_fetcher_tool",  # Fetcher tool logs
         "src.services.tools.databricks_jobs_tool",  # Add Databricks jobs tool logger
         "src.services.agent_builder.task_adapter",  # Task tool resolution logs
         "src.services.agent_builder.agent_adapter",  # Agent tool resolution logs
@@ -285,11 +294,7 @@ def configure_subprocess_logging(
         if any(
             t in logger_name
             for t in [
-                "powerbi_analysis_tool",
                 "databricks_jobs_tool",
-                "powerbi_semantic_model_dax_tool",
-                "powerbi_metadata_reducer_tool",
-                "powerbi_semantic_model_fetcher_tool",
                 "tool_factory",
             ]
         ):

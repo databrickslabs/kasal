@@ -1,0 +1,96 @@
+{
+  "comparison": "power_bi",
+  "not_checked": [],
+  "not_in_model": [],
+  "overall": {
+    "cells_aligned": 727,
+    "cells_total": 727,
+    "empty_on_both": 36,
+    "pct_aligned": 100.0
+  },
+  "reference_model": "example_sales",
+  "reference_source": "the published Power BI semantic model (executeQueries)",
+  "tolerance": {
+    "absolute": 1e-09,
+    "relative": 1e-06
+  },
+  "views": {
+    "Fact_Sales": {
+      "measures": {
+        "avg_order_value": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 4,
+          "pct_aligned": 100.0
+        },
+        "discount_pct": {
+          "cells_aligned": 85,
+          "cells_total": 85,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "gross_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 4,
+          "pct_aligned": 100.0
+        },
+        "net_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 4,
+          "pct_aligned": 100.0
+        },
+        "net_revenue_py": {
+          "cells_aligned": 72,
+          "cells_total": 72,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 12,
+          "pct_aligned": 100.0
+        },
+        "net_revenue_ytd": {
+          "cells_aligned": 84,
+          "cells_total": 84,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "old_margin_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 4,
+          "pct_aligned": 100.0
+        },
+        "order_count": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 4,
+          "pct_aligned": 100.0
+        },
+        "revenue_vs_target_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 4,
+          "pct_aligned": 100.0
+        }
+      },
+      "view": "main.kasal_bench_hl6.fact_sales"
+    }
+  }
+}

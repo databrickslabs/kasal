@@ -1,0 +1,28 @@
+version: '1.1'
+
+source: main.kasal_bench_hl4.src_sales_targets
+
+comment: |-
+  SALES_TARGETS — UC Metric View (Sales_Targets)
+  Auto-generated from MQuery Conversion Report + DAX translation.
+  
+  Source: src_sales_targets
+  Target catalog/schema: main.kasal_bench_hl4
+  
+  1 base measures (from MQuery SUM columns)
+  0 DAX-translated measures
+  0 untranslatable DAX measures (documented below)
+
+# ─── Base Measures (1) ─────────────────────────────────────────────────────────
+
+measures:
+  - name: target_revenue
+    expr: SUM(COALESCE(source.target_revenue, 0))
+    comment: Target revenue
+    display_name: Target Revenue
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+

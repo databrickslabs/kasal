@@ -19,7 +19,7 @@ from src.services.catalog.crew_config import (
     build_crew_execution_config,
     build_crew_execution_config_by_id,
 )
-from src.services.external.invocation import _crew_to_yaml
+from src.services.catalog.crew_run_config import saved_crew_run_config
 from src.utils.user_context import GroupContext
 
 CREW_ID = str(uuid.UUID(int=7))
@@ -192,17 +192,37 @@ class TestEdgesAssignAgents:
 
 class TestEveryServerSideProjection:
     @pytest.mark.asyncio
-    async def test_a_published_crew_runs_each_task_on_its_own_agent(self):
-        """MCP tools and A2A messages reach the crew through ``_crew_to_yaml``."""
+    async def test_a_crew_started_by_id_runs_each_task_on_its_own_agent(self):
+        """The route, a schedule, a trigger event and MCP / A2A all start a
+        saved crew through ``saved_crew_run_config``."""
         crew_row, tasks = two_agent_crew()
+        vars(crew_row).update(
+            name="Crew",
+            process=None,
+            reasoning=False,
+            reasoning_llm=None,
+            reasoning_config=None,
+            manager_llm=None,
+        )
+        crews = AsyncMock()
+        crews.get_by_group = AsyncMock(return_value=crew_row)
         agent_p, task_p = patch_catalog(AGENTS, tasks)
-        with agent_p, task_p:
-            _, tasks_yaml = await _crew_to_yaml(crew_row, None, CALLER)
-        assert assignments(tasks_yaml) == {"research": "Researcher", "write": "Writer"}
+        with (
+            agent_p,
+            task_p,
+            patch(
+                "src.services.catalog.crew_run_config.CrewService", return_value=crews
+            ),
+        ):
+            config = await saved_crew_run_config(None, CREW_ID, CALLER)
+        assert assignments(config.tasks_yaml) == {
+            "research": "Researcher",
+            "write": "Writer",
+        }
 
     @pytest.mark.asyncio
-    async def test_a_triggered_or_resumed_crew_runs_each_task_on_its_own_agent(self):
-        """The trigger queue and resume load the crew by id."""
+    async def test_a_resumed_crew_runs_each_task_on_its_own_agent(self):
+        """A resume loads the crew by id."""
         crew_row, tasks = two_agent_crew()
         crews = AsyncMock()
         crews.get_by_group = AsyncMock(return_value=crew_row)

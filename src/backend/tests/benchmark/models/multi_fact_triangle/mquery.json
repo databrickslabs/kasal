@@ -1,0 +1,32 @@
+[
+  {
+    "table_name": "Orders",
+    "transpiled_sql": "SELECT store_id, product_id, SUM(amount) AS amount, SUM(qty) AS qty FROM main.kasal_benchmark_multi_fact_triangle.orders GROUP BY store_id, product_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Shipments",
+    "transpiled_sql": "SELECT ship_date, store_id, SUM(shipped_qty) AS shipped_qty FROM main.kasal_benchmark_multi_fact_triangle.shipments GROUP BY ship_date, store_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Stock",
+    "transpiled_sql": "SELECT snapshot_date, product_id, SUM(on_hand) AS on_hand FROM main.kasal_benchmark_multi_fact_triangle.stock GROUP BY snapshot_date, product_id",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Calendar",
+    "transpiled_sql": "SELECT date, year, month FROM main.kasal_benchmark_multi_fact_triangle.calendar",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Store",
+    "transpiled_sql": "SELECT store_id, store_name FROM main.kasal_benchmark_multi_fact_triangle.store",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Product",
+    "transpiled_sql": "SELECT product_id, product_name FROM main.kasal_benchmark_multi_fact_triangle.product",
+    "validation_passed": "Yes"
+  }
+]

@@ -21,6 +21,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple, cast
 
+from src.config.settings import settings
 from src.core.databricks_app import DatabricksAppInstallation, is_databricks_app
 from src.services.mlflow.trace_storage import log_trace_storage, select_experiment
 
@@ -175,6 +176,7 @@ def _databricks_configured() -> bool:
         os.environ.get("DATABRICKS_CLIENT_ID")
         or os.environ.get("DATABRICKS_TOKEN")
         or os.environ.get("DATABRICKS_API_KEY")
+        or settings.KASAL_LOCAL_PROFILE
     )
 
 

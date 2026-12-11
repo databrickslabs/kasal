@@ -10,228 +10,63 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from collections import OrderedDict
+from collections.abc import Mapping
+from functools import partial
+from typing import Callable
 
 from src.services.settings.engine_settings import setting as engine_setting
 
+from .approximations import APPROXIMATING
+from .context_removal import answer_keeps_removed, whole_dax_removal
 from .data_classes import TranslationResult
+from .dax_llm_decline_routes import describe as describe_needs
+from .dax_llm_decline_routes import parse_needs
+from .dax_llm_prompt_builders import (  # noqa: F401 - names the tests and callers import here
+    _build_batch_user_prompt,
+    _build_user_prompt,
+    _domain_context_block,
+    _rule_rejection_line,
+    _time_intel_directive,
+)
+from .dax_llm_prompts import _BATCH_OUTPUT_CONTRACT as _BATCH_OUTPUT_CONTRACT
+from .dax_llm_prompts import _FALLBACK_INSTRUCTIONS as _FALLBACK_INSTRUCTIONS
+from .dax_llm_prompts import _OUTPUT_CONTRACT as _OUTPUT_CONTRACT
+from .dax_llm_prompts import _SKILL_CORPUS as _SKILL_CORPUS
+from .dax_llm_prompts import _SKILL_FILES as _SKILL_FILES
+from .dax_llm_prompts import _SKILLS_DIR as _SKILLS_DIR
+from .dax_llm_prompts import _SQL_RULES as _SQL_RULES
+from .dax_llm_prompts import _SYSTEM_PROMPT as _SYSTEM_PROMPT
+from .dax_llm_prompts import _SYSTEM_PROMPT_BATCH as _SYSTEM_PROMPT_BATCH
+from .dax_llm_prompts import _load_skill_corpus as _load_skill_corpus
 from .function_ref_retriever import render_function_refs
+from .llm_answer_checks import (
+    KnownNames,
+    constant_violation,
+    identifier_violation,
+    other_fact_violation,
+    referenced_filter_violation,
+)
+from .llm_reference_check import column_violation, reference_violation
+from .review_drafts import capture as capture_draft
+from .review_drafts import discard as discard_draft
+from .review_drafts import model_note
+from .sql_division import with_divide_alternate
+from .sql_measure_sanitizer import rejection_reason
+from .what_if_parameter_route import sentinel_violation, tokens_to_sentinels
 
 logger = logging.getLogger(__name__)
 
 _RUN_CACHE_MAX = 128
-
-# ── Skill corpus (LLM-first) ────────────────────────────────────────────────
-# The engineering DAX-translation + UC-metric-view skill files are vendored
-# under skills/. Loaded once at module import and embedded as a STABLE system
-# prefix marked with Anthropic cache_control:ephemeral so the serving endpoint
-# caches it (full price once per run, ~10% per subsequent measure). The dax/
-# files teach WHAT to translate; the uc-metric-views/ files teach HOW to write
-# the target YAML — the LLM needs both to emit deployable, correct output.
-_SKILLS_DIR = os.path.join(os.path.dirname(__file__), "skills")
-_SKILL_FILES = (
-    ("dax", "SKILL.md"),
-    ("dax", "PATTERNS.md"),
-    ("dax", "UNSUPPORTED.md"),
-    ("dax", "EDGE_CASES.md"),
-    ("uc-metric-views", "SYNTAX.md"),
-    ("uc-metric-views", "WINDOW.md"),
-    ("uc-metric-views", "LOD.md"),
-    ("uc-metric-views", "JOINS.md"),
-    ("uc-metric-views", "COMPOSABILITY.md"),
-    ("uc-metric-views", "MATERIALIZATION.md"),
-)
-
-
-def _load_skill_corpus() -> str:
-    """Concatenate the vendored skill .md files into one corpus string.
-
-    Missing files are skipped with a warning (fail-open — a partial corpus still
-    beats none). Returns '' if the skills dir is absent, in which case the
-    translator falls back to the terse built-in guidance.
-    """
-    parts: list[str] = []
-    for group, name in _SKILL_FILES:
-        path = os.path.join(_SKILLS_DIR, group, name)
-        try:
-            with open(path, encoding="utf-8") as fh:
-                parts.append(f"# === {group}/{name} ===\n\n{fh.read().strip()}")
-        except FileNotFoundError:
-            logger.warning("[DAX_LLM] skill file missing (skipped): %s/%s", group, name)
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "[DAX_LLM] skill file unreadable (%s/%s): %s", group, name, e
-            )
-    return "\n\n".join(parts)
-
-
-# Loaded once at import. If empty (skills not vendored), the terse fallback
-# system prompt below is used instead.
-_SKILL_CORPUS = _load_skill_corpus()
-
-# Terse built-in guidance used ONLY when the skill corpus is unavailable.
-_FALLBACK_INSTRUCTIONS = """You are an expert DAX-to-Spark-SQL translator for Databricks Unity Catalog Metric Views.
-
-Given a DAX measure expression, translate it to the equivalent Spark SQL expression.
-
-Rules:
-1. Use `source.column_name` for fact table columns
-2. Use `alias.column_name` for joined dimension/fact columns
-3. Use `MEASURE(measure_name)` to reference other translated measures
-4. Use `SUM(source.col) FILTER (WHERE condition)` for filtered aggregations
-5. Use `expr / NULLIF(expr, 0)` instead of DIVIDE()
-6. Use bare column names in FILTER clauses (no table prefix)
-7. DAX functions → SQL equivalents:
-   - SUM(Table[col]) → SUM(source.col)
-   - CALCULATE(expr, filter) → expr FILTER (WHERE filter)
-   - DIVIDE(a, b) → a / NULLIF(b, 0)
-   - DISTINCTCOUNTNOBLANK → COUNT(DISTINCT col)
-   - SUMX(FILTER(T, cond), T[col]) → SUM(source.col) FILTER (WHERE cond)
-   - COUNTX(FILTER(T, cond), T[col]) → COUNT(source.col) FILTER (WHERE cond)
-   - AVERAGEX(FILTER(T, cond), T[col]) → AVG(source.col) FILTER (WHERE cond)
-   - Table[col] = "val" → source.col = 'val'
-   - Table[col] in {"a","b"} → source.col IN ('a', 'b')
-   - && → AND, || → OR
-8. If the expression CANNOT be translated to UC Metric View SQL, return success=false.
-9. Use snake_case for measure names."""
-
-# Two SQL rules restated where the model attends to them most (the full
-# examples live in the skill corpus dax/PATTERNS.md §0, but a rule there can get
-# diluted — these two are the ones that were violated in practice).
-_SQL_RULES = """
-
-CRITICAL SQL rules for every "sql_expr" (see skill corpus §0 for detail):
-1. Qualify EVERY source column as source.<col> — including inside FILTER (WHERE ...)
-   and CASE WHEN predicates. (Unqualified defaults to source, but always write the
-   explicit source. prefix.)
-2. SINGLE-SOURCE only: never SELECT FROM another table in a subquery — no
-   "... IN (SELECT ... FROM other_table)", no "... = (SELECT ... FROM other_table)".
-   Only source and declared join aliases are valid namespaces. If a measure needs a
-   table that is neither source nor a declared join, set success=false with
-   dax_class="architecture_change" and explain the source-view change needed — do
-   NOT fabricate a cross-table subquery."""
-
-# The JSON output contract (shared by corpus + fallback prompts). Adds the
-# 7-category `dax_class` provenance label alongside the existing fields.
-_OUTPUT_CONTRACT = """
-Classify each measure into exactly one `dax_class`:
-- "translatable_direct": a direct aggregation / simple expression
-- "composed": references other measures via MEASURE()
-- "filtered": CALCULATE/FILTER context that maps to a FILTER (WHERE ...) clause
-- "architecture_change": needs a window/LOD/join restructure (still emittable)
-- "display_layer": a formatting/UI artifact (FORMAT, color, label) — not a real metric
-- "unsupported": PBI-specific semantics with no UCMV equivalent (ALLSELECTED, USERELATIONSHIP on inactive rels, visual-level filters, recursive iteration)
-- "out_of_scope": not a measure translation task
-
-ALWAYS respond with valid JSON (no markdown code blocks):
-{
-  "success": true/false,
-  "sql_expr": "the SQL expression" or null,
-  "dax_class": "one of the 7 categories above",
-  "confidence": "high"/"medium"/"low",
-  "explanation": "brief explanation of the translation",
-  "error": "reason if success=false" or null
-}""" + _SQL_RULES
-
-# Corpus-backed system prompt when skills are vendored; terse otherwise. The
-# corpus is the STABLE prefix that gets cache_control:ephemeral at call time.
-if _SKILL_CORPUS:
-    _SYSTEM_PROMPT = (
-        "You are an expert Power BI DAX → Databricks UC Metric View translator. "
-        "Use the following skill corpus (engineering's DAX-translation decision "
-        "framework + UC-metric-view target-language spec) as your authoritative "
-        "guide for WHAT to translate and HOW to write the target YAML/SQL.\n\n"
-        f"{_SKILL_CORPUS}\n\n"
-        "----\n"
-        "Translate the given DAX measure to a Spark SQL expression for a UC Metric "
-        "View, following the corpus above." + _OUTPUT_CONTRACT
-    )
-else:
-    _SYSTEM_PROMPT = _FALLBACK_INSTRUCTIONS + "\n" + _OUTPUT_CONTRACT
-
-# Batch output contract: the model is handed SEVERAL measures in one call (so the
-# ~14k-token skill corpus is sent ONCE and amortised across the whole batch,
-# instead of re-sent per measure — Databricks silently drops Anthropic prompt
-# caching, so per-measure calls pay the full corpus every time). It must return a
-# JSON ARRAY, one object per measure, echoing the measure name so results map back.
-_BATCH_OUTPUT_CONTRACT = """
-
-You are given SEVERAL DAX measures in one request. Respond with a SINGLE valid
-JSON ARRAY (no markdown code fences), containing exactly one object per measure
-you were given:
-[
-  {
-    "measure_name": "<echo the EXACT measure name you were given>",
-    "success": true or false,
-    "sql_expr": "the Spark SQL expression" or null,
-    "dax_class": "translatable_direct|composed|filtered|architecture_change|display_layer|unsupported|out_of_scope",
-    "confidence": "high" or "medium" or "low",
-    "explanation": "brief explanation of the translation",
-    "error": "reason if success=false" or null
-  }
-]
-Include EVERY measure exactly once. Do not merge, skip, or invent measures.
-Classify each into exactly one dax_class (same definitions as above).""" + _SQL_RULES
-
-# Corpus-backed batch system prompt (corpus sent ONCE per batch call).
-if _SKILL_CORPUS:
-    _SYSTEM_PROMPT_BATCH = (
-        "You are an expert Power BI DAX → Databricks UC Metric View translator. "
-        "Use the following skill corpus (engineering's DAX-translation decision "
-        "framework + UC-metric-view target-language spec) as your authoritative "
-        "guide for WHAT to translate and HOW to write the target YAML/SQL.\n\n"
-        f"{_SKILL_CORPUS}\n\n"
-        "----\n"
-        "Translate EACH of the given DAX measures to a Spark SQL expression for a "
-        "UC Metric View, following the corpus above." + _BATCH_OUTPUT_CONTRACT
-    )
-else:
-    _SYSTEM_PROMPT_BATCH = _FALLBACK_INSTRUCTIONS + "\n" + _BATCH_OUTPUT_CONTRACT
+#: Greedy decoding: the same prompt gives the same answer, so a run-to-run difference is the
+#: input's, not the sampler's (the repeat-run gate, tests/benchmark/llm_repeat.py).
+_TRANSLATION_TEMPERATURE = 0.0
 
 
 def _content_hash(text: str) -> str:
     """SHA-256 hash for cache key."""
     return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
-def _build_user_prompt(
-    measure_name: str,
-    dax_expression: str,
-    base_names: set[str],
-    original_to_snake: dict[str, str],
-    table_context: str = "",
-) -> str:
-    """Build the user prompt with context.
-
-    ``table_context`` is a pre-formatted block describing the fact table this
-    measure is allocated to (source table, available columns, joins, filters).
-    It goes in the VARIABLE user message (not the cached skill prefix) so the
-    LLM emits real column/join names instead of guessing — while the corpus
-    stays cacheable. Stable within a table, so cheap relative to the corpus.
-    """
-    available_measures = ", ".join(
-        sorted(base_names)[:50]
-    )  # cap at 50 for token efficiency
-    ctx_block = f"\n## Fact table context\n{table_context}\n" if table_context else ""
-
-    return f"""Translate this DAX measure to Spark SQL for a UC Metric View.
-{ctx_block}
-## Measure
-Name: {measure_name}
-
-## DAX Expression
-{dax_expression}
-
-## Available MEASURE() references (already translated)
-{available_measures}
-
-## Instructions
-- Use ONLY the source columns / join aliases listed in the fact table context above; do not invent column names.
-- If referencing another measure, use MEASURE(snake_case_name)
-- Column references: source.column_name (fact) or alias.column_name (joined dimension)
-- Return JSON with success, sql_expr, dax_class, confidence, explanation"""
 
 
 def _parse_response(response_text: str) -> dict:
@@ -243,10 +78,16 @@ def _parse_response(response_text: str) -> dict:
             text = text.split("```json")[1].split("```")[0].strip()
         elif text.startswith("```"):
             text = text.split("```")[1].split("```")[0].strip()
-        parsed: dict = json.loads(text)
-        return parsed
-    except json.JSONDecodeError:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, IndexError):
         return {"success": False, "error": "Failed to parse LLM response"}
+    # One measure was asked for: an array of one object is that object. Anything else
+    # that is not an object is no answer (it used to raise and end the table's LLM step).
+    if isinstance(parsed, list) and len(parsed) == 1:
+        parsed = parsed[0]
+    if not isinstance(parsed, dict):
+        return {"success": False, "error": "Failed to parse LLM response"}
+    return parsed
 
 
 def _strip_code_fences(text: str) -> str:
@@ -259,42 +100,20 @@ def _strip_code_fences(text: str) -> str:
     return text
 
 
-def _build_batch_user_prompt(
-    measures: list[TranslationResult],
-    base_names: set[str],
-    table_context: str = "",
-) -> str:
-    """Build ONE user prompt covering all measures in a batch.
-
-    The fact-table context (source table, columns, joins, filters) is included
-    ONCE for the whole batch — every measure in a ``translate_batch_with_llm``
-    call belongs to the same table_key, so they share it. This is what makes
-    batching cheap: the big shared context and the corpus system prefix are sent
-    once, not once per measure.
-    """
-    available_measures = ", ".join(sorted(base_names)[:50])
-    ctx_block = f"\n## Fact table context\n{table_context}\n" if table_context else ""
-    lines = []
-    for i, m in enumerate(measures, start=1):
-        lines.append(f"{i}. name: {m.original_name}\n   DAX: {m.dax_expression}")
-    measures_block = "\n".join(lines)
-    # Retrieval: inject deep UCMV-legal references for the long-tail DAX functions
-    # this batch uses (skips functions already taught deeply in the cached prefix).
-    # Goes in the VARIABLE user message so the corpus prefix stays cacheable.
-    func_refs = render_function_refs(m.dax_expression for m in measures)
-    return f"""Translate the following {len(measures)} DAX measures to Spark SQL for a UC Metric View, using the shared fact-table context below.
-{ctx_block}
-## Available MEASURE() references (already translated)
-{available_measures}
-{func_refs}
-## Measures to translate
-{measures_block}
-
-## Instructions
-- Use ONLY the source columns / join aliases listed in the fact table context above; do not invent column names.
-- If referencing another measure, use MEASURE(snake_case_name)
-- Column references: source.column_name (fact) or alias.column_name (joined dimension)
-- Return a JSON ARRAY with one object per measure, echoing "measure_name" exactly as given."""
+# Genuine display-only PBI artifacts (FORMAT/Color/ISBLANK guards, empty DAX, BLANK
+# placeholders) have no business logic to translate; they would only waste LLM tokens.
+#
+# NOTE: SELECTEDVALUE / SELECTEDVALUE+SWITCH are deliberately NOT here. They are real,
+# parameterized business measures that the skill corpus was vendored to handle; if the LLM
+# cannot express one it returns success=false and the measure stays a TODO.
+_ARTIFACT_KEYWORDS = (
+    "FORMAT",
+    "Color",
+    "ISBLANK+BLANK",
+    "DAX expression not available",
+    "ISFILTERED",
+    "BLANK() placeholder",
+)
 
 
 def _parse_batch_response(response_text: str) -> list[dict] | None:
@@ -354,8 +173,27 @@ def _llm_declined_reason(dax_class: str | None, detail: str) -> str:
     return f"LLM declined{cls}{suffix}"
 
 
+def _refuse(
+    measure: TranslationResult,
+    violation: str,
+    sql_expr: str,
+    parsed: Mapping[str, object],
+) -> None:
+    """A guard refused the answer: the reason stays the measure's skip_reason, and the proposed
+    SQL is kept as a review draft (review_drafts), never placed."""
+    measure.skip_reason = f"LLM translation rejected: {violation}"
+    capture_draft(measure, sql_expr, violation, model_note(parsed))
+
+
 def _apply_parsed(
-    measure: TranslationResult, parsed: dict, usage: dict | None = None
+    measure: TranslationResult,
+    parsed: dict,
+    usage: dict | None = None,
+    original_to_snake: Mapping[str, str] | None = None,
+    view_columns: frozenset[str] | None = None,
+    measure_dax: Mapping[str, str] | None = None,
+    known_names: KnownNames | None = None,
+    allselected_as_all: bool = False,
 ) -> None:
     """Apply a parsed LLM result dict to a measure in place (success or decline).
 
@@ -366,14 +204,89 @@ def _apply_parsed(
     ``skip_reason``.
     """
     if parsed.get("success") and parsed.get("sql_expr"):
-        sql_expr = parsed["sql_expr"]
+        # The model reads and writes a what-if parameter by name; the pipeline's form is
+        # the sentinel (what_if_parameter_route).
+        sql_expr = tokens_to_sentinels(parsed["sql_expr"])
         # Validate: no DAX-only constructs leaked into the output.
         if not _validate_sql(sql_expr):
             logger.warning(
                 f"[DAX_LLM] LLM output contains DAX constructs for {measure.original_name}"
             )
+            _refuse(measure, "DAX left in the SQL", sql_expr, parsed)
+            return
+        # DIVIDE(a, b, alt) answered as a / NULLIF(b, 0): the alternate is put back the way
+        # the rules write it where that is safe; otherwise rejection_reason refuses it.
+        sql_expr, _ = with_divide_alternate(measure.dax_expression, sql_expr)
+        # The guards every translation passes (sql_measure_sanitizer): DAX left in the SQL,
+        # malformed SQL, a component of the DAX the SQL dropped. The pipeline runs them on
+        # the finished view as well; here the measure keeps the reason and no other measure
+        # is resolved against it.
+        # A MEASURE() of a measure the DAX does not read: the LLM resolved a reference to a
+        # sibling measure. Not translated, with the reason (llm_reference_check).
+        # A DAX column the view has, read as a sibling column instead (column_violation).
+        # A whole-measure ALL / REMOVEFILTERS is judged as a rule's is: the SQL is the measure
+        # without the removed filter, and the view places the window over the removed
+        # dimension (context_removal.apply_windows reads measure.removed_context).
+        # With approximations on, an ALLSELECTED is read as ALL, as a rule reads it; the
+        # marked target labels the measure when its window is placed (context_removal).
+        removed = whole_dax_removal(measure.dax_expression, allselected_as_all)
+        violation = rejection_reason(
+            measure.dax_expression,
+            sql_expr,
+            removal_windowed=bool(removed),
+            approximated=bool(parsed.get(APPROXIMATING)),
+        )
+        if removed and violation is None:
+            violation = answer_keeps_removed(removed, sql_expr)
+        if view_columns and violation is None:
+            violation = column_violation(
+                measure.dax_expression or "", sql_expr, view_columns
+            )
+        if original_to_snake is not None and violation is None:
+            violation = reference_violation(
+                measure.dax_expression or "", sql_expr, original_to_snake, measure_dax
+            )
+        # A number for a DAX that is not one, a what-if parameter computed into a number, and
+        # a name that is no column, dimension or measure of the view (llm_answer_checks).
+        if violation is None:
+            violation = (
+                constant_violation(measure.dax_expression or "", sql_expr)
+                or sentinel_violation(measure.dax_expression, sql_expr)
+                or identifier_violation(
+                    measure.dax_expression or "", sql_expr, known_names
+                )
+                # A referenced measure's own filter dropped (CALCULATE([M], ...)).
+                or referenced_filter_violation(
+                    measure.dax_expression or "",
+                    sql_expr,
+                    known_names,
+                    original_to_snake,
+                )
+                # An approximation leaves another fact's part out only by saying so; an exact
+                # answer for a measure homed here over several facts never can.
+                or (
+                    (
+                        parsed.get(APPROXIMATING)
+                        or measure.original_name in getattr(known_names, "homed", ())
+                    )
+                    and other_fact_violation(
+                        measure.dax_expression or "",
+                        known_names,
+                        str(parsed.get("approximation") or ""),
+                    )
+                )
+                or None
+            )
+        if violation:
+            logger.warning(
+                "[DAX_LLM] rejected translation of %s: %s",
+                measure.original_name,
+                violation,
+            )
+            _refuse(measure, violation, sql_expr, parsed)
             return
         measure.sql_expr = sql_expr
+        measure.removed_context = removed
         measure.is_translatable = True
         measure.confidence = parsed.get("confidence", "medium")
         measure.category = "llm_translated"
@@ -381,6 +294,7 @@ def _apply_parsed(
         measure.dax_class = parsed.get("dax_class")
         measure.explanation = parsed.get("explanation")
         measure.skip_reason = ""
+        discard_draft(measure)
         usage = usage or {}
         tokens = usage.get("total_tokens", 0)
         cache_read = usage.get("cache_read_input_tokens", 0)
@@ -396,6 +310,10 @@ def _apply_parsed(
         reason = parsed.get(
             "error", parsed.get("explanation", "LLM could not translate")
         )
+        # The requirement the decline names (dax_llm_decline_routes), first in the reason.
+        needs = parse_needs(parsed)
+        if needs:
+            reason = f"{describe_needs(needs)}; {reason or ''}".rstrip("; ")
         measure.skip_reason = _llm_declined_reason(measure.dax_class, reason)
         logger.info(
             f"[DAX_LLM] Could not translate {measure.original_name} (dax_class={measure.dax_class}): {reason}"
@@ -450,7 +368,7 @@ async def _call_llm(
         result = await LLMManager.completion_with_usage(
             messages=messages,
             model=model,
-            temperature=0.1,
+            temperature=_TRANSLATION_TEMPERATURE,
             max_tokens=max_tokens,
             extra_headers=headers,
         )
@@ -466,7 +384,7 @@ async def _call_llm(
                     {"role": "user", "content": prompt},
                 ],
                 model=model,
-                temperature=0.1,
+                temperature=_TRANSLATION_TEMPERATURE,
                 max_tokens=max_tokens,
                 extra_headers=headers,
             )
@@ -484,8 +402,21 @@ async def translate_with_llm(
     model: str = "databricks-claude-sonnet-4-5",
     cache: OrderedDict | None = None,
     table_context: str = "",
+    domain_context: str = "",
+    time_intel_enabled: bool = False,
+    view_columns: frozenset[str] | None = None,
+    measure_dax: Mapping[str, str] | None = None,
+    known_names: KnownNames | None = None,
+    references: list[str] | None = None,
+    untranslated_reads: list[str] | None = None,
+    hint: str = "",
+    note: str = "",
 ) -> TranslationResult:
     """Attempt LLM translation of a single untranslatable measure.
+
+    ``references`` / ``untranslated_reads`` / ``hint`` / ``note`` are the batch prompt's context
+    for this measure (its family's MEASURE() names, the reads with no translation, reconciliation
+    feedback, a retry's reason), so an answer alone is asked with what a batch answer was.
 
     Returns the measure with updated sql_expr/is_translatable if successful,
     or unchanged if LLM fails (fail-open).
@@ -497,22 +428,20 @@ async def translate_with_llm(
                measure's table (goes in the user prompt, not the cached prefix).
     """
     _cache = cache if cache is not None else OrderedDict()
+    apply = partial(
+        _apply_parsed,
+        original_to_snake=original_to_snake,
+        view_columns=view_columns,
+        measure_dax=measure_dax,
+        known_names=known_names,
+    )
 
     # Cache key includes table_context: identical DAX on different tables (with
     # different source columns/joins) must translate independently.
     cache_key = _content_hash(measure.dax_expression + "\x00" + table_context)
     if cache_key in _cache:
         _cache.move_to_end(cache_key)
-        cached = _cache[cache_key]
-        if cached.get("success"):
-            measure.sql_expr = cached["sql_expr"]
-            measure.is_translatable = True
-            measure.confidence = cached.get("confidence", "medium")
-            measure.category = "llm_translated"
-            measure.dax_class = cached.get("dax_class")
-            measure.skip_reason = ""
-        elif cached.get("dax_class"):
-            measure.dax_class = cached.get("dax_class")
+        apply(measure, _cache[cache_key])
         return measure
 
     # Build prompt
@@ -522,6 +451,13 @@ async def translate_with_llm(
         base_names,
         original_to_snake,
         table_context=table_context,
+        domain_context=domain_context,
+        time_intel_enabled=time_intel_enabled,
+        rejection_line=_rule_rejection_line(measure),
+        references=references,
+        untranslated_reads=untranslated_reads,
+        hint=hint,
+        note=note,
     )
 
     # Inject a deep, UCMV-legal reference for the long-tail DAX functions THIS
@@ -549,43 +485,21 @@ async def translate_with_llm(
         _cache.popitem(last=False)
     _cache[cache_key] = parsed
 
-    if parsed.get("success") and parsed.get("sql_expr"):
-        sql_expr = parsed["sql_expr"]
-
-        # Validate: no DAX-only constructs in output
-        if not _validate_sql(sql_expr):
-            logger.warning(
-                f"[DAX_LLM] LLM output contains DAX constructs for {measure.original_name}"
-            )
-            return measure
-
-        measure.sql_expr = sql_expr
-        measure.is_translatable = True
-        measure.confidence = parsed.get("confidence", "medium")
-        measure.category = "llm_translated"
-        # dax_class = translation provenance/quality (7-cat); NOT emission routing.
-        measure.dax_class = parsed.get("dax_class")
-        measure.skip_reason = ""
-
-        usage = response.get("usage", {}) or {}
-        tokens = usage.get("total_tokens", 0)
-        cache_read = usage.get("cache_read_input_tokens", 0)
-        logger.info(
-            f"[DAX_LLM] Translated {measure.original_name} → {sql_expr[:80]}... "
-            f"(confidence={measure.confidence}, dax_class={measure.dax_class}, "
-            f"tokens={tokens}, cache_read={cache_read})"
-        )
-    else:
-        # Even on non-success, record the classification for reporting/telemetry.
-        measure.dax_class = parsed.get("dax_class") or measure.dax_class
-        reason = parsed.get(
-            "error", parsed.get("explanation", "LLM could not translate")
-        )
-        logger.info(
-            f"[DAX_LLM] Could not translate {measure.original_name} (dax_class={measure.dax_class}): {reason}"
-        )
-
+    # One interpretation of an answer for the batch and the single-measure path: the
+    # same guards, the same reasons.
+    apply(measure, parsed, response.get("usage", {}) or {})
     return measure
+
+
+_UNQUALIFIED_REF = re.compile(r"(?<![\w'\]\)])\[([^\]]+)\]")
+
+
+def _reads_any(dax: str | None, names_lower: set[str]) -> bool:
+    """Whether the DAX reads a measure of ``names_lower`` by its unqualified ``[Name]``."""
+    return any(
+        ref.strip().lower() in names_lower
+        for ref in _UNQUALIFIED_REF.findall(dax or "")
+    )
 
 
 # Max concurrent LLM translations per chunk. Bounded so we get a large
@@ -609,6 +523,117 @@ def _dax_llm_batch_size() -> int:
     return int(engine_setting("dax_llm_batch_size"))
 
 
+async def _retry_declined_readers(
+    candidates: list[TranslationResult],
+    newly_translated: set[str],
+    base_names: set[str],
+    original_to_snake: dict[str, str],
+    table_key: str,
+    model: str,
+    table_context: str,
+    feedback: dict | None,
+    domain_context: str,
+    time_intel_enabled: bool,
+    view_columns: frozenset[str] | None,
+    measure_dax: Mapping[str, str] | None,
+    known_names: KnownNames | None = None,
+) -> None:
+    """One more offer to each declined measure that reads a measure translated in this call."""
+    retry = [
+        m
+        for m in candidates
+        if not m.is_translatable and _reads_any(m.dax_expression, newly_translated)
+    ]
+    if not retry:
+        return
+    logger.info(
+        "[DAX_LLM] %d declined measure(s) read a measure translated in the same batch in %s; "
+        "retrying them once",
+        len(retry),
+        table_key,
+    )
+    await translate_batch_with_llm(
+        retry,
+        table_key,
+        base_names,
+        original_to_snake,
+        model=model,
+        topo_priority=None,
+        table_context=table_context,
+        feedback=feedback,
+        domain_context=domain_context,
+        time_intel_enabled=time_intel_enabled,
+        view_columns=view_columns,
+        measure_dax=measure_dax,
+        known_names=known_names,
+        _retry_round=False,
+    )
+
+
+async def _retry_and_approximate(
+    measures: list[TranslationResult],
+    candidates: list[TranslationResult],
+    newly_translated: set[str],
+    base_names: set[str],
+    original_to_snake: dict[str, str],
+    table_key: str,
+    model: str,
+    table_context: str,
+    feedback: dict | None,
+    domain_context: str,
+    time_intel_enabled: bool,
+    view_columns: frozenset[str] | None,
+    measure_dax: Mapping[str, str] | None,
+    known_names: KnownNames | None,
+    approximate: bool | str,
+    apply: Callable[..., None],
+    batch_size: int,
+) -> None:
+    """After the exact batches: the declined readers of a measure translated in the same call get
+    one more offer; then, with ``approximate`` (option ``approximations: label``), the declined
+    measures get the approximation round (``dax_llm_approximation.approximation_rounds``),
+    dependencies first: a declined measure that reads one just approximated gets one more exact
+    offer (its label is inherited later, ``approximations.inherit``)."""
+    context = (
+        table_key,
+        model,
+        table_context,
+        feedback,
+        domain_context,
+        time_intel_enabled,
+        view_columns,
+        measure_dax,
+        known_names,
+    )
+    await _retry_declined_readers(
+        candidates, newly_translated, base_names, original_to_snake, *context
+    )
+    if not approximate:
+        return
+    from .dax_llm_approximation import approximation_rounds
+
+    async def retry_readers(placed: set[str]) -> None:
+        await _retry_declined_readers(
+            candidates, placed, base_names, original_to_snake, *context
+        )
+
+    await approximation_rounds(
+        measures,
+        base_names=base_names,
+        original_to_snake=original_to_snake,
+        measure_dax=measure_dax,
+        retry_readers=retry_readers,
+        table_key=table_key,
+        model=model,
+        table_context=table_context,
+        domain_context=domain_context,
+        time_intel_enabled=time_intel_enabled,
+        apply=apply,
+        batch_size=batch_size,
+        scope=approximate if isinstance(approximate, str) else "",
+    )
+
+
 async def translate_batch_with_llm(
     measures: list[TranslationResult],
     table_key: str,
@@ -617,50 +642,32 @@ async def translate_batch_with_llm(
     model: str = "databricks-claude-sonnet-4-5",
     topo_priority: dict[str, int] | None = None,
     table_context: str = "",
+    feedback: dict | None = None,
+    domain_context: str = "",
+    time_intel_enabled: bool = False,
+    view_columns: frozenset[str] | None = None,
+    measure_dax: Mapping[str, str] | None = None,
+    known_names: KnownNames | None = None,
+    _retry_round: bool = True,
+    approximate: (
+        bool | str
+    ) = False,  # "" off, else the round's scope (True: the default)
 ) -> list[TranslationResult]:
     """Attempt LLM translation of a batch of untranslatable measures.
 
-    Processes in bounded-concurrency chunks (``_DAX_LLM_CONCURRENCY`` at a time)
-    to cut wall-clock time for large models — the old fully-sequential loop could
-    exceed the flow's crew timeout on models with hundreds of measures.
-    Only attempts measures that aren't PBI artifacts. Authentication is handled
-    internally by LLMManager (opt-in via use_llm_fallback upstream).
+    The measures go to the model in families (``dax_llm_families``): dependency-first, so a
+    reader is sent after the measures it reads and their translations are merged into
+    ``base_names`` before it, grouped by the facts they read and the base measures they share,
+    and capped by ``dax_llm_batch_size`` and a DAX size budget. Every answer passes the guards
+    of ``_apply_parsed``, the borrowed-filter check and the shape test; declines are routed
+    (``dax_llm_batch_round``). Only attempts measures that aren't PBI artifacts.
+    Authentication is handled internally by LLMManager (opt-in via use_llm_fallback upstream).
 
     ``topo_priority`` (optional): map of ``original_name -> topological rank``
-    (dependencies first). When provided, candidates are sorted by it before
-    chunking so a dependent measure lands in a LATER chunk than the measure it
-    references — the earlier chunk's translation is merged into ``base_names``
-    before the dependent runs, so its ``MEASURE()`` ref resolves. Without this,
-    a parent+child in the SAME chunk (likely under llm_first, where most measures
-    take this path) can't see each other's fresh translations.
+    (dependencies first); kept as the order within a family.
 
     Returns the same list with updated measures where LLM succeeded.
     """
-    import asyncio
-
-    # Skip genuine display-only PBI artifacts — no business logic to translate,
-    # so they'd only waste LLM tokens (FORMAT/Color/ISBLANK guards, empty DAX,
-    # BLANK placeholders).
-    #
-    # NOTE: SELECTEDVALUE / SELECTEDVALUE+SWITCH are deliberately NOT here. The
-    # regex quick-reject correctly refuses to translate them (they can't be
-    # expressed as a single regex pattern), but they are real, parameterized
-    # business measures — exactly what the skill corpus (UNSUPPORTED.md's
-    # "skip the SELECTEDVALUE guard, the measure is still valid" + WINDOW.md
-    # time-intelligence → window-measure patterns) was vendored to handle. They
-    # must reach the LLM. If the LLM genuinely can't express one (e.g. a slicer-
-    # driven time-period selector), it returns success=false and the measure
-    # stays a TODO — no worse than filtering it out here, and strictly better
-    # for the salvageable ones.
-    _ARTIFACT_KEYWORDS = (
-        "FORMAT",
-        "Color",
-        "ISBLANK+BLANK",
-        "DAX expression not available",
-        "ISFILTERED",
-        "BLANK() placeholder",
-    )
-
     candidates = [
         m
         for m in measures
@@ -668,11 +675,10 @@ async def translate_batch_with_llm(
         and m.dax_expression.strip() not in ("", "Not available")
     ]
 
-    if not candidates:
+    if not candidates and not approximate:
         return measures
 
-    # Order dependents after their dependencies so cross-chunk MEASURE() refs
-    # resolve (Step 3.9). Stable sort keeps input order for equal ranks.
+    # The caller's topological order (dependencies first); the families keep it within a level.
     if topo_priority:
         candidates.sort(key=lambda m: topo_priority.get(m.original_name, 0))
 
@@ -681,110 +687,90 @@ async def translate_batch_with_llm(
         f"[DAX_LLM] Attempting LLM fallback for {len(candidates)} measures in "
         f"{table_key} (batch_size={batch_size})"
     )
-
-    # Run-scoped cache — prevents cross-tenant leakage between pipeline runs and
-    # lets identical DAX (same table_context) reuse an earlier result in this run.
-    run_cache: OrderedDict[str, dict] = OrderedDict()
-
-    def _ck(m: TranslationResult) -> str:
-        return _content_hash(m.dax_expression + "\x00" + table_context)
-
-    translated_count = 0
-    # Process in BATCHES: one LLM call per batch translates all its measures, so
-    # the ~14k-token skill corpus + shared fact-table context are paid ONCE per
-    # batch instead of per measure (~batch_size× fewer input tokens — what was
-    # blowing the workspace tokens-per-minute limit). Batches run sequentially:
-    # dependencies are ordered into earlier batches (topo_priority) and each
-    # batch's successes merge into base_names before the next, so cross-measure
-    # MEASURE() references still resolve, and the per-minute token burst stays low.
-    for start in range(0, len(candidates), batch_size):
-        batch = candidates[start : start + batch_size]
-        snap_names = set(base_names)
-
-        # Apply run-cache hits first; only the rest need an LLM call.
-        need_llm: list[TranslationResult] = []
-        for m in batch:
-            cached = run_cache.get(_ck(m))
-            if cached is not None:
-                _apply_parsed(m, cached)
-            else:
-                need_llm.append(m)
-
-        if need_llm:
-            prompt = _build_batch_user_prompt(need_llm, snap_names, table_context)
-            # Budget output for the whole batch (each measure ~a few hundred tokens).
-            batch_max_tokens = min(len(need_llm) * 400 + 800, 16000)
-            response = await _call_llm(
-                prompt, _SYSTEM_PROMPT_BATCH, model, max_tokens=batch_max_tokens
-            )
-            parsed_list = _parse_batch_response(response.get("content") or "")
-
-            if parsed_list is None:
-                # Whole batch unparseable → per-measure fallback so one malformed
-                # response never loses a whole batch of measures.
-                logger.warning(
-                    f"[DAX_LLM] batch response unparseable for {table_key}; "
-                    f"falling back to per-measure for {len(need_llm)} measure(s)"
-                )
-                await asyncio.gather(
-                    *(
-                        translate_with_llm(
-                            m,
-                            table_key,
-                            snap_names,
-                            dict(original_to_snake),
-                            model=model,
-                            cache=run_cache,
-                            table_context=table_context,
-                        )
-                        for m in need_llm
-                    )
-                )
-            else:
-                by_name = {}
-                for item in parsed_list:
-                    nm = str(item.get("measure_name", "")).strip().lower()
-                    if nm:
-                        by_name[nm] = item
-                missing: list[TranslationResult] = []
-                for m in need_llm:
-                    found = by_name.get(m.original_name.strip().lower())
-                    if found is None:
-                        missing.append(m)
-                        continue
-                    if len(run_cache) >= _RUN_CACHE_MAX:
-                        run_cache.popitem(last=False)
-                    run_cache[_ck(m)] = found
-                    _apply_parsed(m, found, response.get("usage", {}) or {})
-                # Any measure the model dropped from the array → per-measure retry.
-                if missing:
-                    logger.warning(
-                        f"[DAX_LLM] {len(missing)} measure(s) missing from batch "
-                        f"response in {table_key}; per-measure fallback"
-                    )
-                    await asyncio.gather(
-                        *(
-                            translate_with_llm(
-                                m,
-                                table_key,
-                                snap_names,
-                                dict(original_to_snake),
-                                model=model,
-                                cache=run_cache,
-                                table_context=table_context,
-                            )
-                            for m in missing
-                        )
-                    )
-
-        # Merge this batch's successes into the shared context for later batches.
-        for m in batch:
-            if m.is_translatable:
-                translated_count += 1
-                base_names.add(m.measure_name)
-                original_to_snake[m.original_name] = m.measure_name
-
-    logger.info(
-        f"[DAX_LLM] {translated_count}/{len(candidates)} measures translated via LLM for {table_key}"
+    apply = partial(
+        _apply_parsed,
+        original_to_snake=original_to_snake,
+        view_columns=view_columns,
+        measure_dax=measure_dax,
+        known_names=known_names,
+        allselected_as_all=bool(approximate),
     )
+    # One LLM call per family: the ~14k-token skill corpus and the fact-table context are paid
+    # once per call. Families go dependency-first, each answer passes the guards, the borrowed-
+    # filter check and the shape test, and declines are routed (dax_llm_batch_round).
+    from .dax_llm_batch_round import BatchRound
+
+    run = BatchRound(
+        table_key=table_key,
+        model=model,
+        table_context=table_context,
+        feedback=feedback,
+        domain_context=domain_context,
+        time_intel_enabled=time_intel_enabled,
+        measure_dax=measure_dax,
+        known_names=known_names,
+        apply=apply,
+        base_names=base_names,
+        original_to_snake=original_to_snake,
+        batch_size=batch_size,
+        approximate=bool(approximate),
+    )
+
+    async def _one(
+        m: TranslationResult,
+        snap_names: set[str],
+        cache: OrderedDict,
+        references: list[str] | None,
+        untranslated_reads: list[str] | None,
+        note: str,
+    ) -> TranslationResult:
+        # The caller owns ``cache`` (a per-measure store, written in input order afterwards).
+        return await translate_with_llm(
+            m,
+            table_key,
+            snap_names,
+            dict(original_to_snake),
+            model=model,
+            cache=cache,
+            table_context=table_context,
+            domain_context=domain_context,
+            time_intel_enabled=time_intel_enabled,
+            view_columns=view_columns,
+            measure_dax=measure_dax,
+            known_names=known_names,
+            references=references,
+            untranslated_reads=untranslated_reads,
+            hint=(feedback or {}).get(m.original_name)
+            or (feedback or {}).get(m.measure_name)
+            or "",
+            note=note,
+        )
+
+    run.translate_one = _one
+    newly_translated = await run.run(candidates)
+    logger.info(
+        f"[DAX_LLM] {len(newly_translated)}/{len(candidates)} measures translated via LLM for {table_key}"
+    )
+    # A measure declined while the measure it reads was still untranslated, in the same batch,
+    # is offered once more now that the batch's translations are in base_names.
+    if _retry_round:
+        await _retry_and_approximate(
+            measures,
+            candidates,
+            newly_translated,
+            base_names,
+            original_to_snake,
+            table_key,
+            model,
+            table_context,
+            feedback,
+            domain_context,
+            time_intel_enabled,
+            view_columns,
+            measure_dax,
+            known_names,
+            approximate,
+            apply,
+            batch_size,
+        )
     return measures

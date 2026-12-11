@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import re
 
+from .m_text_literal import decode_m_text
+
 # A PBI parameter query: a literal string tagged as its own value, e.g.
 #   "acme_prod" meta [IsParameterQuery = true, Type = "Text"]
 _PARAMETER_RE = re.compile(
@@ -48,7 +50,7 @@ def extract_parameter_defaults(expressions: dict[str, str]) -> dict[str, str]:
             continue
         m = _PARAMETER_RE.match(expr.strip())
         if m:
-            params[name] = m.group(1).replace('""', '"')
+            params[name] = decode_m_text(m.group(1))
     return params
 
 
@@ -170,7 +172,7 @@ def _parse_binding(binding: str) -> tuple[str, str] | None:
 
 def _eval_string_literal(expr: str) -> str | None:
     if len(expr) >= 2 and expr[0] == '"' and _skip_string(expr, 0) == len(expr):
-        return expr[1:-1].replace('""', '"')
+        return decode_m_text(expr[1:-1])
     return None
 
 

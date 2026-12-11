@@ -38,7 +38,13 @@ logger = logging.getLogger(__name__)
 
 
 class UCMVReevaluationSchema(BaseModel):
-    """Input schema for UCMVReevaluationTool."""
+    """Input schema for UCMVReevaluationTool.
+
+    Every option defaults to ``None`` here, never to its effective value:
+    ``BaseTool.run`` passes the schema's defaults on as arguments, and an
+    argument beats the configured value. The defaults live where ``_run``
+    reads the options.
+    """
 
     dataset_ids: Optional[str] = Field(
         None,
@@ -52,33 +58,38 @@ class UCMVReevaluationSchema(BaseModel):
         description="Group/tenant id to scope stored extractions (multi-tenant isolation).",
     )
     include_impossible: Optional[bool] = Field(
-        False,
+        None,
         description=(
             "Also retry permanent-limitation categories (display artifacts, slicer "
-            "scalars, prior-year time-intelligence). Usually wasted compute."
+            "scalars, prior-year time-intelligence). Usually wasted compute. "
+            "Default: false."
         ),
     )
     use_llm: Optional[bool] = Field(
-        False,
+        None,
         description=(
             "Allow the LLM-first translation path (COSTS TOKENS per measure). "
             "Default False = deterministic regex fast-path only."
         ),
     )
     max_measures_per_dataset: Optional[int] = Field(
-        200,
-        description="Cap retried measures per dataset (applied after impact ordering).",
+        None,
+        description=(
+            "Cap retried measures per dataset (applied after impact ordering). "
+            "Default: 200."
+        ),
     )
     max_datasets: Optional[int] = Field(
-        50, description="Cap how many datasets a single sweep scans."
+        None, description="Cap how many datasets a single sweep scans. Default: 50."
     )
     force: Optional[bool] = Field(
-        False,
+        None,
         description=(
             "Re-try even when the capability fingerprint is UNCHANGED since the stored "
             "run. Normally such a retry cannot find anything new and is skipped; use "
             "this to verify the sweep works, or to re-check after a change the "
-            "fingerprint didn't capture."
+            "fingerprint didn't capture. Default: false. The tool writes nothing, so "
+            "this is not a lock: the argument wins over the configured value."
         ),
     )
 

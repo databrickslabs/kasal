@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Region Manager",
+    "table_permissions": [
+      {
+        "table": "Store",
+        "filter_expression": "Store[region] = USERPRINCIPALNAME()"
+      }
+    ]
+  },
+  {
+    "name": "Online Only",
+    "table_permissions": [
+      {
+        "table": "Sales",
+        "filter_expression": "Sales[channel] = \"Online\""
+      }
+    ]
+  }
+]

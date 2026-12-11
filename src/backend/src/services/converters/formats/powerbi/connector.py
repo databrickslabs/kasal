@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional, Union
 
 import requests
 
+from src.services.powerbi.http_retry import send_with_throttle_retry
+
 from ...base.connectors import (
     BaseInboundConnector,
     ConnectorType,
@@ -140,7 +142,7 @@ class PowerBIConnector(BaseInboundConnector):
         self.logger.info(f"[POWERBI CONNECTOR DEBUG]   tenant_id: '{tenant_id}'")
         self.logger.info(f"[POWERBI CONNECTOR DEBUG]   client_id: '{client_id}'")
         self.logger.info(
-            f"[POWERBI CONNECTOR DEBUG]   client_secret length: {len(client_secret) if client_secret else 0}"
+            f"[POWERBI CONNECTOR DEBUG]   client_secret set: {bool(client_secret)}"
         )
         self.logger.info(f"[POWERBI CONNECTOR DEBUG]   auth_method: '{auth_method}'")
         self.logger.info(
@@ -223,7 +225,10 @@ class PowerBIConnector(BaseInboundConnector):
         self.logger.info(
             f"Executing DAX query against dataset {self.semantic_model_id}"
         )
-        response = requests.post(url, headers=headers, json=body, timeout=60)  # fmt: skip # constant API_BASE host; ids pass _path_id — nosemgrep: tmp.databricks.ssrf.requests-user-url
+        response = send_with_throttle_retry(
+            lambda: requests.post(url, headers=headers, json=body, timeout=60),  # fmt: skip # constant API_BASE host; ids pass _path_id — nosemgrep: tmp.databricks.ssrf.requests-user-url
+            "executeQueries",
+        )
 
         if response.status_code == 200:
             results = response.json().get("results", [])
@@ -236,7 +241,7 @@ class PowerBIConnector(BaseInboundConnector):
                 self.logger.warning("Query returned no tables")
                 return []
         else:
-            error_msg = f"Query failed ({response.status_code}): {response.text}"
+            error_msg = f"Query failed ({response.status_code}): {response.text[:500]}"
             self.logger.error(error_msg)
             raise RuntimeError(error_msg)
 

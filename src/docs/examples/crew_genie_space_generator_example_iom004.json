@@ -26,7 +26,7 @@
         "tool_configs": null,
         "agentId": "genie-space-example-agent-001",
         "taskId": null,
-        "llm": "databricks-claude-sonnet-4",
+        "llm": "databricks-claude-sonnet-4-5",
         "function_calling_llm": null,
         "max_iter": null,
         "max_rpm": null,
