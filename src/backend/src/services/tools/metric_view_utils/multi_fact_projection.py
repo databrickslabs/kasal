@@ -27,7 +27,12 @@ from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TranslationResult
 from .emitted_measures import _written, unwritten_reason
-from .multi_fact_sql import spell_source_refs
+from .multi_fact_sql import (
+    aggregate_calls,
+    aggregate_fact,
+    source_reads,
+    spell_source_refs,
+)
 from .utils import col_to_readable, to_snake_case
 
 if TYPE_CHECKING:
@@ -75,6 +80,39 @@ def _key_pairs(join: _Join) -> list[tuple[int, str]]:
         if key in join.keys:
             pairs.append((join.keys.index(key), col))
     return pairs
+
+
+def arm_columns(
+    columns: Mapping[str, str], via: Mapping[str, str], have: frozenset[str] | None
+) -> dict[str, str]:
+    """The union columns one fact's arm reads from its own columns. A column its emitted
+    source does not have is NULL in that arm, not ``f.<col>``: the item that read it was
+    removed at emit (``source_column_guard``), so the union cannot read it either. Columns
+    read through a join (``via``) are kept. ``have`` None: the fact's columns are unknown."""
+    if have is None:
+        return dict(columns)
+    return {
+        out: own for out, own in columns.items() if out in via or own.lower() in have
+    }
+
+
+def unreadable_reason(sql: str, have: Mapping[str, frozenset[str] | None]) -> str:
+    """Why a combining measure cannot be written on the union, or ``""``: an aggregate of one
+    fact reads a column that fact's emitted source lacks. Its arm pads that column with NULL,
+    so the measure would be a silent wrong value rather than an error."""
+    for call in aggregate_calls(sql):
+        text = call.text(sql)
+        fact = aggregate_fact(text)
+        cols = have.get(fact) if fact else None
+        if cols is None:
+            continue
+        gone = sorted(source_reads(text) - cols)
+        if gone:
+            return (
+                f"reads column {', '.join(gone)}, which the source view of {fact} "
+                "does not have"
+            )
+    return ""
 
 
 def join_key_dimensions(

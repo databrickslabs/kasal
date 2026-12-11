@@ -19,6 +19,7 @@ from .multi_fact_chains import Chain, chains
 from .multi_fact_dimension_names import dimension_names
 from .multi_fact_dimensions import conformed_dimensions, disconnected_tables
 from .multi_fact_sql import (
+    AggregateCall,
     aggregate_calls,
     alias_refs,
     bare_names,
@@ -384,7 +385,9 @@ def _groups(
     """The groups of facts the combining measures connect, and the measures refused (no
     conformed dimension)."""
     table_names = dimension_names(pipeline)
-    identities = {f: _join_identities(pipeline.all_specs[f], table_names) for f in facts}
+    identities = {
+        f: _join_identities(pipeline.all_specs[f], table_names) for f in facts
+    }
     # A dimension a fact reaches through a snowflake chain is one it joins (multi_fact_chains).
     for fact, found in chains(pipeline, sorted(facts)).items():
         identities[fact] |= {_identity(chain.join(), table_names) for chain in found}
@@ -626,7 +629,8 @@ class _Builder:
                 self.total_readers.add(measure.measure_name)
                 continue
             fact = self._owner(text)
-            self.used[fact].update(_columns_read(text, self.known[fact]))
+            sql, call = self._rebind(sql, call, fact)
+            self.used[fact].update(_columns_read(call.text(sql), self.known[fact]))
             facts.add(fact)
             sql = tag_call(sql, call, fact)
         measure.sql_expr = sql
@@ -674,6 +678,43 @@ class _Builder:
             r"(?<![\w.`])source\.(?:`([^`]+)`|(\w+))", via_join, text, flags=re.I
         )
 
+    def _alias_for(self, alias: str, fact: str) -> str | None:
+        """The union alias ``fact`` reads the dimension ``alias`` through: ``alias`` when the
+        fact joins it, else the fact's own join of the same dimension table (its key is cast
+        differently, so it is a separate union join), else None."""
+        if alias not in self.joiners or fact in self.joiners[alias]:
+            return alias
+        table = next(
+            (
+                str(j.join.get("source") or "").lower()
+                for j in self.joins
+                if j.alias == alias
+            ),
+            "",
+        )
+        for join in self.joins:
+            if fact in self.joiners.get(join.alias, set()) and (
+                str(join.join.get("source") or "").lower() == table
+            ):
+                return join.alias
+        return None
+
+    def _rebind(
+        self, sql: str, call: AggregateCall, fact: str
+    ) -> tuple[str, AggregateCall]:
+        """``sql`` with the dimension aliases the aggregate reads re-pointed to the ones
+        ``fact`` joins (``_alias_for``), and the call at its new place in the text."""
+        text = call.text(sql)
+        moved = text
+        for alias in alias_refs(text) & set(self.joiners):
+            target = self._alias_for(alias, fact)
+            if target is not None and target != alias:
+                moved = rename_alias(moved, alias, target)
+        if moved == text:
+            return sql, call
+        sql = sql[: call.start] + moved + sql[call.start + len(text) :]
+        return sql, next(c for c in aggregate_calls(sql) if c.start == call.start)
+
     def _owner(self, text: str) -> str:
         cols = {c.lower() for c in source_columns(text)}
         bare = bare_names(_SOURCE_DOT.sub(" ", text))
@@ -683,9 +724,12 @@ class _Builder:
         cols |= {b for b in bare if any(b in self.known[f] for f in self.g.facts)}
         for col in cols:
             candidates = {f for f in candidates if col in self.known[f]}
-        for alias in alias_refs(text):
-            if alias in self.joiners:
-                candidates &= self.joiners[alias]
+        refs = [a for a in alias_refs(text) if a in self.joiners]
+        candidates = {
+            f
+            for f in candidates
+            if all(self._alias_for(a, f) is not None for a in refs)
+        }
         if not cols and not (alias_refs(text) & set(self.joiners)):
             raise _Refusal(
                 f"its aggregate {text[:60]!r} reads no fact column, so which fact's rows it "
