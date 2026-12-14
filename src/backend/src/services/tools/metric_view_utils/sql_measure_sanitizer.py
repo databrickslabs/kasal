@@ -459,6 +459,60 @@ def detect_lost_dax_component(
     return None
 
 
+# Aggregates a metric view measure may hold. A column read inside one of these is aggregated;
+# a column read outside all of them is not, and Databricks refuses the whole view with
+# MISSING_AGGREGATION, which names no measure (the ``CASE ... THEN dim.month`` of a scalar
+# Power BI measure). Wider than _AGGREGATE on purpose: a missing name here would refuse a
+# valid measure.
+_AGGREGATE_NAMES = (
+    "SUM|AVG|MIN|MAX|COUNT|COUNT_IF|SUM_IF|MEASURE|ANY_VALUE|APPROX_COUNT_DISTINCT|"
+    "APPROX_PERCENTILE|PERCENTILE|PERCENTILE_APPROX|PERCENTILE_CONT|PERCENTILE_DISC|MEDIAN|"
+    "STDDEV|STDDEV_POP|STDDEV_SAMP|VARIANCE|VAR_POP|VAR_SAMP|COLLECT_LIST|COLLECT_SET|"
+    "ARRAY_AGG|STRING_AGG|LISTAGG|FIRST|LAST|FIRST_VALUE|LAST_VALUE|BOOL_AND|BOOL_OR|EVERY|"
+    "SOME|MAX_BY|MIN_BY|HISTOGRAM_NUMERIC|CORR|COVAR_POP|COVAR_SAMP|KURTOSIS|SKEWNESS"
+)
+_AGGREGATE_OR_FILTER = re.compile(
+    rf"\b(?:{_AGGREGATE_NAMES})\s*\(|\bFILTER\s*\(", re.IGNORECASE
+)
+_QUOTED_TEXT = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
+_QUALIFIED_COLUMN = re.compile(r"(?<![\w.])`?[A-Za-z_]\w*`?\s*\.\s*`?[A-Za-z_]")
+
+
+def _matching_close(text: str, open_at: int) -> int:
+    """Index of the parenthesis closing the one at ``open_at`` (quotes are already masked);
+    -1 when it never closes."""
+    depth = 0
+    for i in range(open_at, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _outside_aggregates(sql: str) -> str:
+    """``sql`` with every aggregate call (and its ``FILTER (...)`` clause) and every string
+    literal blanked out: what is left is read at the row, not aggregated."""
+    text = _QUOTED_TEXT.sub(lambda m: "_" * len(m.group(0)), sql)
+    out = list(text)
+    for call in _AGGREGATE_OR_FILTER.finditer(text):
+        close = _matching_close(text, call.end() - 1)
+        if close < 0:
+            # An unbalanced expression is not read; the other checks report it.
+            return text
+        for i in range(call.start(), close + 1):
+            out[i] = " "
+    return "".join(out)
+
+
+def _column_outside_aggregate(sql: str) -> bool:
+    """Whether a qualified column (``dim.col`` or ``source.col``) is read outside every
+    aggregate. A metric view measure must aggregate what it reads."""
+    return _QUALIFIED_COLUMN.search(_outside_aggregates(sql)) is not None
+
+
 def detect_silent_wrong(sql: str | None) -> str | None:
     """Return a short reason string when ``sql`` would silently produce a wrong or
     invalid result (see ``_SILENT_WRONG_CHECKS``), else None. Used to demote a
@@ -468,6 +522,8 @@ def detect_silent_wrong(sql: str | None) -> str | None:
     for reason, pat in _SILENT_WRONG_CHECKS:
         if pat.search(sql):
             return reason
+    if _column_outside_aggregate(sql):
+        return "a column read outside an aggregate (a measure must aggregate what it reads)"
     if _has_nested_aggregate(sql):
         return "aggregate inside an aggregate"
     return misplaced_filter(sql)  # FILTER (WHERE ...) on NULLIF(...) and the like

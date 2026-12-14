@@ -1,5 +1,7 @@
 """Tests for the P5 SQL measure sanitizer."""
 
+import pytest
+
 from src.services.tools.metric_view_utils.sql_measure_sanitizer import (
     coalesce_wrap_base,
     detect_self_division,
@@ -278,5 +280,49 @@ class TestWindowFunctionIsNotEmitted:
         assert detect_silent_wrong(sql) is not None
 
     def test_a_column_named_over_is_not_a_window(self):
-        assert detect_silent_wrong("SUM(source.over) / NULLIF(SUM(source.total), 0)") is None
-        assert detect_silent_wrong("SUM(source.amount) FILTER (WHERE source.kind = 'OVER (limit)')") is None
+        assert (
+            detect_silent_wrong("SUM(source.over) / NULLIF(SUM(source.total), 0)")
+            is None
+        )
+        assert (
+            detect_silent_wrong(
+                "SUM(source.amount) FILTER (WHERE source.kind = 'OVER (limit)')"
+            )
+            is None
+        )
+
+
+class TestColumnOutsideAggregate:
+    """A metric view measure must aggregate every column it reads. A scalar Power BI measure
+    that returns a value from a dimension column (``CASE ... THEN dim.month``) fails the whole
+    view with MISSING_AGGREGATION, which names no measure, so it is refused here."""
+
+    def test_refuses_dimension_column_in_a_case_outside_aggregates(self):
+        sql = (
+            "CASE WHEN NULLIF(time_period, '') = 'YTD' THEN dim_calendar.month "
+            "WHEN NULLIF(time_period, '') = 'FY' THEN 12 END"
+        )
+        reason = detect_silent_wrong(sql)
+        assert reason is not None and "outside an aggregate" in reason
+
+    def test_refuses_a_source_column_read_at_the_row(self):
+        assert detect_silent_wrong("CAST(source.quantity AS STRING)") is not None
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SUM(source.amount)",
+            "SUM(source.amount) FILTER (WHERE source.kind = 'A')",
+            "MEASURE(units) / NULLIF(MEASURE(sales), 0)",
+            "CASE WHEN SUM(source.x) > 0 THEN MAX(dim_calendar.month) END",
+            "COUNT(DISTINCT source.id)",
+            "SUM(source.a) - SUM(dim_x.b) FILTER (WHERE dim_x.c = 'Y.z')",
+            "MAX(source.year) + 1.5",
+            "NULLIF(MAX(source.v), 0) * 100",
+        ],
+    )
+    def test_aggregated_reads_are_not_refused(self, sql):
+        assert detect_silent_wrong(sql) is None
+
+    def test_a_parameter_is_not_a_qualified_column(self):
+        assert detect_silent_wrong("SUM(source.x) * time_period_time_period") is None
