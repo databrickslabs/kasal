@@ -188,6 +188,18 @@ async def _run_with_captured_handlers(
             return_value=mock_agent,
         ),
         patch("src.services.trace.ExecutionTraceService", trace_cls),
+        # Memory is only attached when an embedder exists. The default Databricks
+        # embedder needs a sign-in these tests do not have, so the run is given an
+        # explicitly configured one. Nothing is embedded: the save hook is driven
+        # directly, and the provider builds its config without a network call.
+        patch(
+            "src.services.execution.config.embedder_config_builder."
+            "EmbedderConfigBuilder.get_embedder_config_from_agents",
+            return_value={
+                "provider": "ollama",
+                "config": {"model": "nomic-embed-text"},
+            },
+        ),
         patch.object(_ce.event_bus, "register_handler", side_effect=_cap),
         patch.object(_ce.event_bus, "off"),
         patch(
