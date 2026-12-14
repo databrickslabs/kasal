@@ -84,7 +84,13 @@ class ChatHistoryInDBBase(ChatHistoryBase):
 class ChatHistoryResponse(ChatHistoryInDBBase):
     """Schema for ChatHistory API responses."""
 
-    pass
+    # Set only on a preview (list read with preview_chars): the body was cut.
+    content_truncated: bool = Field(
+        False, description="True when content was cut to a preview"
+    )
+    content_length: Optional[int] = Field(
+        None, description="Full content length in characters, when truncated"
+    )
 
 
 # Session-related schemas

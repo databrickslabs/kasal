@@ -227,6 +227,7 @@ class TestGetChatSessionMessages:
             group_context=gc(),
             page=2,
             per_page=25,
+            preview_chars=0,
         )
 
         assert result.page == 2
@@ -237,7 +238,49 @@ class TestGetChatSessionMessages:
             page=2,
             per_page=25,
             group_context=gc(),
+            preview_chars=0,
         )
+
+    @pytest.mark.asyncio
+    async def test_get_messages_passes_preview_chars(self):
+        svc = AsyncMock()
+        svc.get_chat_session = AsyncMock(return_value=[])
+        svc.count_session_messages = AsyncMock(return_value=0)
+
+        await get_chat_session_messages(
+            session_id="sess-3",
+            service=svc,
+            group_context=gc(),
+            page=0,
+            per_page=50,
+            preview_chars=2000,
+        )
+
+        assert svc.get_chat_session.call_args.kwargs["preview_chars"] == 2000
+
+    @pytest.mark.asyncio
+    async def test_get_single_message_returns_full_row(self):
+        from src.api.chat_history_router import get_chat_message
+
+        svc = AsyncMock()
+        svc.get_message = AsyncMock(return_value=make_message(msg_id="m9"))
+
+        result = await get_chat_message(
+            message_id="m9", service=svc, group_context=gc()
+        )
+
+        assert result.id == "m9"
+        svc.get_message.assert_awaited_once_with("m9", group_context=gc())
+
+    @pytest.mark.asyncio
+    async def test_get_single_message_not_found(self):
+        from src.api.chat_history_router import get_chat_message
+
+        svc = AsyncMock()
+        svc.get_message = AsyncMock(return_value=None)
+
+        with pytest.raises(NotFoundError):
+            await get_chat_message(message_id="nope", service=svc, group_context=gc())
 
     @pytest.mark.asyncio
     async def test_get_messages_invalid_group_context(self):
