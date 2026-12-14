@@ -8,7 +8,7 @@ Kasal itself runs, rather than on a second engine kept in agreement by hand.
 **Read from the live source, never from a committed copy.** The A2UI composer
 already does this (``SHARED_A2UI_DIR``), and it is why there is no drift guard
 here to go stale: the bytes shipped are the bytes Kasal runs, resolved at export
-time. ``src/deploy.py`` ships ``backend/src`` wholesale, so this works from the
+time. A Git deploy ships ``src/backend/src`` wholesale, so this works from the
 deployed app too. (The A2UI *frontend* renderer is a committed copy only because
 the deployed app does not ship the frontend source tree.)
 

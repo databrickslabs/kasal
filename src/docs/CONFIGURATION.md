@@ -63,7 +63,7 @@ The server variables are:
 
 The production entrypoint `src/entrypoint.py` (used by `src/app.yaml`) takes `--db-type`, `--db-url`, `--port` (default: `DATABRICKS_APP_PORT` inside Databricks Apps, else `8000`), `--reload`, `--debug` and `--environment dev|prod` flags rather than variables. `--environment dev` makes it a local run like `run.sh`: it sets `KASAL_DEPLOYMENT_MODE=local` and `LOCAL_DEV_AUTH=true` (unless you set `LOCAL_DEV_AUTH` yourself); `prod`, or no flag, changes nothing. `--reload` restarts on changes under `src/backend/src`. It binds `KASAL_BIND_HOST` if set, otherwise `0.0.0.0` inside Databricks Apps (`DATABRICKS_APP_NAME` set) and `127.0.0.1` everywhere else. For how the three launchers differ, see [compare the launchers](./DEVELOPER_GUIDE.md#compare-the-launchers).
 
-`src/deploy.py` takes its settings as flags too. The only variable it reads is `USER`, to name the default workspace directory (`/Workspace/Users/<user>/<app>`) when you pass no user or directory; it pins `VITE_API_URL` for the frontend build it runs, so a local `.env.local` cannot leak into the bundle.
+`src/deploy.py` reads the app definition from `src/deploy.config.yaml` (template: `src/deploy.config.example.yaml`); any `${VAR}` in that file is read from the environment. It deploys from Git and builds nothing locally, so a local `.env.local` never reaches the deployed app. See [Deploy from Git with the CLI](./databricks-app-installation.md#deploy-from-git-with-the-cli).
 
 ## Local development identity
 

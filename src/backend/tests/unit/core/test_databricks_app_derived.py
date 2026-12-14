@@ -98,3 +98,49 @@ class TestTraceExperimentFallback:
         assert app.fallback_trace_experiment("team-a") is None
         env.setenv("MLFLOW_CREW_TRACES_EXPERIMENT", "/Users/me/traces")
         assert app.fallback_trace_experiment("team-a") is None
+
+
+
+# --- several apps, one schema ------------------------------------------------
+
+
+def test_the_shared_owner_role_defaults_and_can_be_switched_off():
+    assert app.configured_owner_role({}) == app.DEFAULT_OWNER_ROLE == "kasal_owner"
+    assert app.configured_owner_role({"KASAL_DB_OWNER_ROLE": "team_owner"}) == "team_owner"
+    assert app.configured_owner_role({"KASAL_DB_OWNER_ROLE": " "}) is None
+
+
+@pytest.mark.parametrize("bad", ["Kasal", "pg_owner", 'x"; drop', "a-b"])
+def test_owner_and_pinned_roles_must_be_plain_identifiers(bad):
+    """Both are put into SET ROLE / GRANT statements."""
+    with pytest.raises(ValueError):
+        app.configured_owner_role({"KASAL_DB_OWNER_ROLE": bad})
+    with pytest.raises(ValueError):
+        app.database_role({"KASAL_DB_ROLE": bad})
+
+
+def test_the_pinned_role_reaches_child_processes(monkeypatch):
+    # setenv before delenv, so the pin below is undone at teardown (a delenv of
+    # an absent variable records nothing to restore).
+    monkeypatch.setenv("KASAL_DB_ROLE", "placeholder")
+    monkeypatch.delenv("KASAL_DB_ROLE")
+    assert app.database_role() is None
+
+    app.pin_database_role("kasal_owner")
+
+    assert app.database_role() == "kasal_owner"
+    assert app.child_environment()["KASAL_DB_ROLE"] == "kasal_owner"
+
+
+def test_the_deploy_prepares_the_names_the_app_looks_for():
+    """src/deploy_shared_owner.py creates the role and schema; drift would leave
+    every app on a schema of its own beside an unused shared one."""
+    import sys
+    from pathlib import Path
+
+    # <repo>/src, where the deploy scripts live: parents[4] of this file.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+    import deploy_shared_owner
+
+    assert deploy_shared_owner.OWNER_ROLE == app.DEFAULT_OWNER_ROLE
+    assert deploy_shared_owner.SHARED_SCHEMA == app.SHARED_DATABASE_SCHEMA

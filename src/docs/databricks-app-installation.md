@@ -98,7 +98,10 @@ refreshes remain at INFO under `Refreshing service principal OAuth token`.
 
 ## Installer preparation
 
-Complete these once with an administrator, before starting Kasal:
+Complete these once with an administrator, before starting Kasal. A CLI deploy
+(`src/deploy.py`) does step 1 for you, as the deployer, when
+`lakebase.grant_app_access` is on (the default): see
+[Lakebase preparation during deploy](#lakebase-preparation-during-deploy).
 
 1. In the selected Lakebase database, enable pgvector as its owner, in
    `public`, where every installation finds it:
@@ -161,10 +164,62 @@ policy prevents this, startup reports that permission problem and does not
 substitute an ephemeral key. Key material is never stored in the output volume
 or application database.
 
-The CLI deploy command validates required resource keys before building or
-uploading. For a new CLI installation, create the app and attach these resources
-first. Marketplace declares the three supported resource requirements; the native
-Lakebase attachment remains a separate step until that manifest schema supports it.
+### Deploy from Git with the CLI
+
+`src/deploy.py` deploys from the Git repository; it builds and uploads nothing.
+Databricks Apps clones the repository and deploys `src/` from a branch, tag or
+commit, so only pushed commits are deployed. The app is defined in a config file:
+
+```bash
+cp src/deploy.config.example.yaml src/deploy.config.yaml    # gitignored
+# or capture an app you already configured in the Apps UI:
+python src/deploy.py --profile <PROFILE> --init-config <app> > src/deploy.config.yaml
+
+python src/deploy.py --profile <PROFILE> --dry-run           # show the plan
+python src/deploy.py --profile <PROFILE>                     # current branch
+python src/deploy.py --profile <PROFILE> --tag <tag>         # or --branch / --commit
+```
+
+The config's `app:` section uses the Apps API shape: Git repository, resources,
+user API scopes, compute size and instances, and telemetry. `${VAR}` values are
+read from the environment. When `git_repository` is omitted, the checkout's `origin`
+remote is used; when `user_api_scopes` is omitted, the list in `src/manifest.yaml` is
+used. The script creates a missing app. For an existing app it updates only the
+fields that the config declares and that differ, so settings made in the Apps UI and
+left out of the config are kept. It validates the resource keys against
+`src/app.yaml` before changing anything, then deploys and starts the app.
+Marketplace declares the three supported resource requirements; the native Lakebase
+attachment remains a separate step until that manifest schema supports it.
+
+### Lakebase preparation during deploy
+
+When the app has a `postgres` resource, the deploy prepares its database as **you**
+(the deployer, normally the Lakebase project owner; you need a Postgres role on the
+branch). The config's `lakebase:` section controls it:
+
+```yaml
+lakebase:
+  create_database: false   # true: create the resource's database if the branch lacks it
+  grant_app_access: true   # app role, CONNECT + CREATE, pgvector
+  shared: false            # true: share schema kasal_shared with the other apps
+```
+
+- `create_database: true` creates the database named by the resource
+  (`.../databases/<id>`; 4-63 lowercase letters, digits and hyphens) **before** the
+  app is created or updated, owned by your role. It is not owned by the app: the
+  app's service principal changes when the app is recreated, and objects owned by
+  an orphaned principal cannot be altered. With `false`, a missing database stops
+  the deploy before anything changes.
+- `grant_app_access: true` runs **after** the app is created or updated, when its
+  service principal exists. It creates the principal's Postgres role if the
+  resource attach did not. It grants `CONNECT` and `CREATE` on the database where
+  missing. It installs pgvector `WITH SCHEMA public` if absent, and grants `USAGE`
+  on the schema pgvector lives in. That is what Kasal's startup checks for and
+  nothing more: no `databricks_superuser`. If you may not install pgvector, the
+  deploy warns with the statement a superuser must run.
+
+Every step is idempotent and runs on every deploy; `--dry-run` reports the plan
+without changing anything.
 
 ## Database schema per installation
 
@@ -184,9 +239,45 @@ of table`.
 - **A fixed name:** set `KASAL_DB_SCHEMA` (a lower-case identifier) to choose
   the schema. Startup refuses, with the fix in the message, a schema owned by a
   role this app cannot act as, and a database where it may not create schemas.
-- **Sharing data between installations** is not supported: each installation
-  also encrypts stored secrets with its own key.
+- **Sharing data between apps:** see [Several apps, one schema](#several-apps-one-schema).
 - **Outside Databricks Apps** the schema is `kasal`, as before.
+
+### Several apps, one schema
+
+Apps that must see the same data, for example several Kasal apps over one
+Lakebase database, share the schema `kasal_shared` instead. Each app connects as
+its own service principal and then acts as one `NOLOGIN` role, `kasal_owner`
+(`SET ROLE` on every connection, including crew and flow subprocesses). Every
+table, including those created at runtime, is then owned by that role, so any
+of the apps can add a column during an upgrade, and none of them owns data that
+would be stranded if the app were deleted.
+
+Startup chooses the mode by itself:
+
+- No `kasal_owner` role on the database: the app uses a schema of its own, as
+  above. A single installation needs no setup.
+- The role exists and the app's role may act as it: the app uses `kasal_shared`.
+- The role exists but the app's role is not a member: startup stops and logs
+  the `GRANT` that fixes it, rather than starting on an empty schema of its own.
+
+Set it up once per database, as an administrator with `CREATEROLE` (the
+Lakebase project owner can enable it on their role), then once per app:
+
+```sql
+CREATE ROLE kasal_owner NOLOGIN;
+CREATE SCHEMA kasal_shared AUTHORIZATION kasal_owner;
+-- only if pgvector is not in public:
+GRANT USAGE ON SCHEMA <pgvector schema> TO kasal_owner;
+-- per app, with the app's service principal client ID:
+GRANT kasal_owner TO "<app client id>" WITH INHERIT TRUE, SET TRUE;
+```
+
+`src/deploy.py` does all of this with `lakebase.shared: true`, including turning
+`CREATEROLE` on for your role for the one statement and off again.
+`KASAL_DB_OWNER_ROLE` names another role (empty: never share), and
+`KASAL_DB_SCHEMA` another schema. **Not shared yet:** each app still encrypts
+stored secrets (API keys, tool credentials) with its own key, so a secret saved
+in one app does not decrypt in another.
 
 ## Defaults and isolation
 

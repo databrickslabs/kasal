@@ -15,7 +15,7 @@ frontend feature packages identify the owner of each view and its supporting cod
 | `src/scripts/build-tasks.cjs` | Stage public assets/docs and publish Vite output |
 | `src/package.json` | Build lifecycle shared by deployment and wheel preparation |
 | `src/build.py` | Python entry point for that npm lifecycle |
-| `src/deploy.py` | Build and stage a Databricks App deployment |
+| `src/deploy.py`, `src/deploy_config.py` | Create or update the Databricks App from `deploy.config.yaml` and deploy it from Git |
 | `src/package_pip.py` | Prepare frontend assets and build the pip distribution |
 | `pyproject.toml`, `hatch_build.py`, `packaging/kasal/` | Wheel packaging and CLI; dependencies come from the backend manifest |
 

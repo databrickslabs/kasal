@@ -22,9 +22,10 @@ resource_specs:
 # endpoint (CAN_QUERY), not a Unity Gateway model service.
 # Without it Kasal runs on the container's SQLite file; set
 # KASAL_REQUIRE_LAKEBASE_RESOURCE to 'true' in app.yaml to refuse that.
-# Keep user_api_scopes equal to get_desired_oauth_scopes() in src/deploy.py, in the
-# same order; tests/unit/test_deploy_scopes.py fails when the two lists differ.
+# user_api_scopes is the single list for both install paths: src/deploy.py
+# requests it for CLI deploys unless deploy.config.yaml overrides it.
 user_api_scopes:
+  - "sql:restricted-query"
   - "sql"
   - "genie"
   - "postgres"
@@ -34,8 +35,10 @@ user_api_scopes:
   - "catalog.tables:read"
   - "catalog.connections"
   - "files"
+  - "ai-functions"
   - "ai-gateway"
   - "vector-search"
   - "workspace.workspace"
   - "mcp.external"
   - "mcp.functions"
+  - "sandbox"

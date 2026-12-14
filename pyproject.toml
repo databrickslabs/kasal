@@ -13,8 +13,8 @@
 #
 # Build with `python src/package_pip.py` (builds the frontend, cleans
 # __pycache__, runs `uv build --wheel`, smoke-tests the wheel). This file does
-# not affect the Databricks App deploy: src/deploy.py stages
-# src/backend/pyproject.toml + uv.lock into its own bundle.
+# not affect the Databricks App deploy: it deploys src/ from Git, and
+# src/entrypoint.py runs uv against src/backend/pyproject.toml + uv.lock.
 
 [project]
 name = "kasal"

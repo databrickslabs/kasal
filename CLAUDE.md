@@ -33,7 +33,7 @@ you are editing wins on specifics:
 - **Python dependencies are managed with `uv`** — declared in `src/backend/pyproject.toml` and pinned in `src/backend/uv.lock` (both committed). There is no `requirements.txt`.
 - Install dependencies: `cd src/backend && uv sync`
 - To change a dependency: edit `pyproject.toml`, run `uv lock` (regenerates `uv.lock`), then `uv sync`. Never hand-edit `uv.lock`.
-- The Databricks App deploy (`src/deploy.py`) ships `pyproject.toml` + `uv.lock` at the bundle root so the build runs `uv sync` (a `requirements.txt` at the root would take precedence and bypass uv).
+- The Databricks App deploy (`src/deploy.py`) deploys `src/` from Git: `src/package.json` builds the frontend on Databricks and `src/entrypoint.py` runs `uv run --locked --project backend` against `backend/pyproject.toml` + `backend/uv.lock` at startup. Never add a `requirements.txt` under `src/` — the Apps builder would pip-install from it and bypass uv.
 - Key dependencies include: psutil (for process management), litellm, databricks-sdk. The agent engine is first-party code under `src/backend/src/` — it is no longer a separate `kasal_engine` package.
 
 ### Documentation Location
@@ -163,7 +163,7 @@ applies to the import-linter `ignore_imports` lists in `src/backend/pyproject.to
 
 ### Build and Deploy
 - **Build frontend static assets**: `python src/build.py`
-- **Deploy application**: `python src/deploy.py`
+- **Deploy application**: `python src/deploy.py --profile <profile>` (deploys the pushed branch from Git; app config in `src/deploy.config.yaml`, template `src/deploy.config.example.yaml`)
 
 ## Architecture Overview
 

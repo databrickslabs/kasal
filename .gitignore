@@ -22,6 +22,8 @@ coverage.xml
 /dist
 /databricksdist
 databricksdist/
+# Per-installation deploy config (real IDs); the template is deploy.config.example.yaml
+src/deploy.config.yaml
 
 # Environment files
 .env

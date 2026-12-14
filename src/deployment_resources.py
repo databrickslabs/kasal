@@ -26,6 +26,12 @@ def _database_key(env: list) -> str | None:
     )
 
 
+def database_key(app_yaml: Path) -> str | None:
+    """The resource key app.yaml binds the Lakebase database to."""
+    config = yaml.safe_load(app_yaml.read_text()) or {}
+    return _database_key(config.get("env", []))
+
+
 def validate_resources(client, app_name: str, app_yaml: Path) -> set[str]:
     """Validate assigned resources and return the environment names they bind.
 

@@ -599,7 +599,7 @@ class TestNormalizeAppName:
 
 def test_app_deploys_request_the_marketplace_manifest_scopes():
     """The in-app deploy keeps its own scope list; it must match the manifest
-    (which tests/unit/test_deploy_scopes.py ties to deploy.py)."""
+    (which src/deploy.py reads directly)."""
     manifest = Path(__file__).resolve().parents[5] / "manifest.yaml"
     scopes = yaml.safe_load(manifest.read_text())["user_api_scopes"]
 

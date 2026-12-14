@@ -1,0 +1,74 @@
+# Deploy config for `python src/deploy.py` (Git-based Databricks Apps deploy).
+#
+#   cp src/deploy.config.example.yaml src/deploy.config.yaml   # gitignored
+#   # or capture an app you configured in the Apps UI:
+#   python src/deploy.py --profile <PROFILE> --init-config <app> > src/deploy.config.yaml
+#
+# `app:` is the Databricks Apps API shape (POST /api/2.0/apps), so any resource
+# type the API supports can be listed. ${VAR} is expanded from the environment;
+# an unset variable stops the deploy. On an existing app only the fields listed
+# here that differ are updated, so anything you leave out (and set in the UI)
+# stays as it is.
+
+app:
+  name: kasal
+  description: Kasal - AI agent workflow orchestration
+
+  compute_size: MEDIUM            # MEDIUM | LARGE | XLARGE
+  compute_min_instances: 1
+  compute_max_instances: 1
+
+  # Omit to use the `origin` remote of this checkout.
+  # git_repository:
+  #   url: https://example.com/your-org/kasal
+  #   provider: gitHub             # gitHub, gitLab, bitbucketCloud, azureDevOpsServices, ...
+  #   auto_deploy: false           # redeploy on every push to the deployed branch
+
+  # Omit to use user_api_scopes from src/manifest.yaml (the Marketplace list).
+  # user_api_scopes: [sql, genie, postgres, model-serving, ...]
+
+  # Resource names must match the valueFrom keys in src/app.yaml.
+  resources:
+    - name: sql-warehouse
+      sql_warehouse:
+        id: ${KASAL_WAREHOUSE_ID}
+        permission: CAN_USE
+    - name: serving-endpoint        # a Model Serving endpoint, not a Unity Gateway model service
+      serving_endpoint:
+        name: ${KASAL_MODEL_ENDPOINT}
+        permission: CAN_QUERY
+    - name: volume                  # Kasal writes generated files here
+      uc_securable:
+        securable_full_name: ${KASAL_VOLUME}      # catalog.schema.volume
+        securable_type: VOLUME
+        permission: WRITE_VOLUME
+    - name: postgres                # optional: without it Kasal runs on SQLite
+      # Lakebase Autoscaling ids; --init-config shows the exact form for your app.
+      postgres:
+        branch: projects/${KASAL_LAKEBASE_PROJECT}/branches/${KASAL_LAKEBASE_BRANCH}
+        database: projects/${KASAL_LAKEBASE_PROJECT}/branches/${KASAL_LAKEBASE_BRANCH}/databases/${KASAL_LAKEBASE_DATABASE}
+        permission: CAN_CONNECT_AND_CREATE
+
+  # App telemetry to Unity Catalog (optional).
+  # telemetry_export_destinations:
+  #   - unity_catalog:
+  #       logs_table: ${KASAL_TELEMETRY_SCHEMA}.otel_logs
+  #       metrics_table: ${KASAL_TELEMETRY_SCHEMA}.otel_metrics
+  #       traces_table: ${KASAL_TELEMETRY_SCHEMA}.otel_spans
+
+# Lakebase preparation for the `postgres` resource above, done as YOU (the
+# deployer — normally the Lakebase project owner). Idempotent; runs every deploy.
+lakebase:
+  create_database: false            # true: create the resource's database if the branch lacks it (owned by you)
+  grant_app_access: true            # give the app's service principal its Postgres role, CONNECT + CREATE
+                                    # on the database, and pgvector (installed in public) it can use
+  app_superuser: false              # true: add the app's role to databricks_superuser (read/write on ALL
+                                    # data in the branch). Only for databases no SQL grant can fix, e.g.
+                                    # owned by a deleted principal.
+  shared: false                     # true: this app shares schema kasal_shared with the other apps on
+                                    # the database, acting as role kasal_owner (created if missing)
+
+deploy:
+  source_code_path: src             # the app root inside the repository
+  # Default ref is the current local branch; --branch/--tag/--commit override.
+  # tag: marketplace-v2.0.0

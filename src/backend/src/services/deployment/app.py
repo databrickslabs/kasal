@@ -51,8 +51,9 @@ STATUS_FAILED = "FAILED"
 
 # OAuth user-authorization scopes granted to the deployed app — the umbrella
 # scope ids Databricks Apps uses on the consent screen. Kept in sync with
-# get_desired_oauth_scopes() in src/deploy.py (Kasal's own app uses the same set).
+# user_api_scopes in src/manifest.yaml, which src/deploy.py also requests.
 DESIRED_OAUTH_SCOPES = [
+    "sql:restricted-query",  # read-only SQL on the user's behalf
     "sql",
     "genie",
     "postgres",
@@ -62,11 +63,13 @@ DESIRED_OAUTH_SCOPES = [
     "catalog.tables:read",
     "catalog.connections",
     "files",
+    "ai-functions",  # Databricks AI Functions
     "ai-gateway",
     "vector-search",
     "workspace.workspace",
     "mcp.external",
     "mcp.functions",
+    "sandbox",  # create and manage sandboxes, run commands in them
 ]
 
 

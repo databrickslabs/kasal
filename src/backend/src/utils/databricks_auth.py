@@ -756,8 +756,8 @@ class DatabricksAuth:
 
             # Prepare the request
             auth = (self._client_id, self._client_secret)
-            # Request comprehensive scopes matching deploy.py OAuth configuration
-            # This ensures Service Principal has access to all required APIs including Unity Catalog
+            # Granular OIDC scopes for the service principal's OWN token; not the
+            # app's consent-screen user_api_scopes (manifest.yaml), used for OBO.
             scopes = [
                 "sql",
                 "sql.alerts",

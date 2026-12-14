@@ -310,7 +310,7 @@ Contributors should understand:
 - **Scalability**: Enterprise-grade patterns
 - **Monitoring**: Execution tracking and performance insights
 
-Deploy command: `python src/deploy.py --app-name <name> --user-name <email>`
+Deploy command: `python src/deploy.py --profile <profile>` (deploys the pushed branch from Git; see `src/deploy.config.example.yaml`)
 
 ---
 

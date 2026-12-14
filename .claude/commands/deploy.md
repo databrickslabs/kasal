@@ -1,149 +1,71 @@
 # deploy
 
-Deploy to Databricks Apps (frontend is built on Databricks during deployment).
-
-## Prerequisites Check
-
-Before deploying, you must have the following environment variables set:
-
-```bash
-export DATABRICKS_TOKEN=<your-databricks-token>
-export DATABRICKS_HOST=<your-databricks-host>
-```
-
-**IMPORTANT**: Ask the user to provide these values if not already set in the environment.
+Deploy Kasal to Databricks Apps from Git. Nothing is built or uploaded locally:
+Databricks Apps clones the repository, builds the frontend from `src/package.json`
+and starts `src/entrypoint.py`, which installs the locked backend dependencies with
+uv. **Only pushed commits are deployed.**
 
 ## Execution Flow
 
-1. **First**, check if `DATABRICKS_TOKEN` and `DATABRICKS_HOST` are set:
+1. **Pick the profile.** Run `databricks auth profiles` and ask the user which one
+   to use (never auto-select). Every command below takes `--profile <PROFILE>`.
+
+2. **Make sure a config exists** at `src/deploy.config.yaml` (gitignored). If not,
+   ask the user which way to create it:
+   - From an app already configured in the Apps UI:
+     ```bash
+     cd ~/workspace/kasal && uv run --project src/backend python src/deploy.py \
+       --profile <PROFILE> --init-config <existing-app> > src/deploy.config.yaml
+     ```
+   - From the template: `cp src/deploy.config.example.yaml src/deploy.config.yaml`,
+     then fill in the values or export the `${VAR}`s it references.
+
+3. **Check that the branch is pushed.** Committing or pushing needs the user's
+   explicit request; never do either yourself to make a deploy work.
+
+4. **Dry run** and show the user the plan (create vs. update + changed fields, Git
+   ref, resources, scopes):
    ```bash
-   echo "DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:+[SET]}" && echo "DATABRICKS_HOST: ${DATABRICKS_HOST:+[SET]}"
+   cd ~/workspace/kasal && uv run --project src/backend python src/deploy.py --profile <PROFILE> --dry-run
    ```
 
-2. **If not set**, ask the user to provide them using AskUserQuestion tool with these questions:
-   - "What is your Databricks host URL?" (e.g., https://your-workspace.cloud.databricks.com)
-   - "What is your Databricks personal access token?"
-
-3. **Ask for deployment parameters** using AskUserQuestion:
-   - "What app name should be used?" (default: kasal)
-   - "What is your Databricks user email?"
-
-4. **After receiving all inputs**, run the deployment with `yes` command to auto-confirm prompts (no local build needed — frontend builds on Databricks):
+5. **After the user confirms**, deploy:
    ```bash
-   cd ~/workspace/kasal && source ~/workspace/venv/bin/activate && export DATABRICKS_TOKEN=<provided-token> && export DATABRICKS_HOST=<provided-host> && yes | python src/deploy.py --app-name <app-name> --user-name <user-email>
+   cd ~/workspace/kasal && uv run --project src/backend python src/deploy.py --profile <PROFILE>
    ```
 
-5. **Configure OAuth scopes** after deployment completes (run in Python):
-   ```python
-   import subprocess
-   import json
+## Options
 
-   app_name = "<app-name>"
+- `--config PATH`: config file (default `src/deploy.config.yaml`)
+- `--app-name NAME`: override `app.name` (e.g. a test app)
+- `--branch | --tag | --commit`: Git ref (default: the current local branch)
+- `--dry-run`: show what would change; change nothing
+- `--init-config APP`: print an existing app's settings as a config and exit
 
-   # Define valid OAuth scopes for Kasal app
-   desired_scopes = [
-       # SQL related scopes
-       "sql",
-       "sql.alerts",
-       "sql.alerts-legacy",
-       "sql.dashboards",
-       "sql.data-sources",
-       "sql.dbsql-permissions",
-       "sql.queries",
-       "sql.queries-legacy",
-       "sql.query-history",
-       "sql.statement-execution",
-       "sql.warehouses",
-       # Vector Search scopes - CRITICAL for index creation
-       "vectorsearch.vector-search-endpoints",
-       "vectorsearch.vector-search-indexes",
-       # Serving endpoints
-       "serving.serving-endpoints",
-       # Files
-       "files.files",
-       # Dashboards/Genie
-       "dashboards.genie",
-   ]
+## What the config controls
 
-   payload = {"user_api_scopes": desired_scopes}
-
-   cmd = [
-       "databricks", "api", "patch",
-       f"/api/2.0/apps/{app_name}",
-       "--json", json.dumps(payload),
-       "-o", "json"
-   ]
-
-   result = subprocess.run(cmd, capture_output=True, text=True)
-   if result.returncode == 0:
-       print(f"✅ OAuth scopes configured successfully for {app_name}")
-   else:
-       print(f"⚠️ OAuth scope configuration failed: {result.stderr}")
-   ```
-
-## Description
-
-This command:
-1. Validates Databricks credentials are available
-2. Uploads frontend source, backend, docs, and package.json to Databricks workspace
-3. Databricks Apps auto-detects package.json and runs `npm install` + `npm run build` to build frontend
-4. Deploys to Databricks Apps platform (auto-confirms prompts)
-5. Configures OAuth scopes for the app (SQL, Vector Search, Serving, Files, Dashboards)
-
-**Note**: `frontend_static/` is no longer tracked in git. The frontend is built on Databricks Apps during deployment using npm lifecycle hooks in `src/package.json`. For local development, `python src/build.py` still works.
-
-## Usage
-
-Type `/deploy` in Claude Code to build and deploy. You will be prompted for:
-- Databricks host URL (if not set)
-- Databricks personal access token (if not set)
-- App name for deployment
-- User email for deployment
-
-## Required Parameters
-
-- `--app-name`: Name of the Databricks app (e.g., kasal, kasal-dev)
-- `--user-name`: Your Databricks user email
-
-## Optional Parameters
-
-- `--workspace-dir`: Custom workspace directory
-- `--profile`: Databricks CLI profile
-- `--description`: App description
-- `--oauth-scopes`: OAuth scopes to configure
-- `--config-template`: Config template path
-- `--api-url`: Custom API URL
-- `--configure-oauth / --no-configure-oauth`: Enable/disable OAuth configuration
-- `--include-dataplane`: Include dataplane scope
-
-## OAuth Scopes Configured
-
-The following scopes are configured automatically after deployment:
-
-### SQL Scopes
-- `sql`, `sql.alerts`, `sql.alerts-legacy`, `sql.dashboards`
-- `sql.data-sources`, `sql.dbsql-permissions`, `sql.queries`
-- `sql.queries-legacy`, `sql.query-history`, `sql.statement-execution`
-- `sql.warehouses`
-
-### Vector Search Scopes (Critical for memory/index operations)
-- `vectorsearch.vector-search-endpoints`
-- `vectorsearch.vector-search-indexes`
-
-### Other Scopes
-- `serving.serving-endpoints` - Model serving
-- `files.files` - File operations
-- `dashboards.genie` - Dashboard access
-
-## Security Notes
-
-- Never commit or log the DATABRICKS_TOKEN value
-- Tokens should be treated as secrets
-- Consider using Databricks CLI authentication as an alternative
+`app:` is the Databricks Apps API shape: `git_repository` (defaults to the `origin`
+remote), `resources` (names must match the `valueFrom` keys in `src/app.yaml`),
+`user_api_scopes` (defaults to `src/manifest.yaml`), `compute_size`,
+`compute_min_instances` / `compute_max_instances` and `telemetry_export_destinations`.
+On an existing app only declared fields that differ are updated. `deploy:` holds
+`source_code_path` (default `src`) and an optional default ref. `lakebase:` controls
+the database preparation done as the deployer: `create_database` (default false)
+creates the `postgres` resource's database if missing; `grant_app_access` (default
+true) gives the app's service principal its Postgres role, CONNECT + CREATE and
+usable pgvector; `shared` (default false) makes the app share schema `kasal_shared`
+with the other apps on the database, acting as role `kasal_owner`.
 
 ## Troubleshooting
 
-If OAuth scope configuration fails during deploy.py, the post-deployment scope configuration step should fix it. If that also fails:
-1. Check if you have admin permissions for the app
-2. Verify the app name is correct
-3. Try manual configuration in Databricks UI
+- `Attach the required app resources before deploying: serving-endpoint`: the
+  config (or app) is missing a resource key `src/app.yaml` binds. The model must
+  be a Model Serving endpoint with key `serving-endpoint`, not a Unity Gateway
+  model service.
+- `Branch '<x>' does not exist on <url>`: push the branch, or pass `--tag/--commit`.
+- `Unset environment variables in the deploy config`: export the listed variables.
+- `Lakebase database ... does not exist`: create it, or set `lakebase.create_database: true`.
+- `<you> has no Postgres role on projects/...`: the deployer needs a Lakebase role on
+  the branch (ask the project owner), or turn both `lakebase` settings off.
+- `Could not install pgvector`: a superuser must run the printed `CREATE EXTENSION`.
+- Slow remote build: deploy a pruned `marketplace-v*` tag with `--tag`.
