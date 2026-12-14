@@ -46,6 +46,39 @@ async def update_execution_status_with_retry(
     return outcome.persisted and not outcome.superseded
 
 
+async def _record_final_status(
+    execution_id: str, status: str, message: str, result: object
+) -> tuple[str, bool, bool]:
+    """Write a run's final status. Returns (outcome, written_here, recorded).
+
+    A settled status that already holds the row is the run's outcome: the crew
+    finished and recorded it before this task was cancelled. Nothing is written
+    then, and the status is recorded but was not written by this process.
+    """
+    if await update_execution_status_with_retry(execution_id, status, message, result):
+        logger.info(
+            "[run_crew_in_process] Successfully updated status for %s to %s",
+            execution_id,
+            status,
+        )
+        return status, True, True
+    settled = await settled_status(execution_id)
+    if settled:
+        logger.info(
+            "[run_crew_in_process] %s already settled at %s; %s was not written",
+            execution_id,
+            settled,
+            status,
+        )
+        return settled, False, True
+    logger.error(
+        "[run_crew_in_process] Failed to update status for %s to %s",
+        execution_id,
+        status,
+    )
+    return status, False, False
+
+
 async def run_crew_in_process(
     execution_id: str,
     config: Dict[str, Any],
@@ -108,7 +141,6 @@ async def run_crew_in_process(
     final_message = "An unexpected error occurred during crew execution."
     final_result = None
     update_success = False
-    settled: str | None = None
 
     try:
         # Debug: Write that we got into the function body
@@ -290,16 +322,14 @@ async def run_crew_in_process(
                 )
 
     except asyncio.CancelledError:
-        # Execution task was cancelled. Loop teardown at shutdown does this to
-        # every task still in flight, including one whose crew already finished
-        # and recorded its outcome. Nothing is left to stop in that case, and
-        # the finalization below must not overwrite the recorded outcome.
+        # Shutdown teardown cancels every task still in flight, including one
+        # whose crew already settled. Nothing is left to stop then.
         final_status = ExecutionStatus.CANCELLED.value
         final_message = "CrewAI execution was cancelled"
         if await settled_status(execution_id):
             logger.info(
-                f"[run_crew_in_process] {execution_id} already settled before its "
-                "task was cancelled; not terminating it"
+                "[run_crew_in_process] %s already settled before its task was cancelled; not terminating it",
+                execution_id,
             )
         else:
             logger.warning(f"Process execution CANCELLED for {execution_id}")
@@ -328,27 +358,9 @@ async def run_crew_in_process(
             logger.info(f"  - has final_result: {final_result is not None}")
 
             # Update final status
-            update_success = await update_execution_status_with_retry(
+            final_status, written_here, update_success = await _record_final_status(
                 execution_id, final_status, final_message, final_result
             )
-            # The run's outcome is the stored one when a settled status already
-            # held the row (e.g. the crew finished before this task was
-            # cancelled at shutdown). That is recorded, not a write of ours.
-            settled = None if update_success else await settled_status(execution_id)
-            if update_success:
-                logger.info(
-                    f"[run_crew_in_process] Successfully updated status for {execution_id} to {final_status}"
-                )
-            elif settled:
-                logger.info(
-                    f"[run_crew_in_process] {execution_id} already settled at {settled}; "
-                    f"{final_status} was not written"
-                )
-                final_status = settled
-            else:
-                logger.error(
-                    f"[run_crew_in_process] Failed to update status for {execution_id} to {final_status}"
-                )
 
             # Distil this crew into a reusable recipe, now that the row it will
             # be mined FROM says COMPLETED. Triggering any earlier — when the
@@ -356,7 +368,7 @@ async def run_crew_in_process(
             # runs whose status is COMPLETED, so it would skip the very run that
             # triggered it and pick it up only when the NEXT run finished, which
             # leaves the newest run permanently unmined. Fire-and-forget.
-            if update_success and final_status == ExecutionStatus.COMPLETED.value:
+            if written_here and final_status == ExecutionStatus.COMPLETED.value:
                 from src.services.recipes.mining import schedule_mining_after_run
 
                 schedule_mining_after_run(execution_id)
@@ -411,11 +423,4 @@ async def run_crew_in_process(
                     )
                 raise  # re-raise CancelledError so the task is properly marked cancelled
 
-    # A settled row is this run's recorded outcome, so there is nothing for the
-    # caller to persist again.
-    return ExecutionOutcome(
-        final_status,
-        final_message,
-        final_result,
-        update_success or settled is not None,
-    )
+    return ExecutionOutcome(final_status, final_message, final_result, update_success)
