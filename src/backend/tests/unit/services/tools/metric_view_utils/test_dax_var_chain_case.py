@@ -58,7 +58,7 @@ def test_variable_names_are_case_insensitive() -> None:
 def test_a_variable_that_refers_to_a_variable_is_inlined_through_it() -> None:
     dax = "var a = CALCULATE([Base Amount])\nvar b = A * 2\nRETURN b + A"
     assert _return_line(resolve_var_chain(dax)) == (
-        "return [Base Amount] * 2 + [Base Amount]"
+        "return ([Base Amount] * 2) + [Base Amount]"
     )
 
 
@@ -100,6 +100,86 @@ def test_a_numeric_alternate_is_returned_on_a_zero_denominator() -> None:
 
 def test_a_non_constant_alternate_stays_open() -> None:
     assert _sql("DIVIDE([Base Amount],[Total Amount],[Volume Count])") is None
+
+
+# ── Parenthesised inlining: a VAR value is one operand ───────────────────────────────────
+
+
+def _inlined(dax: str) -> str:
+    return resolve_var_chain(dax).split("\n")[-1]
+
+
+def test_a_sum_inlined_under_a_division_keeps_its_parentheses() -> None:
+    assert _inlined("var a = [x] + [y]\nRETURN a / [z]") == "return ([x] + [y]) / [z]"
+
+
+def test_a_difference_inlined_under_a_product_keeps_its_parentheses() -> None:
+    assert _inlined("var a = [x] - [y]\nRETURN a * [z]") == "return ([x] - [y]) * [z]"
+
+
+def test_a_product_inlined_under_a_difference_keeps_its_parentheses() -> None:
+    assert _inlined("var a = [x] * [y]\nRETURN [z] - a") == "return [z] - ([x] * [y])"
+
+
+def test_a_quotient_inlined_under_a_sum_keeps_its_parentheses() -> None:
+    assert _inlined("var a = [x] / [y]\nRETURN [z] + a") == "return [z] + ([x] / [y])"
+
+
+def test_unary_minus_inlined_under_a_difference_is_parenthesised() -> None:
+    assert _inlined("var a = -[x]\nRETURN [b] - a") == "return [b] - (-[x])"
+
+
+def test_nested_variables_keep_each_level_whole() -> None:
+    dax = "var a = [x] + [y]\nvar b = a - [w]\nRETURN b * a"
+    assert _inlined(dax) == "return (([x] + [y]) - [w]) * ([x] + [y])"
+
+
+def test_a_variable_that_is_already_parenthesised_is_not_wrapped_twice() -> None:
+    assert _inlined("var a = ([x] + [y])\nRETURN a * [z]") == "return ([x] + [y]) * [z]"
+
+
+def test_an_if_body_is_one_call_and_is_not_wrapped() -> None:
+    dax = "var a = IF([f] > 0, [x], [y])\nRETURN [z] / a"
+    assert _inlined(dax) == "return [z] / IF([f] > 0, [x], [y])"
+
+
+def test_a_switch_body_is_one_call_and_is_not_wrapped() -> None:
+    dax = "var a = SWITCH(TRUE(), [f] > 0, [x], [y])\nRETURN [z] - a"
+    assert _inlined(dax) == "return [z] - SWITCH(TRUE(), [f] > 0, [x], [y])"
+
+
+def test_a_measure_reference_and_a_column_are_atoms() -> None:
+    assert _inlined("var a = [x]\nRETURN a / [z]") == "return [x] / [z]"
+    assert _inlined("var a = Facts[amount]\nRETURN a * 2") == "return Facts[amount] * 2"
+
+
+def test_precedence_reaches_the_sql_as_the_dax_means_it() -> None:
+    # The sum is the numerator as a whole (blank-as-zero sum); the denominator is the measure.
+    sql = _sql("var a = [Base Amount] + [Volume Count]\nRETURN a / [Total Amount]")
+    assert sql is not None
+    assert sql.startswith(
+        "(CASE WHEN COALESCE(MEASURE(base_amount), MEASURE(volume_count))"
+    )
+    assert sql.endswith(") / MEASURE(total_amount)")
+
+
+def test_a_negated_value_subtracted_keeps_the_sign_in_sql() -> None:
+    sql = _sql("var a = -[Base Amount]\nRETURN [Total Amount] - a")
+    assert sql is not None and "- (-MEASURE(base_amount))" in sql
+
+
+def test_the_silent_wrong_guard_applies_to_a_variable_inlined_result() -> None:
+    from src.services.tools.metric_view_utils.sql_measure_sanitizer import (
+        detect_silent_wrong,
+        rejection_reason,
+    )
+
+    # An aggregate inlined into another aggregate: SUM(SUM(...)) is wrong and must be refused.
+    dax = "var a = SUM('Facts'[amount])\nRETURN SUM(a)"
+    sql = _sql(dax, refs=set())
+    assert sql == "SUM(SUM('Facts'[amount]))"
+    assert detect_silent_wrong(sql) == "aggregate inside an aggregate"
+    assert rejection_reason(dax, sql) == "aggregate inside an aggregate"
 
 
 class _FilteredTranslator:

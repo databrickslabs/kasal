@@ -25,10 +25,56 @@ _NOT_INLINED = re.compile(
 _RETURN_KEYWORD = re.compile(r"^\s*return\b", re.IGNORECASE | re.MULTILINE)
 
 
+# A value that needs no parentheses wherever it is inlined: one name, one number, one [column] or
+# [measure] reference (also table-qualified), one string literal, or one function call.
+_ATOM = re.compile(
+    r"[A-Za-z_]\w*|\d+(?:\.\d+)?|\[[^\[\]]+\]|[A-Za-z_]\w*\[[^\]]+\]"
+    r"|'[^']+'\[[^\]]+\]|\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'"
+)
+_CALL_START = re.compile(r"[A-Za-z_]\w*\s*\(")
+
+
 def code_text(text: str) -> str:
-    """``text`` with its string literals, quoted names and [bracketed] references blanked: what
-    is left is the code a bare name could be read from."""
-    return _NON_CODE.sub(" ", text)
+    """``text`` with its string literals, quoted names and [bracketed] references blanked, one
+    space for each character: what is left is the code a bare name could be read from, at the
+    same positions as in ``text``."""
+    return _NON_CODE.sub(lambda m: " " * len(m.group(0)), text)
+
+
+def _closing_paren(text: str, open_at: int) -> int:
+    """Index of the ``)`` that closes the ``(`` at ``open_at`` (outside strings and brackets);
+    -1 when it is never closed."""
+    code = code_text(text)
+    depth = 0
+    for index in range(open_at, len(code)):
+        if code[index] == "(":
+            depth += 1
+        elif code[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _is_atom(text: str) -> bool:
+    """Whether ``text`` binds tighter than any operator, so it can be inlined unparenthesised:
+    an atom, a parenthesised expression as a whole, or a single function call."""
+    if _ATOM.fullmatch(text):
+        return True
+    if text.startswith("("):
+        return _closing_paren(text, 0) == len(text) - 1
+    call = _CALL_START.match(text)
+    if call is None:
+        return False
+    return _closing_paren(text, call.end() - 1) == len(text) - 1
+
+
+def _operand(text: str) -> str:
+    """An inlined VAR value as one operand: in parentheses unless it is one atom. DAX binds a
+    variable's value as a whole (``var a = [x] + [y]`` then ``a / [z]`` is ``([x] + [y]) / [z]``),
+    so the text it is pasted into must not split it."""
+    text = text.strip()
+    return text if _is_atom(text) else f"({text})"
 
 
 def _substitute(text: str, values: Mapping[str, str]) -> str:
@@ -94,7 +140,7 @@ def resolve_var_chain(dax: str) -> str:
             continue
         if _NOT_INLINED.search(expr):
             continue
-        var_map[name] = _substitute(expr, var_map)
+        var_map[name] = _operand(_substitute(expr, var_map))
     if not var_map:
         return dax
     ret_expr = _substitute(tail.strip(), var_map)
