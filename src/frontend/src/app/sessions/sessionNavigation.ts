@@ -53,7 +53,7 @@ export async function openWorkspaceSession(session: WorkspaceSession) {
     let tab = useBuilderCanvasStore.getState().getCanvas(session.id);
     if (!tab) {
       // Builder canvases load on open; the startup pass reads only the restored one.
-      try { tab = await loadBuilderCanvas(session.id) || undefined; }
+      try { tab = await loadBuilderCanvas(session.id); }
       catch { if (version === navigationVersion) useErrorStore.getState().showErrorMessage('This builder session could not be opened. Reload to try again.'); return; }
       if (version !== navigationVersion) return;
     }
