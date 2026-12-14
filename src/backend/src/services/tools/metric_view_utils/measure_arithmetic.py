@@ -20,6 +20,7 @@ import re
 from collections.abc import Callable
 
 from .data_classes import TranslationResult
+from .dax_var_chain import code_text
 from .prior_year_dax import _arguments
 from .sql_blank_arithmetic import blank_as_zero_sums
 from .sql_division import constant_alternate, divide_sql
@@ -126,7 +127,10 @@ def _result_only(resolved: str) -> str | None:
         result = _RETURN_LINE.match(line)
         if result:
             text = result.group(1).strip()
-            if any(re.search(rf"\b{re.escape(n)}\b", text) for n in names):
+            code = code_text(text)
+            if any(
+                re.search(rf"\b{re.escape(n)}\b", code, re.IGNORECASE) for n in names
+            ):
                 return None
             return text
     return None

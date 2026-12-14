@@ -33,6 +33,7 @@ from .multi_fact_sql import (
     source_reads,
     spell_source_refs,
 )
+from .sql_identifiers import unknown_identifiers
 from .utils import col_to_readable, to_snake_case
 
 if TYPE_CHECKING:
@@ -174,35 +175,6 @@ def _twins(join: _Join, joins: Sequence[_Join], dim_col: str) -> list[_Join]:
         reads = re.findall(rf"(?<![\w.`]){re.escape(other.alias)}\.`?(\w+)`?", on)
         if any(col.lower() == dim_col.lower() for col in reads):
             out.append(other)
-    return out
-
-
-#: SQL words, types and literals a combining measure may use without naming a column.
-_SQL_WORDS = frozenset(
-    """AND OR NOT NULL IS IN AS CASE WHEN THEN ELSE END WHERE FILTER TRUE FALSE DISTINCT
-    BETWEEN LIKE ILIKE CAST INT INTEGER BIGINT SMALLINT TINYINT DOUBLE FLOAT DECIMAL NUMERIC
-    STRING BOOLEAN VARCHAR DATE TIMESTAMP INTERVAL BY SOURCE MEASURE""".split()
-)
-_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
-_MEASURE_REF = re.compile(r"\bMEASURE\s*\(\s*`?\w+`?\s*\)", re.IGNORECASE)
-#: A bare name (or a backticked one) that is not a function call, a qualifier or a part of one.
-_BARE_NAME = re.compile(r"(?<![\w.`])(?:`([^`]+)`|([A-Za-z_]\w*))(?![\w`]|\s*[.(])")
-
-
-def unknown_identifiers(sql: str, known: Iterable[str]) -> list[str]:
-    """The bare names of a combining measure's SQL that are neither a column of the combined
-    source (``known``, in any case), nor a SQL word, nor a function, nor a ``MEASURE()``
-    reference, nor a string literal. A DAX variable the translation did not resolve (``A`` in
-    ``DIVIDE(A, C)``) is one: the union has no such column, and the warehouse refuses the view.
-    """
-    text = _MEASURE_REF.sub(" ", _STRING_LITERAL.sub("''", sql))
-    columns = {c.lower() for c in known}
-    out: list[str] = []
-    for match in _BARE_NAME.finditer(text):
-        name = match.group(1) or match.group(2)
-        if name.upper() in _SQL_WORDS or name.lower() in columns or name in out:
-            continue
-        out.append(name)
     return out
 
 

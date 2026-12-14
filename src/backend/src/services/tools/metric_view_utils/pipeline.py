@@ -44,6 +44,7 @@ from .emitted_measures import report_unemitted, with_writer_reasons
 from .source_column_spelling import spellings
 from .dax_var_chain import extract_divide_args, resolve_var_chain
 from .dimension_tables import apply_dimension_tables
+from .sql_identifiers import refuse_unresolved_names
 from .join_detector import JoinDetector
 from .m_transform_folder import MTransformFolder
 from .metadata_generator import MetadataGenerator
@@ -846,6 +847,8 @@ class MetricViewPipeline:
         from .join_columns import add_join_key_dimensions
 
         spec.fact_columns = self._fact_columns(table_key, table_info)
+        for name, reason in refuse_unresolved_names(spec).items():
+            self._filter_warnings.append(f"{spec.fact_table_key}: {name}: {reason}")
         spec.column_spellings = spellings(self._exposed_columns().get(table_key, []))
         if plan is not None:
             settle_selection(

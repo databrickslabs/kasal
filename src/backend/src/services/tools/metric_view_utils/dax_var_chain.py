@@ -8,59 +8,98 @@ numerator/denominator.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+
+# Text that is not DAX code for a name: string literals, quoted table names, [column] and
+# [measure] references, and `quoted` identifiers. A variable name is never read inside them.
+_NON_CODE = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'|\[[^\]]*\]|`[^`]*`")
+# ``CALCULATE([measure])`` with no filter is the measure itself.
+_CALCULATE_OF_MEASURE = re.compile(
+    r"CALCULATE\s*\(\s*(\[[^\[\]]+\])\s*\)", re.IGNORECASE
+)
+# A VAR whose value is a filter or an iterator is not inlined (not a measure reference).
+_NOT_INLINED = re.compile(
+    r"\b(CALCULATE|SUMX|FILTER|COUNTX|AVERAGEX)\s*\(", re.IGNORECASE
+)
+# ``RETURN`` opens a line, and its expression may run on the lines after it.
+_RETURN_KEYWORD = re.compile(r"^\s*return\b", re.IGNORECASE | re.MULTILINE)
+
+
+def code_text(text: str) -> str:
+    """``text`` with its string literals, quoted names and [bracketed] references blanked: what
+    is left is the code a bare name could be read from."""
+    return _NON_CODE.sub(" ", text)
+
+
+def _substitute(text: str, values: Mapping[str, str]) -> str:
+    """``text`` with each variable in ``values`` (keys in lower case) replaced by its value.
+
+    DAX names are case-insensitive, so ``a`` in ``var a = ...`` is ``A`` in ``RETURN``. The
+    names are whole words, outside string literals and bracketed or quoted names, and are read
+    in one pass, so a value that contains another name is not read again."""
+    if not values:
+        return text
+    names = "|".join(re.escape(n) for n in sorted(values, key=len, reverse=True))
+    word = re.compile(rf"(?<![\w.])({names})(?![\w(])", re.IGNORECASE)
+
+    def code(part: str) -> str:
+        return word.sub(lambda m: values[m.group(1).lower()], part)
+
+    out: list[str] = []
+    last = 0
+    for match in _NON_CODE.finditer(text):
+        out.append(code(text[last : match.start()]))
+        out.append(match.group(0))
+        last = match.end()
+    out.append(code(text[last:]))
+    return "".join(out)
 
 
 def resolve_var_chain(dax: str) -> str:
-    """Resolve chained VAR assignments up to 5 levels deep.
+    """Resolve chained VAR assignments and inline them into the RETURN expression.
 
     For example:
         var a = SUM(t[x])
-        var b = a + 1
-        return b
+        var b = A + 1
+        return B
     becomes:
-        var b = SUM(t[x]) + 1
-        return b
+        var a = SUM(t[x])
+        var b = A + 1
+        return SUM(t[x]) + 1
 
-    Only resolves simple scalar assignments (not CALCULATE/SUMX blocks).
+    Names are case-insensitive. A variable whose value is ``CALCULATE([measure])`` is inlined as
+    the measure reference (``[measure]``), which the caller translates like any other. A value
+    with another filter or an iterator (``CALCULATE`` with a filter, ``SUMX``) is not inlined, and
+    neither is any variable that uses it. The VAR lines themselves are kept.
     """
     # Normalize single-line multi-var
     dax = re.sub(r"\s+(?=\bvar\s)", "\n", dax, flags=re.IGNORECASE)
     dax = re.sub(r"\s+(?=\breturn\s)", "\n", dax, flags=re.IGNORECASE)
+    returned = _RETURN_KEYWORD.search(dax)
+    if returned is None:
+        return dax
+    head, tail = dax[: returned.start()], dax[returned.end() :]
     var_map: dict[str, str] = {}
-    lines = dax.split("\n")
-    for line in lines:
+    for line in head.split("\n"):
         m = re.match(r"\s*var\s+(\w+)\s*=\s*(.+)", line.strip(), re.IGNORECASE)
-        if m:
-            var_name = m.group(1)
-            var_expr = m.group(2).strip()
-            if var_expr.count("(") != var_expr.count(")"):
-                continue
-            if re.search(
-                r"\b(CALCULATE|SUMX|FILTER|COUNTX|AVERAGEX)\s*\(",
-                var_expr,
-                re.IGNORECASE,
-            ):
-                continue
-            for prev_var in sorted(var_map.keys(), key=len, reverse=True):
-                var_expr = re.sub(
-                    rf"\b{re.escape(prev_var)}\b", var_map[prev_var], var_expr
-                )
-            var_map[var_name] = var_expr
+        if not m:
+            continue
+        name = m.group(1).lower()
+        expr = m.group(2).strip()
+        if expr.count("(") != expr.count(")"):
+            continue
+        measure = _CALCULATE_OF_MEASURE.fullmatch(expr)
+        if measure:
+            var_map[name] = measure.group(1)
+            continue
+        if _NOT_INLINED.search(expr):
+            continue
+        var_map[name] = _substitute(expr, var_map)
     if not var_map:
         return dax
-    result_lines = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped.lower().startswith("return "):
-            ret_expr = stripped[7:].strip()
-            for var_name in sorted(var_map.keys(), key=len, reverse=True):
-                ret_expr = re.sub(
-                    rf"\b{re.escape(var_name)}\b", var_map[var_name], ret_expr
-                )
-            result_lines.append(f"return {ret_expr}")
-        else:
-            result_lines.append(line)
-    return "\n".join(result_lines)
+    ret_expr = _substitute(tail.strip(), var_map)
+    kept = head.rstrip()
+    return f"{kept}\nreturn {ret_expr}" if kept else f"return {ret_expr}"
 
 
 def extract_divide_args(raw: str) -> tuple[int, int, str, str] | None:

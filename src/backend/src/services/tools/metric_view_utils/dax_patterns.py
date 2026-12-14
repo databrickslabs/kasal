@@ -27,7 +27,7 @@ import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
-from .sql_division import divide_sql
+from .sql_division import constant_alternate, divide_sql
 from .utils import to_snake_case
 
 if TYPE_CHECKING:
@@ -410,14 +410,21 @@ def match_calc_measure_code_ratio(dax: str, name: str) -> dict | None:
     return {"var_map": var_map, "return_expr": ret_expr}
 
 
+# ``DIVIDE(a, b)`` or ``DIVIDE(a, b, alternate)``: the alternate is BLANK() or a number.
+_DIVIDE_OF_VARS = (
+    r"DIVIDE\s*\(\s*(\w+)\s*,\s*(\w+)\s*(?:,\s*(BLANK\(\)|[-+]?\d+(?:\.\d+)?)\s*)?\)\s*"
+)
+
+
 def translate_calc_measure_code_ratio(
     match: dict, dax: str, table_key: str, translator: DaxTranslator
 ) -> tuple[str | None, str]:
-    var_map = match["var_map"]
+    # DAX names are case-insensitive: ``var a`` is read as ``A`` in the RETURN.
+    var_map = {name.lower(): body for name, body in match["var_map"].items()}
     ret = _reduce_if_isblank(match["return_expr"].strip())
 
     resolved: dict[str, str] = {}  # var → SQL aggregate
-    divide_vars: dict[str, tuple[str, str]] = {}  # var → (num_var, den_var)
+    divide_vars: dict[str, tuple[str, str, str | None]] = {}  # var → (num, den, alt)
 
     for var, body in var_map.items():
         body = body.strip()
@@ -447,41 +454,43 @@ def translate_calc_measure_code_ratio(
                     f"{res['base_expr']} FILTER (WHERE {' AND '.join(conds)})"
                 )
             continue
-        dm = re.fullmatch(
-            r"DIVIDE\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*", body, re.IGNORECASE
-        )
+        dm = re.fullmatch(_DIVIDE_OF_VARS, body, re.IGNORECASE)
         if dm:
-            divide_vars[var] = (dm.group(1), dm.group(2))
+            divide_vars[var] = (dm.group(1).lower(), dm.group(2).lower(), dm.group(3))
 
-    def ratio_sql(num_var: str, den_var: str) -> str | None:
-        n, d = resolved.get(num_var), resolved.get(den_var)
+    def ratio_sql(num_var: str, den_var: str, alternate: str | None) -> str | None:
+        n = resolved.get(num_var.lower())
+        d = resolved.get(den_var.lower())
         if not n or not d:
             return None
-        return f"{n} / NULLIF({d}, 0)"
+        usable, alt = constant_alternate(alternate)
+        if not usable:
+            return None  # a DIVIDE whose alternate is not a constant stays open
+        if alt is None:
+            return f"{n} / NULLIF({d}, 0)"
+        return divide_sql(n, d, alt)
 
-    # RETURN DIVIDE(a, b)
-    m = re.fullmatch(r"\s*DIVIDE\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*", ret, re.IGNORECASE)
+    # RETURN DIVIDE(a, b [, alternate])
+    m = re.fullmatch(_DIVIDE_OF_VARS, ret, re.IGNORECASE)
     if m:
-        sql = ratio_sql(m.group(1), m.group(2))
+        sql = ratio_sql(m.group(1), m.group(2), m.group(3))
         return (sql, "") if sql else (None, "OTC ratio: unresolved vars")
-    # RETURN 1 - DIVIDE(a, b)
-    m = re.fullmatch(
-        r"\s*1\s*-\s*DIVIDE\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)\s*", ret, re.IGNORECASE
-    )
+    # RETURN 1 - DIVIDE(a, b [, alternate])
+    m = re.fullmatch(r"\s*1\s*-\s*" + _DIVIDE_OF_VARS, ret, re.IGNORECASE)
     if m:
-        sql = ratio_sql(m.group(1), m.group(2))
+        sql = ratio_sql(m.group(1), m.group(2), m.group(3))
         return (f"1 - {sql}", "") if sql else (None, "OTC ratio: unresolved vars")
     # RETURN 1 - _Div  (where _Div = DIVIDE(a, b))
     m = re.fullmatch(r"\s*1\s*-\s*(\w+)\s*", ret)
-    if m and m.group(1) in divide_vars:
-        num_var, den_var = divide_vars[m.group(1)]
-        sql = ratio_sql(num_var, den_var)
+    if m and m.group(1).lower() in divide_vars:
+        num_var, den_var, alt = divide_vars[m.group(1).lower()]
+        sql = ratio_sql(num_var, den_var, alt)
         return (f"1 - {sql}", "") if sql else (None, "OTC ratio: unresolved vars")
     # RETURN _Div  (a bare divide var)
     m = re.fullmatch(r"\s*(\w+)\s*", ret)
-    if m and m.group(1) in divide_vars:
-        num_var, den_var = divide_vars[m.group(1)]
-        sql = ratio_sql(num_var, den_var)
+    if m and m.group(1).lower() in divide_vars:
+        num_var, den_var, alt = divide_vars[m.group(1).lower()]
+        sql = ratio_sql(num_var, den_var, alt)
         return (sql, "") if sql else (None, "OTC ratio: unresolved vars")
     return None, "OTC ratio: unrecognised RETURN shape"
 

@@ -105,11 +105,10 @@ def test_a_view_the_writer_cannot_write_is_not_generated_nor_listed() -> None:
     assert "Mixed" in _unplaced(answer)
 
 
-def test_a_dax_variable_left_unresolved_is_refused_not_written() -> None:
-    """A combining measure whose DAX variables were not resolved (``DIVIDE(A, C, BLANK())`` with
-    ``var a``/``var c``) translates to ``A / NULLIF(C, 0)``. The combined source has no column
-    ``A``, so the warehouse refuses the view and healing cannot remove its only measure. The
-    measure is refused with the names it reads; the view keeps its other measures."""
+def test_a_dax_variable_in_the_other_case_is_resolved_on_the_combined_view() -> None:
+    """``var a``/``var c`` read as ``A``/``C`` in ``DIVIDE(A, C, BLANK())``: the variables are
+    case-insensitive and CALCULATE-valued, so the ratio is the two measures' ratio, not
+    ``A / NULLIF(C, 0)`` (which the warehouse refuses: no column ``A``)."""
     measures_in = [
         ("Y Total", "SUM(F2[Y])", "F2"),
         ("Mixed", "SUM(F1[X]) + [Y Total]", "F1"),
@@ -125,20 +124,21 @@ def test_a_dax_variable_left_unresolved_is_refused_not_written() -> None:
     )
     view = yaml.safe_load(answer["yaml"][VIEW])
     exprs = {m["name"]: m["expr"] for m in view["measures"]}
-    assert "ratio" not in exprs
-    assert all("NULLIF(C" not in e for e in exprs.values())
+    assert exprs["ratio"] == "MEASURE(y_total) / NULLIF(MEASURE(mixed), 0)"
     assert "mixed" in exprs
-    reason = _unplaced(answer)["Ratio"]
-    assert "reads A, C, which the combined source does not have" in reason
+    assert "Ratio" not in _unplaced(answer)
 
 
-def test_a_view_whose_only_measure_is_refused_is_not_generated() -> None:
+def test_a_combining_measure_with_a_variable_left_open_is_not_written() -> None:
+    """A variable that is a filtered CALCULATE is not inlined, so the RETURN still reads it: the
+    measure is not written (no bare name reaches the warehouse) and the view with no other
+    combining measure is not generated."""
     measures_in = [
         ("Y Total", "SUM(F2[Y])", "F2"),
         ("F1 Total", "SUM(F1[X])", "F1"),
         (
             "Ratio",
-            "var a = CALCULATE([F1 Total])\nvar c = CALCULATE([Y Total])\n"
+            "var a = CALCULATE([F1 Total], F2[Y] > 1)\nvar c = CALCULATE([Y Total])\n"
             "RETURN\nDIVIDE(A,C,BLANK())",
             "F1",
         ),
@@ -147,7 +147,7 @@ def test_a_view_whose_only_measure_is_refused_is_not_generated() -> None:
         ON, measures_in=measures_in, sql=SQL, relationships=RELATIONSHIPS
     )
     assert not any(k.startswith("multi_fact_") for k in answer["yaml"])
-    assert "reads A, C" in _unplaced(answer)["Ratio"]
+    assert "Ratio" in _unplaced(answer)
 
 
 def test_unknown_identifiers_are_the_names_the_combined_source_lacks() -> None:
