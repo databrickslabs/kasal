@@ -342,7 +342,7 @@ These variables are read by the headless commands. The backend's own variables a
 | `KASAL_SECRET_SCOPE` | Replaces `secrets.scope` |
 | `KASAL_SERVER_URL` | Replaces `server.url`. The host must be confirmed with `--allow-host` like a URL in the file |
 | `KASAL_SECRET_<NAME>` | Supplies `${secret:NAME}` without the secret scope |
-| `DATABRICKS_HOST`, `DATABRICKS_TOKEN` | With `auth: profile`, set by an in-process run from the CLI profile for the lifetime of the app, then restored. With `auth: env`, read as you set them |
+| `DATABRICKS_HOST`, `KASAL_LOCAL_PROFILE` | With `auth: profile`, set by an in-process run for the lifetime of the app, then restored: the host and the profile's name, never a token. With `auth: env`, read as you set them. A `DATABRICKS_TOKEN` in the environment is used before the profile in an in-process run (local development) |
 | `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET` | With `auth: env`: a service principal, used for the secret scope, the remote sign-in and the in-process app |
 
 An in-process run sets four variables regardless of your environment, and restores them afterwards: `DATABASE_TYPE=sqlite`, `SQLITE_DB_PATH=<data_dir>/kasal.db`, `LOG_DIR=<data_dir>/logs` and `LOCAL_DEV_AUTH=true`. The first three keep the run on its own database; a server's database must never be opened, because the app's startup cancels the runs it finds there. The development identity applies to the in-process app only and is withdrawn from it when the run ends.
@@ -386,7 +386,6 @@ These are warnings; the run starts:
 |---|---|
 | Example id | A variable a run uses is still an all-zero example id of the scaffold (`00000000-0000-0000-0000-0000000000NN`) |
 | Typed-in credential | A credential-named entry of `variables` or `tool_configs` holds a value instead of a reference. Blocking instead when the value is shorter than four characters (see above) |
-| Long run on a profile token | In-process with `auth: profile`, a run's `timeout_minutes` is above 45. The profile's token lasts about an hour and is not renewed |
 | Approval gates | A flow has approval gates and `auto_approve` is `false`, so the run stops at the first one |
 | One dashboard for every model | With a model list and `dashboard: true`, every model would write its dashboard under the same `dashboard_title` and `parent_path`, so each replaces the one before it |
 | Existing output reused | An `${output:RUN/FILE}` reads a file of an earlier command because `RUN` is not part of this one |

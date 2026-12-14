@@ -50,10 +50,10 @@ server:
 
 databricks:
   profile: DEFAULT     # Databricks CLI profile (`databricks auth login --profile ...`). [DATABRICKS_CONFIG_PROFILE]
-  auth: profile        # profile: sign in with that profile. Its token lasts about an hour and is not
-                       #          renewed during an in-process run.
+  auth: profile        # profile: sign in with that profile. Each call renews its access token; the run
+                       #          ends only when the CLI sign-in itself does (databricks auth login).
                        # env:     use DATABRICKS_* as they are (CI, a service principal). No profile is
-                       #          read, for secrets either. Use this for runs longer than 45 minutes.
+                       #          read, for secrets either. Use this for unattended runs.
 
 secrets:
   scope: powerbi       # Databricks secret scope that holds the Power BI credentials. [KASAL_SECRET_SCOPE]

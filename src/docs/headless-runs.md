@@ -170,10 +170,10 @@ In-process runs always replace and always enable tools, because the data directo
 
 | `databricks.auth` | Secret scope | Remote server | In-process models and SQL | Use it for |
 |---|---|---|---|---|
-| `profile` (default) | Read with the CLI profile | The profile's token, asked for per request | `DATABRICKS_HOST` and the profile's token are set for the lifetime of the app | A person at a terminal |
-| `env` | Read with the credentials in the environment | The token of those credentials | Nothing is set; the app uses `DATABRICKS_HOST` with `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, or with `DATABRICKS_TOKEN` | CI, and runs longer than 45 minutes |
+| `profile` (default) | Read with the CLI profile | The profile's access token, asked for per request and renewed by the SDK when it nears expiry | `DATABRICKS_HOST` and the profile's name (`KASAL_LOCAL_PROFILE`) are set for the lifetime of the app; no token is stored | A person at a terminal |
+| `env` | Read with the credentials in the environment | The token of those credentials | Nothing is set; the app uses `DATABRICKS_HOST` with `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`, or with `DATABRICKS_TOKEN` | CI, and unattended runs that must outlast a CLI sign-in |
 
-With `profile`, an in-process run reads the token once, when the app starts. It lasts about an hour and is not renewed, so a run that calls a model after that fails on those calls. `kasal validate` reminds you when a run's `timeout_minutes` is above 45. For a long run, use `auth: env` with a service principal, or a remote server.
+With `profile`, every Databricks call asks the Databricks SDK for a current token. The SDK renews an OAuth token when it nears expiry, so a run longer than an hour keeps its access; no token is copied into the environment or the crew processes. What a run cannot renew is the CLI sign-in itself: `databricks auth login` ends with a refresh token that Databricks limits in time, and when that ends the next call fails with a sign-in error. How long that refresh token lasts was not measured for this behaviour. For an unattended run that must outlast a CLI sign-in, use `auth: env` with a service principal, or a remote server.
 
 The profile is `databricks.profile`, overridden by the `DATABRICKS_CONFIG_PROFILE` environment variable. With `auth: env` no profile is read at all.
 
@@ -360,7 +360,7 @@ Add `--verbose` to see the full error and, for an in-process run, the app's own 
 | `Kasal answered 403` (remote) | Your role on that server may not create or run crews | Ask for the editor or admin role in that workspace |
 | `WAITING_FOR_APPROVAL` | The flow reached an approval gate | Set `auto_approve: true` for the run, or approve it in the UI of the remote server |
 | `TIMED_OUT` | The run passed `timeout_minutes`; the message says whether the server stopped it | Raise `timeout_minutes` for the run |
-| Model calls fail about an hour into an in-process run | The profile's token expired; it is read once at start | Use `databricks.auth: env` with a service principal, or run on a remote server |
+| A sign-in error or `Invalid Token` late in an in-process `profile` run | The CLI sign-in has ended (its refresh token is past its lifetime), or the profile was signed out during the run. A run renews the access token, not the CLI sign-in | `databricks auth login --profile <name>`, then run again; or use `databricks.auth: env` with a service principal |
 | `UNRESOLVED_COLUMN` on deploy: a metric view is refused because a column it reads does not exist | A Power Query renames or filters the column, so the warehouse table has another name, and the view reads the raw table (`read_from_source_layer` is off, the default) | Turn read mode on in a reviewed copy of the pipeline config, and run `generate` with that copy: `deploy` then creates the source layer from `out/generate/source_layer_ddl.json` (a view it could not create is named as `source_layer_failed` on the metric views that read it): see [settings that decide the result](./powerbi/03-migration-without-the-ui.md#settings-that-decide-the-result-the-source-layer) |
 
 The table below is keyed by the text the command prints. Exit code 2 means nothing was started; exit code 1 means a run was started or attempted and did not succeed. The rows come from the commands' own messages; a line shown as `…` holds a name of your project.
@@ -388,7 +388,7 @@ The table below is keyed by the text the command prints. Exit code 2 means nothi
 
 - **One run per data directory at a time.** An in-process run holds its data directory exclusively. A model list therefore runs its models one after another in-process; `--parallel` needs a deployed Kasal.
 - **A model list leaves one crew per model on the server.** They are updated in place by the next command and not removed; delete them in the UI when they are no longer needed.
-- **The profile token is not renewed in-process.** See [sign in to Databricks](#sign-in-to-databricks).
+- **A profile run cannot renew the CLI sign-in.** It renews the access token only. See [sign in to Databricks](#sign-in-to-databricks).
 - **Tool errors are found only in JSON answers.** A failure a tool reports is recognised when its answer reaches the run's result as JSON. An agent that rewrites the answer in its own words hides it, and the run then counts as successful.
 - **The run-level model does not replace an agent's model.** Edit `llm` in the crew file.
 - **Names must be unique within a crew.** Two agents or two tasks with the same name are refused, because the server keys a run by name.

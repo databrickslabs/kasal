@@ -363,15 +363,14 @@ class UCMVSourceLayerTool(BaseTool):
     # ------------------------------------------------------------------
     def _sql(self, get: Getter) -> SqlFn:
         from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
-        from src.utils.telemetry import KasalProduct, get_user_agent_header
         from src.utils.url_security import is_trusted_databricks_host
 
         warehouse_id = str(get("warehouse_id") or "")
         if not warehouse_id:
             raise ValueError("warehouse_id is required")
-        auth = MetricViewDeployerTool()._authenticate(
-            host_override=opt_str(get("databricks_host")) or None
-        )
+        deployer = MetricViewDeployerTool()
+        host_override = opt_str(get("databricks_host")) or None
+        auth = deployer._authenticate(host_override=host_override)
         if not auth:
             raise ValueError("Databricks authentication failed")
         url = (auth.workspace_url or "").rstrip("/")
@@ -379,12 +378,14 @@ class UCMVSourceLayerTool(BaseTool):
             raise ValueError(
                 "workspace URL is not configured or not a trusted Databricks host"
             )
-        headers = auth.get_headers()
-        headers.update(get_user_agent_header(KasalProduct.POWERBI))
+
+        def request_headers() -> dict:
+            # Signed in again for each statement: a run can outlast its token.
+            return deployer._request_headers(host_override, url)
 
         def _run(statement: str) -> SqlResult:
             payload = MetricViewDeployerTool._execute_sql_sync(
-                statement, url, warehouse_id, headers
+                statement, url, warehouse_id, request_headers
             )
             if not payload.get("success"):
                 raise SqlError(

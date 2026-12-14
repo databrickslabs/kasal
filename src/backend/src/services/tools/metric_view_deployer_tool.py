@@ -47,6 +47,12 @@ from src.services.tools.metric_view_deployer_utils.inspection import (
     inspection_answer,
 )
 from src.services.tools.metric_view_deployer_utils.reconciliation_gate import gate
+from src.services.tools.metric_view_deployer_utils.request_auth import (
+    HeaderSource,
+    SignInError,
+    headers_now,
+    signed_headers,
+)
 from src.services.tools.metric_view_deployer_utils.schema import (
     DEFAULT_SLOW_S as _DEFAULT_SLOW_S,
 )
@@ -221,9 +227,18 @@ class MetricViewDeployerTool(BaseTool):
 
     @staticmethod
     def _execute_sql_sync(
-        sql: str, workspace_url: str, warehouse_id: str, headers: dict
+        sql: str,
+        workspace_url: str,
+        warehouse_id: str,
+        headers: HeaderSource,
     ) -> dict:
-        """Execute SQL via Databricks SQL Statement API (synchronous with polling)."""
+        """Execute SQL via Databricks SQL Statement API (synchronous with polling).
+
+        ``headers`` is either a fixed dict or a callable that returns the headers
+        for one request. A headless run is long, and a token captured once expires
+        during it, so the deployer passes a callable that signs in again per request
+        (see ``_request_headers``).
+        """
         import requests as _requests
 
         url = f"{workspace_url}/api/2.0/sql/statements"
@@ -234,12 +249,15 @@ class MetricViewDeployerTool(BaseTool):
             "on_wait_timeout": "CONTINUE",
         }
 
-        resp = _retry_connection_reset(
-            lambda: _requests.post(  # host checked by is_trusted_databricks_host in _run — nosemgrep: tmp.databricks.ssrf.requests-user-url
-                url, json=payload, headers=headers, timeout=60
-            ),
-            sql,
-        )
+        try:
+            resp = _retry_connection_reset(
+                lambda: _requests.post(  # host checked by is_trusted_databricks_host in _run — nosemgrep: tmp.databricks.ssrf.requests-user-url
+                    url, json=payload, headers=headers_now(headers), timeout=60
+                ),
+                sql,
+            )
+        except SignInError as error:
+            return {"success": False, "state": "AUTH", "error": str(error)}
         if resp.status_code not in (200, 201):
             return http_failure(resp)
 
@@ -251,11 +269,16 @@ class MetricViewDeployerTool(BaseTool):
         polls = 0
         while state in ("RUNNING", "PENDING") and polls < 60:
             time.sleep(2)
-            pr = _retry_connection_reset(
-                lambda: _requests.get(  # same trusted host; statement_id from the API — nosemgrep: tmp.databricks.ssrf.requests-user-url
-                    f"{url}/{statement_id}", headers=headers, timeout=30
+            try:
+                pr = _retry_connection_reset(
+                    lambda: _requests.get(  # same trusted host; statement_id from the API — nosemgrep: tmp.databricks.ssrf.requests-user-url
+                        f"{url}/{statement_id}",
+                        headers=headers_now(headers),
+                        timeout=30,
+                    )
                 )
-            )
+            except SignInError as error:
+                return {"success": False, "state": "AUTH", "error": str(error)}
             if pr.status_code != 200:  # an error page (a gateway 502) is no status
                 return http_failure(pr)
             data = pr.json()
@@ -412,10 +435,6 @@ class MetricViewDeployerTool(BaseTool):
             auth = self._authenticate(host_override=opts.host_override)
             if not auth:
                 return None, "Authentication failed"
-            headers = auth.get_headers()
-            from src.utils.telemetry import KasalProduct, get_user_agent_header
-
-            headers.update(get_user_agent_header(KasalProduct.POWERBI))
             workspace_url = (auth.workspace_url or "").rstrip("/")
         except Exception as e:
             logger.warning("[MVDeployer] Authentication error: %s", e, exc_info=True)
@@ -434,10 +453,23 @@ class MetricViewDeployerTool(BaseTool):
             return None, f"Untrusted host: {hostname}"
         warehouse_id = opts.warehouse_id
 
+        def request_headers() -> dict:
+            return self._request_headers(opts.host_override, workspace_url)
+
         def run_sql(sql: str) -> dict:
-            return self._execute_sql_sync(sql, workspace_url, warehouse_id, headers)
+            return self._execute_sql_sync(
+                sql, workspace_url, warehouse_id, request_headers
+            )
 
         return run_sql, None
+
+    def _request_headers(
+        self, host_override: Optional[str], workspace_url: str
+    ) -> dict:
+        """Headers for one request, signed in again now (see ``request_auth``)."""
+        return signed_headers(
+            lambda: self._authenticate(host_override=host_override), workspace_url
+        )
 
     def _validate_views(
         self, yaml_specs: dict[str, object], opts: _RunOptions

@@ -61,11 +61,10 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import contextvars
 import json
 import logging
 import time
-from collections.abc import Coroutine, Mapping
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Optional, Type, TypeVar
 
@@ -73,8 +72,13 @@ import pandas as pd
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.metric_view_deployer_utils.request_auth import (
+    HeaderSource,
+    SignInError,
+    headers_now,
+    signed_headers,
+)
 from src.services.tools.metric_view_utils import reconciliation as recon
-from src.services.tools.metric_view_utils.reconciliation import view_status
 from src.services.tools.metric_view_utils.raw_fields import (
     DimensionValue,
     RawMap,
@@ -83,6 +87,13 @@ from src.services.tools.metric_view_utils.raw_fields import (
     opt_scalar_list,
     opt_str,
     opt_str_list,
+)
+from src.services.tools.metric_view_utils.reconciliation import view_status
+from src.services.tools.ucmv_reconciliation_utils.pbi_executor import (
+    PBIExecutor as _PBIExecutor,
+)
+from src.services.tools.ucmv_reconciliation_utils.pbi_executor import (
+    run_coro_sync as _run_coro_sync,
 )
 
 if TYPE_CHECKING:
@@ -174,51 +185,6 @@ class UCMVReconciliationSchema(BaseModel):
 # ── Executors: thin adapters over the reused I/O helpers ─────────────────────
 
 
-def _run_coro_sync(coro: Coroutine[object, object, _T]) -> _T:
-    """Run a coroutine to completion from a sync context, propagating contextvars
-    (execution_id, group_id, OBO token) into any worker thread."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            return loop.run_until_complete(coro)
-        finally:
-            loop.close()
-            asyncio.set_event_loop(None)
-    ctx = contextvars.copy_context()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        value: _T = ex.submit(ctx.run, asyncio.run, coro).result()
-    return value
-
-
-class _PBIExecutor:
-    """``execute(semantic_model_id, dax) -> (DataFrame, err)`` over the reused
-    ``PowerBIDaxExecutorTool._execute_dax_query``."""
-
-    def __init__(self, workspace_id: str, access_token: str) -> None:
-        from src.services.tools.powerbi_dax_executor_tool import PowerBIDaxExecutorTool
-
-        self.workspace_id = workspace_id
-        self.access_token = access_token
-        self._tool = PowerBIDaxExecutorTool()
-
-    def execute(
-        self, semantic_model_id: str, dax_query: str
-    ) -> tuple[Optional[pd.DataFrame], object]:
-        result = as_map(
-            _run_coro_sync(
-                self._tool._execute_dax_query(
-                    self.workspace_id, semantic_model_id, self.access_token, dax_query
-                )
-            )
-        )
-        if not result.get("success"):
-            return pd.DataFrame(), result.get("error")
-        return pd.DataFrame(as_list(result.get("data"))), None
-
-
 def _sql_result_to_df(payload: RawMap) -> pd.DataFrame:
     """Turn a Databricks SQL Statement API SUCCEEDED payload into a DataFrame,
     using the manifest column names for the (inline) data_array rows."""
@@ -237,11 +203,16 @@ _SQL_POLL_SECONDS = 5
 
 
 def wait_for_statement(
-    workspace_url: str, statement_id: str, headers: dict
+    workspace_url: str,
+    statement_id: str,
+    headers: HeaderSource,
 ) -> dict[str, object]:
     """Poll a SQL statement that is still running until it ends, for up to
     ``SQL_WAIT_SECONDS``. A statement that does not finish is cancelled, so it does not go
-    on using the warehouse, and reported as not finished (never as "no rows")."""
+    on using the warehouse, and reported as not finished (never as "no rows").
+
+    ``headers`` is a dict or a callable giving the headers of each poll (a run can
+    outlast its token). A callable that cannot sign in raises ``SignInError``."""
     import requests
 
     from src.services.tools.metric_view_deployer_utils.connection import (
@@ -256,7 +227,7 @@ def wait_for_statement(
         time.sleep(_SQL_POLL_SECONDS)
         data = retry_connection_reset(
             lambda: requests.get(
-                url, headers=headers, timeout=30
+                url, headers=headers_now(headers), timeout=30
             )  # host checked by is_trusted_databricks_host in _build_sql_executor — nosemgrep: tmp.databricks.ssrf.requests-user-url
         ).json()
         state = str(as_map(data.get("status")).get("state") or "")
@@ -288,7 +259,12 @@ class _SQLExecutor:
     """``execute(sql) -> (DataFrame, err)`` over the reused
     ``MetricViewDeployerTool._execute_sql_sync``."""
 
-    def __init__(self, workspace_url: str, warehouse_id: str, headers: dict) -> None:
+    def __init__(
+        self,
+        workspace_url: str,
+        warehouse_id: str,
+        headers: HeaderSource,
+    ) -> None:
         from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
 
         self.workspace_url = workspace_url
@@ -303,9 +279,12 @@ class _SQLExecutor:
         if result.get("state") in _UNFINISHED and result.get("statement_id"):
             # A wide view over a heavy source takes longer than the deployer waits for a
             # DDL. Giving up there reported "no rows" for a query that was still running.
-            result = wait_for_statement(
-                self.workspace_url, str(result["statement_id"]), self.headers
-            )
+            try:
+                result = wait_for_statement(
+                    self.workspace_url, str(result["statement_id"]), self.headers
+                )
+            except SignInError as error:
+                return pd.DataFrame(), str(error)
         if not result.get("success"):
             return pd.DataFrame(), result.get("error")
         return _sql_result_to_df(as_map(result.get("data"))), None
@@ -413,13 +392,13 @@ class UCMVReconciliationTool(BaseTool):
         auth = self._authenticate_databricks(host_override=host_override)
         if not auth:
             raise RuntimeError("Databricks authentication failed")
-        headers = auth.get_headers()
-        from src.utils.telemetry import KasalProduct, get_user_agent_header
-
-        headers.update(get_user_agent_header(KasalProduct.POWERBI))
         workspace_url = (auth.workspace_url or "").rstrip("/")
         if not workspace_url:
             raise RuntimeError("workspace_url not configured")
+
+        def request_headers() -> dict:
+            # Signed in again per request: a reconciliation run can outlast its token.
+            return self._request_headers(host_override, workspace_url)
 
         # SSRF check — fail closed.
         try:
@@ -430,7 +409,16 @@ class UCMVReconciliationTool(BaseTool):
             trusted = False
         if not trusted:
             raise RuntimeError(f"Untrusted Databricks host: {workspace_url}")
-        return _SQLExecutor(workspace_url, warehouse_id, headers)
+        return _SQLExecutor(workspace_url, warehouse_id, request_headers)
+
+    def _request_headers(
+        self, host_override: Optional[str], workspace_url: str
+    ) -> dict:
+        """Headers for one request, signed in again now (see ``request_auth``)."""
+        return signed_headers(
+            lambda: self._authenticate_databricks(host_override=host_override),
+            workspace_url,
+        )
 
     def _build_pbi_executor(
         self, kwargs: Mapping[str, object], mapping: recon.UCMVMapping
