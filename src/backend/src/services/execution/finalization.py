@@ -15,10 +15,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ExecutionOutcome:
+    """A run's outcome. ``superseded`` means a status already stored (see
+    ``PRESERVED_STATUSES``) won, so this outcome was not written and ``status``
+    is the stored one instead."""
+
     status: str | None
     message: str | None = None
     result: Any = None
     persisted: bool = False
+    superseded: bool = False
 
 
 _pending: dict[str, ExecutionOutcome] = {}
@@ -28,6 +33,26 @@ _TERMINAL = frozenset({"COMPLETED", "FAILED", "CANCELLED", "STOPPED", "REJECTED"
 def pending_execution_ids() -> frozenset[str]:
     """Runs with known outcomes must never be guessed successful from traces."""
     return frozenset(_pending)
+
+
+async def settled_status(execution_id: str) -> str | None:
+    """The stored status when it is one a finalization must not replace, else None.
+
+    Reads through ``ExecutionStatusService.get_status``; an unreadable row is
+    reported as not settled, so the caller retries rather than guessing.
+    """
+    from src.services.execution.status import (
+        PRESERVED_STATUSES,
+        ExecutionStatusService,
+    )
+
+    try:
+        record = await ExecutionStatusService.get_status(execution_id)
+    except Exception:
+        logger.exception("Could not read status of execution %s", execution_id)
+        return None
+    stored = str(getattr(record, "status", "") or "").upper()
+    return stored if stored in PRESERVED_STATUSES else None
 
 
 async def persist_execution_outcome(
@@ -57,6 +82,19 @@ async def persist_execution_outcome(
                 if _pending.get(execution_id) is outcome:
                     del _pending[execution_id]
                 return replace(outcome, persisted=True)
+            # Not written. If a settled status already holds the row, this write
+            # has been superseded on purpose; that is not a failure to retry.
+            settled = await settled_status(execution_id)
+            if settled and settled != outcome.status.upper():
+                if _pending.get(execution_id) is outcome:
+                    del _pending[execution_id]
+                logger.info(
+                    "Execution %s already settled at %s; %s not written",
+                    execution_id,
+                    settled,
+                    outcome.status,
+                )
+                return replace(outcome, status=settled, persisted=True, superseded=True)
         except Exception:
             logger.exception("Status persistence failed for execution %s", execution_id)
         if attempt + 1 < max_attempts:

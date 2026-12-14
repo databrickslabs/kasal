@@ -17,6 +17,7 @@ from src.services.execution.run_timeout import resolve_run_timeout
 from src.services.execution.finalization import (
     ExecutionOutcome,
     persist_execution_outcome,
+    settled_status,
 )
 from src.utils.user_context import GroupContext
 
@@ -36,12 +37,13 @@ async def update_execution_status_with_retry(
         result: Optional execution result
 
     Returns:
-        True if successful, False otherwise
+        True if this status was written. False if it was not written, including
+        when a settled status already holds the row (see ``settled_status``).
     """
     outcome = await persist_execution_outcome(
         execution_id, ExecutionOutcome(status, message, result), retry_delay=1.0
     )
-    return outcome.persisted
+    return outcome.persisted and not outcome.superseded
 
 
 async def run_crew_in_process(
@@ -106,6 +108,7 @@ async def run_crew_in_process(
     final_message = "An unexpected error occurred during crew execution."
     final_result = None
     update_success = False
+    settled: str | None = None
 
     try:
         # Debug: Write that we got into the function body
@@ -287,12 +290,21 @@ async def run_crew_in_process(
                 )
 
     except asyncio.CancelledError:
-        # Execution was cancelled
+        # Execution task was cancelled. Loop teardown at shutdown does this to
+        # every task still in flight, including one whose crew already finished
+        # and recorded its outcome. Nothing is left to stop in that case, and
+        # the finalization below must not overwrite the recorded outcome.
         final_status = ExecutionStatus.CANCELLED.value
         final_message = "CrewAI execution was cancelled"
-        logger.warning(f"Process execution CANCELLED for {execution_id}")
-        # Try to terminate the process
-        await process_crew_executor.terminate_execution(execution_id)
+        if await settled_status(execution_id):
+            logger.info(
+                f"[run_crew_in_process] {execution_id} already settled before its "
+                "task was cancelled; not terminating it"
+            )
+        else:
+            logger.warning(f"Process execution CANCELLED for {execution_id}")
+            # Try to terminate the process
+            await process_crew_executor.terminate_execution(execution_id)
 
     except Exception as e:
         final_status = ExecutionStatus.FAILED.value
@@ -319,11 +331,20 @@ async def run_crew_in_process(
             update_success = await update_execution_status_with_retry(
                 execution_id, final_status, final_message, final_result
             )
-
+            # The run's outcome is the stored one when a settled status already
+            # held the row (e.g. the crew finished before this task was
+            # cancelled at shutdown). That is recorded, not a write of ours.
+            settled = None if update_success else await settled_status(execution_id)
             if update_success:
                 logger.info(
                     f"[run_crew_in_process] Successfully updated status for {execution_id} to {final_status}"
                 )
+            elif settled:
+                logger.info(
+                    f"[run_crew_in_process] {execution_id} already settled at {settled}; "
+                    f"{final_status} was not written"
+                )
+                final_status = settled
             else:
                 logger.error(
                     f"[run_crew_in_process] Failed to update status for {execution_id} to {final_status}"
@@ -390,4 +411,11 @@ async def run_crew_in_process(
                     )
                 raise  # re-raise CancelledError so the task is properly marked cancelled
 
-    return ExecutionOutcome(final_status, final_message, final_result, update_success)
+    # A settled row is this run's recorded outcome, so there is nothing for the
+    # caller to persist again.
+    return ExecutionOutcome(
+        final_status,
+        final_message,
+        final_result,
+        update_success or settled is not None,
+    )
