@@ -181,10 +181,18 @@ In `kasal.yml`, under `runs:`, replace the existing `config_json` line of the `g
 
 ```yaml
 runs:
-  generate:
+  benchmark:
     tool_configs:
       UC Metric View Generator:
         config_json: ${file:pipeline_config.reviewed.json}   # was ${output:config/pipeline_config.json}
+
+  # Only if generate should use read mode too: the loop must run, or nothing builds the layer.
+  generate:
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${file:pipeline_config.reviewed.json}
+        enable_reconciliation: true
+        warehouse_id: ${var:warehouse_id}
 ```
 
 Commit the reviewed file: it is the input the metric views were generated from. To skip the review, leave `config_json: ${output:config/pipeline_config.json}` as the scaffold has it.
@@ -210,17 +218,25 @@ jq '. + {"read_from_source_layer": true, "source_layer_naming": "src_prefix"}' \
   out/config/pipeline_config.json > pipeline_config.reviewed.json
 ```
 
-Then, in `kasal.yml`, point `config_json` of the `generate` run and of the `benchmark` run at the copy. Replace the existing line of each run; do not add a second key:
+Then, in `kasal.yml`, point `config_json` of the runs that build the layer at the copy: `benchmark` and any run with the reconciliation loop (see *Which runs build the source layer* below). A `generate` run needs the loop switched on as well; on its own it does not build the layer, and its views would be refused on deploy. Replace the existing line of each run; do not add a second key:
 
 ```yaml
 runs:
-  generate:
+  benchmark:
     tool_configs:
       UC Metric View Generator:
         config_json: ${file:pipeline_config.reviewed.json}   # was ${output:config/pipeline_config.json}
+
+  # Only if generate should use read mode too: the loop must run, or nothing builds the layer.
+  generate:
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${file:pipeline_config.reviewed.json}
+        enable_reconciliation: true
+        warehouse_id: ${var:warehouse_id}
 ```
 
-Run `generate` (and `deploy`) without `config` in the same command. Run `config` again only when the Power BI model has changed, and then make the copy again: a copy is not updated by `config`, so after a model change the runs would read a stale copy.
+Run these without `config` in the same command, for example `kasal run benchmark benchmark_check …`. Run `config` again only when the Power BI model has changed, and then make the copy again: a copy is not updated by `config`, so after a model change the runs would read a stale copy.
 
 To add `multi_fact_views: conformed`, put it in the same copy. It changes the set of views, so its results are not comparable with a run without it (see [the benchmark](./benchmark.md#what-the-setting-changes)).
 
