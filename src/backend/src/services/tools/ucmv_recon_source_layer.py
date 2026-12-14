@@ -31,7 +31,7 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     error_text,
     sanitize_namespace,
 )
-from src.services.tools.metric_view_utils.raw_fields import RawMap, as_map
+from src.services.tools.metric_view_utils.raw_fields import RawMap, as_list, as_map
 from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_order
 
 logger = logging.getLogger(__name__)
@@ -65,13 +65,67 @@ def planned_views(
     return views, failures
 
 
-def fingerprint(ddl_map: Mapping[str, object]) -> str:
-    """Changes when any DDL changes, so an unchanged source layer is deployed once per run."""
+def view_fingerprint(entry: object) -> str:
+    """Changes when one view's DDL (or its error) changes. Per view, so a change to one view
+    re-creates that view only (a whole-layer fingerprint re-created every view)."""
+    view = as_map(entry)
     digest = hashlib.sha256()
-    for table in sorted(ddl_map):
-        digest.update(table.encode())
-        digest.update(str(as_map(ddl_map[table]).get("ddl") or "").encode())
+    digest.update(str(view.get("ddl") or "").encode())
+    digest.update(b"\x00")
+    digest.update(str(view.get("error") or "").encode())
     return digest.hexdigest()
+
+
+def deploy_changed_views(
+    deployer: object,
+    ddl_map: Mapping[str, object],
+    previous_report: Mapping[str, object],
+    previous_fingerprints: Mapping[str, str],
+    deploy_base: Mapping[str, object],
+) -> tuple[RawMap, dict[str, str]]:
+    """Create only the views whose DDL differs from the one last attempted.
+
+    Returns ``(report, fingerprints)``: the report is ``{deployed, failures}`` for the whole layer
+    as it now stands, and the fingerprints are the DDL each attempted view was created with. A
+    view is recorded only when it was attempted (created or refused), so a view that was never
+    reached (no session) is sent again on the next call. A view whose attempt failed is not
+    retried while its DDL stays the same, as before.
+    """
+    current = {str(table): view_fingerprint(entry) for table, entry in ddl_map.items()}
+    changed = {
+        str(table): entry
+        for table, entry in ddl_map.items()
+        if previous_fingerprints.get(str(table)) != current[str(table)]
+    }
+    if changed:
+        fresh = deploy_source_layer(deployer, changed, deploy_base)
+    else:
+        fresh = {"deployed": [], "failures": {}}
+    fresh_deployed = [str(t) for t in fresh.get("deployed") or []]
+    fresh_failures = {str(k): v for k, v in as_map(fresh.get("failures")).items()}
+    attempted = {t for t in changed if t in fresh_deployed or t in fresh_failures}
+
+    # Views not touched this call keep their state; the others are replaced by ``fresh``.
+    kept_deployed = [
+        str(t)
+        for t in as_list(previous_report.get("deployed"))
+        if str(t) in current and str(t) not in changed
+    ]
+    kept_failures = {
+        str(t): reason
+        for t, reason in as_map(previous_report.get("failures")).items()
+        if str(t) in current and str(t) not in changed
+    }
+    report: RawMap = {
+        "deployed": kept_deployed + fresh_deployed,
+        "failures": {**kept_failures, **fresh_failures},
+    }
+    fingerprints = {
+        table: fp
+        for table, fp in current.items()
+        if table not in changed or table in attempted
+    }
+    return report, fingerprints
 
 
 def guarded(runner: SqlRunner) -> SqlRunner:
@@ -169,3 +223,43 @@ def deploy_source_layer(
         "[UCMV] source layer: %d view(s) created, %d not", len(deployed), len(failures)
     )
     return {"deployed": deployed, "failures": failures}
+
+
+def deploy_layer_once(
+    deployer: object, state: dict[str, object], deploy_base: Mapping[str, object]
+) -> str:
+    """Create the views whose DDL changed since they were last attempted; a note for the answer.
+
+    ``state`` is the loop's source-layer state: ``ddl`` (this cycle's DDL), ``fingerprints`` and
+    ``report``. It is updated in place.
+    """
+    ddl = as_map(state.get("ddl"))
+    if not ddl:
+        return "no source layer emitted"
+    report, fingerprints = deploy_changed_views(
+        deployer,
+        ddl,
+        as_map(state.get("report")),
+        {str(k): str(v) for k, v in as_map(state.get("fingerprints")).items()},
+        deploy_base,
+    )
+    state["report"] = report
+    state["fingerprints"] = fingerprints
+    ok = len(as_list(report.get("deployed")))
+    failed = len(as_map(report.get("failures")))
+    return f"source layer: {ok} of {ok + failed} views created"
+
+
+def with_layer_note(
+    verdict: RawMap, layer_note: str, source_layer: Mapping[str, object]
+) -> RawMap:
+    """The deploy verdict with the source layer's failures and its note added."""
+    failures = dict(as_map(verdict.get("failures")))
+    for table, reason in as_map(as_map(source_layer["report"]).get("failures")).items():
+        failures[f"source_layer:{table}"] = str(reason)
+    key = "note" if verdict.get("ok") else "error"
+    return {
+        **verdict,
+        "failures": failures,
+        key: f"{layer_note}; {verdict.get(key) or ''}".strip("; ")[:1000],
+    }

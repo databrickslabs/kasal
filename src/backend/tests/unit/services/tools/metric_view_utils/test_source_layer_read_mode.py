@@ -119,13 +119,28 @@ class TestReadMode:
         assert set(default_views) == {"Fact_Sales"}
         assert set(read_views) == {"Fact_Sales", "Dim_Plant", "Dim_Material"}
 
-    def test_source_layer_views_are_materialized_in_read_mode(self):
+    def test_source_layer_views_are_plain_views_by_default_in_read_mode(self):
+        """CREATE MATERIALIZED VIEW does a full refresh per view; the loop's comparison needs
+        only the views, so plain views are the default (source_layer_materialized)."""
         pipeline = _run({"read_from_source_layer": True})
         pipeline.emit_all_yaml(catalog=CAT, schema=SCH)
-        assert "MATERIALIZED VIEW" in pipeline.source_layer_views["Fact_Sales"]["ddl"]
+        ddl = pipeline.source_layer_views["Fact_Sales"]["ddl"]
+        assert ddl.startswith("CREATE OR REPLACE VIEW ")
+        assert "MATERIALIZED" not in ddl
         default = _run({})
         default.emit_all_yaml(catalog=CAT, schema=SCH)
         assert "MATERIALIZED" not in default.source_layer_views["Fact_Sales"]["ddl"]
+
+    def test_source_layer_views_are_materialized_when_configured(self):
+        pipeline = _run(
+            {"read_from_source_layer": True, "source_layer_materialized": True}
+        )
+        pipeline.emit_all_yaml(catalog=CAT, schema=SCH)
+        ddl = pipeline.source_layer_views
+        assert ddl["Fact_Sales"]["ddl"].startswith(
+            "CREATE OR REPLACE MATERIALIZED VIEW "
+        )
+        assert all("MATERIALIZED VIEW" in v["ddl"] for v in ddl.values())
 
     def test_read_mode_can_emit_plain_views_for_a_sandbox(self):
         """A sandbox reconciliation must not copy every fact table into the target."""

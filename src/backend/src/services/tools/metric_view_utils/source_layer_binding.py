@@ -45,6 +45,16 @@ def read_from_source_layer(config: dict | None) -> bool:
     return bool(raw)
 
 
+def source_layer_materialized(config: dict | None) -> bool:
+    """Whether the source-layer views are materialized (``source_layer_materialized``, default
+    off: plain views). Only read mode uses it; a row filter always needs a materialized view.
+    """
+    raw = (config or {}).get("source_layer_materialized", False)
+    if isinstance(raw, str):
+        return raw.strip().lower() in _TRUE_STRINGS
+    return bool(raw)
+
+
 def source_layer_naming(config: dict | None) -> str:
     """The configured naming mode. Raises ``ValueError`` on an unknown value, so a
     typo is reported instead of silently producing differently named views."""

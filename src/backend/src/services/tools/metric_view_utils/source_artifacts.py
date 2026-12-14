@@ -22,6 +22,7 @@ from .source_layer_binding import (
     read_from_source_layer,
     source_layer_ddl_name,
     source_layer_leaf_name,
+    source_layer_materialized,
     source_layer_naming,
 )
 from .utils import to_snake_case
@@ -278,8 +279,9 @@ def build_source_layer(
     - ``source_layer_naming``: ``"src_prefix"`` (``src_<snake>``, default) or
       ``"table_name"`` (``<snake>``);
     - ``read_from_source_layer``: when true, every PBI table gets a view (not only
-      the metric-view specs, since joins read dimension views), each view is
-      materialized, and the views are what the metric views read.
+      the metric-view specs, since joins read dimension views), each view is a
+      plain view (materialized only with ``source_layer_materialized``), and the
+      views are what the metric views read.
 
     Returns ``{table: {ddl, todo_steps, error}}`` keyed by PBI table.
     """
@@ -294,13 +296,10 @@ def build_source_layer(
     )
 
     read_mode = read_from_source_layer(config)
-    # source_layer_materialized: false keeps read mode but emits plain views, e.g.
-    # for a sandbox reconciliation that must not copy every fact table.
-    materialize = (config or {}).get("source_layer_materialized", True) not in (
-        False,
-        "false",
-        "False",
-    )
+    # source_layer_materialized (default false): plain views. A materialized view is a full
+    # refresh at every CREATE (about 40 s per fact on the 2026-12-14 benchmark), and the
+    # comparison needs the views, not a stored copy. true copies the data into the layer.
+    materialize = source_layer_materialized(config)
     planned = _planned_tables(all_specs, mquery_tables, read_mode)
     try:
         naming = source_layer_naming(config)
@@ -363,8 +362,8 @@ def build_source_layer(
                 "source_layer_naming 'src_prefix' or another schema"
             )
             continue
-        # A row filter exists only on materialized views (set at CREATE). In read
-        # mode every view is materialized: the metric views read a frozen copy.
+        # A row filter exists only on materialized views (set at CREATE). Otherwise a
+        # read-mode view is materialized only when source_layer_materialized is on.
         row_filter = row_filter_for(key, row_filters)
         specs.append(
             ViewSpec(

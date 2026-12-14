@@ -49,6 +49,10 @@ from src.services.tools.metric_view_utils.translation_source import (
 from src.services.tools.uc_metric_view_generator_utils.manual_overrides import (
     parse_manual_overrides,
 )
+from src.services.tools.ucmv_recon_source_layer import (
+    deploy_layer_once,
+    with_layer_note,
+)
 from src.services.tools.ucmv_recon_warnings import (
     not_sent_problems,
     refused_problems,
@@ -169,7 +173,7 @@ def _source_columns_json(
     probe["json"] = None
     pre = _loads(generator._run(**{**gen_kwargs, "use_llm_fallback": False}))
     source_layer["ddl"] = as_map(pre.get("source_layer_ddl"))
-    layer_note = _deploy_layer_once(deployer, source_layer, deploy_base)
+    layer_note = deploy_layer_once(deployer, source_layer, deploy_base)
     deployed = [
         str(table)
         for table in as_list(as_map(source_layer.get("report")).get("deployed"))
@@ -230,8 +234,9 @@ def run_iterative_ucmv_generation(
     # the whole model.
     resolved_state: RawMap = {}
     specs_state: RawMap = {}
-    # Source layer (read mode): this cycle's DDL, and the fingerprint already deployed.
-    source_layer: dict[str, object] = {"ddl": {}, "deployed_fp": "", "report": {}}
+    # Source layer (read mode): this cycle's DDL, the DDL fingerprint of each view already
+    # attempted, and the layer's report.
+    source_layer: dict[str, object] = {"ddl": {}, "fingerprints": {}, "report": {}}
     context: dict[str, object] = {**gen_base, **dict(settings or {})}
     read_mode = _read_mode(context)
     mapping_state: dict[str, dict[str, str]] = {"gaps": {}}
@@ -310,7 +315,7 @@ def run_iterative_ucmv_generation(
             return {"ok": False, "error": "generator produced no YAML"}
         layer_note = ""
         if read_mode:
-            layer_note = _deploy_layer_once(deployer, source_layer, deploy_base)
+            layer_note = deploy_layer_once(deployer, source_layer, deploy_base)
         logger.info("[UCMV] deploying %d metric view(s)", len(yaml_specs))
         out = _loads(
             deployer._run(yaml_specs_json=json.dumps(yaml_specs), **deploy_base)
@@ -326,14 +331,7 @@ def run_iterative_ucmv_generation(
         )
         verdict = _with_mapping_gaps(verdict, mapping_state["gaps"])
         if layer_note:
-            failures = dict(as_map(verdict.get("failures")))
-            for table, reason in as_map(
-                as_map(source_layer["report"]).get("failures")
-            ).items():
-                failures[f"source_layer:{table}"] = str(reason)
-            verdict = {**verdict, "failures": failures}
-            key = "note" if verdict.get("ok") else "error"
-            verdict[key] = f"{layer_note}; {verdict.get(key) or ''}".strip("; ")[:1000]
+            verdict = with_layer_note(verdict, layer_note, source_layer)
         return verdict
 
     def reconcile(yaml_specs: RawMap, mappings: RawMap) -> RawMap:
@@ -620,28 +618,6 @@ def _read_mode(gen_kwargs: Mapping[str, object]) -> bool:
     )
 
     return read_from_source_layer(dict(_config(gen_kwargs)))
-
-
-def _deploy_layer_once(
-    deployer: ToolRunner, state: dict[str, object], deploy_base: Mapping[str, object]
-) -> str:
-    """Deploy the source layer when its DDL changed since the last cycle; a note."""
-    from src.services.tools.ucmv_recon_source_layer import (
-        deploy_source_layer,
-        fingerprint,
-    )
-
-    ddl = as_map(state.get("ddl"))
-    if not ddl:
-        return "no source layer emitted"
-    fp = fingerprint(ddl)
-    if fp != state.get("deployed_fp"):
-        state["report"] = deploy_source_layer(deployer, ddl, deploy_base)
-        state["deployed_fp"] = fp
-    report = as_map(state.get("report"))
-    ok = len(as_list(report.get("deployed")))
-    failed = len(as_map(report.get("failures")))
-    return f"source layer: {ok} of {ok + failed} views created"
 
 
 def deploy_outcome(out: RawMap) -> RawMap:
