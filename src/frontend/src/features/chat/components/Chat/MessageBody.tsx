@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import MessageContent from './MessageContent';
 import { getFullSessionMessage } from '../../persistence/sessionApi';
+import OversizedBody from '../../../../shared/ui/OversizedBody';
 
 interface MessageBodyProps {
   messageId: string;
@@ -47,7 +48,9 @@ const MessageBody: React.FC<MessageBodyProps> = ({
 
   return (
     <>
-      <MessageContent content={showing} streaming={streaming} messageId={messageId} />
+      <OversizedBody size={showing.length} label="This message">
+        <MessageContent content={showing} streaming={streaming} messageId={messageId} />
+      </OversizedBody>
       {isPreview && (
         <div className="mt-2 flex items-center gap-2 text-[12px]" style={{ color: 'var(--text-muted)' }}>
           <span>

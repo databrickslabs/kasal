@@ -49,6 +49,14 @@ describe('MessageBody', () => {
     expect(screen.getByTestId('body').textContent).toBe('preview…');
   });
 
+  it('does not draw a message body over the size limit until asked', () => {
+    const huge = 'x'.repeat(250_000);
+    render(<MessageBody messageId="m4" content={huge} streaming={false} />);
+    expect(screen.queryByTestId('body')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getByTestId('body').textContent).toBe(huge);
+  });
+
   it('renders a whole message without any action', () => {
     render(<MessageBody messageId="m3" content="short" streaming={false} />);
     expect(screen.queryByRole('button')).toBeNull();

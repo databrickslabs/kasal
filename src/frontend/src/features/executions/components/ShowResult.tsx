@@ -30,6 +30,7 @@ import DownloadForOfflineIcon from '@mui/icons-material/DownloadForOffline';
 import { useNavigate } from 'react-router-dom';
 import apiClient from '../../../shared/api/client';
 import ReactMarkdown from 'react-markdown';
+import OversizedBody, { bodyChars } from '../../../shared/ui/OversizedBody';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
@@ -303,6 +304,8 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
   // previously detection only fired for a top-level doc, so it rendered only
   // "sometimes" depending on how the run result happened to be wrapped.
   const uiSurface = useMemo(() => toSurface(result), [result]);
+  // Megabyte results wait behind "Show" instead of rendering on open.
+  const resultChars = useMemo(() => bodyChars(result), [result]);
 
   // Update the hasOpened ref when dialog opens and set view mode based on content
   useEffect(() => {
@@ -1324,6 +1327,7 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
               never trigger. Surface them here from conversion_history by job_id —
               renders nothing for non-BI runs. */}
           {run?.job_id && <BIArtifactsView jobId={run.job_id} />}
+          <OversizedBody size={resultChars} label="This result">
           {viewMode === 'ui' && uiSurface ? (
             // Render through the SAME chat preview pane (PreviewPanel) — not a
             // separate viewer — so the Jobs "Show result" matches the chat exactly.
@@ -1350,6 +1354,7 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
           ) : (
             renderContent(memoizedResult)
           )}
+          </OversizedBody>
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2, gap: 1 }}>

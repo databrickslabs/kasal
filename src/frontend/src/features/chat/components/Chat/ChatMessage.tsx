@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { ChatMessage as ChatMessageType } from '../../types/chat';
 import {
@@ -35,6 +35,7 @@ import { DetectedVariable } from '../../../../utils/variableDetector';
 import { type Surface } from '../../../../shared/a2ui/index';
 import { useExecutionStore } from '../../store/executionStore';
 import A2uiSurface from './A2uiSurface';
+import OversizedBody, { bodyChars } from '../../../../shared/ui/OversizedBody';
 import { downloadSurfacePdf } from '../../utils/surfacePdf';
 
 interface ChatMessageProps {
@@ -79,6 +80,11 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   // transcript on every pane toggle — only the affected bubble should flip.
   const isOpenInPane = useExecutionStore(
     (s) => s.previewPaneOpen && s.previewSourceMessageId === message.id,
+  );
+  // A deliverable can be megabytes; it waits behind "Show" rather than mounting.
+  const surfaceChars = useMemo(
+    () => (message.resultType === 'a2ui' ? bodyChars(message.resultData) : 0),
+    [message.resultType, message.resultData],
   );
 
   const renderRichContent = () => {
@@ -313,6 +319,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
         }
         return (
           <div className="mt-3">
+            <OversizedBody size={surfaceChars} label="This result">
             <A2uiSurface
               blendWithHost
               surface={a2uiSurface}
@@ -338,6 +345,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 }
               }}
             />
+            </OversizedBody>
           </div>
         );
       }
