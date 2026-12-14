@@ -415,6 +415,7 @@ Such a table keeps its own view and its own measures. A measure homed on it that
   - an aggregate that reads no fact column (a `COUNT(*)` written by the combining measure itself);
   - an aggregate that reads a column several facts have (`company_code` in both).
 - A measure that a fact's view already translates is not moved.
+- A group holds at most `MAX_FACTS_PER_VIEW` (8) facts. Measures chained through a shared dimension used to merge their facts into one group (a 19-fact view with 263 dimensions, refused by the warehouse). Above the cap the group is split: each measure gets a view over the facts it reads (measures reading the same facts share one), and a measure that reads more facts than a view holds is refused with that reason. The cap is a judgement, not a measured warehouse limit.
 
 **Written, and no empty view** (`multi_fact_projection.py`). The combining measures are spelled as the union's columns: a translation that names a fact column in the DAX's case (`source.Y` over the column `y`) is written as the union projects it, since the writer compares names case-sensitively and dropped such a measure. The writer's check then runs on the combined view as on every other view: a combining measure it would leave out moves to the view's untranslated list with the writer's reason, and a view with no combining measure left is not generated and not listed (its measures are in no view, each with its reason).
 

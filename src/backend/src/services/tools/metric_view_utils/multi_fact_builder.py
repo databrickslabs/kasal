@@ -46,6 +46,11 @@ MODES = (OFF, CONFORMED)
 PREFIX = "multi_fact_"
 #: The longest combined-view name (``view_key``); Unity Catalog allows 255 characters.
 MAX_KEY = 100
+#: Most facts one combined view unions. Each fact adds an arm to the union and its dimension
+#: joins to the view, so a grouping chained through shared dimensions grew to 19 facts and 263
+#: dimensions (177 healing removals, refused by the warehouse). A judgement, not a measured
+#: warehouse limit.
+MAX_FACTS_PER_VIEW = 8
 #: Mapping-row key: why a measure over several facts got no multi-fact view.
 REASON_KEY = "_multi_fact_reason"
 _QUALIFIED = re.compile(r"(?:'([^']+)'|(?<![\w\]])([A-Za-z_][\w.]*))\s*\[")
@@ -122,7 +127,8 @@ def _identity(
 ) -> tuple[str, str, str]:
     """A join with its fact-side columns and its alias abstracted: two facts with the same
     identity join the same dimension table on the same dimension column (conformed). The
-    table is the one ``names`` (``multi_fact_dimension_names``) gives the join, when it does."""
+    table is the one ``names`` (``multi_fact_dimension_names``) gives the join, when it does.
+    """
     alias = str(join.get("name") or "")
     table = (names or {}).get((alias, str(join.get("source") or "").lower()))
     if table is not None:
@@ -421,15 +427,34 @@ def _groups(
     members: dict[str, list[str]] = {}
     for name, (_row, read) in accepted.items():
         members.setdefault(find(next(iter(read))), []).append(name)
-    groups = []
+    groups: list[_Group] = []
     for names in members.values():
         group_facts = sorted(set().union(*(accepted[n][1] for n in names)))
-        key = view_key(group_facts)
-        groups.append(
-            _Group(
-                key, group_facts, sorted(names), [accepted[n][0] for n in sorted(names)]
+        by_facts: dict[tuple[str, ...], list[str]] = {tuple(group_facts): names}
+        if len(group_facts) > MAX_FACTS_PER_VIEW:
+            # Chained measures can connect more facts than a view holds: each measure gets a view
+            # over the facts it reads (same facts, one view); one reading too many is refused.
+            by_facts = {}
+            for name in names:
+                row, read = accepted[name]
+                if len(read) > MAX_FACTS_PER_VIEW:
+                    refused[name] = row[REASON_KEY] = (
+                        f"multi-fact view: the measure reads {len(read)} facts "
+                        f"({', '.join(sorted(read))}), more than a combined view holds "
+                        f"({MAX_FACTS_PER_VIEW})"
+                    )
+                    continue
+                by_facts.setdefault(tuple(sorted(read)), []).append(name)
+        for facts, sub in by_facts.items():
+            sub = sorted(sub)
+            groups.append(
+                _Group(
+                    view_key(facts),
+                    list(facts),
+                    sub,
+                    [accepted[n][0] for n in sub],
+                )
             )
-        )
     return sorted(groups, key=lambda g: g.key), refused
 
 

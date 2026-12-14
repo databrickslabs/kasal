@@ -17,18 +17,19 @@ def answer() -> dict[str, Any]:
     return many.generate()
 
 
-def test_twenty_facts_give_a_bounded_name(answer: dict[str, Any]) -> None:
+def test_the_largest_group_gives_a_bounded_name(answer: dict[str, Any]) -> None:
     key = many.combined_key(answer)
     assert len(many.JOINED) > 255  # more than Unity Catalog allows for a name
     assert len(key) <= MAX_KEY < 255
     assert re.fullmatch(
-        r"multi_fact_fact_quarterly_supply_chain_kpi_00_20_facts_[0-9a-f]{8}", key
+        rf"multi_fact_fact_quarterly_supply_chain_kpi_00_{len(many.FACTS)}_facts_[0-9a-f]{{8}}",
+        key,
     )
 
 
 def test_the_same_facts_give_the_same_name() -> None:
     assert view_key(many.FACTS) == view_key(list(reversed(many.FACTS)))
-    assert view_key(many.FACTS) != view_key(many.FACTS[:19])
+    assert view_key(many.FACTS) != view_key(many.FACTS[:-1])
 
 
 def test_the_views_comment_lists_every_fact(answer: dict[str, Any]) -> None:

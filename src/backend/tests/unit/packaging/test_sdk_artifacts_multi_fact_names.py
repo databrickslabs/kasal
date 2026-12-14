@@ -1,7 +1,7 @@
-"""A combined multi-fact view over 20 facts: the run's files are written.
+"""A combined multi-fact view over the largest group a view holds: the run's files are written.
 
-A made-up model (``multi_fact_many_facts``): 20 facts share one region dimension, and one
-measure sums them all. Joining the facts' names gave the combined view a name of over 255
+A made-up model (``multi_fact_many_facts``): the facts (MAX_FACTS_PER_VIEW) share one region
+dimension, and one measure sums them all. Joining the facts' names gave the combined view a name of over 255
 characters, no file name may have one that long, and the headless run ended "unexpected
 OSError" with nothing written.
 """
@@ -28,7 +28,9 @@ def test_the_writer_writes_the_runs_files(
     answer: dict[str, Any], tmp_path: Path
 ) -> None:
     combined = many.combined_key(answer)
-    assert re.fullmatch(r"multi_fact_\w+_20_facts_[0-9a-f]{8}", combined)
+    assert re.fullmatch(
+        rf"multi_fact_\w+_{len(many.FACTS)}_facts_[0-9a-f]{{8}}", combined
+    )
     written = write_run_outputs(
         tmp_path,
         execution={"status": "COMPLETED", "result": json.dumps(answer)},
