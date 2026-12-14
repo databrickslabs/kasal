@@ -137,30 +137,11 @@ class EmbedderConfigBuilder:
             )
             self.custom_embedder = custom_embedder
             self.embedder_config = emb_config
-            # Databricks auth unavailable — fall back to a local Ollama embedder.
-            # (The previous FastEmbed fallback is unusable: this CrewAI build does not
-            # register a "fastembed" provider, so memory init crashed with
-            # "Unknown provider: fastembed".) The Ollama host
-            # and model come from services/llm/endpoints (localhost only outside
-            # Databricks Apps); no env var, no URL hardcoded here.
-            if custom_embedder is None and not crew_kwargs.get("embedder"):
-                from src.services.llm.endpoints import (
-                    DEFAULT_OLLAMA_EMBED_MODEL,
-                    ollama_base_url,
-                )
-
-                crew_kwargs["embedder"] = {
-                    "provider": "ollama",
-                    "config": {
-                        "model": DEFAULT_OLLAMA_EMBED_MODEL,
-                        "url": ollama_base_url(),
-                    },
-                }
-                logger.info(
-                    "Databricks embedder unavailable, falling back to Ollama: %s",
-                    _loggable_embedder(crew_kwargs["embedder"]),
-                )
-                self.embedder_config = crew_kwargs["embedder"]
+            # No Databricks embedder means no implicit embedder at all: the crew's
+            # memory is disabled for the run, with one warning, by CrewMemoryService.
+            # A local Ollama fallback used to stand in here, and it failed on every
+            # memory lookup when no Ollama server was running. An embedder the user
+            # configured explicitly (the provider branches below) is still honoured.
         elif provider == "openai":
             crew_kwargs = await self._configure_openai_embedder(crew_kwargs, config)
             self.embedder_config = crew_kwargs.get("embedder")
@@ -195,7 +176,6 @@ class EmbedderConfigBuilder:
             from typing import cast
 
             from src.services.settings.api_keys import ApiKeysService
-            from src.utils.databricks_auth import get_databricks_auth_headers
 
             # The embedder interface, defined locally rather than imported from
             # chromadb. chromadb supplied `EmbeddingFunction` (an ABC whose only
@@ -221,34 +201,22 @@ class EmbedderConfigBuilder:
                 f"User token available: {bool(self.user_token)}, token length: {len(self.user_token) if self.user_token else 0}"
             )
 
-            from src.utils.databricks_app_auth import (
-                get_model_auth_context,
-                is_installed_model,
-            )
+            from src.utils.databricks_app_auth import is_installed_model
 
             model_name = config.get("model", "databricks-gte-large-en")
             installed_model = is_installed_model(model_name)
-            if installed_model:
-                auth = await get_model_auth_context(model_name, group_id=self.group_id)
-                if auth is None:
-                    auth_headers, error = None, "App authentication is unavailable"
-                else:
-                    auth_headers, error = auth.get_headers(), None
-            else:
-                auth_headers, error = await get_databricks_auth_headers(
-                    user_token=self.user_token
-                )
+            auth_headers, error = await self._resolve_auth_headers(
+                model_name, installed_model
+            )
             if error:
-                logger.warning(f"Unified auth failed, falling back to API key: {error}")
+                logger.info(f"Unified auth unavailable for embeddings: {error}")
                 # SECURITY: Pass group_id for multi-tenant isolation
                 databricks_key = await ApiKeysService.get_provider_api_key(
                     "DATABRICKS", group_id=self.group_id
                 )
 
             if not databricks_key and not auth_headers:
-                logger.warning(
-                    "No Databricks API key found, falling back to default embedder"
-                )
+                logger.info("No Databricks sign-in available for embeddings")
                 return crew_kwargs, None, None
 
             # Get Databricks endpoint
@@ -410,6 +378,30 @@ class EmbedderConfigBuilder:
         except Exception as e:
             logger.error(f"Error configuring Databricks embedder: {e}")
             return crew_kwargs, None, None
+
+    async def _resolve_auth_headers(
+        self, model_name: str, installed_model: bool
+    ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+        """Auth headers for the embedding endpoint, or the reason there are none."""
+        from src.utils.databricks_app_auth import get_model_auth_context
+
+        if installed_model:
+            auth = await get_model_auth_context(model_name, group_id=self.group_id)
+            if auth is None:
+                return None, "App authentication is unavailable"
+            return auth.get_headers(), None
+        # The credential chain the LLM calls use (group PAT, the local dev token,
+        # then service principal). A header-only chain that never tries a PAT left
+        # a working sign-in unseen here, so embeddings fell through to the default
+        # embedder on every run that had one.
+        from src.utils.databricks_auth import get_auth_context
+
+        auth = await get_auth_context(
+            user_token=self.user_token, group_id=self.group_id
+        )
+        if auth is None:
+            return None, "No Databricks authentication available"
+        return auth.get_headers(), None
 
     async def _get_databricks_endpoint(self) -> Optional[str]:
         """Get Databricks endpoint from unified auth, database, or environment"""

@@ -10,7 +10,7 @@ import os
 os.environ.setdefault("DATABASE_TYPE", "sqlite")
 os.environ.setdefault("SQLITE_DB_PATH", ":memory:")
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # NOTE: this file used to stub `crewai.*` AND `kasal_engine.*` into sys.modules
 # around the import below, from when crewai was an absent third-party dep.
@@ -63,7 +63,7 @@ class TestEmbedderConfigBuilder:
 
         # Mock the auth and database calls
         with patch(
-            "src.utils.databricks_auth.get_databricks_auth_headers",
+            "src.utils.databricks_auth.get_auth_context",
             new_callable=AsyncMock,
         ) as mock_auth:
             with patch(
@@ -77,7 +77,11 @@ class TestEmbedderConfigBuilder:
                     return_value="https://example.databricks.com",
                 ):
                     # Setup mocks
-                    mock_auth.return_value = ({"Authorization": "Bearer token"}, None)
+                    mock_auth.return_value = MagicMock(
+                        get_headers=MagicMock(
+                            return_value={"Authorization": "Bearer token"}
+                        )
+                    )
                     mock_api_key.return_value = "test_key"
 
                     # Call configure_embedder
@@ -145,14 +149,14 @@ class TestEmbedderConfigBuilder:
 
         # Mock auth to fail (no token, no API key)
         with patch(
-            "src.utils.databricks_auth.get_databricks_auth_headers",
+            "src.utils.databricks_auth.get_auth_context",
             new_callable=AsyncMock,
         ) as mock_auth:
             with patch(
                 "src.services.settings.api_keys.ApiKeysService.get_provider_api_key",
                 new_callable=AsyncMock,
             ) as mock_api_key:
-                mock_auth.return_value = (None, "Auth failed")
+                mock_auth.return_value = None
                 mock_api_key.return_value = None
 
                 # Call configure_embedder - should fail gracefully
@@ -173,15 +177,12 @@ class TestEmbedderConfigBuilder:
                 assert result_kwargs["agents"] == ["agent1"]
                 assert result_kwargs["tasks"] == ["task1"]
 
-                # No Databricks embedder could be built…
+                # No Databricks embedder could be built, so there is no implicit
+                # embedder at all. CrewMemoryService turns memory off for the run.
+                # (No local Ollama fallback: it failed on every memory lookup.)
                 assert custom_embedder is None
-                # …so the builder falls back to a LOCAL Ollama embedder (the
-                # FastEmbed fallback was retired — this CrewAI build has no
-                # "fastembed" provider, so memory init crashed). Model/host are
-                # env-driven, never hardcoded.
-                assert embedder_config is not None
-                assert embedder_config["provider"] == "ollama"
-                assert result_kwargs["embedder"] == embedder_config
+                assert embedder_config is None
+                assert "embedder" not in result_kwargs
 
     @pytest.mark.asyncio
     async def test_configure_embedder_with_no_embedder_config(self):
@@ -204,7 +205,7 @@ class TestEmbedderConfigBuilder:
         }
 
         with patch(
-            "src.utils.databricks_auth.get_databricks_auth_headers",
+            "src.utils.databricks_auth.get_auth_context",
             new_callable=AsyncMock,
         ) as mock_auth:
             with patch(
@@ -217,7 +218,11 @@ class TestEmbedderConfigBuilder:
                     new_callable=AsyncMock,
                     return_value="https://example.databricks.com",
                 ):
-                    mock_auth.return_value = ({"Authorization": "Bearer token"}, None)
+                    mock_auth.return_value = MagicMock(
+                        get_headers=MagicMock(
+                            return_value={"Authorization": "Bearer token"}
+                        )
+                    )
                     mock_api_key.return_value = "test_key"
 
                     result_kwargs, custom_embedder, embedder_config = (
