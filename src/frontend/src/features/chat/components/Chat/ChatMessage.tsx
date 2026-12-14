@@ -15,6 +15,7 @@ import { useAppStore } from '../../store/appStore';
 import { isGenieToolRef, CrewNameConflictError } from '../../api/crews';
 import { TraceDetail, findInlineTraceRenderer } from './traces/index';
 import MessageBody from './MessageBody';
+import TruncatedResult from './TruncatedResult';
 import AssetThumb from './AssetThumb';
 import AgentCard from '../Cards/AgentCard';
 import TaskCard from '../Cards/TaskCard';
@@ -86,8 +87,15 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
     () => (message.resultType === 'a2ui' ? bodyChars(message.resultData) : 0),
     [message.resultType, message.resultData],
   );
+  // A result the session list left out; once "Show" loaded it, draw it open.
+  const [openedFull, setOpenedFull] = useState(false);
 
   const renderRichContent = () => {
+    if (message.resultTruncated && message.resultData === undefined) {
+      return (
+        <TruncatedResult messageId={message.id} size={message.resultLength} onLoaded={() => setOpenedFull(true)} />
+      );
+    }
     if (!message.resultType || !message.resultData) return null;
 
     switch (message.resultType) {
@@ -319,7 +327,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
         }
         return (
           <div className="mt-3">
-            <OversizedBody size={surfaceChars} label="This result">
+            <OversizedBody size={surfaceChars} label="This result" defaultExpanded={openedFull}>
             <A2uiSurface
               blendWithHost
               surface={a2uiSurface}

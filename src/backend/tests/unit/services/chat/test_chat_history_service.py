@@ -918,6 +918,32 @@ class TestEdgeCases:
         )
 
     @pytest.mark.asyncio
+    async def test_get_chat_session_stubs_large_results_only_when_asked(self):
+        """result_preview_chars stubs a big surface in the list; 0 keeps it."""
+        svc, repo = _build_service()
+        surface = {"components": ["x" * 5000]}
+        row = _make_chat_history_row(
+            message_type="assistant",
+            generation_result={
+                "__chatmode": {"resultType": "a2ui", "resultData": surface}
+            },
+        )
+        repo.get_by_session_and_group = AsyncMock(return_value=[row])
+        ctx = _make_group_context()
+
+        [whole] = await svc.get_chat_session("s1", group_context=ctx)
+        [stub] = await svc.get_chat_session(
+            "s1", group_context=ctx, result_preview_chars=1000
+        )
+
+        assert whole.generation_result_truncated is False
+        assert whole.generation_result["__chatmode"]["resultData"] == surface
+        assert stub.generation_result_truncated is True
+        assert stub.generation_result == {"__chatmode": {"resultType": "a2ui"}}
+        # The ORM row is not modified by the preview.
+        assert row.generation_result["__chatmode"]["resultData"] == surface
+
+    @pytest.mark.asyncio
     async def test_get_group_sessions_default_pagination(self):
         """Defaults: page=0, per_page=20."""
         svc, repo = _build_service()

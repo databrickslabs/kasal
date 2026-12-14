@@ -61,4 +61,11 @@ describe('MessageBody', () => {
     render(<MessageBody messageId="m3" content="short" streaming={false} />);
     expect(screen.queryByRole('button')).toBeNull();
   });
+
+  it('shows the uncapped step text when the full message carries one', async () => {
+    getFull.mockResolvedValue({ id: 'm5', content: 'capped', fullContent: 'the uncapped step text' });
+    render(<MessageBody messageId="m5" content="capped" streaming={false} truncated />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show full message' }));
+    await waitFor(() => expect(screen.getByTestId('body').textContent).toBe('the uncapped step text'));
+  });
 });

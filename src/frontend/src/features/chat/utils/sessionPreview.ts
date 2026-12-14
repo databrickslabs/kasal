@@ -17,6 +17,8 @@
  * when the reader steps back to it.
  */
 import { getExecution } from '../api/executions';
+import { getFullSessionMessage } from '../persistence/sessionApi';
+import { useSessionStore } from '../../../app/sessions/sessionStore';
 import { toSurface } from './surfaceAdapter';
 import type { ChatMessage } from '../types/chat';
 import type { PreviewContent } from '../types/preview';
@@ -52,6 +54,8 @@ interface RunRef {
   local: Surface | null;
   /** A message of this run is an A2UI card, so the run has a deliverable. */
   hasCard: boolean;
+  /** The card's surface was left out of the session list (see resultTruncated). */
+  stubbed?: boolean;
 }
 
 const localSurface = (m: ChatMessage): Surface | null =>
@@ -69,16 +73,17 @@ function collectRuns(messages: ChatMessage[]): RunRef[] {
     // trace payloads are never mistaken for a deliverable.
     const local = localSurface(m);
     const isCard = m.resultType === 'a2ui';
+    const stubbed = isCard && Boolean(m.resultTruncated) && m.resultData === undefined;
     if (!m.executionId) {
       // An a2ui card with NO run anchor: an envelope-clobbered row (an old
       // partial update stripped executionId). Its surface — including any
       // restyle theme — is still the deliverable; don't drop it.
-      if (local) runs.push({ messageId: m.id, local, hasCard: true });
+      if (local || stubbed) runs.push({ messageId: m.id, local, hasCard: true, stubbed });
       continue;
     }
     const run = byRun.get(m.executionId);
     if (!run) {
-      const ref: RunRef = { executionId: m.executionId, messageId: m.id, local, hasCard: isCard };
+      const ref: RunRef = { executionId: m.executionId, messageId: m.id, local, hasCard: isCard, stubbed };
       byRun.set(m.executionId, ref);
       runs.push(ref);
     } else if (isCard && !run.hasCard) {
@@ -86,6 +91,7 @@ function collectRuns(messages: ChatMessage[]): RunRef[] {
       // the card is the message that holds — and persists — the surface.
       run.hasCard = true;
       run.messageId = m.id;
+      run.stubbed = stubbed;
       if (!run.local) run.local = local;
     }
   }
@@ -98,8 +104,27 @@ const asPreview = (surface: Surface, messageId: string): PreviewContent => ({
   sourceMessageId: messageId,
 });
 
+/**
+ * A stubbed card's surface, read with its message (so a restyle theme is kept).
+ * The full message also replaces the stub in the chat, so its inline "Show"
+ * needs no second read.
+ */
+async function fetchCardSurface(messageId: string): Promise<Surface | null> {
+  try {
+    const full = await getFullSessionMessage(messageId);
+    useSessionStore.getState().hydrateMessage?.(full);
+    return full.resultType === 'a2ui' && full.resultData != null ? toSurface(full.resultData) : null;
+  } catch {
+    return null; // fall back to the run's execution result
+  }
+}
+
 async function resolveRun(run: RunRef): Promise<PreviewContent | null> {
   if (run.local) return asPreview(run.local, run.messageId);
+  if (run.stubbed) {
+    const surface = await fetchCardSurface(run.messageId);
+    if (surface) return asPreview(surface, run.messageId);
+  }
   if (!run.executionId) return null;
   const result = await fetchResult(run.executionId);
   const surface = result ? toSurface(result) : null;
@@ -111,7 +136,11 @@ const pendingEntry = (run: RunRef): PreviewContent => ({
   type: 'ui',
   data: '',
   sourceMessageId: run.messageId,
-  pending: { executionId: run.executionId, messageId: run.messageId },
+  pending: {
+    executionId: run.executionId,
+    messageId: run.messageId,
+    ...(run.stubbed ? { fromMessage: true } : {}),
+  },
 });
 
 /**
@@ -126,6 +155,7 @@ export async function resolvePendingPreview(entry: PreviewContent): Promise<Prev
     messageId: pending.messageId,
     local: null,
     hasCard: true,
+    stubbed: pending.fromMessage,
   });
 }
 
@@ -152,7 +182,7 @@ export async function deriveSessionPreviews(
   const history: PreviewContent[] = [];
   for (const run of runs.slice(0, latest)) {
     if (run.local) history.push(asPreview(run.local, run.messageId));
-    else if (run.hasCard && run.executionId) history.push(pendingEntry(run));
+    else if (run.hasCard && (run.executionId || run.stubbed)) history.push(pendingEntry(run));
   }
   history.push(current);
   return { history, current };

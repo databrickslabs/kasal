@@ -122,6 +122,18 @@ async def get_chat_session_messages(
             "GET /chat-history/messages/{message_id}."
         ),
     ),
+    result_preview_chars: Annotated[
+        int,
+        Query(
+            ge=0,
+            description=(
+                "Leave the large values out of a generation_result over this "
+                "many JSON characters (0 = whole). Stubbed rows set "
+                "generation_result_truncated; the full row is at "
+                "GET /chat-history/messages/{message_id}."
+            ),
+        ),
+    ] = 0,
 ) -> ChatHistoryListResponse:
     """
     Get chat messages for a specific session with group filtering.
@@ -131,6 +143,7 @@ async def get_chat_session_messages(
         page: Page number for pagination
         per_page: Number of messages per page
         preview_chars: Optional content preview length (0 = whole content)
+        result_preview_chars: Optional generation_result stub threshold (0 = whole)
         service: Chat history service injected by dependency
         group_context: Group context from headers
 
@@ -146,6 +159,7 @@ async def get_chat_session_messages(
         per_page=per_page,
         group_context=group_context,
         preview_chars=preview_chars,
+        result_preview_chars=result_preview_chars,
     )
 
     # Get total count for pagination

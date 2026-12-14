@@ -91,6 +91,15 @@ class ChatHistoryResponse(ChatHistoryInDBBase):
     content_length: Optional[int] = Field(
         None, description="Full content length in characters, when truncated"
     )
+    # Set only on a list read with result_preview_chars: large values in
+    # generation_result were left out. GET /chat-history/messages/{id} has them.
+    generation_result_truncated: bool = Field(
+        False, description="True when large generation_result values were left out"
+    )
+    generation_result_length: Optional[int] = Field(
+        None,
+        description="Full generation_result size in JSON characters, when truncated",
+    )
 
 
 # Session-related schemas

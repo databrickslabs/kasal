@@ -41,4 +41,14 @@ describe('OversizedBody', () => {
     expect(screen.getByText('big body')).toBeTruthy();
     expect(child).toHaveBeenCalled();
   });
+
+  it('starts open when the reader already asked to see it', () => {
+    render(
+      <OversizedBody size={3_400_000} label="This result" defaultExpanded>
+        <span>opened body</span>
+      </OversizedBody>,
+    );
+    expect(screen.getByText('opened body')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull();
+  });
 });

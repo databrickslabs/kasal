@@ -956,3 +956,64 @@ describe('addNotice', () => {
     expect(db.addMessageToSession).not.toHaveBeenCalled();
   });
 });
+
+describe('list stubs of a large result', () => {
+  const stub = (): ChatMessage => ({
+    id: 'm1',
+    role: 'assistant',
+    content: '',
+    timestamp: new Date('2020-01-01'),
+    resultType: 'a2ui',
+    executionId: 'job-1',
+    resultTruncated: true,
+    resultLength: 1_200_000,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    __clearRememberedExtras();
+  });
+
+  it('hydrateMessage puts the full message in place of the stub, without a write', () => {
+    useSessionStore.setState({ currentSessionId: 'sess', messages: [stub()] });
+
+    useSessionStore.getState().hydrateMessage({ ...stub(), resultData: { root: 'r' }, resultTruncated: undefined });
+
+    const m = useSessionStore.getState().messages[0];
+    expect(m.resultData).toEqual({ root: 'r' });
+    expect(m.resultTruncated).toBeUndefined();
+    expect(m.resultLength).toBeUndefined();
+    expect(db.updateMessageInSession).not.toHaveBeenCalled();
+  });
+
+  it('hydrateMessage leaves a message alone that is no longer a stub', () => {
+    const live = { ...stub(), resultTruncated: undefined, resultData: { root: 'restyled' } };
+    useSessionStore.setState({ currentSessionId: 'sess', messages: [live] });
+    useSessionStore.getState().hydrateMessage({ ...stub(), resultData: { root: 'stored' } });
+    expect(useSessionStore.getState().messages[0].resultData).toEqual({ root: 'restyled' });
+  });
+
+  it('an update carrying a surface clears the stub flag in memory', () => {
+    useSessionStore.setState({ currentSessionId: 'sess', messages: [stub()] });
+    useSessionStore.getState().updateMessage('m1', { resultData: { root: 'r' } });
+    const m = useSessionStore.getState().messages[0];
+    expect(m.resultTruncated).toBeUndefined();
+    expect(db.updateMessageInSession).toHaveBeenCalledWith('sess', 'm1', {
+      resultData: { root: 'r' },
+      resultType: 'a2ui',
+      executionId: 'job-1',
+    });
+  });
+
+  it('a stub stays a stub in the remembered envelope after the reader switches away', () => {
+    useSessionStore.setState({ currentSessionId: 'sess', messages: [stub()] });
+    useSessionStore.getState().updateMessage('m1', { content: 'edited' });
+
+    useSessionStore.setState({ currentSessionId: 'other', messages: [] });
+    useSessionStore.getState().updateMessageInTargetSession('sess', 'm1', { content: 'later' });
+
+    const last = (db.updateMessageInSession as ReturnType<typeof vi.fn>).mock.calls.at(-1)!;
+    expect(last[2].resultTruncated).toBe(true);
+    expect(last[2].resultData).toBeUndefined();
+  });
+});

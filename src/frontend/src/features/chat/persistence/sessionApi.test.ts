@@ -176,7 +176,7 @@ describe('sessionApi - messages', () => {
     expect(messages).toHaveLength(1);
     expect(mockGet).toHaveBeenCalledTimes(1);
     expect(mockGet).toHaveBeenCalledWith('/chat-history/sessions/s1/messages', {
-      params: { page: 0, per_page: 100, preview_chars: 20000 },
+      params: { page: 0, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
   });
 
@@ -196,10 +196,10 @@ describe('sessionApi - messages', () => {
 
     expect(mockGet).toHaveBeenCalledTimes(2);
     expect(mockGet).toHaveBeenNthCalledWith(1, '/chat-history/sessions/s1/messages', {
-      params: { page: 0, per_page: 100, preview_chars: 20000 },
+      params: { page: 0, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
     expect(mockGet).toHaveBeenNthCalledWith(2, '/chat-history/sessions/s1/messages', {
-      params: { page: 1, per_page: 100, preview_chars: 20000 },
+      params: { page: 1, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
     expect(messages).toHaveLength(102);
     // The newest turn (beyond page 0) survives the reload.

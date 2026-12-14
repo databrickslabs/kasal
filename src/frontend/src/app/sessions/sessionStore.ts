@@ -96,8 +96,13 @@ export function rememberExtras(id: string, msg: Partial<ChatMessage>): void {
   if (msg.attachments !== undefined) keep.attachments = msg.attachments;
   if (msg.executionId !== undefined) keep.executionId = msg.executionId;
   if (msg.usedWorkspaceMemory !== undefined) keep.usedWorkspaceMemory = msg.usedWorkspaceMemory;
+  // A list stub is remembered as one, so a write made after the reader switched
+  // away cannot erase the stored surface either (see updatePayload).
+  if (msg.resultTruncated && msg.resultData === undefined) keep.resultTruncated = true;
   if (Object.keys(keep).length === 0) return;
-  lastKnownExtras.set(id, { ...(lastKnownExtras.get(id) ?? {}), ...keep });
+  const next = { ...(lastKnownExtras.get(id) ?? {}), ...keep };
+  if (msg.resultData !== undefined) delete next.resultTruncated;
+  lastKnownExtras.set(id, next);
   trimRememberedExtras();
 }
 
@@ -117,17 +122,49 @@ export function mergePersistedExtras(
   return merged;
 }
 
+/** Apply updates in memory; a new resultData replaces a list stub's flag. */
+function withUpdates(m: ChatMessage, updates: Partial<ChatMessage>): ChatMessage {
+  const next = { ...m, ...updates };
+  if (updates.resultData !== undefined && m.resultTruncated) {
+    delete next.resultTruncated;
+    delete next.resultLength;
+  }
+  return next;
+}
+
+/**
+ * Put a message fetched in full (GET /chat-history/messages/{id}) in place of
+ * its list stub, in memory only: the stored row already is this message. A
+ * message that was updated since it loaded (no longer a stub) is left alone.
+ */
+function hydrated(m: ChatMessage, full: ChatMessage): ChatMessage {
+  if (!m.resultTruncated && !m.contentTruncated) return m;
+  const next: ChatMessage = { ...m, ...(m.contentTruncated ? { content: full.content } : {}) };
+  for (const key of ['resultType', 'resultData', 'fullContent'] as const) {
+    if (full[key] !== undefined) (next as unknown as Record<string, unknown>)[key] = full[key];
+  }
+  delete next.resultTruncated;
+  delete next.resultLength;
+  delete next.contentTruncated;
+  delete next.contentLength;
+  return next;
+}
+
 function _merge(
   updates: Partial<ChatMessage>,
   existing?: ChatMessage,
 ): Partial<ChatMessage> {
   if (!existing) return updates;
+  // A list stub (see ChatMessage.resultTruncated) has no surface to merge; the
+  // flag travels instead, so updatePayload leaves the stored envelope alone.
+  const stub = Boolean(existing.resultTruncated) && updates.resultData === undefined;
   return {
     ...updates,
+    ...(stub ? { resultTruncated: true } : {}),
     ...(updates.resultType === undefined && existing.resultType !== undefined
       ? { resultType: existing.resultType }
       : {}),
-    ...(updates.resultData === undefined && existing.resultData !== undefined
+    ...(!stub && updates.resultData === undefined && existing.resultData !== undefined
       ? { resultData: existing.resultData }
       : {}),
     ...(updates.attachments === undefined && existing.attachments !== undefined
@@ -300,6 +337,8 @@ interface SessionActions {
     extra?: Partial<ChatMessage>,
   ) => string;
   updateMessage: (id: string, updates: Partial<ChatMessage>) => void;
+  /** Swap a list stub for the full message read by id. In memory only. */
+  hydrateMessage: (full: ChatMessage) => void;
   updateMessageInTargetSession: (
     targetSessionId: string,
     id: string,
@@ -596,7 +635,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     const existing = get().messages.find((m) => m.id === id);
     set((state) => ({
       messages: state.messages.map((m) =>
-        m.id === id ? { ...m, ...updates } : m,
+        m.id === id ? withUpdates(m, updates) : m,
       ),
     }));
     const sessionId = get().currentSessionId;
@@ -612,6 +651,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     }
   },
 
+  hydrateMessage: (full) => {
+    set((state) => ({
+      messages: state.messages.map((m) => (m.id === full.id ? hydrated(m, full) : m)),
+    }));
+  },
+
   updateMessageInTargetSession: (targetSessionId, id, updates) => {
     const state = get();
     // Only the viewed session's messages are in memory — merge from them when
@@ -623,7 +668,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     if (state.currentSessionId === targetSessionId) {
       set((s) => ({
         messages: s.messages.map((m) =>
-          m.id === id ? { ...m, ...updates } : m,
+          m.id === id ? withUpdates(m, updates) : m,
         ),
       }));
     }

@@ -35,6 +35,14 @@ export interface ChatMessage {
   contentTruncated?: boolean;
   /** Full body length in characters, when `contentTruncated`. Not persisted. */
   contentLength?: number;
+  /**
+   * Set on a list-loaded message whose generation_result was stubbed: its large
+   * values (the A2UI surface in `resultData`, an uncapped `fullContent`) were
+   * left out. "Show" fetches the full message by id. Not persisted.
+   */
+  resultTruncated?: boolean;
+  /** Full generation_result size in JSON characters, when `resultTruncated`. */
+  resultLength?: number;
   /** Names of knowledge files attached to a user message (shown as chips). */
   attachments?: string[];
   /** Images attached to a user message — shown as thumbnails; the run gets their ids. */

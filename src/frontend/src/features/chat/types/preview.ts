@@ -31,6 +31,9 @@ export interface PendingPreview {
   executionId?: string;
   /** The run's A2UI card message (also the entry's sourceMessageId). */
   messageId: string;
+  /** The card's surface was left out of the session list (a stub): read the
+   *  full message, which keeps any restyle theme, before execution.result. */
+  fromMessage?: boolean;
   /** The last load failed; navigating to the entry again retries. */
   failed?: boolean;
 }

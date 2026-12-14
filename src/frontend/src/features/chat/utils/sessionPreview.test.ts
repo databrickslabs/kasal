@@ -5,6 +5,14 @@ import type { ChatMessage } from '../types/chat';
 
 vi.mock('../api/executions', () => ({ getExecution: vi.fn() }));
 const mockedGet = vi.mocked(getExecution);
+const mockedFull = vi.fn();
+const mockedHydrate = vi.fn();
+vi.mock('../persistence/sessionApi', () => ({
+  getFullSessionMessage: (id: string) => mockedFull(id),
+}));
+vi.mock('../../../app/sessions/sessionStore', () => ({
+  useSessionStore: { getState: () => ({ hydrateMessage: mockedHydrate }) },
+}));
 
 // Minimal valid A2UI surface (the new shared shape).
 const doc = {
@@ -216,5 +224,51 @@ describe('deriveSessionPreviews — only the latest surface loads on restore', (
     const { history } = await deriveSessionPreviews([msg('m1', 'nc-1'), card('m2', 'nc-2')]);
     expect(history).toHaveLength(1);
     expect(mockedGet).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('deriveSessionPreviews — cards stubbed by the session list', () => {
+  const stubCard = (id: string, executionId: string): ChatMessage => ({
+    ...card(id, executionId),
+    resultTruncated: true,
+    resultLength: 1_200_000,
+  });
+
+  beforeEach(() => {
+    mockedFull.mockReset();
+    mockedHydrate.mockReset();
+  });
+
+  it('reads the latest stubbed card in full (keeping its theme) and hydrates the chat', async () => {
+    const themed = { ...doc, theme: { accent: '#00ff00' } };
+    const full = { ...stubCard('s2', 'st-2'), resultTruncated: undefined, resultData: themed };
+    mockedFull.mockResolvedValue(full);
+
+    const { history, current } = await deriveSessionPreviews([stubCard('s1', 'st-1'), stubCard('s2', 'st-2')]);
+
+    expect(mockedFull).toHaveBeenCalledTimes(1);
+    expect(mockedFull).toHaveBeenCalledWith('s2');
+    expect(mockedGet).not.toHaveBeenCalled();
+    expect(mockedHydrate).toHaveBeenCalledWith(full);
+    expect(JSON.parse(current!.data).theme).toEqual({ accent: '#00ff00' });
+    expect(history[0].pending).toEqual({ executionId: 'st-1', messageId: 's1', fromMessage: true });
+  });
+
+  it('a lazy stubbed entry loads from its message on demand', async () => {
+    mockedFull.mockResolvedValue({ ...stubCard('s1', 'st-1'), resultData: doc });
+    const loaded = await resolvePendingPreview({
+      type: 'ui',
+      data: '',
+      pending: { executionId: 'st-1', messageId: 's1', fromMessage: true },
+    });
+    expect(JSON.parse(loaded!.data)).toEqual(doc);
+    expect(mockedGet).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the execution result when the full read fails', async () => {
+    mockedFull.mockRejectedValue(new Error('gone'));
+    mockedGet.mockResolvedValue({ id: 'st-f', result: doc } as never);
+    const { current } = await deriveSessionPreviews([stubCard('s1', 'st-f')]);
+    expect(JSON.parse(current!.data)).toEqual(doc);
   });
 });

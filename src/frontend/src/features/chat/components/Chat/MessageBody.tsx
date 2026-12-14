@@ -35,7 +35,8 @@ const MessageBody: React.FC<MessageBodyProps> = ({
     setError(null);
     try {
       const full = await getFullSessionMessage(messageId);
-      setFullText(full.content);
+      // A step's uncapped text rides in fullContent; a stubbed list row lacks it.
+      setFullText(full.fullContent ?? full.content);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load the full message.');
     } finally {

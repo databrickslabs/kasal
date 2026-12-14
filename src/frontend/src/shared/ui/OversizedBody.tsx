@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatSize } from './bodySize';
 
 /**
  * Bodies above this size are not drawn on mount. A chat message, a run result
@@ -22,10 +23,6 @@ export function bodyChars(value: unknown): number {
   }
 }
 
-const formatSize = (chars: number): string =>
-  chars >= 1_000_000
-    ? `${(chars / 1_000_000).toFixed(1)} MB`
-    : `${Math.round(chars / 1000)} KB`;
 
 interface OversizedBodyProps {
   /** Size in characters (see bodyChars). */
@@ -33,11 +30,13 @@ interface OversizedBodyProps {
   /** What is hidden, for the placeholder text, e.g. "This result". */
   label: string;
   children: React.ReactNode;
+  /** Start open — for a body the reader has already asked to see. */
+  defaultExpanded?: boolean;
 }
 
 /** Renders children as-is up to LARGE_BODY_BYTES; above it, a size placeholder with "Show". */
-const OversizedBody: React.FC<OversizedBodyProps> = ({ size, label, children }) => {
-  const [expanded, setExpanded] = useState(false);
+const OversizedBody: React.FC<OversizedBodyProps> = ({ size, label, children, defaultExpanded = false }) => {
+  const [expanded, setExpanded] = useState(defaultExpanded);
   if (size <= LARGE_BODY_BYTES || expanded) return <>{children}</>;
   return (
     <div

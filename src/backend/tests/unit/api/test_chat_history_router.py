@@ -239,7 +239,26 @@ class TestGetChatSessionMessages:
             per_page=25,
             group_context=gc(),
             preview_chars=0,
+            result_preview_chars=0,
         )
+
+    @pytest.mark.asyncio
+    async def test_get_messages_passes_result_preview_chars(self):
+        svc = AsyncMock()
+        svc.get_chat_session = AsyncMock(return_value=[])
+        svc.count_session_messages = AsyncMock(return_value=0)
+
+        await get_chat_session_messages(
+            session_id="sess-4",
+            service=svc,
+            group_context=gc(),
+            page=0,
+            per_page=50,
+            preview_chars=0,
+            result_preview_chars=200000,
+        )
+
+        assert svc.get_chat_session.call_args.kwargs["result_preview_chars"] == 200000
 
     @pytest.mark.asyncio
     async def test_get_messages_passes_preview_chars(self):
