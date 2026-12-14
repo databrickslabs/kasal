@@ -271,7 +271,7 @@ Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files
 | `dashboard.json` | The dashboard: id, URL, name, workspace path, and the coverage per visual and page (`dashboard_publish`) |
 | `coverage.md` | The coverage report: every visual of the report and what became of it, with the reason for each one left out (`dashboard_publish`) |
 
-For the complete list and the rules about credentials in output files, see [output files](./headless-reference.md#output-files).
+For the complete list and the rules about credentials in output files, see [output files](./headless-reference.md#output-files). A metric view run with `enable_reconciliation` also writes `review.csv` (one row per measure, with its status against the bar). Its fields and statuses are explained in [The reconciliation loop](./powerbi/tool-86-uc-metric-view-generator.md#the-reconciliation-loop-comparing-with-power-bi), with a worked reconcile run.
 
 A later run reads a file an earlier run wrote with an `${output:RUN/FILE}` reference. This is how the scaffold links its runs: `generate` reads `${output:config/pipeline_config.json}` and the six files beside it, `deploy` reads `${output:generate/metric_views.json}`, `dashboard_mapping` reads `${output:deploy/deployed_views.json}` and `${output:dashboard_report/report_references.json}`, and `dashboard_publish` reads `${output:dashboard_mapping/visual_mappings.json}`. The reference follows `--out`.
 

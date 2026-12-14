@@ -696,16 +696,16 @@ A plain decline has no draft: the model offered no SQL. A draft that a later ans
 | `inner_dim_joins` | No | `false` | Use INNER JOIN for dimensions |
 | `unflatten_tables` | No | `false` | Rebuild a flattened name (`main.test.prod__md__dim_company` -> `prod.md.dim_company`), but only when the rebuilt table is listed in the pipeline config's `known_tables` (three-part names) or the config says `flattened_by_source_layer: true`. Any other name is kept as given and listed under `limitations.unflatten_kept`: the original is usually a production name the target workspace does not have. The `kasal init` scaffold sets `false`. |
 | `report_scope` | No | - | Scope table from Tool 90 (injected in a flow); completed with `in_kasal`, `mirrored_as` and the review buckets |
-| `enable_reconciliation` | No | `false` | Deploy and reconcile against Power BI each cycle (needs `warehouse_id`). Unset, a `warehouse_id` implies it; `false` switches the loop off, also with a `warehouse_id` |
+| `enable_reconciliation` | No | `false` | Deploy and reconcile against Power BI each cycle (needs `warehouse_id`). Unset, a `warehouse_id` implies it; `false` switches the loop off, also with a `warehouse_id`. See [The reconciliation loop](#the-reconciliation-loop-comparing-with-power-bi) |
 | `manual_overrides` | No | - | Hand-written SQL per fact table: `{"<table key>": [{"name", "expr", "original_name", "comment", "window"}]}` as a mapping or its JSON text (`name` and `expr` required). Same shape and effect as the `manual_overrides` section of the pipeline config (see [Config Guide](../UCMV_PIPELINE_CONFIG_GUIDE.md#manual_overrides)), and added to it. A malformed value stops the run with an error |
 
-With `enable_reconciliation`, the output also carries the review list: `review_csv` (one row per measure: `reconciled`, `below_bar`, `not_compared`, `removed_on_deploy`, `not_deployed` or `not_translated`, with the share of matching cells and the reason; statistics only, no measure values) and `review_summary` (the same per view). The bar is the pipeline config key `review_bar_pct` (default 90). A view is compared by a joined table only when the model has an active relationship between that table and the fact; otherwise the fact's own join key is used. Each row also carries `kind` (`measure` or `column_sum`) and `scope` (`in_scope`, `display`, `counted_elsewhere`), and `review_overview` counts per view the in-scope measures that are translated, match Power BI, are below the bar, were lost on deploy or are not translated. A view that has no period column but a date the model relates to a calendar is compared through that calendar's period. A measure deploy healing removed (`removed_on_deploy`) is counted there once; its other entries (a secondary allocation's "Covered on primary table") carry the heal reason instead, the deploy error included, and `removed_on_deploy: <view>` in `untranslatable_items` (`reconciliation/healed_measures.py`). Before deploy, a `FILTER (WHERE ...)` written after a non-aggregate (`NULLIF(SUM(x), 0) FILTER (WHERE c)`, which Unity Catalog refuses) is moved onto the one aggregate inside it; with none or several the measure is refused (`sql_filter_clause.py`).
+With `enable_reconciliation`, the output also carries the review list: `review_csv` (one row per measure), `review_summary` (per view), `review_overview` and `review_headline`. Their fields, statuses and the bar (`review_bar_pct`, default 90) are in [The reconciliation loop](#the-reconciliation-loop-comparing-with-power-bi). A view is compared by a joined table only when the model has an active relationship between that table and the fact; otherwise the fact's own join key is used. A view that has no period column but a date the model relates to a calendar is compared through that calendar's period. A measure deploy healing removed (`removed_on_deploy`) is counted once; its other entries (a secondary allocation's "Covered on primary table") carry the heal reason instead, the deploy error included, and `removed_on_deploy: <view>` in `untranslatable_items` (`reconciliation/healed_measures.py`). Before deploy, a `FILTER (WHERE ...)` written after a non-aggregate (`NULLIF(SUM(x), 0) FILTER (WHERE c)`, which Unity Catalog refuses) is moved onto the one aggregate inside it; with none or several the measure is refused (`sql_filter_clause.py`).
 
 **A config reused for another target.** Config generation writes `config_target` (`{"catalog", "schema"}`), the target its `<catalog>.<schema>.<name>` placeholders were filled with. A run that writes elsewhere rewrites every name under that target to its own (`known_tables` excepted) and lists it in `limitations.config_target`: the config's target is where Kasal writes its own objects, so those names are Kasal's (`metric_view_utils/config_target.py`). A config without `config_target` is not rewritten; when an emitted view still joins a name under the config's other target, the answer's `warnings` names both targets and the joins.
 
 **What the comparison leaves out, and says.** A dimension that is text on one side and a number on the other is compared as text; the view's result says so under `dimension_compared_as_text`, with the number of distinct values found on both sides (`"0100"` and `100` stay different). A Power BI measure that raises an error no longer fails its view: the failing query is halved until the erroring measures are known, they are listed under `pbi_error_measures` with Power BI's error text and counted in `summary.measures_pbi_error`, the review list gives the error as their reason, and the other measures are compared. Sign-in, permission, not-found, throttling and server errors are not split. The view fails only when none of its measures could be read. A measure Power BI answers with text that is not a number (`"N/A"`, an error value) is left out the same way, under `pbi_text_measures` with the number of such cells, counted in `summary.measures_pbi_text`. A measure Power BI gives no column for (every value blank) is compared as blank.
 
-**Every view ends with a status.** Each view of the reconciliation result has `status`: `compared` (at least one compared cell, with its figures), `not_compared` with a `reason` (the comparison's error, with its type when it is not a plain message; no Power BI value of the compared dimension on the fact, i.e. an empty table; every measure left out; no closed period on either side), or `dry_run`; `overall.views_by_status` counts them. Rows with no period (fact rows that match no calendar row) are one key on both sides, the calendar's blank member, and are compared. The loop's answer adds `reconciliation_status`: every view of `yaml` with `compared` (measures, cells, Power BI errors and text measures), `not_deployed` (the deploy error) or `not_compared` (the reason, including a missing or unfit mapping), and `counts`; a run with any view not compared gets one warning naming them. The mapping of a view is read from its deployed YAML: the dimension names it has (a join key read through the join keeps its YAML name), and the table each join reads (its source), so two dimension tables that share a join alias are told apart. A supplied mapping that names a dimension the deployed view does not have is not used, and the view's reason says which.
+**Every view ends with a status.** Each view of the reconciliation result has `status`: `compared`, `not_compared` with a `reason`, or `dry_run`; `overall.views_by_status` counts them. The loop's answer adds `reconciliation_status` (`compared`, `not_deployed`, `not_compared`, with `counts`), and a run with any view not compared gets one warning naming them. The reasons and the rest of the result are in [The reconciliation loop](#reading-the-result). Rows with no period (fact rows that match no calendar row) are one key on both sides, the calendar's blank member, and are compared. The mapping of a view is read from its deployed YAML: the dimension names it has (a join key read through the join keeps its YAML name), and the table each join reads (its source), so two dimension tables that share a join alias are told apart. A supplied mapping that names a dimension the deployed view does not have is not used, and the view's reason says which.
 
 **Joins without a Unity Catalog source are not emitted.** A dimension Power BI reads from a file, a sheet or the web has no table to join: a bare name (`Sheet1`, which the deploy would read as `<target>.Sheet1`) or the placeholder `<target>.<dimension>` where its ingestion task (`pbi_only_ingestion_tasks`) would load it. Such a join is removed before the view is written, with the dimensions and measures that read it; `limitations.dropped_dimension_joins` and the report's "Dimension Joins Not Emitted" table name the dimension, the reason and the measures that need it. Load the table and list it in `known_tables` to keep the join. A qualified name is not enough when the table's Power Query reads a file, a sheet, the web or rows of the model (known from `table_mquery_expressions`, comments left out): `<target>.Sheet1` is removed as well, unless it is a source-layer view or listed in `known_tables`. When the reconciliation loop heals a view whose deploy failed, it stores the healed definitions as the run's newest conversion-history row, and `kasal.sdk.artifacts` takes the loop's answer last, so `metric_views.json` holds what the loop deployed. In read mode a join is bound to the dimension's source view also when its source names the dimension's physical table under another catalog and schema (`<target>.cat__sch__x_mapping` for a table read from `main.test.cat__sch__x_mapping`).
 
@@ -741,6 +741,265 @@ Comparisons inside a filter step follow M, not Spark: M never equals a number wi
 **Calculated columns in the source layer.** A calculated column exists only in the Power BI model, so the source view of its table does not have it, and every measure, dimension or join that reads it is removed. When the extract carries the column formulas (they come from the Admin Scanner; the service principal needs tenant read rights, otherwise the scan answers 401 and no formulas arrive), a row-level formula that translates to SQL is added as a column of the table's source view. Formulas with `RELATED`, `CALCULATE`, `LOOKUPVALUE` or `TODAY` are not translated and stay in `source_transform_todos`. An untranslated column is written into the view's SELECT as a `-- TODO calc column '<name>': <reason>` comment line and is not a column of the view; the SELECT stays valid whichever columns translate (none, some, or comments between columns). This matters most on a first deploy, when no view's columns are known yet and every calculated column is a TODO. Pipeline config key `calculated_columns_in_source_layer` (default `true`). Without the formulas the usual symptom is the review reason "a column, join or dimension it reads is not in the view".
 
 ---
+
+## The reconciliation loop (comparing with Power BI)
+
+With `enable_reconciliation`, the generator does not stop after one translation. It runs a loop: generate the views, deploy them to a SQL warehouse, compare each one with the live Power BI model cell by cell, and send the measures that disagree back into the next generation. The loop is `ucmv_iterative_recon.py` (the orchestrator), `metric_view_utils/reconciliation/loop.py` (the stop and best-cycle rules) and `ucmv_reconciliation_tool.py` (the comparison). The gate that starts it is `uc_metric_view_generator_utils/reconciliation_gate.py`.
+
+- **When it runs.** `enable_reconciliation: true` runs it. Unset, a `warehouse_id` runs it. `false` switches it off, also with a `warehouse_id`. It also needs the Power BI workspace, the dataset and credentials (see [Parameters](#parameters-of-the-loop)). Without them the run is single-pass, and the answer says what is missing in `reconciliation_skipped` and `warnings`.
+- **Cycles.** Each cycle regenerates, deploys and compares. The loop stops at the first rule that applies (see [When it stops](#when-it-stops)). `max_reconciliation_cycles` caps the cycles (default 5).
+- **The warehouse changes too.** Every cycle deploys the views again under the same names. The loop does not redeploy the best cycle at the end. See [Stop and return](#when-it-stops).
+
+```mermaid
+flowchart TD
+    G["Generate: all measures in cycle 1; later cycles: the feedback only"] --> D{"Deploy the views (CREATE OR REPLACE)"}
+    D -- "no view went live, or no YAML" --> S1(["stop: deploy_failed"])
+    D -- "at least one view live" --> H["Heal failed views: remove what the error names, redeploy"]
+    H --> M["Build a mapping for each live view"]
+    M --> R["Reconcile each view: Power BI DAX against warehouse SQL, cell by cell"]
+    R --> P{"Any cell scored?"}
+    P -- "no" --> S2(["stop: no_recon"])
+    P -- "yes" --> B["Record the cycle and keep the best so far"]
+    B --> T{"overall_cell_pct >= reconciliation_target_pct?"}
+    T -- "yes" --> S3(["stop: target_reached"])
+    T -- "no" --> C{"not above the previous cycle?"}
+    C -- "yes" --> S4(["stop: converged"])
+    C -- "no" --> N{"cycles left?"}
+    N -- "no" --> S5(["stop: max_cycles"])
+    N -- "yes" --> F["Feedback: measures below the bar, measures healing removed"]
+    F --> G
+```
+
+### What a cycle does
+
+1. **Generate.** The generator runs again with reconciliation off (the `_in_recon_loop` guard stops recursion). Cycle 1 translates every measure. A later cycle gets the feedback of the one before (see [What is repaired](#what-is-repaired-and-what-is-not)). In read mode (`read_from_source_layer`), the first cycle also deploys the source layer and reads the real columns of its views once per run (`source_columns_json`).
+2. **Deploy.** The deployer writes each view with `CREATE OR REPLACE`. In read mode the source layer is deployed first, and again only when its DDL changed since the last cycle.
+   - A view that fails is healed (`ucmv_recon_heal.py`) and redeployed. A round removes what the error names: an unresolved column (with every measure and dimension that reads it), a named measure or dimension, a join whose table is not found (with what reads the join), a window on a missing dimension, a measure that reads a removed measure, or a `format` on a text value. Up to 8 rounds. An error that names no item is traced by deploying halves of the view's measures, at most 8 trial deploys per view.
+   - A view still failing after healing is refused. Errors about the view's own source table, its catalog or schema, or permissions are never healed.
+   - A cycle goes on when at least one view is live. When none is, or the generator produced no YAML, the loop stops with `deploy_failed`.
+3. **Map.** For each live view, the loop builds a mapping from the deployed YAML and the translated measures (`reconciliation/mapping_assembly.py`): the period dimension (`fiscper`, `calmonth`, ... or a date the model relates to a calendar), a second dimension to compare by (company, country, plant or region first), and the Power BI measure each metric view measure came from. A view with no mapping is not compared; the reason is recorded.
+4. **Reconcile, view by view** (`ucmv_reconciliation_tool.py`, called in-process):
+   - **Dimension members** come from Power BI: `EVALUATE CALCULATETABLE(DISTINCT(<dimension>), <fact>)` through the Execute Queries API. The loop passes no member list, so the members are read again every cycle.
+   - **Metric view side:** one statement on the warehouse, `SELECT <dimension>, <period>, MEASURE(<measure>) ... GROUP BY ...`, filtered to `reference_years` when they are set.
+   - **Periods:** the distinct periods of the metric view side. The current, still open month is never compared (month grain).
+   - **Power BI side:** `SUMMARIZECOLUMNS` by dimension and period, filtered to the members. Measures with a SWITCH, a calendar label or a per-period filter get their own queries. A timed-out query is retried measure by measure, then by period. A measure that still times out, or raises an error in Power BI, is left out and named.
+   - **Cells:** one cell is one measure, one dimension member and one period. The two sides are joined on (dimension, period). A blank counts as 0 on its side.
+   - **Aligned:** a cell is aligned when the difference is within the measure's tolerance. The default is absolute, 0.001, with a relative allowance for float noise. A relative tolerance is used when the mapping says so. Two blanks are aligned. A value on one side only is not.
+   - **Shares:** a measure's `pct_aligned` is its aligned cells over its cells, rounded to one decimal. `measures_at_100` counts measures whose rounded share is 100. A view's `overall_cell_pct` is its aligned cells over its cells (two decimals). The loop's `overall_cell_pct` is the same figure over all views.
+   - **The bar** is `review_bar_pct` (pipeline config, default 90). A measure at or above it is `reconciled` in the review list, below it `below_bar`. The same bar decides what is repaired. The stop target is a different number, `reconciliation_target_pct` (default 100).
+5. **Record.** The cycle's figures go into `cycles[]`, and its overall percentage goes to the stop rules and the best-cycle choice.
+
+### What is repaired and what is not
+
+**Repaired.** The next cycle gets the feedback of a cycle that did not reach the target:
+
+| Measure | Condition | What the generator gets |
+|---|---|---|
+| Compared, below the bar | `pct_aligned` under 90, and not a known Power BI defect (`percent_string_unscaled`) | A hint: the share of matching cells and up to three mismatches, `[dimension/period] UCMV=... vs PBI=...` |
+| Removed by deploy healing | Healing took it out of its view | A hint: "was removed because the view failed to deploy: <error>" |
+
+The hint reaches the DAX prompt as "PREVIOUS ATTEMPT MISMATCHED POWER BI — FIX IT", next to the Power BI DAX. The prompt carries the hint, not the previous SQL.
+
+- **Only with LLM fallback.** The feedback is used only when `use_llm_fallback` is on. With it off, the rule translator gives the same SQL again, and the cycles repeat it. A flagged measure on the rule path goes to the LLM (`table_processor.py`).
+- **The other measures keep their SQL.** In a cycle with feedback, the loop passes every other compared measure as a manual override with the comment "carried forward" (`_carry_forward_overrides`). It is not translated again.
+- **A cycle without feedback** (every measure at or above the bar, but the total below target) runs the generator again with no feedback and no carry-forward. That is a full translation.
+
+**Not repaired.** These get no feedback and no second attempt from the loop:
+
+| Case | What the answer shows |
+|---|---|
+| Measure not compared: no Power BI counterpart in the mapping, a Power BI error, a text value, a timeout, a failed prior-year comparison | `review.csv` status `not_compared` with the reason. A column the model renamed fails the view's comparison, and the error names the column |
+| View with no mapping: no period dimension, no second dimension, no translated measure, YAML that does not parse, prior-year measures not comparable | `reconciliation_status` `not_compared` with the reason (for example "set time_dimension by hand") |
+| View with no period in Power BI: an empty table, or no closed period on either side | `not_compared` with the reason |
+| Measure not translated | Not in the loop. The generator's normal path runs it again in each cycle, with the LLM if on. The loop adds no feedback for it |
+| Own source table not found, catalog or schema not found, permission denied | `deploy_refused` with the error. Not healed |
+| Column the source view does not have | **Not refused.** Healed by removal: the column's measures and dimensions go, and `removed_on_deploy` shows them |
+| View the deployer does not send: no measure, or a source still a TODO placeholder | `deploy_not_sent`. Never compared, never refused |
+| Views of a cycle that failed to deploy | Nothing is compared in that cycle |
+
+## When it stops
+
+The loop checks these rules after each cycle, in this order:
+
+| `stop_reason` | Condition |
+|---|---|
+| `deploy_failed` | The cycle's deploy is not ok: no YAML, or no view went live. The best earlier cycle is kept |
+| `no_recon` | Nothing was scored: no view had a mapping or a compared cell |
+| `target_reached` | `overall_cell_pct` is at or above `reconciliation_target_pct` |
+| `converged` | `overall_cell_pct` is not above the previous cycle's (the previous cycle, not the best) |
+| `max_cycles` | Every cycle ran, and none of the rules above applied |
+
+**Stop and return.**
+
+- `best_cycle` and `best_pct` are the cycle with the highest `overall_cell_pct`. A tie keeps the earlier cycle. A cycle that failed to deploy is not a candidate.
+- `best_by_view` gives each view's own best cycle (`pct`, `cycle`). The returned `yaml`, `pbi_ucmv_mapping` and `reconciliation.views` take each view from its best cycle. So `reconciliation.overall.overall_cell_pct` can be higher than `best_pct`, which is the best single cycle's figure.
+- `deploy_refused` and `deploy_not_sent` are views removed from `yaml` and listed apart. After a `deploy_failed` stop nothing is listed as refused, so `yaml` stays as it was, to fix and redeploy.
+- **The warehouse is not the best cycle.** Each cycle deploys over the same names, and nothing redeploys the best cycle afterwards. The views in the schema are those of the last cycle that deployed. To put the returned YAML live, run the deploy with `dry_run: false` on that run's `metric_views.json`. The loop stores the returned definitions as the run's newest conversion-history row, so that file holds them.
+
+## Parameters of the loop
+
+| Parameter | Where | Default | Meaning |
+|---|---|---|---|
+| `enable_reconciliation` | Tool | Unset | `true` runs the loop. `false` switches it off. Unset, a `warehouse_id` runs it |
+| `max_reconciliation_cycles` | Tool | `5` | Most cycles. A value of 0 or less means 5. The loop runs at least one cycle |
+| `reconciliation_target_pct` | Tool | `100` | Stop target for `overall_cell_pct`. A value of 0 or less means 100 |
+| `review_bar_pct` | `config_json` | `90` | The acceptance bar: review list, repair threshold, per-view summary |
+| `reference_years` | Tool | All years | Years both sides are filtered to. A JSON array or a comma list. Closed periods only, either way |
+| `warehouse_id` | Tool | Required | SQL warehouse that deploys and queries the views |
+| `workspace_id`, `dataset_id` | Tool | Required | Power BI workspace and semantic model |
+| Power BI credentials | Tool | Required | One set: `access_token`; or `tenant_id`, `client_id` and `client_secret`; or `tenant_id`, `client_id`, `username` and `password` |
+| `catalog`, `schema_name` | Tool | `main`, `default` | Where the views go. Use a scratch schema for a reconcile run |
+| `llm_workspace_url` | Tool | Unset | Also the deployer's host override in the loop |
+| `use_llm_fallback`, `llm_model` | Tool | `false` | Repair needs `use_llm_fallback: true` |
+| `use_source_columns` | `config_json` | `true` | Read mode: read the real columns of the source views once per run. `false` skips it |
+| `read_from_source_layer` | `config_json` | Off | Read mode: the views read the source layer, which the loop deploys each cycle when it changed |
+
+The loop does not pass some of the comparison's options: `lock`, `statistics_only`, `scale_check`, `pbi_refresh_period` and `mv_refresh_period`. They keep their defaults (no warehouse lock, no statistics-only answer, no scale check, no refresh periods).
+
+**Requirements.**
+
+- **Databricks.** A SQL warehouse. The run's sign-in must create views in `catalog.schema_name` and run queries on the warehouse. The source tables the views read must exist.
+- **Power BI.** The identity must query the semantic model through the Execute Queries API. The model must be in the workspace given.
+- **Missing input** is named in `reconciliation_skipped`: `warehouse_id`, `workspace_id`, `dataset_id`, or the credentials (`metric_view_utils/reconciliation_prereqs.py`, `missing_reconciliation_inputs`).
+
+## Reading the result
+
+The loop's answer is the generator's answer. Its loop keys:
+
+| Key | Meaning |
+|---|---|
+| `stop_reason`, `best_cycle`, `best_pct`, `best_by_view` | See [When it stops](#when-it-stops) |
+| `cycles[]` | One entry per cycle, below |
+| `reconciliation` | The final per-view results: `views` (each `status`; each measure with `pct_aligned`, `cells_total`, `cells_aligned`, `classification`, `sample_mismatches`) and `overall` (`cells_total`, `cells_aligned`, `overall_cell_pct`, `measures_at_100`, `total_measures`, `views_by_status`) |
+| `reconciliation_status` | Every view of `yaml` once: `compared` (measures, cells, Power BI errors and text measures), `not_deployed` (the deploy error) or `not_compared` (the reason). `counts` adds them up |
+| `reconciliation_skipped` | `null` when the loop ran. The reason, when it was wanted and did not run; the same text is in `warnings` |
+| `yaml` | The definitions that deployed, each from its best cycle |
+| `deploy_refused` | `{view: {error, yaml}}`: views the warehouse refused and healing did not fix |
+| `deploy_not_sent` | `{view: {reason, yaml}}`: views the deployer did not send |
+| `approximations_reconciled` | With `approximations: label`: `approximated`, `compared`, `at_or_above_bar`, `bar_pct`, and per approximated measure its `pct_aligned` |
+| `review_bar_pct`, `review_summary`, `review_overview`, `review_headline` | The review list in figures. `review_summary` gives each view `at_or_above_bar`, `below_bar`, `not_deployed`, `not_compared` or `no_view` |
+| `review_csv` | The review list, one row per measure (below) |
+| `warnings` | Problems the run passed over: source-layer views not created, nothing compared, views not compared, views refused, views not sent |
+
+`cycles[]` has one entry per cycle:
+
+| Key | Meaning |
+|---|---|
+| `cycle`, `overall_pct`, `measures_at_100`, `total_measures` | The cycle's number and its totals |
+| `failing_measures` | Measures below the bar this cycle. These are what the next cycle is asked to repair. Empty means nothing to repair |
+| `deploy_ok` | Whether the cycle's deploy went through |
+| `note` | The deploy's note, for example "2 of 3 views deployed; not reconciled: ..." |
+| `deploy_failures` | `{view: error}`. Keys `source_layer:<table>` and `mapping:<view>` are not views |
+| `deploy_healed` | `{view: ["measure x (error)", ...]}`: what healing removed |
+| `reconcile_errors` | `{view: error}`: views whose comparison raised |
+| `not_compared` | `{view: reason}`: views compared with no compared cell |
+
+**`review.csv`** has one row per measure, with these columns: `view`, `measure`, `kind` (`measure` or `column_sum`), `scope` (`in_scope`, `display`, `counted_elsewhere` or `helper`), `power_bi`, `status`, `pct_aligned`, `cells_aligned`, `cells_total`, `classification`, `approximation`, `used_on_visuals`, `reason`, `draft_sql` and `draft_objection`.
+
+| `status` | Meaning |
+|---|---|
+| `reconciled` | Compared, at or above the bar |
+| `below_bar` | Compared, below the bar. `classification` and the sample mismatches in `reconciliation` say why |
+| `not_compared` | In a deployed view, not compared. `reason` says why |
+| `removed_on_deploy` | Healing took it out of its view. `reason` has the deploy error |
+| `not_deployed` | Its view did not deploy |
+| `not_translated` | The DAX has no metric view expression. `reason` says why. `draft_sql` is a proposal only: it is never deployed |
+
+A `column_sum` is one aggregate over one fact column, which the model has no measure for. A `display` measure is formatting or slicer logic, not a data measure. A `helper` is a measure the generator added for another (for example the prior-year part of a year-on-year measure). Each is counted once in `review_overview`.
+
+**Statistics only.** `review.csv` and `review_summary` carry counts, shares and reasons, never a measure value. The loop does not pass `statistics_only`, so the `reconciliation` block still carries `sample_mismatches` with their values.
+
+## Cost and time
+
+- **Each cycle is a full generate, deploy and compare.** Cycle 1 is the slowest. With LLM fallback on, it calls the LLM for each untranslated measure. Later cycles call it only for the flagged measures.
+- **Deploy** adds its healing rounds (up to 8) and their trial deploys (up to 8 per view).
+- **Compare** runs, per view and per cycle: one dimension query, one warehouse statement, and the Power BI DAX for each query shape. Timeouts split a query into more queries.
+- **Worst case** is `max_reconciliation_cycles` times all of the above.
+
+**Benchmark or migration.** A benchmark uses one cycle, so the result records the first translation. Measures are not repaired, and the result can be compared across runs. A migration uses more cycles, so the generator repairs what disagrees. A repaired result depends on how many cycles ran, so results with different cycle limits are not comparable. See [the benchmark](./benchmark.md).
+
+## Worked example: a three-cycle reconcile run
+
+The run below copies the template's `benchmark` run, names it `reconcile`, and sets `max_reconciliation_cycles: 3`. Its check copies `benchmark_check` and reads `reconcile/metric_views.json`. The other runs of the file stay as they are. Use a scratch schema: each cycle writes the views into it.
+
+```yaml
+runs:
+  reconcile:
+    definition: crews/crew_uc_metric_view_generator.json
+    timeout_minutes: 240
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${output:config/pipeline_config.json}
+        measures_json: ${output:config/measures.json}
+        mquery_json: ${output:config/mquery.json}
+        relationships_json: ${output:config/relationships.json}
+        visual_usage_index: ${output:config/visual_usage_index.json}
+        implicit_column_measures: ${output:config/implicit_column_measures.json}
+        report_scope: ${output:config/report_scope.json}
+        result_as_answer: true
+        unflatten_tables: false
+        workspace_id: ${var:workspace_id}
+        dataset_id: ${var:dataset_id}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        use_llm_fallback: true
+        llm_model: databricks-claude-sonnet-4-5
+        enable_reconciliation: true
+        max_reconciliation_cycles: 3
+        tenant_id: ${secret:tenant_id}
+        client_id: ${secret:client_id}
+        client_secret: ${secret:client_secret}
+        admin_client_id: ${secret:admin_client_id}
+        admin_client_secret: ${secret:admin_client_secret}
+
+  reconcile_check:
+    definition: crews/crew_metric_view_deployer.json
+    timeout_minutes: 45
+    tool_configs:
+      Metric View Deployer:
+        yaml_specs_json: ${output:reconcile/metric_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        mode: check
+        dry_run: true
+```
+
+Run the configuration run first, because `reconcile` reads its files. After that the two names are enough:
+
+```bash
+kasal run config reconcile reconcile_check   # first time: reads the model
+kasal run reconcile reconcile_check          # then: the loop, and the check of its last cycle
+```
+
+`--results` and `--compare-to` do not apply here. Only a run named `benchmark` records a benchmark result (see [benchmark flags](../headless-reference.md#benchmark-flags)).
+
+**Reading the output.** Under `out/`:
+
+- `reconcile/result.json`: the run. Its `result` field is the generator's answer. Depending on the run it is a JSON string or an object.
+- `reconcile/review.csv`, `reconcile/report.md`: the review list and the report, written from that answer.
+- `reconcile/metric_views.json`, `metric_views/<view>.yml`, `sql/<view>.sql`: the returned YAML, the best cycle per view.
+- `reconcile_check/result.json`: the check of the views the schema holds now. That is the last deployed cycle, which may not be the returned best.
+
+Stop reason and cycles:
+
+```bash
+jq '.result | if type == "string" then fromjson else . end
+    | {stop_reason, best_cycle, best_pct,
+       cycles: [.cycles[] | {cycle, overall_pct, failing: (.failing_measures | length), deploy_ok, note}]}' \
+  out/reconcile/result.json
+```
+
+Review statuses, counted from `review.csv` (a CSV reader, because a reason can hold commas):
+
+```bash
+python3 -I -c 'import csv, collections, sys
+rows = list(csv.DictReader(open(sys.argv[1], encoding="utf-8")))
+print(collections.Counter(r["status"] for r in rows))' out/reconcile/review.csv
+```
+
+Read the `cycles` first. If `overall_pct` rose and `failing` fell, the repair worked. If `converged` ended the run, the second cycle did not improve on the first; check that `use_llm_fallback` was on. `below_bar` rows with a `classification` of `real_error` are the measures to read; `not_compared` and `removed_on_deploy` rows say why a measure is missing from the comparison.
 
 ## Example crew (JSON mode, full pipeline)
 

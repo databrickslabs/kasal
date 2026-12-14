@@ -148,6 +148,8 @@ When the runs have returned, the command builds one record per model from `<outp
 
 The command prints one line per model and the path of `summary.md` to standard output (to standard error with `--json`). It exits with code 1 when the gate fails or when a model whose run succeeded cannot be recorded, even though every run succeeded. Without one of the three flags a `benchmark` run records nothing.
 
+A metric view run that reconciles with more than one cycle (for example a run named `reconcile`) is not a benchmark and records nothing here. Its loop, stop reasons and result fields are in [The reconciliation loop](./powerbi/tool-86-uc-metric-view-generator.md#the-reconciliation-loop-comparing-with-power-bi).
+
 ### kasal serve
 
 `kasal serve [--host HOST] [--port PORT] [--data-dir DIR] [--version]` starts the server and the UI, as plain `kasal` does. For more information, see [run the server with its UI](./PIP_PACKAGE.md#run-the-server-with-its-ui).

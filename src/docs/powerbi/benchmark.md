@@ -214,7 +214,7 @@ A live run is three runs of a `kasal.yml` project for each model: propose the co
 
     The command writes `<results folder>/<date>_<commit>/example_sales.json` and `summary.md`, prints the summary's path, prints each regression to standard error and exits with code 1 when the gate fails. `--compare-to` and `--margin` are optional. For the rules of the three flags, see [benchmark flags](../headless-reference.md#benchmark-flags).
 
-The `benchmark` run of the template sets `max_reconciliation_cycles: 1`, which records the first translation. A higher value lets the generator correct measures that disagree, which is what a migration does, but makes two runs harder to compare.
+The `benchmark` run of the template sets `max_reconciliation_cycles: 1`, which records the first translation. A higher value lets the generator correct measures that disagree, which is what a migration does, but makes two runs harder to compare. What a cycle does, when the loop stops and what the result fields mean are in [The reconciliation loop](./tool-86-uc-metric-view-generator.md#the-reconciliation-loop-comparing-with-power-bi).
 
 With a model list (`models:` in `kasal.yml`), each run writes to `out/<run>/<model>/`, the command records one result per model, and `benchmark_model` is not needed. Give each model its `benchmark_inventory` under its `variables`.
 
