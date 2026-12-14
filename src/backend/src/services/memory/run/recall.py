@@ -263,10 +263,14 @@ def build_memory_preamble(
     facts = getattr(mem, "extracts_facts", False) is True
     lines: list[str] = [GRAPH_BLOCK_HEADER if facts else MEMORY_BLOCK_HEADER]
     used = len(lines[0])
+    oversized = 0
+    budget_hit = False
     for record in records:
         content = " ".join(str(getattr(record, "content", "") or "").split())
         if not content:
             continue
+        if len(content) > _SNIPPET_CHAR_CAP:
+            oversized += 1
         snippet = content[:_SNIPPET_CHAR_CAP]
         # Provenance is PRINTED, not embedded. It used to be written into the
         # record's own text, which made every task's record score ~0.98 against
@@ -281,9 +285,21 @@ def build_memory_preamble(
             label = f"{label} · {task_name}"
         line = f"- [{label}] {snippet}" if label else f"- {snippet}"
         if used + len(line) + 1 > char_cap:
+            budget_hit = True
             break
         lines.append(line)
         used += len(line) + 1
+    if oversized or budget_hit:
+        # One line per recall, not one per record: a store full of legacy
+        # oversized records must not turn every task into a log storm.
+        logger.warning(
+            "[memory] recall trimmed to fit the prompt budget: %d record(s) longer "
+            "than %d chars were cut to a snippet; block budget %s (%d chars)",
+            oversized,
+            _SNIPPET_CHAR_CAP,
+            "reached" if budget_hit else "not reached",
+            char_cap,
+        )
     if len(lines) == 1:
         return ""
     return "\n".join(lines)

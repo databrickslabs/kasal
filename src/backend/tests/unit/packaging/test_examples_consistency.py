@@ -203,3 +203,19 @@ def test_no_scaffold_definition_asks_to_configure_before_running(path: Path) -> 
     text = path.read_text(encoding="utf-8").lower()
     assert not re.search(r"before running\W+(?:\w+\W+){0,3}configure", text)
     assert "configure the tool config" not in text
+
+
+@pytest.mark.parametrize("path", CREW_FILES, ids=lambda p: p.name)
+def test_example_crews_do_not_persist_tool_output_as_memory(path: Path):
+    """Every example crew is tool-only: memory stays off at crew, task and agent.
+
+    With memory on, each run's tool output (a deployer result can be ~0.5 MB) was
+    recalled into the next run's prompt. These agents call one tool immediately
+    and reason across no steps, so memory has nothing to carry.
+    """
+    crew = _load(path)
+    assert crew.get("memory") is False, path.name
+    for node in crew["nodes"]:
+        data = node.get("data", {})
+        if data.get("type") in ("agent", "task"):
+            assert data.get("memory") in (False, None), (path.name, node["id"])

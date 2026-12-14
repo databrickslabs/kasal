@@ -47,7 +47,7 @@
         "verbose": null,
         "allow_delegation": null,
         "cache": null,
-        "memory": true,
+        "memory": false,
         "embedder_config": null,
         "system_template": null,
         "prompt_template": null,
@@ -118,7 +118,7 @@
         "verbose": true,
         "allow_delegation": null,
         "cache": null,
-        "memory": true,
+        "memory": false,
         "embedder_config": null,
         "system_template": null,
         "prompt_template": null,
@@ -166,7 +166,7 @@
   "reasoning_llm": null,
   "manager_llm": null,
   "tool_configs": null,
-  "memory": true,
+  "memory": false,
   "verbose": true,
   "max_rpm": null
 }
