@@ -24,6 +24,7 @@
 
 import { useEffect, useRef, useCallback } from 'react';
 import { apiClient } from '../../shared/api/client';
+import { fetchExecutionRow } from '../../shared/api/executionRow';
 import { recordConnectionDiagnostic } from '../../utils/connectionDiagnostics';
 import { SSE_ENABLED } from '../../utils/sseTransport';
 import { HITLService } from '../../api/execution/HITLService';
@@ -172,8 +173,11 @@ export const useTracePolling = (connectionState = 'connected') => {
       // /executions/history is shadowed by the /executions/{execution_id} route, so it
       // resolved as execution_id="history" and just 404'd, adding noise without ever
       // matching the job.
+      // The status probe is lean: a run's result is its whole deliverable (MBs)
+      // and the status publish below never needs it. The full row is read once,
+      // when the run reaches a terminal state (see the terminal branch).
       const requests: Promise<any>[] = [
-        apiClient.get(`/executions/${jobId}`, { signal }),
+        apiClient.get(`/executions/${jobId}`, { signal, params: { include_result: false } }),
         apiClient.get(`/traces/job/${jobId}`, {
           signal,
           params: { limit: 50, since_id: lastTraceIdRef.current }
@@ -199,13 +203,13 @@ export const useTracePolling = (connectionState = 'connected') => {
           const status = execData.status.toLowerCase();
 
           const terminal = ['completed', 'failed', 'stopped', 'cancelled'].includes(status);
-          const publishStatus = () => {
+          const publishStatus = (row: any = execData) => {
             useRunStatusStore.getState().handleSSEUpdate({
               job_id: jobId,
               status: execData.status,
               run_name: execData.run_name,
               error: execData.error,
-              result: execData.result,
+              result: row.result,
               created_at: execData.created_at,
               updated_at: execData.updated_at,
               completed_at: execData.completed_at,
@@ -242,6 +246,14 @@ export const useTracePolling = (connectionState = 'connected') => {
               }
             } catch { /* non-fatal */ }
 
+            // The one full-row read for this run: the terminal publish carries its
+            // result. A failed read leaves the result unset; it is then read on demand.
+            let finalRow: any = execData;
+            try {
+              finalRow = (await fetchExecutionRow(jobId, { signal })) ?? execData;
+            } catch { /* non-fatal — the lean row still ends the run */ }
+            if (signal.aborted) return;
+
             // A trace timeout must not hide a known terminal status. A newer
             // poll/job, however, owns the state and must not be stopped here.
             if (latestPollRef.current !== controller) return;
@@ -253,7 +265,7 @@ export const useTracePolling = (connectionState = 'connected') => {
             activeJobIdRef.current = null;
             lastTraceIdRef.current = 0;
             lastStatusRef.current = null;
-            publishStatus();
+            publishStatus(finalRow);
             console.log(`[TracePolling] Stopped after job finished`);
             return;
           }
