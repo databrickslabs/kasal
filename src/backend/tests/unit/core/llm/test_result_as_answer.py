@@ -13,9 +13,12 @@ search that is one input among several.
 
 from types import SimpleNamespace
 
+from src.core.llm.transport.completion import OpenAICompletion
 from src.core.llm.transport.tool_rounds import (
+    MAX_TOOL_OBSERVATION_CHARS,
     SUPERSEDED_RESULT,
     answers_directly,
+    cap_observation,
     run_chat_round,
     run_responses_round,
 )
@@ -149,6 +152,96 @@ class TestShortCircuit:
             conversation, "t", _calls(1), lambda n, _a: None, None, _functions(0)
         )
         assert outcome.final_answer is None
+
+
+class TestObservationCap:
+    """What goes back to the model is bounded; what is the answer is not."""
+
+    def test_an_oversized_observation_is_cut_with_a_marker(self):
+        big = "x" * (MAX_TOOL_OBSERVATION_CHARS + 5_000)
+        conversation: list[dict] = []
+        run_chat_round(conversation, "t", _calls(1), lambda n, _a: big, None, {})
+        content = conversation[-1]["content"]
+        assert content.startswith("x" * MAX_TOOL_OBSERVATION_CHARS)
+        assert len(content) < len(big)
+        assert "Truncated" in content
+        assert f"{len(big):,} characters" in content
+
+    def test_the_responses_shape_is_capped_too(self):
+        big = "y" * (MAX_TOOL_OBSERVATION_CHARS + 5_000)
+        conversation: list[dict] = []
+        run_responses_round(conversation, _calls(1), lambda n, _a: big, None, {})
+        output = conversation[-1]["output"]
+        assert "Truncated" in output
+        assert len(output) < len(big)
+
+    def test_an_observation_under_the_limit_is_untouched(self):
+        assert cap_observation("small result") == "small result"
+        boundary = "z" * MAX_TOOL_OBSERVATION_CHARS
+        assert cap_observation(boundary) == boundary
+
+    def test_a_result_as_answer_output_is_never_capped(self):
+        big = "a" * (MAX_TOOL_OBSERVATION_CHARS * 2)
+        outcome = run_chat_round(
+            [], "t", _calls(1), lambda n, _a: big, None, _functions(final_index=0)
+        )
+        assert outcome.final_answer == big
+
+
+class TestOneLLMCallPerAnswerTool:
+    """A result_as_answer tool ends the turn after exactly one model request."""
+
+    def test_the_transport_makes_one_request_when_the_tool_is_the_answer(self):
+        requests: list[dict] = []
+        tool_call = SimpleNamespace(
+            id="call_1",
+            type="function",
+            function=SimpleNamespace(name="Answer Tool", arguments="{}"),
+        )
+
+        class _Completions:
+            def create(self, **params):
+                requests.append(params)
+                message = SimpleNamespace(
+                    content=None, tool_calls=[tool_call], role="assistant"
+                )
+                choice = SimpleNamespace(
+                    message=message, finish_reason="tool_calls", index=0
+                )
+                return SimpleNamespace(
+                    id="x",
+                    model="m",
+                    choices=[choice],
+                    usage=SimpleNamespace(
+                        prompt_tokens=1, completion_tokens=1, total_tokens=2
+                    ),
+                    object="chat.completion",
+                    created=0,
+                )
+
+        def answer_tool(**_kwargs):
+            return "THE DELIVERABLE"
+
+        answer_tool.result_as_answer = True
+        llm = OpenAICompletion(model="gpt-4o", api_key="x")
+        llm._client = SimpleNamespace(chat=SimpleNamespace(completions=_Completions()))
+        schema = {
+            "type": "function",
+            "function": {
+                "name": "Answer Tool",
+                "description": "d",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+
+        answer = llm.call(
+            [{"role": "user", "content": "go"}],
+            tools=[schema],
+            available_functions={"Answer Tool": answer_tool},
+        )
+
+        assert answer == "THE DELIVERABLE"
+        assert len(requests) == 1
 
 
 class _Tool:

@@ -49,6 +49,29 @@ SUPERSEDED_RESULT = (
     "Not executed: an earlier tool in this batch produced the final answer."
 )
 
+#: The most of one tool's output the model is shown as an observation. The
+#: output is fed back verbatim, so one oversized result is the whole request: a
+#: deploy that echoes a few hundred KB of YAML became a 1.8 M-token call that
+#: every model refused. 100 000 characters (about 30k tokens) leaves room for any
+#: real search or query result.
+MAX_TOOL_OBSERVATION_CHARS = 100_000
+
+
+def cap_observation(text: str, limit: int = MAX_TOOL_OBSERVATION_CHARS) -> str:
+    """``text`` cut to ``limit`` characters, with a marker saying what was cut.
+
+    Only what goes BACK TO THE MODEL is capped. A ``result_as_answer`` tool's
+    output is the answer itself and never reaches the model, so callers leave it
+    alone.
+    """
+    if len(text) <= limit:
+        return text
+    return (
+        text[:limit]
+        + f"\n\n[Truncated: the tool returned {len(text):,} characters; only the "
+        f"first {limit:,} were sent to the model. Work from this part.]"
+    )
+
 
 @dataclass
 class RoundOutcome:
@@ -118,9 +141,13 @@ def _run_calls(
             continue
         result = execute(call["name"], call["arguments"])
         text = result if result is not None else _TOOL_NOT_FOUND
-        outcome.results.append(text)
         if result is not None and answers_directly(available_functions, call["name"]):
+            outcome.results.append(text)
             outcome.final_answer = text
+        elif isinstance(text, str):
+            outcome.results.append(cap_observation(text))
+        else:
+            outcome.results.append(text)
     return outcome
 
 

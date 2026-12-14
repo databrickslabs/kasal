@@ -41,6 +41,7 @@ from typing import Any
 
 from src.core.events import LLMCallType, LLMStreamChunkEvent, event_bus
 from src.core.llm.transport import OpenAICompletion
+from src.core.llm.transport.tool_rounds import cap_observation
 
 #: Output cap for the Responses API when the model sets none.
 DEFAULT_RESPONSES_MAX_OUTPUT_TOKENS = 16000
@@ -695,16 +696,18 @@ class DatabricksResponsesLLM(OpenAICompletion):
                 # a 400), so report the error back rather than dropping it.
                 result = f"Error: tool {name!r} is not available."
 
+            fn = available_functions.get(name)
+            is_answer = fn is not None and getattr(fn, "result_as_answer", False)
+            # A result_as_answer output IS the answer, so it is never capped.
+            observed = str(result) if is_answer else cap_observation(str(result))
             conversation.append(
                 {
                     "type": "function_call_output",
                     "call_id": call_id,
-                    "output": str(result),
+                    "output": observed,
                 }
             )
-
-            fn = available_functions.get(name)
-            if fn is not None and getattr(fn, "result_as_answer", False):
+            if is_answer:
                 return str(result)
         return None
 

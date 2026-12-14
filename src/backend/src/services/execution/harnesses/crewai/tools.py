@@ -128,10 +128,16 @@ def _adapter_base() -> type:
 
             # From the module, not the package: ``runtime/__init__.py`` is
             # generated and does not export it.
+            from src.core.llm.transport.tool_rounds import cap_observation
             from src.services.execution.runtime.executor import wrap_tool
 
             agent, task = current_tool_context()
-            return wrap_tool(inner, agent=agent, task=task)(*args, **kwargs)
+            output = wrap_tool(inner, agent=agent, task=task)(*args, **kwargs)
+            # CrewAI feeds this back to the model unless it is the answer. A
+            # result_as_answer output is the answer, so it is passed through whole.
+            if self.result_as_answer or not isinstance(output, str):
+                return output
+            return cap_observation(output)
 
         async def _arun(self, *args: Any, **kwargs: Any) -> Any:
             """The async entry point. Same pipeline, off the event loop.
