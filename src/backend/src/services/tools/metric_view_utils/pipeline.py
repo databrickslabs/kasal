@@ -67,12 +67,12 @@ from .unresolvable_joins import (
 )
 from .source_columns import (
     QUALIFIER,
-    column_renames,
     known_name_fixes,
     rename_references,
     renamed_columns,
     source_columns_enabled,
     spec_texts,
+    view_column_renames,
 )
 from .source_layer_binding import (
     SourceLayerBinding,
@@ -191,9 +191,9 @@ class MetricViewPipeline:
         self.source_column_types: dict[str, dict[str, str]] = (
             dict(source_column_types or {}) if self.source_columns else {}
         )
-        # Columns named like the fact alias are exposed under another name (source_columns.py).
-        self.column_renames: dict[str, dict[str, str]] = column_renames(
-            self.source_columns
+        # Columns exposed under another name (source_columns.py): the DDL and the YAML share it.
+        self.column_renames: dict[str, dict[str, str]] = view_column_renames(
+            self.source_columns, mquery_expressions
         )
         # Calculated columns translated into their source view (calc_column_views); computed
         # once, because the fact columns, the view and the guard all read the same answer.

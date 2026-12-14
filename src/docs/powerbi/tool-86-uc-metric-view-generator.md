@@ -544,6 +544,8 @@ In read mode (`read_from_source_layer`) the metric view reads the fact's source 
 - an unrelated table's total: `SELECT * FROM <its source view>`, or its query when it has no usable source view;
 - a fact without a usable source view keeps the query outside read mode (raw tables).
 
+A source-layer column whose name is not a plain identifier (`Plant Name`, `KBI (Value)`, an unaliased `sum(...)` in a native query) is created under its physical name (`plant_name`, `kbi_value`, `sum_...`, suffixed on a collision), because a materialized view refuses those characters even back-quoted. The DDL, the probed columns and the metric view's references take that name from one map (`source_columns.column_renames`), so they agree.
+
 The query is in the metric view, not in the source layer: each source view stays the translation of one Power Query, the same for every metric view, join and consumer that reads it, and the deploy and heal loop sees a metric view over a query, as outside read mode. With the source views' real columns known (`source_columns_json`), the columns the query adds (`_kasal_fact_row`, `_kasal_calendar_key`, `_kasal_total_*`) count as the fact's, so no join, dimension or measure that reads them is removed as a source-column gap. Before 2026-12-10 both passes were off in read mode ("read mode: the source layer replaces the source query"; the totals left their measure a cross-fact gap). On the benchmark models in read mode, `example_sales` now has `Revenue vs Target %` (10 measures, was 9) and its calendar rows, and `sales_returns_sample` its calendar rows; the selection measures, the dimension tables and every other view are the same in both modes. Not yet deployed on a warehouse in read mode.
 
 ### Approximations (`approximations`)

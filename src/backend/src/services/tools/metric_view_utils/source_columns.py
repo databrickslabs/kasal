@@ -24,9 +24,13 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 
+from .utils import to_snake_case
+
 #: The alias a metric view gives its fact; a fact column with this name collides with it.
 QUALIFIER = "source"
 _RENAME_SUFFIX = "_"
+#: A column name Delta and the metric view take as it is: ASCII letters, digits, underscore.
+_PHYSICAL_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 
 def source_columns_enabled(config: Mapping[str, object] | None) -> bool:
@@ -88,26 +92,94 @@ def parse_source_column_types(raw: object) -> dict[str, dict[str, str]]:
             name, dtype = column.get("name"), column.get("type")
             if isinstance(name, str) and name.strip() and isinstance(dtype, str):
                 if dtype.strip():
-                    out.setdefault(str(key), {})[name.strip().lower()] = (
-                        dtype.strip().lower()
-                    )
+                    out.setdefault(str(key), {})[
+                        name.strip().lower()
+                    ] = dtype.strip().lower()
+    return out
+
+
+def physical_column_name(name: str) -> str:
+    """The safe physical name of a column: ``to_snake_case`` of it (``Plant Name`` ->
+    ``plant_name``, ``KBI (Value)`` -> ``kbi_value``, ``sum(gross_profit)`` ->
+    ``sum_gross_profit``). Deterministic; ``column`` when nothing is left of the name.
+    """
+    return to_snake_case(name) or "column"
+
+
+def is_physical_name(name: str) -> bool:
+    """True when the column name is already a physical one, so it is never renamed."""
+    return bool(_PHYSICAL_NAME.fullmatch(name))
+
+
+def physical_column_map(names: Iterable[str]) -> dict[str, str]:
+    """``{column name: physical name}`` for the names of one view that are not physical yet.
+
+    Physical names keep their spelling and reserve it (case-insensitively). Each other name
+    gets ``physical_column_name`` and, when that is taken in the view, the first free
+    ``_2``, ``_3``... suffix. Names are processed in sorted order, so the result does not
+    depend on the order the warehouse lists the columns."""
+    unique = sorted({n.strip() for n in names if n and n.strip()}, key=str.lower)
+    taken = {n.lower() for n in unique if is_physical_name(n)}
+    out: dict[str, str] = {}
+    for name in unique:
+        if is_physical_name(name):
+            continue
+        base = physical_column_name(name)
+        candidate = base
+        number = 2
+        while candidate.lower() in taken:
+            candidate = f"{base}_{number}"
+            number += 1
+        taken.add(candidate.lower())
+        out[name] = candidate
     return out
 
 
 def column_renames(columns: Mapping[str, list[str]]) -> dict[str, dict[str, str]]:
-    """``{table key: {column (lower case): new name}}`` for each view with a column named
-    like the fact alias. The new name is ``source_`` (or more underscores when that is taken).
-    """
+    """``{table key: {column (lower case): new name}}`` for each view that needs renames:
+
+    * a column named like the fact alias (``source``) becomes ``source_`` (or more
+      underscores when that is taken);
+    * a column whose name is not a physical one (spaces, commas, parentheses...: Delta refuses
+      those in a materialized view's column names) gets its ``physical_column_map`` name.
+
+    The DDL, the probed columns and the metric view's references all take their names from
+    this one map, so they cannot disagree."""
     out: dict[str, dict[str, str]] = {}
     for key, names in columns.items():
+        renames: dict[str, str] = {}
+        exposed = list(names)
         taken = {name.lower() for name in names}
-        if QUALIFIER not in taken:
-            continue
-        new = QUALIFIER + _RENAME_SUFFIX
-        while new in taken:
-            new += _RENAME_SUFFIX
-        out[key] = {QUALIFIER: new}
+        if QUALIFIER in taken:
+            new = QUALIFIER + _RENAME_SUFFIX
+            while new in taken:
+                new += _RENAME_SUFFIX
+            renames[QUALIFIER] = new
+            exposed = [new if name.lower() == QUALIFIER else name for name in names]
+        for name, physical in physical_column_map(exposed).items():
+            renames[name.lower()] = physical
+        if renames:
+            out[key] = renames
     return out
+
+
+def view_column_renames(
+    source_columns: Mapping[str, list[str]],
+    mquery_expressions: Mapping[str, str] | None,
+) -> dict[str, dict[str, str]]:
+    """``column_renames`` over the columns the views are known to have: the probed ones, and for
+    a table with no probe yet, the column list of its embedded rows (``Table.FromRows``). The
+    embedded list is the first pass's only source of names, before any view has been deployed.
+    """
+    from .embedded_tables import embedded_column_names
+
+    known = {key: list(names) for key, names in (source_columns or {}).items()}
+    for key, expression in (mquery_expressions or {}).items():
+        if key not in known:
+            names = embedded_column_names(expression or "")
+            if names:
+                known[key] = names
+    return column_renames(known)
 
 
 def renamed_columns(
@@ -120,24 +192,57 @@ def renamed_columns(
     }
 
 
+_ALIAS_REFERENCE = r"`([^`]+)`|(\w+)"
+
+
 def rename_references(text: str, alias: str, renames: Mapping[str, str]) -> str:
     """``alias.col`` (back-quoted or not) rewritten to ``alias.<new name>`` for each renamed
-    column, matched case-insensitively. Text without such a reference is returned unchanged.
+    column, matched case-insensitively. A back-quoted reference stays back-quoted. Text without
+    such a reference is returned unchanged.
     """
     if not text or not renames:
         return text
     pattern = re.compile(
-        rf"(?<![\w.])({re.escape(alias)})\.(`?)(\w+)\2(?!\w)", re.IGNORECASE
+        rf"(?<![\w.])({re.escape(alias)})\.(?:{_ALIAS_REFERENCE})(?!\w)", re.IGNORECASE
     )
 
     def _sub(match: re.Match[str]) -> str:
-        new = renames.get(match.group(3).lower())
+        quoted = match.group(2) is not None
+        name = match.group(2) if quoted else match.group(3)
+        new = renames.get(name.lower())
         if new is None:
             return match.group(0)
-        quote = match.group(2)
+        quote = "`" if quoted else ""
         return f"{match.group(1)}.{quote}{new}{quote}"
 
     return pattern.sub(_sub, text)
+
+
+_UNNAMED_SELECT_ITEM = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<expr>[A-Za-z_]\w*\([^()\n]*\))"
+    r"(?:(?P<comma>[ \t]*,)|(?=[ \t]*\n[ \t]*(?:FROM|UNION|GROUP|WHERE|ORDER|HAVING)\b))"
+    r"[ \t]*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def name_unnamed_select_items(sql: str) -> str:
+    """Native SQL with an unaliased function call as a select item given that item's physical
+    name: ``  sum(co012.gross_profit_total),`` -> ``  sum(co012.gross_profit_total) AS
+    sum_co012_gross_profit_total,``. Databricks names such an item after its expression text, and
+    a column named ``sum(...)`` is refused by a materialized view.
+
+    Only a call alone on its line, with a comma after it or with the FROM / UNION / GROUP / WHERE
+    clause on the next line, is taken as a select item; a call in the middle of an expression is
+    left as written. The name is not the expression's, so only the physical name is guaranteed.
+    """
+
+    def _sub(match: re.Match[str]) -> str:
+        expr = match.group("expr")
+        comma = match.group("comma") or ""
+        return f"{match.group('indent')}{expr} AS {physical_column_name(expr)}{comma.strip()}"
+
+    return _UNNAMED_SELECT_ITEM.sub(_sub, sql)
 
 
 def spec_texts(spec: object) -> list[str]:
@@ -185,9 +290,9 @@ def known_name_fixes(
 def columns_read(text: str, alias: str) -> set[str]:
     """Lower-cased column names read as ``alias.col`` in a measure or dimension expression."""
     pattern = re.compile(
-        rf"(?<![\w.]){re.escape(alias)}\.`?(\w+)`?(?!\w)", re.IGNORECASE
+        rf"(?<![\w.]){re.escape(alias)}\.(?:{_ALIAS_REFERENCE})(?!\w)", re.IGNORECASE
     )
-    return {name.lower() for name in pattern.findall(text or "")}
+    return {(quoted or bare).lower() for quoted, bare in pattern.findall(text or "")}
 
 
 _STRING_LITERAL = re.compile(r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.)*\"")
@@ -201,14 +306,75 @@ _BARE_WORD = re.compile(r"(?<![\w.])([A-Za-z_]\w*)")
 # Words that are SQL syntax, not column names, when they stand alone in an expression.
 _SQL_WORDS = frozenset(
     {
-        "and", "or", "not", "in", "is", "null", "case", "when", "then", "else", "end",
-        "between", "like", "ilike", "exists", "any", "all", "some", "escape", "as",
-        "filter", "where", "distinct", "over", "partition", "by", "order", "rows",
-        "range", "unbounded", "preceding", "following", "current", "row", "asc", "desc",
-        "nulls", "first", "last", "true", "false", "date", "timestamp", "interval",
-        "day", "week", "month", "quarter", "year", "hour", "minute", "second",
-        "int", "integer", "bigint", "smallint", "tinyint", "double", "float", "decimal",
-        "numeric", "string", "varchar", "char", "boolean", "binary", "from", "div", "mod",
+        "and",
+        "or",
+        "not",
+        "in",
+        "is",
+        "null",
+        "case",
+        "when",
+        "then",
+        "else",
+        "end",
+        "between",
+        "like",
+        "ilike",
+        "exists",
+        "any",
+        "all",
+        "some",
+        "escape",
+        "as",
+        "filter",
+        "where",
+        "distinct",
+        "over",
+        "partition",
+        "by",
+        "order",
+        "rows",
+        "range",
+        "unbounded",
+        "preceding",
+        "following",
+        "current",
+        "row",
+        "asc",
+        "desc",
+        "nulls",
+        "first",
+        "last",
+        "true",
+        "false",
+        "date",
+        "timestamp",
+        "interval",
+        "day",
+        "week",
+        "month",
+        "quarter",
+        "year",
+        "hour",
+        "minute",
+        "second",
+        "int",
+        "integer",
+        "bigint",
+        "smallint",
+        "tinyint",
+        "double",
+        "float",
+        "decimal",
+        "numeric",
+        "string",
+        "varchar",
+        "char",
+        "boolean",
+        "binary",
+        "from",
+        "div",
+        "mod",
     }
 )
 
@@ -230,12 +396,12 @@ def bare_columns_read(text: str) -> set[str]:
     body = _QUALIFIED.sub(" ", body)
     names: set[str] = set()
     for match in _BACKTICKED.finditer(body):
-        if not re.match(r"\s*\(", body[match.end():]):
+        if not re.match(r"\s*\(", body[match.end() :]):
             names.add(match.group(1).lower())
     body = _BACKTICKED.sub(" ", body)
     for match in _BARE_WORD.finditer(body):
         word = match.group(1)
-        if re.match(r"\s*\(", body[match.end():]) or word.lower() in _SQL_WORDS:
+        if re.match(r"\s*\(", body[match.end() :]) or word.lower() in _SQL_WORDS:
             continue
         names.add(word.lower())
     names.discard(QUALIFIER)

@@ -89,6 +89,12 @@ def _literal(value: object) -> str:
     return _sql_str_literal(str(value))
 
 
+def embedded_column_names(m_expression: str) -> list[str]:
+    """The column names of an embedded table as the M declares them, [] if it is not one."""
+    decoded = decode_embedded_table(m_expression)
+    return list(decoded[0]) if decoded is not None else []
+
+
 def embedded_table_sql(m_expression: str) -> str:
     """``SELECT columns FROM VALUES ... AS t(columns)`` for an embedded table, "" if it is not one.
     Values stay text, as Power Query serialises them; the M's type steps cast them."""

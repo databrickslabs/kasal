@@ -46,6 +46,8 @@ import textwrap
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Union
 
+from .source_columns import name_unnamed_select_items
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -290,6 +292,16 @@ class EmittedView:
 # ---------------------------------------------------------------------------
 
 
+_PLAIN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _quoted_ident(name: str) -> str:
+    """A column name as SQL needs it: bare when plain, back-quoted otherwise (``Plant Name``)."""
+    if _PLAIN_IDENT.fullmatch(name):
+        return name
+    return "`" + name.replace("`", "``") + "`"
+
+
 def _sql_lit(value: object) -> str:
     """Convert a Python value to a Databricks SQL literal."""
     if value is None:
@@ -369,7 +381,7 @@ class _Builder:
     def add_base(self) -> None:
         src = self._spec.source
         if src.native_sql:
-            body = textwrap.dedent(src.native_sql).strip()
+            body = name_unnamed_select_items(textwrap.dedent(src.native_sql).strip())
         elif src.full_table_name:
             body = f"SELECT *\nFROM {src.full_table_name}"
         else:
@@ -475,7 +487,9 @@ class _Builder:
             desc = c.comment or c.sql_expr
             self.todo_steps.append(f"CalcColumn '{c.name}': {desc}")
             # One line: a formula on several lines would leave its tail outside the comment.
-            lines.append(f"       -- TODO calc column '{c.name}': {' '.join(desc.split())}")
+            lines.append(
+                f"       -- TODO calc column '{c.name}': {' '.join(desc.split())}"
+            )
         lines.append(f"FROM {self._current()}")
         return "\n".join(lines)
 
@@ -484,8 +498,11 @@ class _Builder:
         renames = self._spec.renamed_columns
         if not renames:
             return "*"
-        old = ", ".join(renames)
-        new = ", ".join(f"{column} AS {name}" for column, name in renames.items())
+        old = ", ".join(_quoted_ident(column) for column in renames)
+        new = ", ".join(
+            f"{_quoted_ident(column)} AS {_quoted_ident(name)}"
+            for column, name in renames.items()
+        )
         return f"* EXCEPT ({old}), {new}"
 
     # ------------------------------------------------------------------
