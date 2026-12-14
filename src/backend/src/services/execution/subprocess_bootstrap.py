@@ -79,9 +79,13 @@ async def open_child_database() -> bool:
     """
     from src.db.database_router import activate_lakebase_in_subprocess
     from src.services.settings import engine_settings_loader
+    from src.utils.run_credential import prime_run_credential
 
     lakebase_active = await activate_lakebase_in_subprocess()
     await engine_settings_loader.load()
+    # The run's credential is resolved here, on this loop, once; tools and LLM
+    # calls then reuse it instead of a PAT lookup from a worker loop.
+    await prime_run_credential()
     return lakebase_active
 
 

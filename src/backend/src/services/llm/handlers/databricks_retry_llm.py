@@ -8,8 +8,6 @@ GPT-OSS models return content as a list with reasoning blocks and text blocks,
 rather than a simple string, which requires special handling for CrewAI integration.
 """
 
-import asyncio
-import concurrent.futures
 import time as _time_mod
 from typing import (
     TYPE_CHECKING,
@@ -133,22 +131,23 @@ async def _with_lakebase_release(coro: Awaitable[_T]) -> _T:
             pass
 
 
+#: Upper bound on one LLM call made from sync code. Generous: a long completion
+#: can take minutes. The point is that a stalled call returns instead of blocking.
+_LLM_CALL_TIMEOUT_SECONDS = 1800.0
+
+
 def _run_coro_sync(coro: Coroutine[Any, Any, _T]) -> _T:
     """Run an async coroutine to completion from a synchronous context.
 
-    DatabricksRetryLLM.call() runs in a CrewAI worker thread (no running event
-    loop), so asyncio.run works directly; the ThreadPoolExecutor branch is a
-    safety net for the rare case a loop is already running on this thread.
-
-    The coroutine is wrapped so a thread-local Lakebase connection it opened is
-    returned before asyncio.run closes the loop (see _with_lakebase_release).
+    Runs on the bounded async bridge: a fresh loop on a daemon thread with the
+    caller's ContextVars, and a timeout that returns instead of waiting for the
+    worker. The previous asyncio.run / ``with ThreadPoolExecutor`` join could block
+    forever. The coroutine still disposes a thread-local Lakebase connection before
+    its loop closes (see _with_lakebase_release). The bridge disposes it too.
     """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(_with_lakebase_release(coro))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        return ex.submit(lambda: asyncio.run(_with_lakebase_release(coro))).result()
+    from src.services.tools.async_bridge import run_async_with_context
+
+    return run_async_with_context(coro, timeout=_LLM_CALL_TIMEOUT_SECONDS)
 
 
 class DatabricksRetryLLM(LLM):
@@ -540,15 +539,8 @@ class DatabricksRetryLLM(LLM):
         """
         crew_log = self._get_crew_logger()
         try:
-            import asyncio
 
             from src.utils.databricks_auth import get_auth_context
-
-            # get_auth_context is async; run it in a new event loop if needed
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
 
             # Pass group_id explicitly so get_auth_context() can find the PAT
             # from the DB even in a background thread where UserContext context
@@ -556,24 +548,18 @@ class DatabricksRetryLLM(LLM):
             # but NOT copy-on-thread-create).
             gid = self._group_id
 
-            if loop and loop.is_running():
-                # We're inside an async context — use a thread to avoid nesting
-                import concurrent.futures
+            # Bounded bridge on its own loop, 15 s: the PAT lookup must not run on this
+            # loop or share the database connection with it (see _run_coro_sync).
+            from src.services.tools.async_bridge import run_async_with_context
 
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    auth_ctx = pool.submit(
-                        lambda: asyncio.run(
-                            _with_lakebase_release(
-                                get_auth_context(user_token=None, group_id=gid)
-                            )
-                        )
-                    ).result(timeout=15)
-            else:
-                auth_ctx = asyncio.run(
-                    _with_lakebase_release(
-                        get_auth_context(user_token=None, group_id=gid)
-                    )
-                )
+            auth_ctx = run_async_with_context(
+                get_auth_context(user_token=None, group_id=gid), timeout=15
+            )
+            if auth_ctx is not None and auth_ctx.renew is not None:
+                # A renewable credential (CLI profile, SPN) is asked again, not reused.
+                from src.utils.credential_renewal import current_token
+
+                auth_ctx.token = current_token(auth_ctx, force=True)
 
             if auth_ctx and auth_ctx.token and auth_ctx.token != self.api_key:
                 old_method = "obo"  # the one that just failed

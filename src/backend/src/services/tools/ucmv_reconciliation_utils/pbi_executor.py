@@ -6,9 +6,6 @@ tool imports both names under their old spellings.
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
-import contextvars
 from collections.abc import Coroutine
 from typing import Optional, TypeVar
 
@@ -19,23 +16,20 @@ from src.services.tools.metric_view_utils.raw_fields import as_list, as_map
 _T = TypeVar("_T")
 
 
+#: Upper bound on one Power BI DAX query. A stalled query fails instead of hanging.
+PBI_QUERY_TIMEOUT_SECONDS = 600.0
+
+
 def run_coro_sync(coro: Coroutine[object, object, _T]) -> _T:
     """Run a coroutine to completion from a sync context, propagating contextvars
-    (execution_id, group_id, OBO token) into any worker thread."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            return loop.run_until_complete(coro)
-        finally:
-            loop.close()
-            asyncio.set_event_loop(None)
-    ctx = contextvars.copy_context()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-        value: _T = ex.submit(ctx.run, asyncio.run, coro).result()
-    return value
+    (execution_id, group_id, OBO token) into a worker thread, bounded in time.
+
+    Uses the async bridge (daemon worker, timeout that returns); the previous
+    ``with ThreadPoolExecutor`` join could block forever.
+    """
+    from src.services.tools.async_bridge import run_async_with_context
+
+    return run_async_with_context(coro, timeout=PBI_QUERY_TIMEOUT_SECONDS)
 
 
 class PBIExecutor:

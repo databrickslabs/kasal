@@ -127,9 +127,12 @@ class TestATokenRefreshReachesTheClient:
         llm.api_key = "old-token"
         assert llm.client.api_key == "old-token"  # built and cached
 
-        auth = MagicMock(token="fresh-token", auth_method="pat")
+        auth = MagicMock(token="fresh-token", auth_method="pat", renew=None)
         with patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")):
-            with patch("asyncio.run", return_value=auth):
+            with patch(
+                "src.services.tools.async_bridge.run_async_with_context",
+                return_value=auth,
+            ):
                 assert llm._try_refresh_token() is True
 
         assert llm.api_key == "fresh-token"

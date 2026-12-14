@@ -1060,29 +1060,8 @@ async def get_auth_context(
         AuthContext with all authentication artifacts, or None if auth failed
 
     Examples:
-        # With OBO (user-specific operations)
-        auth = await get_auth_context(user_token=user_token)
-        headers = auth.get_headers()
-
-        # Service-level (no OBO, uses PAT/SPN)
-        auth = await get_auth_context(user_token=None)
-        client = auth.get_workspace_client()
-
-        # Background thread with explicit group_id
-        auth = await get_auth_context(user_token=None, group_id="my_group_id")
-        headers = auth.get_headers()
-
-        # liteLLM integration (thread-safe)
-        auth = await get_auth_context(user_token=user_token)
-        params = auth.get_litellm_params()
-        response = litellm.completion(
-            model="databricks/model",
-            messages=[...],
-            **params
-        )
-
-        # From callback during database transaction (skip PAT lookup)
-        auth = await get_auth_context(user_token=None, skip_db_auth=True)
+        auth = await get_auth_context(user_token=user_token)  # OBO
+        auth = await get_auth_context(group_id="g")  # service-level
     """
     try:
         logger.debug(
@@ -1162,6 +1141,16 @@ async def get_auth_context(
         # Priority 2: Try PAT from ApiKeysService (per-request lookup with group_id)
         # SECURITY: PAT tokens must be loaded with group_id for multi-tenant isolation
         # Skip this step if skip_db_auth=True (avoids session conflicts during transactions)
+        # A spawned run primed its credential on its own loop (run_credential):
+        # the PAT lookup is not repeated from a worker loop.
+        if not skip_db_auth:
+            from src.utils.run_credential import primed_credential
+
+            is_primed, primed = primed_credential(group_id)
+            if is_primed:
+                import copy
+
+                return copy.copy(primed) if primed is not None else None
         pat_token = None
         if skip_db_auth:
             logger.info("[AUTH] Priority 2: Skipping PAT lookup (skip_db_auth=True)")
