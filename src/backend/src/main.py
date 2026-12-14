@@ -149,6 +149,25 @@ async def _heal_activated_lakebase(
         system_logger.info("Lakebase schema self-heal complete")
 
 
+async def _release_shared_resources(system_logger: logging.Logger) -> None:
+    """Dispose the database engines, then close the shared aiohttp sessions (embeddings,
+    Vector Search), both on the loop that opened them. Left open, the sessions are reported
+    as "Unclosed client session" when the process exits."""
+    try:
+        from src.db.session import dispose_engines
+
+        await dispose_engines()
+        system_logger.info("Database engines disposed successfully.")
+    except Exception as e:
+        system_logger.warning(f"Error disposing database engines: {e}")
+    try:
+        from src.utils.aiohttp_session import close_shared_sessions
+
+        await close_shared_sessions()
+    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the sessions do
+        system_logger.warning("Error closing shared HTTP sessions: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
@@ -704,13 +723,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             system_logger.warning(f"Error during OTel App Telemetry shutdown: {e}")
 
         # Dispose database engines before event loop shuts down to prevent asyncpg loop mismatch
-        try:
-            from src.db.session import dispose_engines
-
-            await dispose_engines()
-            system_logger.info("Database engines disposed successfully.")
-        except Exception as e:
-            system_logger.warning(f"Error disposing database engines: {e}")
+        await _release_shared_resources(system_logger)
 
         system_logger.info("Application shutdown complete.")
 
