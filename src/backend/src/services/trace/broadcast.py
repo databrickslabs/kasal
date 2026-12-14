@@ -37,14 +37,19 @@ class TraceBroadcastService:
     real-time trace updates from subprocess executions.
     """
 
-    def __init__(self, poll_interval: float = 1.0):
+    def __init__(self, poll_interval: float = 1.0, idle_poll_interval: float = 3.0):
         """
         Initialize the trace broadcast service.
 
         Args:
-            poll_interval: How often to poll for new traces (seconds)
+            poll_interval: How often to poll for new traces while a job is active (seconds)
+            idle_poll_interval: How often to poll while no job is active. A global
+                stream listener alone keeps the poll alive, and it found nothing to
+                send most of the time.
         """
         self.poll_interval = poll_interval
+        self.idle_poll_interval = idle_poll_interval
+        self._busy = False
         self._running = False
         self._task: Optional[asyncio.Task] = None
 
@@ -133,12 +138,15 @@ class TraceBroadcastService:
             except Exception as e:
                 logger.error(f"[TraceBroadcastService] Error in poll loop: {e}")
 
-            await asyncio.sleep(self.poll_interval)
+            await asyncio.sleep(
+                self.poll_interval if self._busy else self.idle_poll_interval
+            )
 
         logger.info("[TraceBroadcastService] Poll loop ended")
 
     async def _poll_for_traces(self) -> None:
         """Poll database for new traces and broadcast them."""
+        self._busy = False
         # Get jobs with active per-job SSE connections
         active_jobs = self._get_active_job_ids()
 
@@ -168,6 +176,7 @@ class TraceBroadcastService:
 
             if not active_jobs:
                 return
+            self._busy = True
             # Initialize tracking for new jobs - start from current max ID
             # This avoids re-broadcasting traces that the initial fetch already loaded
             trace_repo = ExecutionTraceRepository(session)
