@@ -1,7 +1,5 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
 import A2uiSurface from '../components/Chat/A2uiSurface';
 import type { Surface } from '../../../shared/a2ui/index';
 
@@ -19,6 +17,8 @@ async function rasterizeSurface(
   width: number,
   height?: number,
 ): Promise<HTMLCanvasElement> {
+  // Loaded on demand: the PDF libraries are only needed when a user exports.
+  const html2canvas = (await import('html2canvas')).default;
   const container = document.createElement('div');
   // CRITICAL: the chat's Tailwind utilities are scoped under `.kasal-chat-root`
   // (tailwind.config `important: '.kasal-chat-root'`), so without this class NONE
@@ -61,6 +61,7 @@ export async function downloadSurfacePdf(surface: Surface, title: string): Promi
   const canvas = await rasterizeSurface(surface, DOC_W);
   const pageW = canvas.width / RASTER_SCALE;
   const pageH = canvas.height / RASTER_SCALE;
+  const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({
     orientation: pageW > pageH ? 'landscape' : 'portrait',
     unit: 'px',
