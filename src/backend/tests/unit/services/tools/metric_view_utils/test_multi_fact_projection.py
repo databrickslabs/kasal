@@ -105,6 +105,66 @@ def test_a_view_the_writer_cannot_write_is_not_generated_nor_listed() -> None:
     assert "Mixed" in _unplaced(answer)
 
 
+def test_a_dax_variable_left_unresolved_is_refused_not_written() -> None:
+    """A combining measure whose DAX variables were not resolved (``DIVIDE(A, C, BLANK())`` with
+    ``var a``/``var c``) translates to ``A / NULLIF(C, 0)``. The combined source has no column
+    ``A``, so the warehouse refuses the view and healing cannot remove its only measure. The
+    measure is refused with the names it reads; the view keeps its other measures."""
+    measures_in = [
+        ("Y Total", "SUM(F2[Y])", "F2"),
+        ("Mixed", "SUM(F1[X]) + [Y Total]", "F1"),
+        (
+            "Ratio",
+            "var a = CALCULATE([Y Total])\nvar c = CALCULATE([Mixed])\n"
+            "RETURN\nDIVIDE(A,C,BLANK())",
+            "F1",
+        ),
+    ]
+    answer = model.generate(
+        ON, measures_in=measures_in, sql=SQL, relationships=RELATIONSHIPS
+    )
+    view = yaml.safe_load(answer["yaml"][VIEW])
+    exprs = {m["name"]: m["expr"] for m in view["measures"]}
+    assert "ratio" not in exprs
+    assert all("NULLIF(C" not in e for e in exprs.values())
+    assert "mixed" in exprs
+    reason = _unplaced(answer)["Ratio"]
+    assert "reads A, C, which the combined source does not have" in reason
+
+
+def test_a_view_whose_only_measure_is_refused_is_not_generated() -> None:
+    measures_in = [
+        ("Y Total", "SUM(F2[Y])", "F2"),
+        ("F1 Total", "SUM(F1[X])", "F1"),
+        (
+            "Ratio",
+            "var a = CALCULATE([F1 Total])\nvar c = CALCULATE([Y Total])\n"
+            "RETURN\nDIVIDE(A,C,BLANK())",
+            "F1",
+        ),
+    ]
+    answer = model.generate(
+        ON, measures_in=measures_in, sql=SQL, relationships=RELATIONSHIPS
+    )
+    assert not any(k.startswith("multi_fact_") for k in answer["yaml"])
+    assert "reads A, C" in _unplaced(answer)["Ratio"]
+
+
+def test_unknown_identifiers_are_the_names_the_combined_source_lacks() -> None:
+    known = ["kasal_fact", "x", "y", "kasal_dim_geo_key", "comp_code"]
+    names = proj.unknown_identifiers
+    # Columns (any case), SQL words, types, functions, literals and qualified names pass.
+    assert names("SUM(source.y) FILTER (WHERE kasal_fact = 'F2')", known) == []
+    assert names("MEASURE(a) / NULLIF(MEASURE(b), 0)", known) == []
+    assert names("CAST(source.X AS INT) + COALESCE(comp_code, 0)", known) == []
+    assert names("CASE WHEN source.Y IS NOT NULL THEN 'A' END", known) == []
+    assert names("SUM(source.y) FILTER (WHERE dim_geo.comp_code = 'x')", known) == []
+    # A DAX variable the translation left behind is a name the source does not have.
+    assert names("A / NULLIF(C, 0)", known) == ["A", "C"]
+    assert names("SUM(source.y) + z", known) == ["z"]
+    assert names("SUM(source.y) + `Q`", known) == ["Q"]
+
+
 def test_every_listed_combined_view_has_yaml_and_measures() -> None:
     answer = _answer()
     for key, entry in (

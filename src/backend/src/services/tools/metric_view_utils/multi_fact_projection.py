@@ -88,7 +88,8 @@ def arm_columns(
     """The union columns one fact's arm reads from its own columns. A column its emitted
     source does not have is NULL in that arm, not ``f.<col>``: the item that read it was
     removed at emit (``source_column_guard``), so the union cannot read it either. Columns
-    read through a join (``via``) are kept. ``have`` None: the fact's columns are unknown."""
+    read through a join (``via``) are kept. ``have`` None: the fact's columns are unknown.
+    """
     if have is None:
         return dict(columns)
     return {
@@ -174,6 +175,69 @@ def _twins(join: _Join, joins: Sequence[_Join], dim_col: str) -> list[_Join]:
         if any(col.lower() == dim_col.lower() for col in reads):
             out.append(other)
     return out
+
+
+#: SQL words, types and literals a combining measure may use without naming a column.
+_SQL_WORDS = frozenset(
+    """AND OR NOT NULL IS IN AS CASE WHEN THEN ELSE END WHERE FILTER TRUE FALSE DISTINCT
+    BETWEEN LIKE ILIKE CAST INT INTEGER BIGINT SMALLINT TINYINT DOUBLE FLOAT DECIMAL NUMERIC
+    STRING BOOLEAN VARCHAR DATE TIMESTAMP INTERVAL BY SOURCE MEASURE""".split()
+)
+_STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+_MEASURE_REF = re.compile(r"\bMEASURE\s*\(\s*`?\w+`?\s*\)", re.IGNORECASE)
+#: A bare name (or a backticked one) that is not a function call, a qualifier or a part of one.
+_BARE_NAME = re.compile(r"(?<![\w.`])(?:`([^`]+)`|([A-Za-z_]\w*))(?![\w`]|\s*[.(])")
+
+
+def unknown_identifiers(sql: str, known: Iterable[str]) -> list[str]:
+    """The bare names of a combining measure's SQL that are neither a column of the combined
+    source (``known``, in any case), nor a SQL word, nor a function, nor a ``MEASURE()``
+    reference, nor a string literal. A DAX variable the translation did not resolve (``A`` in
+    ``DIVIDE(A, C)``) is one: the union has no such column, and the warehouse refuses the view.
+    """
+    text = _MEASURE_REF.sub(" ", _STRING_LITERAL.sub("''", sql))
+    columns = {c.lower() for c in known}
+    out: list[str] = []
+    for match in _BARE_NAME.finditer(text):
+        name = match.group(1) or match.group(2)
+        if name.upper() in _SQL_WORDS or name.lower() in columns or name in out:
+            continue
+        out.append(name)
+    return out
+
+
+def refuse_unknown_identifiers(
+    spec: MetricViewSpec,
+    names: set[str],
+    known: Iterable[str],
+) -> dict[str, str]:
+    """Move every combining measure (its Power BI name in ``names``) that reads a name the
+    combined source does not have to the untranslated list, with the reason. Run before
+    ``settle``: a measure with such a name is refused by the warehouse, and when it is the
+    view's only measure the view cannot be healed (healing removes what the error names, and
+    an empty view is not deployed). Returns the reasons by Power BI name."""
+    columns = list(known)
+    reasons: dict[str, str] = {}
+    for measure in [
+        m for m in spec.measures if m.original_name in names and m.sql_expr
+    ]:
+        bad = unknown_identifiers(str(measure.sql_expr), columns)
+        if not bad:
+            continue
+        reason = (
+            "multi-fact view: reads "
+            + ", ".join(bad)
+            + ", which the combined source does not have (a DAX variable or name the "
+            "translation did not resolve)"
+        )
+        spec.measures.remove(measure)
+        measure.skip_reason = reason
+        measure.is_translatable = False
+        measure.sql_expr = None
+        measure.window_spec = None
+        spec.untranslatable.append(measure)
+        reasons[str(measure.original_name)] = reason
+    return reasons
 
 
 def settle(

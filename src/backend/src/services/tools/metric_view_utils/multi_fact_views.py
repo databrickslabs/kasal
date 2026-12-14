@@ -85,6 +85,7 @@ from .multi_fact_builder import (
 from .multi_fact_projection import (
     arm_columns,
     join_key_dimensions,
+    refuse_unknown_identifiers,
     settle,
     spell_all,
     unreadable_reason,
@@ -399,7 +400,8 @@ def _union(
     have: Mapping[str, frozenset[str] | None] | None = None,
 ) -> str:
     """The facts' tagged ``UNION ALL``, with the disconnected tables' totals as columns. A
-    column a fact's emitted source lacks is NULL in its arm (``have``, see ``arm_columns``)."""
+    column a fact's emitted source lacks is NULL in its arm (``have``, see ``arm_columns``).
+    """
     have = have or {}
     arms = [
         _arm(
@@ -546,6 +548,14 @@ def _build(pipeline: MetricViewPipeline, group: _Group) -> _Built:
     )
     # The writer's check, as the other views get it: a view with no combining measure
     # written is no view (its measures stay in no view, with the reason).
+    # A name the combined source does not have (an unresolved DAX variable) is refused here,
+    # not by the warehouse: as the view's only measure it would leave healing nothing to deploy.
+    # A slicer or what-if parameter is a name the view declares, not a column.
+    reasons.update(
+        refuse_unknown_identifiers(
+            spec, names, {TAG, *layout.order, *layout.totals, *params}
+        )
+    )
     reasons.update(settle(pipeline, group.key, spec, names))
     if not any(m.original_name in names for m in spec.measures):
         return _Built(None, None, reasons)

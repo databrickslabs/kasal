@@ -128,6 +128,40 @@ def test_a_failed_describe_is_the_views_status_and_not_an_error():
     assert "no row" in check["reason"] or "no permission" in check["reason"]
 
 
+def test_a_join_that_matches_no_fact_row_says_the_columns_never_meet():
+    """The join itself matches nothing (the fact's dates are not in the calendar): the warning
+    names the join, not the key format, and the probe counts the join's matches."""
+    warehouse = FakeWarehouse(VIEW_YAML, counts=[123, 0, 0])
+    check = probe.check_calendar_match(warehouse, VIEW)
+    assert check["status"] == "warn"
+    assert check["keys"][0]["joined_rows"] == 0
+    warning = check["warning"]
+    assert "joins the calendar on source.date_id = cal.date_id (cal)" in warning
+    assert "fiscper_key = TRY_CAST(cal.fiscper AS INT)" in warning
+    assert "calendar does not cover" in warning
+    assert "Check the key" not in warning
+    counts = [s for s in warehouse.statements if not s.startswith("DESCRIBE")][0]
+    assert "COUNT(*) FILTER (WHERE source.date_id = cal.date_id) AS joined_0" in counts
+
+
+def test_a_join_that_matches_but_a_key_that_is_null_points_at_the_key():
+    """The join matches most rows, but the key expression is NULL on them: the key's formats."""
+    warehouse = FakeWarehouse(VIEW_YAML, counts=[1000, 0, 900])
+    check = probe.check_calendar_match(warehouse, VIEW)
+    assert check["status"] == "warn"
+    assert check["keys"][0]["joined_rows"] == 900
+    assert "only 0 have a value for the key fiscper_key" in check["warning"]
+    assert "Check the key's formats" in check["warning"]
+    assert "joins the calendar" not in check["warning"]
+
+
+def test_a_view_whose_join_matches_most_rows_and_key_is_set_is_not_flagged():
+    warehouse = FakeWarehouse(VIEW_YAML, counts=[1000, 990, 1000])
+    check = probe.check_calendar_match(warehouse, VIEW)
+    assert check["status"] == "ok"
+    assert check["warning"] == ""
+
+
 def test_the_run_warnings_name_each_flagged_view():
     views = {
         VIEW: {"calendar_match": {"status": "warn", "warning": "calendar match: ..."}},

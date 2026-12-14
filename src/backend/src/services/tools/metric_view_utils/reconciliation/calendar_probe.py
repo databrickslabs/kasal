@@ -6,19 +6,25 @@ a fact row the calendar does not match has a NULL window key, and the window rea
 matches, every prior-year value is NULL, and nothing else in the run says so.
 
 For each window key of the deployed view (the dimension the window orders by) this counts, in one
-query per view, the fact rows and the rows whose key is not NULL after the view's own joins:
+query per view, the fact rows, the rows whose key is not NULL after the view's own joins, and the
+rows the join the key reads through matches at all:
 
-    SELECT COUNT(*) AS fact_rows, COUNT(<key expr>) AS matched_0, ...
+    SELECT COUNT(*) AS fact_rows, COUNT(<key expr>) AS matched_0, ...,
+           COUNT(*) FILTER (WHERE <join on>) AS joined_0, ...
     FROM <source> AS source LEFT JOIN <calendar> AS <alias> ON <on> ...
 
 Only those counts leave this module. The deployed definition is read with ``DESCRIBE TABLE
 EXTENDED ... AS JSON`` through the same injected executor (``execute(sql) -> (DataFrame, err)``).
-A key is flagged when the share of matched rows is below ``LOW_MATCH_SHARE`` (0 included).
+A key is flagged when the share of matched rows is below ``LOW_MATCH_SHARE`` (0 included). The
+warning says which side failed: when the join itself matches almost no fact rows, the two join
+columns never meet (a date range the calendar does not cover, or columns of another type or
+format); when the join matches but the key is NULL on those rows, the key expression is at fault.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 
 from ...metric_view_deployer_utils.definition import deployed_spec
@@ -73,10 +79,30 @@ def window_keys(spec: Spec) -> list[tuple[str, str]]:
     return keys
 
 
+def _key_joins(
+    spec: Spec, keys: Sequence[tuple[str, str]]
+) -> list[Mapping[str, object] | None]:
+    """The join each window key reads through (the first join whose name the key's expression
+    qualifies), or None for a key that reads the fact's own columns."""
+    joins = _joins(spec)
+    out: list[Mapping[str, object] | None] = []
+    for _name, expr in keys:
+        found = None
+        for join in joins:
+            if re.search(rf"(?<![\w.`]){re.escape(str(join['name']))}\.", expr):
+                found = join
+                break
+        out.append(found)
+    return out
+
+
 def probe_sql(spec: Spec, keys: Sequence[tuple[str, str]]) -> str:
     """The one count query of a view's window keys (see the module docstring)."""
     counts = ["COUNT(*) AS fact_rows"]
     counts += [f"COUNT({expr}) AS matched_{i}" for i, (_name, expr) in enumerate(keys)]
+    for i, join in enumerate(_key_joins(spec, keys)):
+        if join is not None:
+            counts.append(f"COUNT(*) FILTER (WHERE {_join_on(join)}) AS joined_{i}")
     sql = (
         "SELECT "
         + ", ".join(counts)
@@ -96,14 +122,36 @@ def _count(value: object) -> int:
     return 0
 
 
-def _warning(view: str, spec: Spec, key: str, expr: str, fact_rows: int) -> str:
+def _key_warning(
+    view: str, spec: Spec, key: str, expr: str, fact_rows: int, matched: int
+) -> str:
+    """The join matches, but the key is NULL on most of the rows it matches: the key expression."""
     joins = "; ".join(f"{j.get('name')} on {_join_on(j)}" for j in _joins(spec))
     return (
-        f"calendar match: none of the {fact_rows} rows of {spec.get('source')} "
-        f"(view {view}) matches the calendar on the key {key} = {expr}"
+        f"calendar match: of the {fact_rows} rows of {spec.get('source')} (view {view}), "
+        f"only {matched} have a value for the key {key} = {expr}"
         + (f" (joins: {joins})" if joins else "")
-        + "; a prior-year or other window on this key reads NULL. Check that the key "
-        "formats agree (for example 'YYYYPPP' against 'YYYY-MM-DD')."
+        + "; a prior-year or other window on this key reads NULL. Check the key's formats "
+        "(for example 'YYYYPPP' against 'YYYY-MM-DD') and the calendar column it reads."
+    )
+
+
+def _join_warning(
+    view: str,
+    spec: Spec,
+    key: str,
+    expr: str,
+    join: Mapping[str, object],
+    fact_rows: int,
+) -> str:
+    """The join itself matches almost none of the fact's rows: its two columns never meet."""
+    return (
+        f"calendar match: none of the {fact_rows} rows of {spec.get('source')} "
+        f"(view {view}) joins the calendar on {_join_on(join)} ({join.get('name')}), so the "
+        f"window key {key} = {expr} is NULL on them and a prior-year or other window reads "
+        "NULL. The fact's values in the join column are not in the calendar's column: either "
+        "the calendar does not cover the fact's dates, or the two columns differ in type or "
+        "format. Compare the value ranges of both sides before changing the key."
     )
 
 
@@ -117,10 +165,23 @@ def parse_probe_row(
     fact_rows = _count(row[0])
     results: list[dict[str, object]] = []
     warnings: list[str] = []
+    joins = _key_joins(spec, keys)
+    joined_at = 1 + len(keys)
     for i, (name, expr) in enumerate(keys):
         matched = _count(row[1 + i])
         share = (matched / fact_rows) if fact_rows else None
         low = fact_rows > 0 and matched / fact_rows < LOW_MATCH_SHARE
+        join = joins[i]
+        joined: int | None = None
+        if join is not None and joined_at < len(row):
+            joined = _count(row[joined_at])
+            joined_at += 1
+        join_low = (
+            join is not None
+            and joined is not None
+            and fact_rows > 0
+            and joined / fact_rows < LOW_MATCH_SHARE
+        )
         results.append(
             {
                 "key": name,
@@ -128,11 +189,14 @@ def parse_probe_row(
                 "fact_rows": fact_rows,
                 "matched_rows": matched,
                 "matched_share": share,
+                "joined_rows": joined,
                 "low": low,
             }
         )
-        if low:
-            warnings.append(_warning(view, spec, name, expr, fact_rows))
+        if join_low and join is not None:
+            warnings.append(_join_warning(view, spec, name, expr, join, fact_rows))
+        elif low:
+            warnings.append(_key_warning(view, spec, name, expr, fact_rows, matched))
     status = "warn" if warnings else "ok"
     if fact_rows == 0:
         status = "no_fact_rows"
