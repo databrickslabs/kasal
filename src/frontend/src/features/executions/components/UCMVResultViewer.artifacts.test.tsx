@@ -321,8 +321,23 @@ import { vi, beforeEach } from 'vitest';
 import { waitFor } from '@testing-library/react';
 
 const mockListHistory = vi.fn();
+const mockGetHistory = vi.fn();
 vi.mock('../../../api/tools/ConverterService', () => ({
-  ConverterService: { listHistory: (...args: unknown[]) => mockListHistory(...args) },
+  ConverterService: {
+    listHistory: (...args: unknown[]) => mockListHistory(...args),
+    getHistory: (...args: unknown[]) => mockGetHistory(...args),
+    // Mirrors the real helper: the lean list is read row by row by id.
+    firstHistoryWithOutput: async (
+      rows: Array<{ id: number }>,
+      accept: (output: Record<string, unknown>) => boolean,
+    ) => {
+      for (const row of rows) {
+        const full = await mockGetHistory(row.id);
+        if (full?.output_data && accept(full.output_data)) return full;
+      }
+      return undefined;
+    },
+  },
 }));
 
 // Dynamic import so the mock is registered before the module is loaded.
@@ -330,7 +345,14 @@ const { default: BIArtifactsView } = await import('./BIArtifactsView');
 
 beforeEach(() => vi.clearAllMocks());
 
+/** The lean list carries no output; the full record is read by id. */
+const listedRow = (rec: { id: number; target_format: string; created_at: string }) => {
+  mockGetHistory.mockImplementation(async (id: number) => (id === rec.id ? rec : undefined));
+  return { history: [{ id: rec.id, target_format: rec.target_format, created_at: rec.created_at }] };
+};
+
 const baseRecord = (extra: Record<string, unknown>) => ({
+  id: 11,
   target_format: 'uc_metrics',
   created_at: '2026-09-24T10:00:00Z',
   output_data: {
@@ -343,9 +365,8 @@ const baseRecord = (extra: Record<string, unknown>) => ({
 
 describe('BIArtifactsView — new artifact fields threaded from output_data', () => {
   it('renders the source layer section when output_data carries source_layer_ddl', async () => {
-    mockListHistory.mockResolvedValue({
-      history: [
-        baseRecord({
+    mockListHistory.mockResolvedValue(listedRow(
+      baseRecord({
           source_layer_ddl: {
             dim_product: {
               ddl: 'CREATE VIEW cat.sch.dim_product AS SELECT id FROM raw.product;',
@@ -354,8 +375,7 @@ describe('BIArtifactsView — new artifact fields threaded from output_data', ()
             },
           },
         }),
-      ],
-    });
+    ));
     render(<BIArtifactsView jobId="run-src" />);
     await waitFor(() =>
       expect(screen.getByText('Source layer (1 view)')).toBeInTheDocument(),
@@ -363,9 +383,8 @@ describe('BIArtifactsView — new artifact fields threaded from output_data', ()
   });
 
   it('renders the ingestion section when output_data carries pbi_only_ingestion_tasks', async () => {
-    mockListHistory.mockResolvedValue({
-      history: [
-        baseRecord({
+    mockListHistory.mockResolvedValue(listedRow(
+      baseRecord({
           pbi_only_ingestion_tasks: [
             {
               table: 'Budget',
@@ -377,8 +396,7 @@ describe('BIArtifactsView — new artifact fields threaded from output_data', ()
             },
           ],
         }),
-      ],
-    });
+    ));
     render(<BIArtifactsView jobId="run-ing" />);
     await waitFor(() =>
       expect(screen.getByText('PBI-only tables need ingestion (1)')).toBeInTheDocument(),
@@ -386,13 +404,11 @@ describe('BIArtifactsView — new artifact fields threaded from output_data', ()
   });
 
   it('renders the validation chip when output_data carries pbi_validation', async () => {
-    mockListHistory.mockResolvedValue({
-      history: [
-        baseRecord({
+    mockListHistory.mockResolvedValue(listedRow(
+      baseRecord({
           pbi_validation: { status: 'skipped', reason: 'No warehouse' },
         }),
-      ],
-    });
+    ));
     render(<BIArtifactsView jobId="run-val" />);
     await waitFor(() => expect(screen.getByText('skipped')).toBeInTheDocument());
     expect(screen.getByText('No warehouse')).toBeInTheDocument();

@@ -248,11 +248,12 @@ export const useTracePolling = (connectionState = 'connected') => {
 
             // The one full-row read for this run: the terminal publish carries its
             // result. A failed read leaves the result unset; it is then read on demand.
+            // No signal here: the poll's timeout must not cancel the one read that
+            // carries the result, and the terminal publish below must still happen.
             let finalRow: any = execData;
             try {
-              finalRow = (await fetchExecutionRow(jobId, { signal })) ?? execData;
+              finalRow = (await fetchExecutionRow(jobId)) ?? execData;
             } catch { /* non-fatal — the lean row still ends the run */ }
-            if (signal.aborted) return;
 
             // A trace timeout must not hide a known terminal status. A newer
             // poll/job, however, owns the state and must not be stopped here.
