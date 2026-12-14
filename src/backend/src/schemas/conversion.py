@@ -318,6 +318,13 @@ class ConversionHistoryFilter(BaseModel):
     execution_id: Optional[str] = Field(None, description="Filter by execution ID")
     limit: int = Field(default=100, ge=1, le=1000, description="Number of results")
     offset: int = Field(default=0, ge=0, description="Offset for pagination")
+    include_output_data: bool = Field(
+        default=True,
+        description=(
+            "When False, list rows omit output_data (YAML/SQL/config payloads can be "
+            "MBs). Fetch one row's output with GET /history/{id}."
+        ),
+    )
 
 
 class SavedConfigurationFilter(BaseModel):

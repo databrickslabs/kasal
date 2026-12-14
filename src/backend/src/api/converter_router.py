@@ -137,6 +137,10 @@ async def list_history(
     execution_id: Optional[str] = Query(None, description="Filter by execution ID"),
     limit: int = Query(100, ge=1, le=1000, description="Number of results"),
     offset: int = Query(0, ge=0, description="Offset for pagination"),
+    include_output_data: bool = Query(
+        True,
+        description="Set false for lean rows without output_data; fetch one with GET /history/{id}",
+    ),
 ) -> ConversionHistoryListResponse:
     """
     List conversion history with filters.
@@ -153,6 +157,7 @@ async def list_history(
         execution_id=execution_id,
         limit=limit,
         offset=offset,
+        include_output_data=include_output_data,
     )
     return await service.list_history(filter_params)
 

@@ -286,6 +286,31 @@ class TestConversionHistoryEndpoints:
         assert data["count"] == 2
         assert len(data["history"]) == 2
 
+    def test_list_history_passes_include_output_data_flag(
+        self, client, mock_converter_service
+    ):
+        """The lean opt-in reaches the service filter; the default stays True."""
+        mock_list = MagicMock()
+        mock_list.history = []
+        mock_list.count = 0
+        mock_list.limit = 100
+        mock_list.offset = 0
+        mock_list.model_dump.return_value = {
+            "history": [],
+            "count": 0,
+            "limit": 100,
+            "offset": 0,
+        }
+        mock_converter_service.list_history.return_value = mock_list
+
+        client.get("/api/converters/history?include_output_data=false")
+        lean = mock_converter_service.list_history.call_args.args[0]
+        assert lean.include_output_data is False
+
+        client.get("/api/converters/history")
+        default = mock_converter_service.list_history.call_args.args[0]
+        assert default.include_output_data is True
+
     def test_list_history_with_filters(self, client, mock_converter_service):
         """Test history listing with filters."""
         mock_list = MagicMock()

@@ -248,8 +248,12 @@ class ConverterService:
                 offset=filter_params.offset,
             )
 
+        rows = [ConversionHistoryResponse.model_validate(h) for h in history_list]
+        if not filter_params.include_output_data:
+            for row in rows:
+                row.output_data = None
         return ConversionHistoryListResponse(
-            history=[ConversionHistoryResponse.model_validate(h) for h in history_list],
+            history=rows,
             count=len(history_list),
             limit=filter_params.limit,
             offset=filter_params.offset,
