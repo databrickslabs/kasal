@@ -361,6 +361,7 @@ Add `--verbose` to see the full error and, for an in-process run, the app's own 
 | `WAITING_FOR_APPROVAL` | The flow reached an approval gate | Set `auto_approve: true` for the run, or approve it in the UI of the remote server |
 | `TIMED_OUT` | The run passed `timeout_minutes`; the message says whether the server stopped it | Raise `timeout_minutes` for the run |
 | Model calls fail about an hour into an in-process run | The profile's token expired; it is read once at start | Use `databricks.auth: env` with a service principal, or run on a remote server |
+| `UNRESOLVED_COLUMN` on deploy: a metric view is refused because a column it reads does not exist | A Power Query renames or filters the column, so the warehouse table has another name, and the view reads the raw table (`read_from_source_layer` is off, the default) | Turn read mode on in a reviewed copy of the pipeline config, and make sure the source layer exists in the target schema: see [settings that decide the result](./powerbi/03-migration-without-the-ui.md#settings-that-decide-the-result-the-source-layer) |
 
 The table below is keyed by the text the command prints. Exit code 2 means nothing was started; exit code 1 means a run was started or attempted and did not succeed. The rows come from the commands' own messages; a line shown as `…` holds a name of your project.
 

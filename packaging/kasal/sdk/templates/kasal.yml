@@ -145,6 +145,18 @@ runs:
   #    file of your own (it is replaced by the next `kasal run config`), edit that, and read it
   #    here instead:
   #        config_json: ${file:pipeline_config.reviewed.json}
+  #
+  #    Two keys of that pipeline config are not set by this file and are read from the copy:
+  #    read_from_source_layer (default false): true makes each metric view read a source-layer
+  #    view of its Power BI table, which applies the table's Power Query (renamed columns,
+  #    filters, native SQL). Without it a renamed column is refused on deploy (UNRESOLVED_COLUMN).
+  #    source_layer_naming (default src_prefix): src_prefix or table_name, the name of those views.
+  #    Add them to the copy, e.g. with jq (the copy is never overwritten by `config`):
+  #        jq '. + {"read_from_source_layer": true}' out/config/pipeline_config.json > pipeline_config.reviewed.json
+  #    The layer is built only by the reconciliation loop (enable_reconciliation with a warehouse,
+  #    see the benchmark run below), not by this run or by `deploy`. The copy is not updated by
+  #    `config`: after a model change, run `config` and make the copy again. See
+  #    powerbi/03-migration-without-the-ui.md, "Settings that decide the result: the source layer".
   generate:
     definition: crews/crew_uc_metric_view_generator.json
     timeout_minutes: 180       # longer than a profile's token lasts: see databricks.auth above

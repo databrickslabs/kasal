@@ -8,6 +8,7 @@ How to measure what Kasal translates from Power BI to metric views, on public mo
 - [Run it offline](#run-it-offline)
 - [Run it with the LLM translation on](#run-it-with-the-llm-translation-on)
 - [Run it live](#run-it-live)
+- [What the setting changes](#what-the-setting-changes)
 - [Read a result](#read-a-result)
 - [Gate a result against the previous one](#gate-a-result-against-the-previous-one)
 - [Current numbers](#current-numbers)
@@ -219,6 +220,13 @@ The `benchmark` run of the template sets `max_reconciliation_cycles: 1`, which r
 With a model list (`models:` in `kasal.yml`), each run writes to `out/<run>/<model>/`, the command records one result per model, and `benchmark_model` is not needed. Give each model its `benchmark_inventory` under its `variables`.
 
 To build a record from run folders without running anything, use `python -m kasal.sdk.benchmark record out --model <name> --generate-run benchmark --reconcile-run benchmark --check-run benchmark_check --results <results folder>`.
+
+## What the setting changes
+
+Results with and without the source layer (`read_from_source_layer`), and with different `multi_fact_views` settings, are not comparable. Read mode changes the source each view reads, so the same measure can translate, or agree with Power BI, differently; `multi_fact_views: conformed` adds views and so changes the translated count. The gate does not know this: it compares by model name and rules, not by these settings.
+
+- Record the setting with the result. The record has no field for it, so put it in the model name (`--var benchmark_model=example_sales-source-layer`) or in a note beside the result folder. A new name is a new model to the gate, which then notes that there is no previous result and does not fail. Keep the name when you compare.
+- Run the same setting for both sides of a comparison. Read mode in the `benchmark` run needs the reviewed copy of the pipeline config described in [settings that decide the result](./03-migration-without-the-ui.md#settings-that-decide-the-result-the-source-layer).
 
 ## Read a result
 

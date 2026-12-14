@@ -8,6 +8,7 @@ How to migrate a Power BI semantic model to Unity Catalog Metric Views, and its 
 - [Store the Power BI credentials](#store-the-power-bi-credentials)
 - [Propose the pipeline config](#propose-the-pipeline-config)
 - [Review the pipeline config](#review-the-pipeline-config)
+- [Settings that decide the result: the source layer](#settings-that-decide-the-result-the-source-layer)
 - [Generate the metric views](#generate-the-metric-views)
 - [Deploy the metric views](#deploy-the-metric-views)
 - [Build the dashboard in the same command](#build-the-dashboard-in-the-same-command)
@@ -187,6 +188,52 @@ runs:
 ```
 
 Commit the reviewed file: it is the input the metric views were generated from. To skip the review, leave `config_json: ${output:config/pipeline_config.json}` as the scaffold has it.
+
+## Settings that decide the result: the source layer
+
+Three keys of the pipeline config change what the metric views read. The scaffold's runs do not set any of them, so with the defaults every view reads the warehouse tables directly.
+
+| Key | Default | Values | Effect |
+|---|---|---|---|
+| `read_from_source_layer` | `false` | `true` or `false` | Read mode. Each Power BI table gets a *source-layer view* in the target catalog and schema, built from its Power Query, and the metric views read those views |
+| `source_layer_naming` | `src_prefix` | `src_prefix` or `table_name` | The name of those views: `src_<table>` by default, or `<table>`. Any other value is reported as an error for each view; nothing is renamed silently |
+| `multi_fact_views` | `off` | `off` or `conformed` | `conformed` adds one combined view per group of facts that a measure over several facts reads. See [measures over several facts](./tool-86-uc-metric-view-generator.md#measures-over-several-facts-multi_fact_views) |
+
+**When to turn read mode on.** When a table's Power Query renames columns, filters rows or transforms them, or reads through a native query. The model then names a column `value` that the warehouse table calls `kbi_value`. Without the source layer the metric view reads the raw table.
+
+**The symptom without it.** The deploy refuses the view with `UNRESOLVED_COLUMN`. In a headless run on 2026-12-14, with read mode off, 9 of 27 metric views were refused this way. The fix is in [the troubleshooting table](../headless-runs.md#troubleshoot-a-run).
+
+**Set the keys headless.** The scaffold's runs do not set these keys, and `kasal run config` rewrites `out/config/pipeline_config.json` each time. So the keys go into a reviewed copy, which the runs read instead of the output. Make the copy and add the keys (with `jq`, or with `python3` and `json`):
+
+```bash
+jq '. + {"read_from_source_layer": true, "source_layer_naming": "src_prefix"}' \
+  out/config/pipeline_config.json > pipeline_config.reviewed.json
+```
+
+Then, in `kasal.yml`, point `config_json` of the `generate` run and of the `benchmark` run at the copy. Replace the existing line of each run; do not add a second key:
+
+```yaml
+runs:
+  generate:
+    tool_configs:
+      UC Metric View Generator:
+        config_json: ${file:pipeline_config.reviewed.json}   # was ${output:config/pipeline_config.json}
+```
+
+Run `generate` (and `deploy`) without `config` in the same command. Run `config` again only when the Power BI model has changed, and then make the copy again: a copy is not updated by `config`, so after a model change the runs would read a stale copy.
+
+To add `multi_fact_views: conformed`, put it in the same copy. It changes the set of views, so its results are not comparable with a run without it (see [the benchmark](./benchmark.md#what-the-setting-changes)).
+
+**Which runs build the source layer.** The code decides this, not the scaffold:
+
+- Only the reconciliation loop deploys the source layer. The loop runs inside the generator when `enable_reconciliation` is `true`, or when `warehouse_id` is set and `enable_reconciliation` is not set, and the warehouse and the Power BI credentials are present. Then, before the metric views of each cycle, it deploys the layer's views into the run's catalog and schema, again only when their DDL changed (`services/tools/ucmv_iterative_recon.py`, `_deploy_layer_once`; `services/tools/ucmv_recon_source_layer.py`). Without the warehouse or the credentials the run is single-pass and no layer is built; the answer names what is missing in `reconciliation_skipped`.
+- `generate` on its own writes the layer's DDL into its answer (`source_layer_ddl`) and creates nothing.
+- `deploy` has no source-layer code. It creates the metric views and nothing else.
+- In the scaffold, `benchmark` is the only run with `enable_reconciliation: true` and `warehouse_id`, so it is the only run that builds the layer. `generate`, `deploy` and `pipeline` do not.
+
+So a plain `generate` then `deploy` with read mode on expects the layer to exist already in the target schema. `deploy` does not create it, so the views that read a missing view are expected to be refused on deploy. This combination has not been run headless. To have the loop build the layer into the target schema during `generate`, add `enable_reconciliation: true` and `warehouse_id: ${var:warehouse_id}` to that run's `UC Metric View Generator` tool configuration. The loop then also deploys each cycle and compares it with Power BI, which takes longer.
+
+**The pipeline run.** Its generator's `config_json` is `"{}"`, and a switch-only JSON there is kept on top of the config the flow hands over. So `config_json: '{"read_from_source_layer": true}'` works without a copy. The `pipeline` run does not build the layer (the rules above apply to it too).
 
 ## Generate the metric views
 
