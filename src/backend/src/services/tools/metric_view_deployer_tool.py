@@ -49,9 +49,9 @@ from src.services.tools.metric_view_deployer_utils.inspection import (
 from src.services.tools.metric_view_deployer_utils.reconciliation_gate import gate
 from src.services.tools.metric_view_deployer_utils.request_auth import (
     HeaderSource,
+    RequestAuth,
     SignInError,
     headers_now,
-    signed_headers,
 )
 from src.services.tools.metric_view_deployer_utils.schema import (
     DEFAULT_SLOW_S as _DEFAULT_SLOW_S,
@@ -237,7 +237,7 @@ class MetricViewDeployerTool(BaseTool):
         ``headers`` is either a fixed dict or a callable that returns the headers
         for one request. A headless run is long, and a token captured once expires
         during it, so the deployer passes a callable that signs in again per request
-        (see ``_request_headers``).
+        (see ``request_auth.RequestAuth``).
         """
         import requests as _requests
 
@@ -453,8 +453,7 @@ class MetricViewDeployerTool(BaseTool):
             return None, f"Untrusted host: {hostname}"
         warehouse_id = opts.warehouse_id
 
-        def request_headers() -> dict:
-            return self._request_headers(opts.host_override, workspace_url)
+        request_headers = RequestAuth(auth)
 
         def run_sql(sql: str) -> dict:
             return self._execute_sql_sync(
@@ -462,14 +461,6 @@ class MetricViewDeployerTool(BaseTool):
             )
 
         return run_sql, None
-
-    def _request_headers(
-        self, host_override: Optional[str], workspace_url: str
-    ) -> dict:
-        """Headers for one request, signed in again now (see ``request_auth``)."""
-        return signed_headers(
-            lambda: self._authenticate(host_override=host_override), workspace_url
-        )
 
     def _validate_views(
         self, yaml_specs: dict[str, object], opts: _RunOptions

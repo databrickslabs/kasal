@@ -351,7 +351,6 @@
   "src/services/execution/config/agent_settings_snapshot.py::cast": 1,
   "src/services/execution/config/crew_config_builder.py::Any": 17,
   "src/services/execution/config/embedder_config_builder.py::Any": 20,
-  "src/services/execution/config/embedder_config_builder.py::cast": 3,
   "src/services/execution/config/manager_config_builder.py::Any": 11,
   "src/services/execution/config_adapter.py::Any": 7,
   "src/services/execution/engine_service.py::Any": 9,

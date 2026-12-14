@@ -7,6 +7,8 @@ nears expiry and then fetches a fresh one, so a run longer than the CLI token's
 lifetime keeps its access. No token is copied into the environment: a copy
 taken at start is what expired after an hour, because every child process
 inherits it unchanged.
+
+Nothing here touches the database or an event loop; see ``credential_renewal``.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import threading
 from typing import TYPE_CHECKING, Dict, Optional
 
 from src.config.settings import settings
+from src.utils.credential_renewal import RenewalError, Renewer
 
 if TYPE_CHECKING:
     from databricks.sdk.core import Config
@@ -38,23 +41,39 @@ def _profile_config(profile: str) -> "Config":
         return config
 
 
-def profile_token(profile: str) -> str:
+def _forget_profile_config(profile: str) -> None:
+    """Drop the cached SDK configuration so the next sign-in starts from scratch."""
+    with _configs_lock:
+        _configs.pop(profile, None)
+
+
+def profile_token(profile: str, *, force: bool = False) -> str:
     """A current bearer token for ``profile``, renewed by the SDK when it has expired.
 
+    ``force`` discards the cached SDK configuration first; it is used once after a
+    401/403 that suggests the token was revoked before its stated expiry.
+
     Raises:
-        RuntimeError: the profile cannot sign in or gives no bearer token. The
+        RenewalError: the profile cannot sign in or gives no bearer token. The
             message names the error type only: the SDK's text can quote a
             credential.
     """
+    if force:
+        _forget_profile_config(profile)
     try:
         header = _profile_config(profile).authenticate().get("Authorization", "")
     except Exception as error:  # noqa: BLE001 - the SDK raises many types
-        raise RuntimeError(
+        raise RenewalError(
             f"the CLI profile could not sign in ({type(error).__name__})"
         ) from None
     if not header.startswith("Bearer "):
-        raise RuntimeError("the CLI profile gives no bearer token")
+        raise RenewalError("the CLI profile gives no bearer token")
     return str(header.removeprefix("Bearer "))
+
+
+def profile_renewer(profile: str) -> Renewer:
+    """A renewer for ``profile``: each call asks the SDK again (see ``profile_token``)."""
+    return lambda force: profile_token(profile, force=force)
 
 
 def local_profile_token() -> Optional[str]:
@@ -68,7 +87,7 @@ def local_profile_token() -> Optional[str]:
         return None
     try:
         token = profile_token(profile)
-    except RuntimeError as error:
+    except RenewalError as error:
         logger.warning("[AUTH] Priority 2b: %s", error)
         return None
     logger.debug(

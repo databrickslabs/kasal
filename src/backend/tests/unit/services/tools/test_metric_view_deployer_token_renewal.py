@@ -7,6 +7,10 @@ header again, and that PAT, service-principal and OBO headers pass through
 unchanged.
 """
 
+import asyncio
+import threading
+import time
+
 import pytest
 import requests
 
@@ -17,7 +21,8 @@ from src.services.tools.metric_view_deployer_tool import (
     MetricViewDeployerTool,
     SignInError,
 )
-from src.utils import local_profile_auth
+from src.services.tools.metric_view_deployer_utils.request_auth import RequestAuth
+from src.utils import credential_renewal, local_profile_auth
 from src.utils.databricks_auth import AuthContext
 
 WORKSPACE = "https://example.com"
@@ -95,11 +100,15 @@ def profile_clock(monkeypatch) -> FakeClock:
 
 
 def _profile_auth(host_override=None, timeout=30):
-    """``resolve_tool_auth`` as the tools use it, signing in with the profile."""
+    """``resolve_tool_auth`` as the tools use it, signing in with the profile.
+
+    The renewer is what ``get_auth_context`` attaches for a profile token.
+    """
     return AuthContext(
         token=local_profile_auth.profile_token("work"),
         workspace_url=WORKSPACE,
         auth_method="pat",
+        renew=local_profile_auth.profile_renewer("work"),
     )
 
 
@@ -177,21 +186,21 @@ def test_a_static_header_dict_is_still_sent_unchanged(http):
     assert {header for _, header in http.seen} == {"Bearer static"}
 
 
-def test_a_sign_in_that_fails_mid_run_sends_no_request(http, monkeypatch):
-    tool = MetricViewDeployerTool()
-    calls = {"n": 0}
+def test_a_renewal_that_fails_mid_run_sends_no_request(http, monkeypatch):
+    state = {"broken": False}
 
-    def fail_after_first(host_override=None, timeout=30):
-        calls["n"] += 1
-        if calls["n"] > 1:
+    def renew(force):
+        if state["broken"]:
             raise RuntimeError("token refresh went wrong: secret-value-xyz")
-        return AuthContext(token="first", workspace_url=WORKSPACE, auth_method="pat")
+        return "first"
 
-    monkeypatch.setattr(tool, "_authenticate", fail_after_first)
-    monkeypatch.setattr(
-        "src.utils.url_security.is_trusted_databricks_host", lambda url: True
+    auth = AuthContext(
+        token="first", workspace_url=WORKSPACE, auth_method="pat", renew=renew
     )
-    run_sql = _open_run_sql(tool)
+    run_sql = _run_sql_for(monkeypatch, auth)
+    assert run_sql("SELECT 1")["success"] is True
+    state["broken"] = True
+    http.seen.clear()
 
     result = run_sql("SELECT 2")
 
@@ -201,64 +210,115 @@ def test_a_sign_in_that_fails_mid_run_sends_no_request(http, monkeypatch):
     assert http.seen == []  # no request leaves with a stale or missing token
 
 
-def test_a_sign_in_that_moves_to_another_workspace_sends_no_request(http, monkeypatch):
+def _run_sql_for(monkeypatch, auth):
+    """An open deployer session over a fixed ``AuthContext`` (no database)."""
+    tool = MetricViewDeployerTool()
+    monkeypatch.setattr(
+        tool, "_authenticate", lambda host_override=None, timeout=30: auth
+    )
+    monkeypatch.setattr(
+        "src.utils.url_security.is_trusted_databricks_host", lambda url: True
+    )
+    return _open_run_sql(tool)
+
+
+def test_a_per_request_refresh_never_signs_in_again(http, monkeypatch):
+    """Per request the credential renews itself; the sign-in (the database read)
+    is not run again, so it cannot touch the shared database connection."""
     tool = MetricViewDeployerTool()
     monkeypatch.setattr(
         "src.utils.url_security.is_trusted_databricks_host", lambda url: True
     )
+    auth = AuthContext(
+        token="t0",
+        workspace_url=WORKSPACE,
+        auth_method="pat",
+        renew=lambda force: "t1",
+    )
     monkeypatch.setattr(
-        tool,
-        "_authenticate",
-        lambda host_override=None, timeout=30: AuthContext(
-            token="t", workspace_url=WORKSPACE, auth_method="pat"
-        ),
+        tool, "_authenticate", lambda host_override=None, timeout=30: auth
     )
     run_sql = _open_run_sql(tool)
-    monkeypatch.setattr(
-        tool,
-        "_authenticate",
-        lambda host_override=None, timeout=30: AuthContext(
-            token="other", workspace_url="https://example.org", auth_method="pat"
-        ),
-    )
 
-    result = run_sql("SELECT 1")
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a request must not sign in again")
+
+    monkeypatch.setattr(tool, "_authenticate", forbidden)
+    monkeypatch.setattr("src.utils.databricks_auth.get_auth_context", forbidden)
+
+    assert run_sql("SELECT 1")["success"] is True
+    assert {header for _, header in http.seen} == {"Bearer t1"}
+
+
+def test_a_renewal_that_never_returns_fails_the_request_within_the_timeout(
+    http, monkeypatch
+):
+    gate = threading.Event()
+    monkeypatch.setattr(credential_renewal, "RENEW_TIMEOUT_SECONDS", 0.2)
+    auth = AuthContext(
+        token="t0",
+        workspace_url=WORKSPACE,
+        auth_method="pat",
+        renew=lambda force: gate.wait(30) and "never",
+    )
+    run_sql = _run_sql_for(monkeypatch, auth)
+    try:
+        started = time.monotonic()
+        result = run_sql("SELECT 1")
+        elapsed = time.monotonic() - started
+    finally:
+        gate.set()
 
     assert result["state"] == "AUTH"
+    assert elapsed < 5, "a stalled renewal must not block the run"
     assert http.seen == []
 
 
+def test_a_renewal_on_a_worker_does_not_wait_for_a_held_event_loop_lock(monkeypatch):
+    """The shared database connection's ``asyncio.Lock`` is held on the run's loop
+    while a tool renews its header on a worker thread. The renewal must not wait
+    for that lock or raise "bound to a different event loop"."""
+    auth = AuthContext(
+        token="t0",
+        workspace_url=WORKSPACE,
+        auth_method="pat",
+        renew=lambda force: "t-renewed",
+    )
+
+    async def run_on_loop_holding_the_lock() -> dict:
+        lock = asyncio.Lock()
+        async with lock:
+            return await asyncio.to_thread(RequestAuth(auth))
+
+    headers = asyncio.run(asyncio.wait_for(run_on_loop_holding_the_lock(), 10))
+
+    assert headers["Authorization"] == "Bearer t-renewed"
+
+
 @pytest.mark.parametrize("method", ["pat", "service_principal", "obo"])
-def test_request_headers_are_the_resolved_credentials_for_every_method(
-    monkeypatch, method
-):
-    """Each credential method sends its own bearer token, as before. OBO and SPN
-    are resolved by the same chain, so the deployer's per-request sign-in sends
-    whichever token that chain returns."""
+def test_request_headers_are_the_resolved_credentials_for_every_method(method):
+    """Each credential method sends its own bearer token, as before. A static
+    credential (no renewer) sends its token as it was resolved."""
     context = AuthContext(
         token=f"{method}-token", workspace_url=WORKSPACE, auth_method=method
     )
-    tool = MetricViewDeployerTool()
-    monkeypatch.setattr(
-        tool, "_authenticate", lambda host_override=None, timeout=30: context
-    )
 
-    headers = tool._request_headers(None, WORKSPACE)
+    headers = RequestAuth(context)()
 
     assert headers["Authorization"] == f"Bearer {method}-token"
     assert "User-Agent" in headers
 
 
-def test_request_headers_refuse_a_failing_sign_in_without_its_text(monkeypatch):
-    tool = MetricViewDeployerTool()
-
-    def boom(host_override=None, timeout=30):
+def test_request_headers_refuse_a_failing_renewal_without_its_text():
+    def boom(force):
         raise RuntimeError("leaks secret-value-xyz")
 
-    monkeypatch.setattr(tool, "_authenticate", boom)
+    context = AuthContext(
+        token="t0", workspace_url=WORKSPACE, auth_method="pat", renew=boom
+    )
 
     with pytest.raises(SignInError) as caught:
-        tool._request_headers(None, WORKSPACE)
+        RequestAuth(context)()
     assert "secret-value-xyz" not in str(caught.value)
 
 

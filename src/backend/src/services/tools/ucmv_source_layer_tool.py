@@ -363,6 +363,9 @@ class UCMVSourceLayerTool(BaseTool):
     # ------------------------------------------------------------------
     def _sql(self, get: Getter) -> SqlFn:
         from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
+        from src.services.tools.metric_view_deployer_utils.request_auth import (
+            RequestAuth,
+        )
         from src.utils.url_security import is_trusted_databricks_host
 
         warehouse_id = str(get("warehouse_id") or "")
@@ -379,9 +382,8 @@ class UCMVSourceLayerTool(BaseTool):
                 "workspace URL is not configured or not a trusted Databricks host"
             )
 
-        def request_headers() -> dict:
-            # Signed in again for each statement: a run can outlast its token.
-            return deployer._request_headers(host_override, url)
+        # Asks for the token again per statement: a run can outlast its token.
+        request_headers = RequestAuth(auth)
 
         def _run(statement: str) -> SqlResult:
             payload = MetricViewDeployerTool._execute_sql_sync(

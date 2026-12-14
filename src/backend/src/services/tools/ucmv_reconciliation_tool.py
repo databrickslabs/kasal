@@ -59,8 +59,6 @@ Reuse (no reinvention):
 
 from __future__ import annotations
 
-import asyncio
-import concurrent.futures
 import json
 import logging
 import time
@@ -74,9 +72,9 @@ from pydantic import BaseModel, Field, PrivateAttr
 from src.services.tools.base import BaseTool
 from src.services.tools.metric_view_deployer_utils.request_auth import (
     HeaderSource,
+    RequestAuth,
     SignInError,
     headers_now,
-    signed_headers,
 )
 from src.services.tools.metric_view_utils import reconciliation as recon
 from src.services.tools.metric_view_utils.raw_fields import (
@@ -236,7 +234,7 @@ def wait_for_statement(
     if state in _UNFINISHED:
         try:
             requests.post(
-                f"{url}/cancel", headers=headers, timeout=30
+                f"{url}/cancel", headers=headers_now(headers), timeout=30
             )  # same trusted host — nosemgrep: tmp.databricks.ssrf.requests-user-url
         except requests.RequestException:
             logger.warning(
@@ -364,27 +362,15 @@ class UCMVReconciliationTool(BaseTool):
     def _authenticate_databricks(
         host_override: Optional[str] = None,
     ) -> Optional[AuthContext]:
-        """Resolve a Databricks AuthContext (OBO -> PAT -> SPN), off the event loop."""
-        from src.utils.databricks_auth import get_auth_context
+        """Resolve a Databricks AuthContext (OBO -> PAT -> SPN), once per run.
 
-        def _run_in_thread() -> Optional[AuthContext]:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                return loop.run_until_complete(get_auth_context())
-            finally:
-                loop.close()
-                asyncio.set_event_loop(None)
+        Through ``resolve_tool_auth``: the sign-in runs on a bounded worker loop with
+        the caller's ContextVars, and a timeout returns instead of waiting for the
+        worker (a ``with ThreadPoolExecutor`` join here used to hang the run).
+        """
+        from src.services.tools.databricks_tool_utils.auth import resolve_tool_auth
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            auth: Optional[AuthContext] = executor.submit(_run_in_thread).result(
-                timeout=30
-            )
-        # The override may only name the credential's OWN workspace: the SQL
-        # request carries that credential's bearer token.
-        from src.services.tools.databricks_tool_utils.auth import apply_host_override
-
-        return apply_host_override(auth, host_override)
+        return resolve_tool_auth(host_override)
 
     def _build_sql_executor(
         self, warehouse_id: str, host_override: Optional[str]
@@ -396,9 +382,8 @@ class UCMVReconciliationTool(BaseTool):
         if not workspace_url:
             raise RuntimeError("workspace_url not configured")
 
-        def request_headers() -> dict:
-            # Signed in again per request: a reconciliation run can outlast its token.
-            return self._request_headers(host_override, workspace_url)
+        # Asks for the token again per request: a reconciliation run can outlast it.
+        request_headers = RequestAuth(auth)
 
         # SSRF check — fail closed.
         try:
@@ -410,15 +395,6 @@ class UCMVReconciliationTool(BaseTool):
         if not trusted:
             raise RuntimeError(f"Untrusted Databricks host: {workspace_url}")
         return _SQLExecutor(workspace_url, warehouse_id, request_headers)
-
-    def _request_headers(
-        self, host_override: Optional[str], workspace_url: str
-    ) -> dict:
-        """Headers for one request, signed in again now (see ``request_auth``)."""
-        return signed_headers(
-            lambda: self._authenticate_databricks(host_override=host_override),
-            workspace_url,
-        )
 
     def _build_pbi_executor(
         self, kwargs: Mapping[str, object], mapping: recon.UCMVMapping
