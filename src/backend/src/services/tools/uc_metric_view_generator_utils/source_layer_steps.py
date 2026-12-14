@@ -12,6 +12,10 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from src.services.tools.metric_view_utils.source_layer_binding import (
+    read_from_source_layer,
+)
+
 if TYPE_CHECKING:
     from src.services.tools.metric_view_utils.data_classes import TableInfo
     from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
@@ -26,6 +30,18 @@ class SourceLayerOutputs:
     source_layer_ddl: dict = field(default_factory=dict)
     pbi_only_ingestion_tasks: list = field(default_factory=list)
     pbi_validation: dict = field(default_factory=dict)
+    # True when the metric views read the layer. The DDL is emitted in every run (the
+    # reconciliation loop's probe uses it), but the deployer creates it only in read mode.
+    read_mode: bool = False
+
+    def answer(self) -> dict:
+        """The generator's answer keys this step builds."""
+        return {
+            "source_layer_ddl": self.source_layer_ddl,
+            "source_layer_read_mode": self.read_mode,
+            "pbi_only_ingestion_tasks": self.pbi_only_ingestion_tasks,
+            "pbi_validation": self.pbi_validation,
+        }
 
 
 def build_source_layer_outputs(
@@ -43,7 +59,7 @@ def build_source_layer_outputs(
     pbi_api_base_url: str | None,
 ) -> SourceLayerOutputs:
     """Build the source-layer DDL, ingestion tasks and validation report (fail-open)."""
-    outputs = SourceLayerOutputs()
+    outputs = SourceLayerOutputs(read_mode=read_from_source_layer(config))
     try:
         from src.services.tools.metric_view_utils.source_artifacts import (
             build_source_layer,

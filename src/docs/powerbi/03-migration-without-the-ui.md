@@ -186,7 +186,7 @@ runs:
       UC Metric View Generator:
         config_json: ${file:pipeline_config.reviewed.json}   # was ${output:config/pipeline_config.json}
 
-  # Only if generate should use read mode too: the loop must run, or nothing builds the layer.
+  # Optional: the loop also builds the layer during generate and compares it with Power BI (slower).
   generate:
     tool_configs:
       UC Metric View Generator:
@@ -218,7 +218,7 @@ jq '. + {"read_from_source_layer": true, "source_layer_naming": "src_prefix"}' \
   out/config/pipeline_config.json > pipeline_config.reviewed.json
 ```
 
-Then, in `kasal.yml`, point `config_json` of the runs that build the layer at the copy: `benchmark` and any run with the reconciliation loop (see *Which runs build the source layer* below). A `generate` run needs the loop switched on as well; on its own it does not build the layer, and its views would be refused on deploy. Replace the existing line of each run; do not add a second key:
+Then, in `kasal.yml`, point `config_json` of the runs that build the layer at the copy: `benchmark` and any run with the reconciliation loop (see *Which runs build the source layer* below). The `generate` run reads the same copy, so its answer says the metric views read the layer, and the deploy run creates the layer from the DDL that `generate` writes. Replace the existing line of each run; do not add a second key:
 
 ```yaml
 runs:
@@ -227,7 +227,7 @@ runs:
       UC Metric View Generator:
         config_json: ${file:pipeline_config.reviewed.json}   # was ${output:config/pipeline_config.json}
 
-  # Only if generate should use read mode too: the loop must run, or nothing builds the layer.
+  # Optional: the loop also builds the layer during generate and compares it with Power BI (slower).
   generate:
     tool_configs:
       UC Metric View Generator:
@@ -242,12 +242,12 @@ To add `multi_fact_views: conformed`, put it in the same copy. It changes the se
 
 **Which runs build the source layer.** The code decides this, not the scaffold:
 
-- Only the reconciliation loop deploys the source layer. The loop runs inside the generator when `enable_reconciliation` is `true`, or when `warehouse_id` is set and `enable_reconciliation` is not set, and the warehouse and the Power BI credentials are present. Then, before the metric views of each cycle, it deploys the layer's views into the run's catalog and schema, again only when their DDL changed (`services/tools/ucmv_iterative_recon.py`, `_deploy_layer_once`; `services/tools/ucmv_recon_source_layer.py`). Without the warehouse or the credentials the run is single-pass and no layer is built; the answer names what is missing in `reconciliation_skipped`.
-- `generate` on its own writes the layer's DDL into its answer (`source_layer_ddl`) and creates nothing.
-- `deploy` has no source-layer code. It creates the metric views and nothing else.
-- In the scaffold, `benchmark` is the only run with `enable_reconciliation: true` and `warehouse_id`, so it is the only run that builds the layer. `generate`, `deploy` and `pipeline` do not.
+- The reconciliation loop deploys the source layer during a run. The loop runs inside the generator when `enable_reconciliation` is `true`, or when `warehouse_id` is set and `enable_reconciliation` is not set, and the warehouse and the Power BI credentials are present. Then, before the metric views of each cycle, it deploys the layer's views into the run's catalog and schema, again only when their DDL changed (`services/tools/ucmv_iterative_recon.py`, `_deploy_layer_once`; `services/tools/ucmv_recon_source_layer.py`). Without the warehouse or the credentials the run is single-pass and no layer is built; the answer names what is missing in `reconciliation_skipped`.
+- `generate` writes the layer's DDL into its answer (`source_layer_ddl`, with `source_layer_read_mode`) and into `out/generate/source_layer_ddl.json`. That file holds `{}` unless read mode is on. `generate` creates nothing itself unless the loop runs.
+- `deploy` creates the layer's views before the metric views when it is given the DDL: `source_layer_ddl_json`, which the scaffold's deploy run reads from that file, or, in a flow, the generator's answer when read mode is on. With no DDL it creates the metric views only, as before. See [tool 88](./tool-88-metric-view-deployer.md#source-layer).
+- In the scaffold, `benchmark` is the only run with `enable_reconciliation: true` and `warehouse_id`, so it is the only run that builds the layer during the run. `deploy` creates the layer from the file `generate` wrote. `generate` and `pipeline` do not create it.
 
-So a plain `generate` then `deploy` with read mode on expects the layer to exist already in the target schema. `deploy` does not create it, so the views that read a missing view are expected to be refused on deploy. This combination has not been run headless. To have the loop build the layer into the target schema during `generate`, add `enable_reconciliation: true` and `warehouse_id: ${var:warehouse_id}` to that run's `UC Metric View Generator` tool configuration. The loop then also deploys each cycle and compares it with Power BI, which takes longer.
+So a plain `generate` then `deploy` with read mode on creates the layer: `deploy` reads `out/generate/source_layer_ddl.json` and creates the layer's views in the deploy's catalog and schema before the metric views. A dry run only lists them. Each view is reported under `source_layer` in the deploy's result. A metric view that reads a view not in place carries `source_layer_failed`, with the view and the reason. This path has not been run against a live warehouse yet. To have the loop build and compare the layer during `generate` as well, keep `enable_reconciliation: true` and `warehouse_id` on that run; it takes longer, and a deploy after it creates the same views again.
 
 **The pipeline run.** Its generator's `config_json` is `"{}"`, and a switch-only JSON there is kept on top of the config the flow hands over. So `config_json: '{"read_from_source_layer": true}'` works without a copy. The `pipeline` run does not build the layer (the rules above apply to it too).
 

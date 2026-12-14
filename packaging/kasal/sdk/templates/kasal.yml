@@ -153,8 +153,10 @@ runs:
   #    source_layer_naming (default src_prefix): src_prefix or table_name, the name of those views.
   #    Add them to the copy, e.g. with jq (the copy is never overwritten by `config`):
   #        jq '. + {"read_from_source_layer": true}' out/config/pipeline_config.json > pipeline_config.reviewed.json
-  #    The layer is built only by the reconciliation loop (enable_reconciliation with a warehouse,
-  #    see the benchmark run below), not by this run or by `deploy`. The copy is not updated by
+  #    This run writes the layer's DDL to out/generate/source_layer_ddl.json (empty unless read
+  #    mode is on), and `deploy` creates the layer's views before the metric views that read them.
+  #    The reconciliation loop (enable_reconciliation with a warehouse, see the benchmark run
+  #    below) also creates them, and compares the result with Power BI. The copy is not updated by
   #    `config`: after a model change, run `config` and make the copy again. See
   #    powerbi/03-migration-without-the-ui.md, "Settings that decide the result: the source layer".
   generate:
@@ -215,6 +217,10 @@ runs:
     tool_configs:
       Metric View Deployer:
         yaml_specs_json: ${output:generate/metric_views.json}
+        # The source-layer views the metric views read (empty unless read mode is on): created
+        # before the metric views, in dependency order. A view that could not be created is
+        # named on each metric view that reads it.
+        source_layer_ddl_json: ${output:generate/source_layer_ddl.json}
         catalog: ${var:catalog}
         schema_name: ${var:schema_name}
         warehouse_id: ${var:warehouse_id}

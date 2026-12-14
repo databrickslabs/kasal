@@ -1005,12 +1005,8 @@ class UCMetricViewGeneratorTool(BaseTool):
             **answer_notes(recon_skipped, pipeline, _get_json("source_columns_json")),
             # {view_name: {server, database, table}} — views backed by a live connection.
             "live_connections": live_connections,
-            # rec#3: one CREATE VIEW per PBI table the metric views sit on.
-            "source_layer_ddl": source_layers.source_layer_ddl,
-            # S8: tables sourced from Excel/SharePoint/Web/typed literals.
-            "pbi_only_ingestion_tasks": source_layers.pbi_only_ingestion_tasks,
-            # rec#4: validation-loop status ("skipped" until a PBI callback is wired).
-            "pbi_validation": source_layers.pbi_validation,
+            # rec#3 source-layer DDL (+ read mode), S8 ingestion tasks, rec#4 validation.
+            **source_layers.answer(),
             "report_scope": finalize_report_scope(_get_json("report_scope"), pipeline),
             "_diagnostics": diag,
             # Rerun pins: which measures kept their previous SQL (empty without previous_output).

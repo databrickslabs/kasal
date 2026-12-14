@@ -29,6 +29,12 @@ class MetricViewDeployerSchema(BaseModel):
         None,
         description="JSON dict of table_key → YAML string (from UC Metric View Generator)",
     )
+    source_layer_ddl_json: Optional[str] = Field(
+        None,
+        description="JSON dict of table → {ddl} from the generator's source_layer_ddl: the "
+        "source-layer views are created before the metric views. Not needed in a flow "
+        "(the generator's answer is read) or when the metric views do not read the layer.",
+    )
     catalog: Optional[str] = Field(None, description="Target UC catalog")
     schema_name: Optional[str] = Field(None, description="Target UC schema")
     # The options below default to None, not to their value: `run()` passes the

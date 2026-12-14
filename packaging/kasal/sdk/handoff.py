@@ -30,9 +30,11 @@ __all__ = [
     "CONFIG_KEY",
     "HANDOFF_FILES",
     "HANDOFF_KEYS",
+    "SOURCE_LAYER_FILE",
     "config_answer",
     "handoff_texts",
     "live_config_answer",
+    "source_layer_text",
 ]
 
 #: The key that makes an answer the config generator's.
@@ -48,6 +50,9 @@ HANDOFF_FILES: dict[str, str] = {
     "report_scope": "report_scope.json",
 }
 HANDOFF_KEYS: tuple[str, ...] = tuple(HANDOFF_FILES)
+#: The generate run's source-layer DDL (``source_layer_ddl`` of its answer), read by the deploy
+#: run as ``source_layer_ddl_json``: the views the metric views read, created before them.
+SOURCE_LAYER_FILE = "source_layer_ddl.json"
 
 _MAX_JSON_DEPTH = 6
 
@@ -110,3 +115,19 @@ def handoff_texts(answer: Mapping[str, Any]) -> dict[str, str]:
         elif isinstance(value, str) and value.strip():
             texts[name] = value
     return texts
+
+
+def source_layer_text(answer: Mapping[str, Any]) -> str | None:
+    """The file text the deploy run reads for the source layer, or None without an answer.
+
+    The DDL is written only when the metric views read the layer (the generator's
+    ``source_layer_read_mode``). Otherwise the file holds ``{}``: the generator emits the DDL
+    in every run, and a deploy must not create views nothing reads. The file always exists
+    when there is an answer, so the deploy run's reference resolves.
+    """
+    if not answer:
+        return None
+    ddl = answer.get("source_layer_ddl")
+    if answer.get("source_layer_read_mode") is not True or not isinstance(ddl, Mapping):
+        ddl = {}
+    return json.dumps(ddl, indent=2, ensure_ascii=False, default=str)

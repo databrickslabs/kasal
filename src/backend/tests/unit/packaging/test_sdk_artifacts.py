@@ -94,6 +94,7 @@ def test_a_metric_view_run_writes_every_deliverable(tmp_path):
         "traces.jsonl",
         "metric_views/ucm_fact_sales.yml",
         "metric_views.json",
+        "source_layer_ddl.json",
         "sql/ucm_fact_sales.sql",
         "mappings/ucm_fact_sales.mapping_candidates.yml",
         "pipeline_config.json",

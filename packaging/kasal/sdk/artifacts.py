@@ -95,8 +95,10 @@ from kasal.sdk.dashboard_files import CONSUMED_FILES, DASHBOARD_FILES, dashboard
 from kasal.sdk.handoff import (
     CONFIG_KEY,
     HANDOFF_FILES,
+    SOURCE_LAYER_FILE,
     handoff_texts,
     live_config_answer,
+    source_layer_text,
 )
 from kasal.sdk.redaction import (
     MIN_SECRET_LENGTH,
@@ -145,6 +147,7 @@ ARTIFACT_FILES = frozenset(
         "review.csv",
         "scope.csv",
         *HANDOFF_FILES.values(),
+        SOURCE_LAYER_FILE,
         *DASHBOARD_FILES,
     }
 )
@@ -676,7 +679,10 @@ def write_run_outputs(
     consumed = _consumed_files(history, live)
     handoff = set(HANDOFF_FILES.values())
     # A partial read: what the next run would build on is not written at all.
+    layer = source_layer_text(answer)
     withheld = sorted(consumed) if flags.degraded else []
+    if flags.degraded and layer is not None:
+        withheld = sorted([*withheld, SOURCE_LAYER_FILE])
     for name, text in consumed.items():
         if name in withheld:
             continue
@@ -686,6 +692,12 @@ def write_run_outputs(
             # A hand-off file is the value and nothing else: the generator
             # tells "no measures handed over" by the exact text `[]`.
             writer.write(name, text, exact=name in handoff)
+
+    if layer is not None and SOURCE_LAYER_FILE not in withheld:
+        if holds_secret(layer, needles):
+            skipped.append(SOURCE_LAYER_FILE)
+        else:
+            writer.write(SOURCE_LAYER_FILE, layer)
 
     reports = _report_texts(answer)
     for name, text in reports.items():

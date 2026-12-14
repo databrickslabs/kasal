@@ -62,6 +62,7 @@ If dry_run=false:
 | `group_by`, `timing`, `slow_threshold_s` | No | - | `check` only: group the test query, measure duration, flag slow measures |
 | `min_reconciled_pct` | No | - | Tool configuration only (not an argument an agent can pass). Deploy only the views that were compared with Power BI and reached this share of matching cells; the others are reported as skipped with the reason. Needs a verify-numbers output as input; without one every view is held back |
 | `external_dimensions` | No | `keep` | Tool configuration only. What a redeploy does with dimensions that only the deployed view has: `keep`, `overwrite` or `ask`. Any other value is an error and nothing runs |
+| `source_layer_ddl_json` | No | - | The source-layer views the metric views read: the generator's `source_layer_ddl` as JSON, `{table: {"ddl": ...}}`. Created before the metric views, in dependency order. Not needed in a flow (the generator's answer is read when its read mode is on). See [Source layer](#source-layer) |
 | `publish_handoff` | No | `false` | Tool configuration only. `true`: add the section `power_bi_publish_handoff` to the result of a real deploy. Guidance only, Kasal calls nothing |
 | `flag_unreconciled_measures` | No | `false` | Tool configuration only. Add a note to the comment of every measure that is below the review bar or was not compared, e.g. `[Not reconciled with Power BI: 66.7 % of cells match]` |
 
@@ -240,6 +241,46 @@ The section contains the following fields:
 | `after_publishing` | That added dimensions show up as `external_additive_change` and survive a redeploy |
 
 The two checks (`no dimension`, shared measure names) are requirements the public documentation states and that can be read from the YAML alone. The product applies further rules when it publishes, for example it drops measures that read a column not declared as a dimension. A dry run has no handoff section.
+
+## Source layer
+
+In read mode (`read_from_source_layer`) each metric view reads a view of its Power BI table, built from the table's Power Query. The generator emits those views as `source_layer_ddl`. Before this section existed, only the reconciliation loop created them: a plain `generate` then `deploy` refused every metric view that read a missing view.
+
+**Where the DDL comes from.** Two ways, in this order:
+
+- `source_layer_ddl_json`, the deployer's input. The headless scaffold passes `${output:generate/source_layer_ddl.json}`, which the generate run writes: the DDL when the metric views read the layer, `{}` otherwise.
+- In a flow, the generator's answer in `ucmv_output`, when its `source_layer_read_mode` is `true`.
+
+With no DDL, or with `{}`, the deployer does what it did before: it creates the metric views and nothing else. The result then has no `source_layer` section.
+
+**What it does.** Before the first metric view:
+
+- Each statement is checked first. It must be one `CREATE [OR REPLACE] [MATERIALIZED] VIEW` of a name, with no other statement, `DROP`, `DELETE`, `INSERT`, `UPDATE`, `MERGE`, `GRANT`, `REVOKE`, `ALTER` or similar in it. A statement that fails is not sent, and is reported as `not sent: ...`.
+- The schema is created once (`CREATE SCHEMA IF NOT EXISTS`), then the views run in dependency order through the same session, authentication and host check as the metric views. A view that fails does not stop the others.
+- `catalog_remap` applies to the DDL as well as to the YAML, so the layer and the metric views name the same catalogs.
+- The layer is created only when at least one metric view is to be deployed (a view held back by the reconciliation gate does not cause it).
+
+**The result.** The deploy result gains `source_layer`:
+
+```json
+{
+  "dry_run": false,
+  "views": {
+    "Dim": {"status": "deployed", "view_name": "my_catalog.metrics.src_dim"},
+    "Fact": {"status": "error", "view_name": "my_catalog.metrics.src_fact", "message": "[UNRESOLVED_COLUMN] ..."}
+  }
+}
+```
+
+Statuses: `deployed`, `validated` (dry run), `error`, `not_created`. A dry run lists the views it would create and sends nothing (no session is opened). A view that could not be created is also named on each metric view that reads it:
+
+```json
+"region": {"status": "error", "source_layer_failed": {"my_catalog.metrics.src_dim": "[UNRESOLVED_COLUMN] ..."}}
+```
+
+The metric view is still deployed. It fails there, or it succeeds on a view that an earlier run created.
+
+**Limits.** The DDL carries the full names of its views. The schema is ensured only for the deployer's `catalog` and `schema_name`, so a layer whose views target another schema needs that schema to exist already; the view then fails with the warehouse's message. Materialized views are re-created on each deploy, which is a full refresh. The path is covered by unit tests with a mocked SQL runner. It has not been run against a live warehouse.
 
 ## After deployment
 

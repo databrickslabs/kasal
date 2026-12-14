@@ -269,7 +269,10 @@ def test_runs_hand_their_files_on_through_the_output_folder(scaffold: Path) -> N
     assert options["result_as_answer"] is True
     config = settings.runs["config"].tool_configs["Pipeline Config Generator"]
     assert config["result_as_answer"] is True
-    assert hand_offs("deploy") == [("generate", "metric_views.json")]
+    assert hand_offs("deploy") == [
+        ("generate", "metric_views.json"),
+        ("generate", "source_layer_ddl.json"),
+    ]
     assert "${file:" not in "".join(
         line
         for line in (scaffold / "kasal.yml").read_text().splitlines()

@@ -126,6 +126,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
         {
             "catalog",
             "catalog_remap",
+            "source_layer_ddl_json",
             "databricks_host",
             "dry_run",
             "external_dimensions",

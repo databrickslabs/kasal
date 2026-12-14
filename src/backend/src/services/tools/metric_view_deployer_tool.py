@@ -14,7 +14,6 @@ import logging
 import re as _re
 import time
 import urllib.parse
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional, Type
 
@@ -54,6 +53,9 @@ from src.services.tools.metric_view_deployer_utils.schema import (
 from src.services.tools.metric_view_deployer_utils.schema import (
     MetricViewDeployerSchema,
 )
+from src.services.tools.metric_view_deployer_utils.source_layer import (
+    plan_source_layer,
+)
 from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     SqlRunner,
     first_cell,
@@ -64,7 +66,11 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
 )
 from src.services.tools.metric_view_deployer_utils.transient import http_failure
 from src.services.tools.metric_view_deployer_utils.yaml_safety import yaml_is_safe
-from src.services.tools.metric_view_utils.raw_fields import as_map, opt_str
+from src.services.tools.metric_view_deployer_utils.yaml_specs import (
+    apply_catalog_remap,
+    resolve_yaml_specs,
+)
+from src.services.tools.metric_view_utils.raw_fields import opt_str
 
 if TYPE_CHECKING:
     from src.utils.databricks_auth import AuthContext
@@ -90,6 +96,15 @@ class _RunOptions:
     timing: bool
     slow_s: float
     external_dimensions: str = "keep"
+
+    def deploy_base(self) -> dict[str, object]:
+        """The namespace and session settings a source-layer deploy runs under."""
+        return {
+            "catalog": self.catalog,
+            "schema_name": self.schema,
+            "databricks_host": self.host_override or "",
+            "warehouse_id": self.warehouse_id,
+        }
 
 
 @dataclass
@@ -160,6 +175,7 @@ class MetricViewDeployerTool(BaseTool):
             "flag_unreconciled_measures",
             "external_dimensions",
             "publish_handoff",
+            "source_layer_ddl_json",
         )
         # Always seed ucmv_output so flow_methods.py injection check fires
         default_config: dict = {"ucmv_output": None}
@@ -384,93 +400,6 @@ class MetricViewDeployerTool(BaseTool):
             **result,
             **self._compare_schema(declared_m, declared_d, deployed_m, deployed_d),
         }
-
-    @staticmethod
-    def _resolve_yaml_specs(
-        yaml_raw: object, ucmv_raw: object
-    ) -> tuple[dict[str, object], Optional[str]]:
-        """Pick the YAML specs to deploy: a manual ``yaml_specs_json`` upload wins
-        over the flow-injected ``ucmv_output``. Returns ``(specs, error)``."""
-        yaml_specs: dict[str, object] = {}
-        # 1. Manual upload takes priority (explicit override)
-        if yaml_raw and yaml_raw != "{}":
-            try:
-                parsed = json.loads(yaml_raw) if isinstance(yaml_raw, str) else yaml_raw
-                if isinstance(parsed, dict) and parsed:
-                    yaml_specs = dict(parsed)
-                    logger.info(
-                        "[MVDeployer] Using manual yaml_specs_json: %s views",
-                        len(yaml_specs),
-                    )
-            except json.JSONDecodeError as e:
-                return {}, f"Invalid JSON in yaml_specs_json: {e}"
-
-        # 2. Fall back to flow-injected ucmv_output
-        if not yaml_specs and ucmv_raw:
-            try:
-                ucmv = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-            except json.JSONDecodeError as e:
-                logger.warning("[MVDeployer] Could not parse ucmv_output: %s", e)
-            else:
-                if isinstance(ucmv, Mapping):
-                    yaml_dict = as_map(ucmv).get("yaml")
-                    if isinstance(yaml_dict, dict):
-                        yaml_specs = dict(yaml_dict)
-                    logger.info(
-                        "[MVDeployer] Using flow ucmv_output: %s views",
-                        len(yaml_specs),
-                    )
-                else:
-                    logger.warning(
-                        "[MVDeployer] Could not parse ucmv_output: not a JSON object"
-                    )
-        return yaml_specs, None
-
-    @staticmethod
-    def _apply_catalog_remap(
-        yaml_specs: dict[str, object], remap_raw: object
-    ) -> dict[str, object]:
-        """Replace source catalog names in every YAML spec (best-effort: a failure
-        logs a warning and leaves the specs untouched)."""
-        if not remap_raw:
-            return yaml_specs
-        try:
-            remap = json.loads(remap_raw) if isinstance(remap_raw, str) else remap_raw
-            if isinstance(remap, dict):
-                # SEC #7: validate both sides are plain (optionally dotted)
-                # identifiers before a blind substring replace into the YAML —
-                # config/agent-supplied new_cat must not inject arbitrary text.
-                _ident = _re.compile(r"^[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*$")
-                safe_remap = {
-                    old: new
-                    for old, new in remap.items()
-                    if isinstance(old, str)
-                    and isinstance(new, str)
-                    and _ident.match(old)
-                    and _ident.match(new)
-                }
-                dropped = set(remap) - set(safe_remap)
-                if dropped:
-                    logger.warning(
-                        "[MVDeployer] Ignoring catalog_remap entries with "
-                        "non-identifier values: %s",
-                        sorted(dropped),
-                    )
-                remapped: dict[str, object] = {}
-                for k, v in yaml_specs.items():
-                    text = v
-                    for old_cat, new_cat in safe_remap.items():
-                        if not isinstance(text, str):
-                            raise TypeError(f"YAML spec {k!r} is not text")
-                        text = text.replace(old_cat, new_cat)
-                    remapped[k] = text
-                logger.info("[MVDeployer] Applied catalog remap: %s", safe_remap)
-                return remapped
-        except Exception as e:
-            logger.warning(
-                "[MVDeployer] Could not apply catalog_remap: %s", e, exc_info=True
-            )
-        return yaml_specs
 
     # ── Run steps ────────────────────────────────────────────────────────────
 
@@ -761,7 +690,7 @@ class MetricViewDeployerTool(BaseTool):
         )
 
         # ── Parse yaml specs — manual upload wins over flow injection ────────
-        yaml_specs, spec_error = self._resolve_yaml_specs(
+        yaml_specs, spec_error = resolve_yaml_specs(
             _get("yaml_specs_json") or "{}", _get("ucmv_output")
         )
         if spec_error:
@@ -774,19 +703,29 @@ class MetricViewDeployerTool(BaseTool):
             )
 
         # ── Apply catalog remapping to every YAML spec ────────────────────────
-        yaml_specs = self._apply_catalog_remap(yaml_specs, _get("catalog_remap"))
+        yaml_specs = apply_catalog_remap(yaml_specs, _get("catalog_remap"))
 
         if mode != "deploy":
             return self._inspect_views(mode, yaml_specs, opts)
         # Opt-in: flag measures that did not reconcile; hold back views below the bar.
         yaml_specs, held = gate(yaml_specs, _get)
         wanted = {k: v for k, v in yaml_specs.items() if k not in held}
+        layer, layer_error = plan_source_layer(
+            _get("source_layer_ddl_json"), _get("ucmv_output"), _get("catalog_remap")
+        )
+        if layer_error:
+            return json.dumps({"error": layer_error})
+        if layer is not None and wanted:  # the layer first: the views read it
+            layer.create(self, opts.deploy_base(), dry_run)
         if dry_run:
             results = self._validate_views(wanted, opts)
         else:
             results = self._deploy_views(wanted, opts)
         results.update(held)
+        if layer is not None:
+            layer.annotate(results, wanted)
         handoff = self._default_config.get("publish_handoff")
-        return json.dumps(
-            deploy_output(results, dry_run, yaml_specs, handoff), indent=2
-        )
+        output = deploy_output(results, dry_run, yaml_specs, handoff)
+        if layer is not None:
+            output["source_layer"] = layer.section()
+        return json.dumps(output, indent=2)
