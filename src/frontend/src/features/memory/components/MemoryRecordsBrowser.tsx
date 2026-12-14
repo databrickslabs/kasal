@@ -58,6 +58,7 @@ import { apiClient } from '../../../shared/api/client';
 import { ConceptForceGraph } from './ConceptForceGraph';
 import { MemoryOntologyView } from './MemoryOntologyView';
 import { MemoryRecordMarkdown } from './MemoryRecordMarkdown';
+import { fetchRunMemoryTraces } from './memoryTraces';
 import { runService } from '../../../api/execution/ExecutionHistoryService';
 import { Run } from '../../../types/execution/run';
 import {
@@ -590,14 +591,9 @@ export const MemoryRecordsBrowser: React.FC<MemoryRecordsBrowserProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        // Only the run's memory_* rows, and ALL of them — the default page is
-        // 100 rows oldest-first and a long run's memory_write rows land last.
-        const resp = await apiClient.get<{
-          traces?: Array<{ event_type?: string; output?: unknown }>;
-        }>(`/traces/job/${selectedRunId}`, {
-          params: { limit: 15000, event_type_prefix: 'memory_' },
-        });
-        if (!cancelled) setTraceFacts(runTraceFacts(resp.data?.traces));
+        // Only the run's memory_* rows, and ALL of them, a page at a time.
+        const traces = await fetchRunMemoryTraces(selectedRunId, () => cancelled);
+        if (!cancelled) setTraceFacts(runTraceFacts(traces));
       } catch {
         if (!cancelled) setTraceFacts(EMPTY_RUN_TRACE_FACTS);
       }

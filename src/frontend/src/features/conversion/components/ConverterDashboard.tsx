@@ -95,7 +95,8 @@ export const ConverterDashboard: React.FC = () => {
       if (tabValue === 0) {
         // Load history and statistics
         const [historyData, statsData] = await Promise.all([
-          ConverterService.listHistory({ limit: 100 }),
+          // Lean rows: output_data (YAML/SQL, often MBs) is read per row on "view".
+          ConverterService.listHistory({ limit: 100, include_output_data: false }),
           ConverterService.getStatistics(30),
         ]);
         setHistory(historyData.history);
@@ -119,6 +120,17 @@ export const ConverterDashboard: React.FC = () => {
   const handleViewDetails = (item: any) => {
     setDetailsContent(item);
     setDetailsDialogOpen(true);
+  };
+
+  // History rows are listed without output_data; read the one being viewed.
+  const handleViewHistoryDetails = async (entry: ConversionHistory) => {
+    handleViewDetails(entry);
+    try {
+      const full = await ConverterService.getHistory(entry.id);
+      setDetailsContent((shown: unknown) => (shown === entry ? full : shown));
+    } catch (error) {
+      toast.error(`Failed to load the conversion output: ${error instanceof Error ? error.message : String(error)}`);
+    }
   };
 
   const handleCancelJob = async (jobId: string) => {
@@ -276,7 +288,7 @@ export const ConverterDashboard: React.FC = () => {
                   <TableCell>{entry.execution_time_ms ? `${entry.execution_time_ms}ms` : '-'}</TableCell>
                   <TableCell>{format(new Date(entry.created_at), 'MMM dd, HH:mm')}</TableCell>
                   <TableCell>
-                    <IconButton size="small" onClick={() => handleViewDetails(entry)}>
+                    <IconButton size="small" onClick={() => void handleViewHistoryDetails(entry)}>
                       <ViewIcon />
                     </IconButton>
                   </TableCell>
