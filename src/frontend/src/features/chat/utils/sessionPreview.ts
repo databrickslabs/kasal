@@ -20,17 +20,21 @@ import type { PreviewContent } from '../types/preview';
 // Results can be large, so switching sessions back and forth must not re-fetch.
 const resultCache = new Map<string, unknown>();
 
+/**
+ * Concurrent callers share the in-flight request inside getExecution. Only a
+ * settled answer is cached: a failed fetch is not remembered as "no result", so
+ * the next derivation asks again.
+ */
 async function fetchResult(jobId: string): Promise<unknown> {
   if (resultCache.has(jobId)) return resultCache.get(jobId) ?? null;
-  let result: unknown = null;
   try {
     const exec = await getExecution(jobId);
-    result = (exec as { result?: unknown })?.result ?? null;
+    const result = (exec as { result?: unknown })?.result ?? null;
+    resultCache.set(jobId, result);
+    return result;
   } catch {
-    result = null; // best-effort — a missing/failed fetch just yields no preview
+    return null; // best-effort — a missing/failed fetch just yields no preview
   }
-  resultCache.set(jobId, result);
-  return result;
 }
 
 
@@ -56,7 +60,12 @@ export async function deriveSessionPreviews(
     const hasLocal = m.resultType === 'a2ui' && m.resultData != null && toSurface(m.resultData) != null;
     if (!hasLocal) toFetch.push(m.executionId);
   }
-  await Promise.all(toFetch.map((jobId) => fetchResult(jobId)));
+  // Keep each prefetched answer, including a failed (null) one, so the loop
+  // below does not ask the same run a second time within this derivation.
+  const prefetched = new Map<string, unknown>();
+  await Promise.all(
+    toFetch.map(async (jobId) => prefetched.set(jobId, await fetchResult(jobId))),
+  );
 
   const seen = new Set<string>();
   const history: PreviewContent[] = [];
@@ -72,7 +81,9 @@ export async function deriveSessionPreviews(
       seen.add(m.executionId);
       let surface = local;
       if (!surface) {
-        const result = await fetchResult(m.executionId);
+        const result = prefetched.has(m.executionId)
+          ? prefetched.get(m.executionId)
+          : await fetchResult(m.executionId);
         if (result) surface = toSurface(result);
       }
       if (surface) {

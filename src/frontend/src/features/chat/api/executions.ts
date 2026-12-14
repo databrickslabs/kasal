@@ -1,5 +1,7 @@
 import { getClient } from './client';
 import { Execution, ExecutionConfig } from '../types/execution';
+import { shareInFlight } from '../../../shared/api/inFlight';
+import { executionRowKey } from '../../../shared/api/executionRow';
 
 export async function createExecution(
   config: ExecutionConfig
@@ -28,9 +30,30 @@ export async function getExecutionStatus(id: string): Promise<Execution> {
  * omits the result), this hits /executions/{id}. Used to derive the chat
  * preview on demand from the stored result instead of a separate preview copy.
  */
-export async function getExecution(id: string): Promise<Execution> {
-  const response = await getClient().get<Execution>(`/executions/${id}`);
-  return response.data;
+export interface GetExecutionOptions {
+  /** false omits the (possibly multi-MB) result; the row comes back with result null. */
+  includeResult?: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * Concurrent callers for the same run and the same shape share one request
+ * (see shared/api/inFlight). Lean and full reads use different keys so a
+ * status-only poll never answers a caller that needs the result.
+ */
+export function getExecution(id: string, options: GetExecutionOptions = {}): Promise<Execution> {
+  const includeResult = options.includeResult !== false;
+  return shareInFlight(
+    executionRowKey(id, includeResult),
+    async () => {
+      const url = `/executions/${id}`;
+      const response = includeResult
+        ? await getClient().get<Execution>(url)
+        : await getClient().get<Execution>(url, { params: { include_result: false } });
+      return response.data;
+    },
+    options.signal,
+  );
 }
 
 export async function stopExecution(id: string): Promise<void> {

@@ -6,15 +6,16 @@ import { Node, Edge } from 'reactflow';
 import { AgentYaml } from '../../types/workflow/crewPayload';
 
 // Mock dependencies
-vi.mock('../../shared/api/client', () => ({
-  apiClient: {
+vi.mock('../../shared/api/client', () => {
+  const apiClient = {
     get: vi.fn(),
     post: vi.fn(),
     put: vi.fn(),
     delete: vi.fn(),
     patch: vi.fn(),
-  },
-}));
+  };
+  return { apiClient, default: apiClient };
+});
 
 vi.mock('../config/ModelService', () => ({
   ModelService: {

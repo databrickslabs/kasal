@@ -47,6 +47,18 @@ describe('deriveSessionPreviews', () => {
     expect(mockedGet).toHaveBeenCalledTimes(1);
   });
 
+  it('does not cache a failed fetch — the next derivation asks again', async () => {
+    mockedGet.mockRejectedValueOnce(new Error('offline'));
+    mockedGet.mockResolvedValueOnce({ id: 'job-retry', result: doc } as never);
+
+    const first = await deriveSessionPreviews([msg('m1', 'job-retry')]);
+    const second = await deriveSessionPreviews([msg('m1', 'job-retry')]);
+
+    expect(first.history).toHaveLength(0);
+    expect(second.history).toHaveLength(1);
+    expect(mockedGet).toHaveBeenCalledTimes(2);
+  });
+
   it('skips runs whose result has no A2UI surface', async () => {
     mockedGet.mockResolvedValue({ id: 'job-plain', result: { output: 'just text' } } as never);
     const { history, current } = await deriveSessionPreviews([msg('m1', 'job-plain')]);

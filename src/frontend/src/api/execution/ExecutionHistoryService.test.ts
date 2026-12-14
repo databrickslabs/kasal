@@ -13,11 +13,10 @@ import { calculateDuration, calculateDurationFromTraces, Run } from './Execution
 import apiClient from '../../shared/api/client';
 
 // Mock the API client
-vi.mock('../../shared/api/client', () => ({
-  default: {
-    get: vi.fn(),
-  },
-}));
+vi.mock('../../shared/api/client', () => {
+  const apiClient = { get: vi.fn() };
+  return { default: apiClient, apiClient };
+});
 
 const mockGet = apiClient.get as Mock;
 

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { apiClient } from '../../shared/api/client';
+import { fetchExecutionRow } from '../../shared/api/executionRow';
 import { Node, Edge } from 'reactflow';
 import { AgentYaml, TaskYaml } from '../../types/workflow/crewPayload';
 import { Task } from '../../types/workflow/task';
@@ -517,10 +518,7 @@ export class JobExecutionService {
 
   async getJobStatus(jobId: string): Promise<JobResponse> {
     try {
-      const response = await apiClient.get<JobResponse>(
-        `/executions/${jobId}`
-      );
-      return response.data;
+      return await fetchExecutionRow<JobResponse>(jobId);
     } catch (error) {
       console.error('Error fetching job status:', error);
       throw error;

@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../../shared/api/client';
 import { DeckService } from './DeckService';
 
-vi.mock('../../shared/api/client', () => ({ apiClient: { post: vi.fn(), get: vi.fn() } }));
+vi.mock('../../shared/api/client', () => {
+  const apiClient = { post: vi.fn(), get: vi.fn() };
+  return { apiClient, default: apiClient };
+});
 vi.mock('../../features/chat/store/executionStore', () => ({
   useExecutionStore: { getState: () => ({ selectedMcpServers: ['browser'], selectedAgentBricksEndpoints: ['researcher'], selectedSkills: ['research'] }) },
 }));

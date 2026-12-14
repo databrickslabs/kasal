@@ -1,4 +1,5 @@
 import apiClient from '../../shared/api/client';
+import { fetchExecutionRow } from '../../shared/api/executionRow';
 import { Run, RunsResponse } from '../../types/execution/run';
 import type { Trace } from '../../types/execution/trace';
 
@@ -435,8 +436,8 @@ export class RunService {
       if (await this.checkApiAvailability()) {
         try {
           // Direct API endpoint by UUID
-          const directResponse = await apiClient.get(`/executions/${jobId}`);
-          return this.convertToRun(directResponse.data);
+          const row = await fetchExecutionRow(jobId);
+          return this.convertToRun(row);
         } catch {
           // No bulk fallback here: run-status reconciliation polls this every
           // 10s, and fetching 100 full rows per miss costs far more than
