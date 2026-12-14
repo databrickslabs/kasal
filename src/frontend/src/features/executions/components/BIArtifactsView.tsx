@@ -31,16 +31,25 @@ const BIArtifactsView: React.FC<BIArtifactsViewProps> = ({ jobId }) => {
     let cancelled = false;
     (async () => {
       try {
-        const resp = await ConverterService.listHistory({ execution_id: jobId, limit: 20 });
+        // Lean list (no payloads); each record's output is read by id below.
+        const resp = await ConverterService.listHistory({
+          execution_id: jobId,
+          limit: 20,
+          include_output_data: false,
+        });
         const rows = resp.history || [];
+        const newestFirst = (a: { created_at: string }, b: { created_at: string }) =>
+          (a.created_at < b.created_at ? 1 : -1);
         // Newest UC Metric View record that actually carries YAML.
-        const ucmvRec = rows
-          .filter((r) => r.target_format === 'uc_metrics' && r.output_data?.yaml)
-          .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0];
+        const ucmvRec = await ConverterService.firstHistoryWithOutput(
+          rows.filter((r) => r.target_format === 'uc_metrics').sort(newestFirst),
+          (output) => Boolean(output.yaml),
+        );
         // Newest Pipeline Config record.
-        const cfgRec = rows
+        const cfgCandidate = rows
           .filter((r) => r.target_format === 'pipeline_config')
-          .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))[0];
+          .sort(newestFirst)[0];
+        const cfgRec = cfgCandidate ? await ConverterService.getHistory(cfgCandidate.id) : undefined;
         if (cancelled) return;
         if (ucmvRec?.output_data?.yaml) {
           setUcmv({

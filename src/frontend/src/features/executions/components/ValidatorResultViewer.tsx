@@ -198,9 +198,11 @@ const ValidatorResultViewer: React.FC<{ result: ValidatorResult; jobId?: string 
           execution_id: jobId,
           target_format: 'uc_metrics',
           limit: 5,
+          include_output_data: false,
         });
-        const rec = (resp.history || []).find(
-          (h) => h.output_data?.yaml && Object.keys(h.output_data.yaml).length > 0,
+        const rec = await ConverterService.firstHistoryWithOutput(
+          resp.history || [],
+          (output) => Boolean(output.yaml) && Object.keys(output.yaml).length > 0,
         );
         if (!cancelled && rec?.output_data) {
           setFetchedYaml(rec.output_data.yaml as Record<string, string>);

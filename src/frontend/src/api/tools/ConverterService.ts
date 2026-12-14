@@ -54,6 +54,24 @@ export class ConverterService {
   }
 
   /**
+   * The first row, in the given order, whose full output passes `accept`.
+   *
+   * Lean lists omit output_data, so a caller that needs a payload picks the
+   * row from the list and reads that one row's output by id. Rows are read one
+   * at a time, newest first, and only until one passes.
+   */
+  static async firstHistoryWithOutput(
+    rows: ConversionHistory[],
+    accept: (output: Record<string, any>) => boolean,
+  ): Promise<ConversionHistory | undefined> {
+    for (const row of rows) {
+      const full = await this.getHistory(row.id);
+      if (full.output_data && accept(full.output_data)) return full;
+    }
+    return undefined;
+  }
+
+  /**
    * Update conversion history
    */
   static async updateHistory(
@@ -82,6 +100,7 @@ export class ConverterService {
       if (filters.execution_id) params.append('execution_id', filters.execution_id);
       if (filters.limit) params.append('limit', filters.limit.toString());
       if (filters.offset) params.append('offset', filters.offset.toString());
+      if (filters.include_output_data === false) params.append('include_output_data', 'false');
     }
 
     const response = await apiClient.get<ConversionHistoryListResponse>(

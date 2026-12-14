@@ -77,10 +77,13 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ data, messageId, onDecision
         execution_id: data.job_id,
         target_format: 'pipeline_config',
         limit: 5,
+        include_output_data: false,
       });
+      // The config payload is read per row, only for the row that carries it.
+      const rows = resp.history || [];
       const rec =
-        (resp.history || []).find((h) => h.output_data?.proposed_config) ||
-        (resp.history || [])[0];
+        (await ConverterService.firstHistoryWithOutput(rows, (output) => Boolean(output.proposed_config))) ??
+        (rows[0] ? await ConverterService.getHistory(rows[0].id) : undefined);
       const config = rec?.output_data?.proposed_config ?? rec?.output_data ?? {};
       navigate('/config-editor', {
         state: {
