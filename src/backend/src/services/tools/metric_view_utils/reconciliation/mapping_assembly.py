@@ -104,6 +104,18 @@ def view_aliases(
     return out
 
 
+#: The line the generator writes for a PBI fact it could not determine (its ``pbi_ucmv_mapping``
+#: draft): such a draft has no comparable fact, so it is not compared.
+_UNFILLED_DRAFT = re.compile(r"^\s*pbi_fact_table:\s*TODO\b", re.MULTILINE)
+
+
+def draft_reason(mapping: object) -> str:
+    """Why a mapping text the generator produced is not compared ("" when it may be)."""
+    if isinstance(mapping, str) and _UNFILLED_DRAFT.search(mapping):
+        return "a draft mapping (its PBI fact table is TODO); not compared"
+    return ""
+
+
 def mapping_fits_view(mapping: object, yaml_text: object) -> str:
     """Why a supplied mapping does not fit the deployed view, "" when it does: every view
     column it names (the compared dimension, the period) must be a dimension of the view.

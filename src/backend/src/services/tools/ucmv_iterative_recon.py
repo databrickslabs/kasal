@@ -31,6 +31,9 @@ from src.services.tools.metric_view_utils.raw_fields import (
 from src.services.tools.metric_view_utils.reconciliation import (
     run_reconciliation_loop,
 )
+from src.services.tools.metric_view_utils.reconciliation.combined_binding import (
+    pbi_fact_by_view,
+)
 from src.services.tools.metric_view_utils.reconciliation.loop import (
     LoopResult,
     not_sent_views,
@@ -458,13 +461,17 @@ def _final_mappings(
     result: object, cycle_mappings: list[dict[str, object]]
 ) -> dict[str, object]:
     """Per view, the mapping of the cycle its final YAML comes from (best_by_view), else the
-    last cycle's."""
+    last cycle's. A view that was refused or never sent is not listed: nothing to compare.
+    """
     if not cycle_mappings:
         return {}
     best = getattr(result, "best_by_view", {}) or {}
     final_yaml = getattr(result, "final_yaml", {}) or {}
+    not_deployed = set(refused_views(result)) | set(not_sent_views(result))
     out: dict[str, object] = {}
     for view in final_yaml:
+        if view in not_deployed:
+            continue
         cycle = as_int(as_map(best.get(view)).get("cycle")) or len(cycle_mappings)
         chosen = cycle_mappings[min(max(cycle, 1), len(cycle_mappings)) - 1]
         if view in chosen:
@@ -531,6 +538,7 @@ def _fitting_given(
     """The supplied mappings of this cycle's views that fit their deployed YAML, and why
     the others do not (a dimension the view no longer has under that name)."""
     from src.services.tools.metric_view_utils.reconciliation.mapping_assembly import (
+        draft_reason,
         mapping_fits_view,
     )
 
@@ -542,7 +550,7 @@ def _fitting_given(
         reason = (
             mapping_fits_view(mapping, yaml_specs[key])
             if isinstance(mapping, Mapping)
-            else ""
+            else draft_reason(mapping)
         )
         if reason:
             unfit[str(key)] = reason
@@ -552,13 +560,9 @@ def _fitting_given(
 
 
 def _combined_pbi_facts(generated: RawMap) -> dict[str, str]:
-    """Combined (two-fact) view -> the first of its facts, the Power BI table it is compared on."""
-    combined = as_map(as_map(generated.get("limitations")).get("combined_views"))
-    out: dict[str, str] = {}
-    for view, facts in combined.items():
-        if isinstance(facts, list) and facts:
-            out[str(view)] = str(facts[0])
-    return out
+    """Combined view -> the first of its facts, the Power BI table it is compared on (both the
+    cross-table and the multi-fact combined views; see ``combined_binding``)."""
+    return pbi_fact_by_view(generated.get("limitations"))
 
 
 def _healed(

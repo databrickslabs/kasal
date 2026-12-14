@@ -50,6 +50,7 @@ from .metadata_generator import MetadataGenerator
 from .pbi_parameter_resolver import PbiParameterResolver
 from .pipeline_results import build_results
 from .scan_columns import extract_columns_from_scan, extract_source_table_from_scan
+from .scan_data_parser import raw_m_by_table
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
 from .sourceless_tables import (
@@ -200,24 +201,10 @@ class MetricViewPipeline:
         self._translated_calc: dict[str, list[str]] | None = None
         self.inner_dim_joins = inner_dim_joins
         self.scan_data = scan_data or {}
-        # Raw Power Query M per table, for physical-name resolution (Gaps 1-3).
-        # Prefer the explicit map; otherwise recover it from scan_data if present.
-        self._mquery_expressions: dict[str, str] = dict(mquery_expressions or {})
-        if not self._mquery_expressions and self.scan_data:
-            for _k, _si in self.scan_data.items():
-                _m = (
-                    _si.get("raw_m_expression") or _si.get("m_expression")
-                    if isinstance(_si, dict)
-                    else getattr(_si, "raw_m_expression", None)
-                )
-                if _m:
-                    self._mquery_expressions[_k] = _m
-        # Fallback: config-gen ships the raw M per table in the config (no scan_data
-        # needed). Enables physical-name resolution + generated-view SQL in the flow.
-        if not self._mquery_expressions:
-            _cfg_m = self.config.get("table_mquery_expressions")
-            if isinstance(_cfg_m, dict):
-                self._mquery_expressions = {k: v for k, v in _cfg_m.items() if v}
+        # Raw Power Query M per table (physical-name resolution, Gaps 1-3).
+        self._mquery_expressions: dict[str, str] = raw_m_by_table(
+            mquery_expressions, self.scan_data, self.config
+        )
         self.unflatten_tables = unflatten_tables
         self.unflatten_policy = UnflattenPolicy.from_inputs(
             unflatten_tables, self.config
@@ -267,7 +254,9 @@ class MetricViewPipeline:
         # (home table, measure) for each measure in no view, with its reason
         self.unplaced: list[tuple[str, TranslationResult]] = []
         self._slicer = SlicerReport()  # selector measures' outcome (slicer_parameters)
-        self.join_detector = JoinDetector(mquery_tables, config=self.config)
+        self.join_detector = JoinDetector(
+            mquery_tables, config=self.config, source_columns=self.source_columns
+        )
 
         # Merge auto-enrichment joins from PBI relationships.
         # Hardcoded _ENRICHMENT_JOINS take precedence -- auto entries are only added

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 
 from .constants import RE_DAX_DIM_REF
 from .data_classes import TableInfo
@@ -16,6 +17,22 @@ from .period_folding import (
 from .utils import col_to_readable, to_snake_case
 
 logger = logging.getLogger(__name__)
+
+
+def _real_column(name: str, real: list[str]) -> str | None:
+    """The real column a configured dimension name reads, or None when the view has none.
+
+    The name is the configured one, which is not always the view's own spelling: a calendar's
+    ``MonthName`` column is configured as ``month_name``, and Auto Loader's ``_rescued_data`` as
+    ``rescued_data``. An exact (case-insensitive) match wins; else one column that is the same
+    once case and underscores are ignored."""
+    exact = [c for c in real if c.lower() == name.lower()]
+    if exact:
+        return exact[0]
+    loose = [
+        c for c in real if c.lower().replace("_", "") == name.lower().replace("_", "")
+    ]
+    return loose[0] if len(loose) == 1 else None
 
 
 def _key_columns(fact_info: TableInfo) -> list[str]:
@@ -106,13 +123,21 @@ def _pivot_kbi_codes(
 class JoinDetector:
     """Auto-detect joins from DAX measure references to dimension tables."""
 
-    def __init__(self, mquery_tables: dict[str, TableInfo], config: dict | None = None):
+    def __init__(
+        self,
+        mquery_tables: dict[str, TableInfo],
+        config: dict | None = None,
+        source_columns: Mapping[str, list[str]] | None = None,
+    ):
         self.mquery_tables = mquery_tables
         cfg = config or {}
         # Per-model period-folding overrides (crew input under config.naming_config.period).
         self._period_config = PeriodConfig.from_dict(
             (cfg.get("naming_config") or {}).get("period")
         )
+        # Read mode: the real columns of each joined source view, by table key (see
+        # get_dim_dimensions). Empty outside read mode.
+        self._source_columns: dict[str, list[str]] = dict(source_columns or {})
         self._join_key_map = cfg.get("join_key_map", {})
         self._fact_join_map = cfg.get("fact_join_map", {})
         # P4a: global opt-in to dedup ALL dim joins with a QUALIFY subquery
@@ -633,25 +658,40 @@ class JoinDetector:
         return out
 
     def get_dim_dimensions(self, joins: list[dict], fact_info: TableInfo) -> list[dict]:
-        """Get extra dimensions from joined dimension tables."""
+        """Get extra dimensions from joined dimension tables. In read mode every configured
+        column reads the real column of the joined source view it names, and is left out when
+        the view has none (``source_columns``, the constructor's)."""
         dims = []
         for j in joins:
             alias = j["name"]
             for dim_name, jk in self._join_key_map.items():
                 if jk["alias"] == alias:
+                    real = list(self._source_columns.get(dim_name) or [])
+                    left_out = 0
                     for col_spec in jk["dim_columns"]:
                         if isinstance(col_spec, dict):
                             dim_name_str = col_spec["name"]
                             dim_expr = f"{alias}.{col_spec['expr']}"
                         else:
                             dim_name_str = col_spec
-                            dim_expr = f"{alias}.{col_spec}"
+                            column = _real_column(col_spec, real) if real else col_spec
+                            if column is None:
+                                left_out += 1
+                                continue
+                            dim_expr = f"{alias}.{column}"
                         dims.append(
                             {
                                 "name": dim_name_str,
                                 "expr": dim_expr,
                                 "comment": f"{col_to_readable(dim_name_str)} from {dim_name}",
                             }
+                        )
+                    if left_out:
+                        logger.info(
+                            "[JoinDetector] %s: %d configured dimension(s) not in its source "
+                            "view; left out",
+                            dim_name,
+                            left_out,
                         )
                     break
         return self._fold_calendar_period_dims(dims)

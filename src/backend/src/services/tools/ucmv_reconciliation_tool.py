@@ -456,6 +456,12 @@ class UCMVReconciliationTool(BaseTool):
         kwargs: Mapping[str, object],
         dry_run: bool,
     ) -> dict[str, object]:
+        # The view is the mapping's catalog.schema.view. A bare name resolves in the warehouse
+        # session's default schema, where the view is not: refused here, before any query.
+        if mapping.binding.ucmv_table.count(".") != 2:
+            raise ValueError(
+                f"the view {mapping.binding.ucmv_table!r} is not catalog.schema.view"
+            )
         dimension_name = mapping.binding.default_dimension
         # reference_years is OPTIONAL: empty means "all years" (no year filter).
         # The query builder and comparator both treat an empty list that way.
@@ -516,7 +522,9 @@ class UCMVReconciliationTool(BaseTool):
         # dimension (reconciliation/time_shift.py); the others as before.
         plain, shifted = recon.split_time_shifted(mapping)
         scale = self._scale_check(kwargs, plain, dimension_name, sql_executor)
-        calendar = recon.check_calendar_match(sql_executor, view_name)  # counts only
+        # The deployed view, by its qualified name: the key the mapping is filed under is the
+        # PBI table name (FT_HR_B), which is no view in the warehouse. Counts only.
+        calendar = recon.check_calendar_match(sql_executor, mapping.binding.ucmv_table)
         sides = (sql_executor, pbi_executor, model_id)
         ucmv_df, pbi_df, report = self._frames(
             plain, dimension_name, dimension_values, reference_years, periods, sides
