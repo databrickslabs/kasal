@@ -19,11 +19,28 @@ export function pendingCanvases(user: string, group: string): Record<string, Pen
   try { return JSON.parse(localStorage.getItem(key(user, group)) || '{}'); }
   catch { return {}; }
 }
+/**
+ * Largest snapshot kept in the local outbox. Larger canvases still save to the server
+ * on every change; only the offline copy is skipped, so the outbox stays bounded.
+ */
+export const maxOutboxEntryBytes = 256 * 1024;
+let warnedOutbox = false;
+function warnOutbox(message: string, cause?: unknown) {
+  if (warnedOutbox) return;
+  warnedOutbox = true;
+  console.warn(message, cause);
+}
+
 export function keepPending(user: string, group: string, id: string, value?: PendingCanvas) {
   const pending = pendingCanvases(user, group);
-  if (value) pending[id] = value; else delete pending[id];
-  if (Object.keys(pending).length) localStorage.setItem(key(user, group), JSON.stringify(pending));
-  else localStorage.removeItem(key(user, group));
+  if (value && JSON.stringify(value).length > maxOutboxEntryBytes) {
+    delete pending[id];
+    warnOutbox(`Canvas ${id} is larger than ${maxOutboxEntryBytes} bytes; its offline copy is not kept locally.`);
+  } else if (value) pending[id] = value;
+  else delete pending[id];
+  if (!Object.keys(pending).length) { localStorage.removeItem(key(user, group)); return; }
+  try { localStorage.setItem(key(user, group), JSON.stringify(pending)); }
+  catch (cause) { warnOutbox('The local canvas outbox could not be written; unsaved changes are kept in memory only.', cause); }
 }
 
 export function snapshot(canvas: BuilderCanvas, declaredFlowState?: DeclaredFlowState): CanvasSnapshot {
