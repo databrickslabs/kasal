@@ -378,6 +378,18 @@ describe('HITLService', () => {
       expect(result.pending_approval).toEqual(pendingApproval);
     });
 
+    it('asks pollers for the lean status without flow_state_snapshot', async () => {
+      (apiClient.get as Mock).mockResolvedValue({ data: { execution_id: 'exec-1', has_pending_approval: false, approval_history: [], total_gates_passed: 0 } });
+      const controller = new AbortController();
+
+      await HITLService.getExecutionHITLStatus('exec-1', controller.signal, { includeSnapshot: false });
+
+      expect(apiClient.get).toHaveBeenCalledWith('/hitl/execution/exec-1', {
+        signal: controller.signal,
+        params: { include_snapshot: false },
+      });
+    });
+
     it('should fetch execution status without pending approval', async () => {
       const mockStatus: ExecutionHITLStatus = {
         execution_id: 'exec-456',

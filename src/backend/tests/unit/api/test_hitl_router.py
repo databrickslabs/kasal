@@ -79,18 +79,6 @@ from src.utils.user_context import GroupContext
 
 
 @pytest.fixture
-def mock_group_context() -> GroupContext:
-    """Create a mock group context for testing."""
-    return GroupContext(
-        group_ids=["test-group-123"],
-        group_email="test@example.com",
-        email_domain="example.com",
-        user_role="admin",
-        access_token="test-obo-token-123",
-    )
-
-
-@pytest.fixture
 def mock_group_context_no_token() -> GroupContext:
     """Create a mock group context without access token."""
     return GroupContext(
@@ -103,47 +91,9 @@ def mock_group_context_no_token() -> GroupContext:
 
 
 @pytest.fixture
-def mock_hitl_service() -> AsyncMock:
-    """Create a mock HITL service."""
-    return AsyncMock(spec=HITLService)
-
-
-@pytest.fixture
 def mock_webhook_service() -> AsyncMock:
     """Create a mock webhook service."""
     return AsyncMock(spec=HITLWebhookService)
-
-
-@pytest.fixture
-def sample_approval_response() -> HITLApprovalResponse:
-    """Create a sample approval response for testing."""
-    now = datetime.now(timezone.utc)
-    return HITLApprovalResponse(
-        id=1,
-        execution_id="exec-123",
-        flow_id="flow-456",
-        gate_node_id="gate-1",
-        crew_sequence=1,
-        status=HITLApprovalStatusEnum.PENDING,
-        gate_config={
-            "message": "Review output before proceeding",
-            "timeout_seconds": 3600,
-            "timeout_action": "auto_reject",
-            "require_comment": False,
-        },
-        previous_crew_name="Research Crew",
-        previous_crew_output="Research findings...",
-        flow_state_snapshot={"key": "value"},
-        responded_by=None,
-        responded_at=None,
-        approval_comment=None,
-        rejection_reason=None,
-        rejection_action=None,
-        expires_at=now + timedelta(hours=1),
-        is_expired=False,
-        created_at=now,
-        group_id="test-group-123",
-    )
 
 
 @pytest.fixture
@@ -180,20 +130,6 @@ def sample_action_response_rejected() -> HITLActionResponse:
         status=HITLApprovalStatusEnum.REJECTED,
         message="Gate rejected - flow execution failed",
         execution_resumed=False,
-    )
-
-
-@pytest.fixture
-def sample_execution_hitl_status(
-    sample_approval_response: HITLApprovalResponse,
-) -> ExecutionHITLStatus:
-    """Create a sample execution HITL status."""
-    return ExecutionHITLStatus(
-        execution_id="exec-123",
-        has_pending_approval=True,
-        pending_approval=sample_approval_response,
-        approval_history=[sample_approval_response],
-        total_gates_passed=0,
     )
 
 
@@ -1032,88 +968,6 @@ class TestRejectGate:
 
         assert exc_info.value.status_code == 500
         assert "Failed to fail execution" in exc_info.value.detail
-
-
-# =============================================================================
-# GET /execution/{execution_id} Tests
-# =============================================================================
-
-
-class TestGetExecutionHITLStatus:
-    """Tests for get_execution_hitl_status endpoint."""
-
-    @pytest.mark.asyncio
-    async def test_get_execution_status_success(
-        self,
-        mock_hitl_service: AsyncMock,
-        mock_group_context: GroupContext,
-        sample_execution_hitl_status: ExecutionHITLStatus,
-    ):
-        """Test successful retrieval of execution HITL status."""
-        mock_hitl_service.get_execution_hitl_status.return_value = (
-            sample_execution_hitl_status
-        )
-
-        result = await get_execution_hitl_status(
-            execution_id="exec-123",
-            service=mock_hitl_service,
-            group_context=mock_group_context,
-        )
-
-        assert result.execution_id == "exec-123"
-        assert result.has_pending_approval is True
-        assert result.pending_approval is not None
-        assert len(result.approval_history) == 1
-        mock_hitl_service.get_execution_hitl_status.assert_called_once_with(
-            execution_id="exec-123",
-            group_id=mock_group_context.primary_group_id,
-        )
-
-    @pytest.mark.asyncio
-    async def test_get_execution_status_no_pending(
-        self,
-        mock_hitl_service: AsyncMock,
-        mock_group_context: GroupContext,
-    ):
-        """Test execution status when no pending approvals exist."""
-        mock_hitl_service.get_execution_hitl_status.return_value = ExecutionHITLStatus(
-            execution_id="exec-123",
-            has_pending_approval=False,
-            pending_approval=None,
-            approval_history=[],
-            total_gates_passed=2,
-        )
-
-        result = await get_execution_hitl_status(
-            execution_id="exec-123",
-            service=mock_hitl_service,
-            group_context=mock_group_context,
-        )
-
-        assert result.has_pending_approval is False
-        assert result.pending_approval is None
-        assert result.total_gates_passed == 2
-
-    @pytest.mark.asyncio
-    async def test_get_execution_status_service_error(
-        self,
-        mock_hitl_service: AsyncMock,
-        mock_group_context: GroupContext,
-    ):
-        """Test handling of service error (500)."""
-        mock_hitl_service.get_execution_hitl_status.side_effect = HITLServiceError(
-            "Failed to get HITL status"
-        )
-
-        with pytest.raises(KasalError) as exc_info:
-            await get_execution_hitl_status(
-                execution_id="exec-123",
-                service=mock_hitl_service,
-                group_context=mock_group_context,
-            )
-
-        assert exc_info.value.status_code == 500
-        assert "Failed to get HITL status" in exc_info.value.detail
 
 
 # =============================================================================

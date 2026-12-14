@@ -40,7 +40,7 @@ export default function BuilderRunApprovals({ jobId, running }: { jobId: string;
   const refresh = useCallback(async () => {
     const version = ++request.current;
     try {
-      const status = await HITLService.getExecutionHITLStatus(jobId);
+      const status = await HITLService.getExecutionHITLStatus(jobId, undefined, { includeSnapshot: false });
       if (!alive.current || version !== request.current || getTabGroupId() !== groupId) return;
       const byId = new Map((status.approval_history || []).map(item => [item.id, item]));
       if (status.pending_approval) byId.set(status.pending_approval.id, status.pending_approval);

@@ -228,11 +228,18 @@ export class HITLService {
    */
   static async getExecutionHITLStatus(
     executionId: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options: { includeSnapshot?: boolean } = {}
   ): Promise<ExecutionHITLStatus> {
+    // Pollers pass includeSnapshot: false; each approval's flow_state_snapshot is
+    // otherwise re-sent on every tick.
+    const config = {
+      ...(signal ? { signal } : {}),
+      ...(options.includeSnapshot === false ? { params: { include_snapshot: false } } : {}),
+    };
     const response = await apiClient.get<ExecutionHITLStatus>(
       `/hitl/execution/${executionId}`,
-      ...(signal ? [{ signal }] : [])
+      ...(Object.keys(config).length ? [config] : [])
     );
     return response.data;
   }

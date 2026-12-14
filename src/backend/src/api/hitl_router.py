@@ -298,6 +298,10 @@ async def get_execution_hitl_status(
     execution_id: str,
     service: HITLServiceDep,
     group_context: GroupContextDep,
+    include_snapshot: bool = Query(
+        True,
+        description="Include each approval's flow_state_snapshot. Pollers pass false.",
+    ),
 ) -> ExecutionHITLStatus:
     """
     Get HITL status for a specific execution.
@@ -307,7 +311,9 @@ async def get_execution_hitl_status(
     """
     try:
         return await service.get_execution_hitl_status(
-            execution_id=execution_id, group_id=require_group_id(group_context)
+            execution_id=execution_id,
+            group_id=require_group_id(group_context),
+            include_snapshot=include_snapshot,
         )
     except HITLServiceError as e:
         logger.error(f"Error getting execution HITL status: {str(e)}")

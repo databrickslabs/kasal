@@ -100,7 +100,7 @@ export const useTracePolling = (connectionState = 'connected') => {
    */
   const pollHitlStatus = useCallback(async (jobId: string, signal: AbortSignal) => {
     try {
-      const status = await HITLService.getExecutionHITLStatus(jobId, signal);
+      const status = await HITLService.getExecutionHITLStatus(jobId, signal, { includeSnapshot: false });
       if (signal.aborted) return;
       const pending = status?.pending_approval;
       if (!status?.has_pending_approval || !pending || pending.is_expired) return;

@@ -65,7 +65,7 @@ describe('builder conversation approvals', () => {
     act(() => window.dispatchEvent(new CustomEvent('hitlRequest', { detail: { job_id: 'other' } })));
     expect(api.getExecutionHITLStatus).not.toHaveBeenCalled();
     act(() => window.dispatchEvent(new CustomEvent('hitlRequest', { detail: { job_id: 'job' } })));
-    await waitFor(() => expect(api.getExecutionHITLStatus).toHaveBeenCalledWith('job'));
+    await waitFor(() => expect(api.getExecutionHITLStatus).toHaveBeenCalledWith('job', undefined, { includeSnapshot: false }));
   });
   it('shows decisions from history and no actions for expired gates', async () => {
     api.getExecutionHITLStatus.mockResolvedValue(status({ ...approval(), status: 'timeout' } as HITLApprovalResponse));
