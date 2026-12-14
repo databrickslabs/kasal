@@ -119,19 +119,18 @@ class TestReadMode:
         assert set(default_views) == {"Fact_Sales"}
         assert set(read_views) == {"Fact_Sales", "Dim_Plant", "Dim_Material"}
 
-    def test_source_layer_views_are_plain_views_by_default_in_read_mode(self):
-        """CREATE MATERIALIZED VIEW does a full refresh per view; the loop's comparison needs
-        only the views, so plain views are the default (source_layer_materialized)."""
+    def test_source_layer_views_are_materialized_in_read_mode_by_default(self):
+        """Single-pass generate keeps the frozen copy: materialized unless the config says false.
+        (The reconciliation loop defaults to plain views itself; see ucmv_iterative_recon.)
+        """
         pipeline = _run({"read_from_source_layer": True})
         pipeline.emit_all_yaml(catalog=CAT, schema=SCH)
-        ddl = pipeline.source_layer_views["Fact_Sales"]["ddl"]
-        assert ddl.startswith("CREATE OR REPLACE VIEW ")
-        assert "MATERIALIZED" not in ddl
+        assert "MATERIALIZED VIEW" in pipeline.source_layer_views["Fact_Sales"]["ddl"]
         default = _run({})
         default.emit_all_yaml(catalog=CAT, schema=SCH)
         assert "MATERIALIZED" not in default.source_layer_views["Fact_Sales"]["ddl"]
 
-    def test_source_layer_views_are_materialized_when_configured(self):
+    def test_source_layer_views_are_materialized_when_configured_true(self):
         pipeline = _run(
             {"read_from_source_layer": True, "source_layer_materialized": True}
         )

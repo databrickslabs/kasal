@@ -279,9 +279,9 @@ def build_source_layer(
     - ``source_layer_naming``: ``"src_prefix"`` (``src_<snake>``, default) or
       ``"table_name"`` (``<snake>``);
     - ``read_from_source_layer``: when true, every PBI table gets a view (not only
-      the metric-view specs, since joins read dimension views), each view is a
-      plain view (materialized only with ``source_layer_materialized``), and the
-      views are what the metric views read.
+      the metric-view specs, since joins read dimension views), each view is
+      materialized unless ``source_layer_materialized`` is false, and the views are
+      what the metric views read.
 
     Returns ``{table: {ddl, todo_steps, error}}`` keyed by PBI table.
     """
@@ -296,9 +296,9 @@ def build_source_layer(
     )
 
     read_mode = read_from_source_layer(config)
-    # source_layer_materialized (default false): plain views. A materialized view is a full
-    # refresh at every CREATE (about 40 s per fact on the 2026-12-14 benchmark), and the
-    # comparison needs the views, not a stored copy. true copies the data into the layer.
+    # source_layer_materialized (default true here: a frozen copy, which the deployer and the
+    # production refresh rely on). The reconciliation loop sets it to false unless the config
+    # says otherwise (ucmv_iterative_recon.loop_config_json).
     materialize = source_layer_materialized(config)
     planned = _planned_tables(all_specs, mquery_tables, read_mode)
     try:

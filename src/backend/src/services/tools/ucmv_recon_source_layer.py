@@ -29,7 +29,10 @@ import requests
 from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     SqlRunner,
     error_text,
+    result_rows,
     sanitize_namespace,
+    sql_name,
+    string_literal,
 )
 from src.services.tools.metric_view_utils.raw_fields import RawMap, as_list, as_map
 from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_order
@@ -119,6 +122,8 @@ def deploy_changed_views(
     report: RawMap = {
         "deployed": kept_deployed + fresh_deployed,
         "failures": {**kept_failures, **fresh_failures},
+        # Views of the other kind dropped by this call (before their create), table -> kind.
+        "dropped": {str(t): str(k) for t, k in as_map(fresh.get("dropped")).items()},
     }
     fingerprints = {
         table: fp
@@ -184,6 +189,53 @@ def layer_session(
     )
 
 
+_MATERIALIZED_CREATE = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?MATERIALIZED\s+VIEW\b", re.IGNORECASE
+)
+
+
+def _kind_of(ddl: str) -> str:
+    """The information_schema table_type a view's DDL creates."""
+    return "MATERIALIZED_VIEW" if _MATERIALIZED_CREATE.search(ddl) else "VIEW"
+
+
+def _leaf(fqn: str) -> str:
+    """The lower-case view name of a back-quoted or dotted name."""
+    return fqn.replace("`", "").split(".")[-1].lower()
+
+
+def drop_statement(existing_kind: str, fqn: str) -> str:
+    """DROP of the view ``fqn`` as the kind it has now (``MATERIALIZED_VIEW`` or ``VIEW``)."""
+    kind = "MATERIALIZED VIEW" if existing_kind == "MATERIALIZED_VIEW" else "VIEW"
+    return f"DROP {kind} IF EXISTS {fqn}"
+
+
+def existing_layer_kinds(
+    runner: SqlRunner, catalog: str, schema: str
+) -> dict[str, str]:
+    """``{view name: table_type}`` of the materialized views and views in the layer's schema:
+    one query. ``{}`` when it fails, and then no view is dropped (a wrong kind fails its create).
+    """
+    sql = (
+        "SELECT lower(table_name), table_type "
+        f"FROM {sql_name(catalog)}.information_schema.tables "
+        f"WHERE lower(table_schema) = lower({string_literal(schema)}) "
+        "AND table_type IN ('MATERIALIZED_VIEW', 'VIEW')"
+    )
+    outcome = runner(sql)
+    if not outcome.get("success"):
+        logger.warning(
+            "[UCMV] source layer: existing views not read: %s",
+            str(outcome.get("error") or "")[:_MAX_REASON],
+        )
+        return {}
+    return {
+        str(row[0]): str(row[1])
+        for row in result_rows(outcome.get("data"))
+        if len(row) >= 2 and row[0] and row[1]
+    }
+
+
 def deploy_source_layer(
     deployer: object, ddl_map: Mapping[str, object], deploy_base: Mapping[str, object]
 ) -> RawMap:
@@ -211,10 +263,24 @@ def deploy_source_layer(
         }
     MetricViewDeployerTool._ensure_schema(runner, catalog, schema)
 
+    kinds = existing_layer_kinds(runner, catalog, schema)
     deployed: list[str] = []
+    dropped: dict[str, str] = {}
     for number, table in enumerate(order, 1):
         logger.info("[UCMV] source layer %d/%d: %s", number, len(order), table)
-        outcome = runner(views[table][1])
+        fqn, ddl = views[table]
+        existing = kinds.get(_leaf(fqn))
+        if existing and existing != _kind_of(ddl):
+            # CREATE OR REPLACE does not change a view's kind: drop the old one by its own name.
+            drop = runner(drop_statement(existing, fqn))
+            if not drop.get("success"):
+                failures[table] = (
+                    f"could not drop the existing {existing.lower()}: "
+                    f"{error_text(drop)}"
+                )[:_MAX_REASON]
+                continue
+            dropped[table] = existing
+        outcome = runner(ddl)
         if outcome.get("success"):
             deployed.append(table)
         else:
@@ -222,7 +288,7 @@ def deploy_source_layer(
     logger.info(
         "[UCMV] source layer: %d view(s) created, %d not", len(deployed), len(failures)
     )
-    return {"deployed": deployed, "failures": failures}
+    return {"deployed": deployed, "failures": failures, "dropped": dropped}
 
 
 def deploy_layer_once(
@@ -247,7 +313,11 @@ def deploy_layer_once(
     state["fingerprints"] = fingerprints
     ok = len(as_list(report.get("deployed")))
     failed = len(as_map(report.get("failures")))
-    return f"source layer: {ok} of {ok + failed} views created"
+    note = f"source layer: {ok} of {ok + failed} views created"
+    dropped = as_map(report.get("dropped"))
+    if dropped:
+        note += f"; dropped first (other kind): {', '.join(sorted(dropped))}"
+    return note
 
 
 def with_layer_note(

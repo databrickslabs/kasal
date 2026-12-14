@@ -239,6 +239,11 @@ def run_iterative_ucmv_generation(
     source_layer: dict[str, object] = {"ddl": {}, "fingerprints": {}, "report": {}}
     context: dict[str, object] = {**gen_base, **dict(settings or {})}
     read_mode = _read_mode(context)
+    if read_mode and (injected := loop_config_json(context)) is not None:
+        # The generator takes call kwargs before its crew default, so the loop's config goes
+        # into both: the probe and every cycle then build plain source views.
+        gen_base["config_json"] = injected
+        context["config_json"] = injected
     mapping_state: dict[str, dict[str, str]] = {"gaps": {}}
     # The last generator output (for mappings of healed views) and the measures a
     # heal removed, which go back to the DAX LLM with their deploy error.
@@ -608,6 +613,21 @@ def _with_mapping_gaps(verdict: RawMap, gaps: Mapping[str, str]) -> RawMap:
     for key, reason in gaps.items():
         failures.setdefault(f"mapping:{key}", reason)
     return {**verdict, "failures": failures}
+
+
+def loop_config_json(context: Mapping[str, object]) -> Optional[str]:
+    """The generator's ``config_json`` with ``source_layer_materialized`` set to false: the loop's
+    source layer is plain views, which it creates and recreates while comparing. ``None`` when
+    the config already sets the key, or is not a JSON object (the generator reports that).
+    """
+    raw = context.get("config_json")
+    try:
+        config = json.loads(raw) if isinstance(raw, str) and raw.strip() else {}
+    except ValueError:
+        return None
+    if not isinstance(config, dict) or "source_layer_materialized" in config:
+        return None
+    return json.dumps({**config, "source_layer_materialized": False})
 
 
 def _read_mode(gen_kwargs: Mapping[str, object]) -> bool:
