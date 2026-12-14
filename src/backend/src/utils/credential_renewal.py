@@ -73,10 +73,11 @@ def current_token(auth: "AuthContext", *, force: bool = False) -> str:
     Static for a credential without a renewer. Otherwise the renewer is called
     off-loop with a timeout; any failure is reported without its text.
     """
-    if auth.renew is None:
+    renew = auth.renew
+    if renew is None:
         return auth.token
     try:
-        token = run_bounded(lambda: auth.renew(force), RENEW_TIMEOUT_SECONDS)
+        token = run_bounded(lambda: renew(force), RENEW_TIMEOUT_SECONDS)
     except RenewalError:
         raise
     except Exception as error:  # noqa: BLE001 - provider errors vary; text kept out

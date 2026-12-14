@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from typing import Optional
 
 from src.services.tools.metric_view_deployer_utils.yaml_specs import apply_catalog_remap
-from src.services.tools.metric_view_utils.raw_fields import as_map
+from src.services.tools.metric_view_utils.raw_fields import as_list, as_map
 from src.services.tools.ucmv_recon_source_layer import (
     deploy_source_layer,
     planned_views,
@@ -108,7 +108,7 @@ def plan_source_layer(
     if not given:
         return None, None
     refused: dict[str, str] = {}
-    texts: dict[str, str] = {}
+    texts: dict[str, object] = {}
     for table, raw in given.items():
         entry = as_map(raw)
         ddl = str(entry.get("ddl") or "")
@@ -166,9 +166,9 @@ class LayerPlan:
         report = deploy_source_layer(
             tool, {t: {"ddl": d} for t, d in self.sent.items()}, deploy_base
         )
-        self.deployed = [str(table) for table in report.get("deployed", [])]
+        self.deployed = [str(table) for table in as_list(report.get("deployed"))]
         self.failures = {
-            str(k): str(v) for k, v in dict(report.get("failures", {})).items()
+            str(k): str(v) for k, v in as_map(report.get("failures")).items()
         }
 
     def missing(self) -> dict[str, str]:

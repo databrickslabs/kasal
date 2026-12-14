@@ -104,7 +104,7 @@ def deploy_changed_views(
         fresh = deploy_source_layer(deployer, changed, deploy_base)
     else:
         fresh = {"deployed": [], "failures": {}}
-    fresh_deployed = [str(t) for t in fresh.get("deployed") or []]
+    fresh_deployed = [str(t) for t in as_list(fresh.get("deployed"))]
     fresh_failures = {str(k): v for k, v in as_map(fresh.get("failures")).items()}
     attempted = {t for t in changed if t in fresh_deployed or t in fresh_failures}
 

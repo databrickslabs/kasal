@@ -458,7 +458,7 @@ _MAX_FAILURES_IN_NOTE = 3
 
 
 def _final_mappings(
-    result: object, cycle_mappings: list[dict[str, object]]
+    result: LoopResult, cycle_mappings: list[dict[str, object]]
 ) -> dict[str, object]:
     """Per view, the mapping of the cycle its final YAML comes from (best_by_view), else the
     last cycle's. A view that was refused or never sent is not listed: nothing to compare.

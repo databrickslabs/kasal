@@ -445,12 +445,12 @@ def _groups(
                     )
                     continue
                 by_facts.setdefault(tuple(sorted(read)), []).append(name)
-        for facts, sub in by_facts.items():
+        for fact_names, sub in by_facts.items():
             sub = sorted(sub)
             groups.append(
                 _Group(
-                    view_key(facts),
-                    list(facts),
+                    view_key(fact_names),
+                    list(fact_names),
                     sub,
                     [accepted[n][0] for n in sub],
                 )
