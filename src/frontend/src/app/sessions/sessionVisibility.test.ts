@@ -23,7 +23,9 @@ it('shows builder metadata immediately and keeps row keys and ordering after hyd
   const rows = [session('chat'), { ...session('builder', 'crew'), updatedAt: new Date('2020-01-01') }];
   const before = collectSessions(rows, [], 'g', { crew: true, flow: true });
   expect(before.map(s => s.key)).toEqual(['chat:chat', 'builder:builder']);
-  expect(before[1].canvasPending).toBe(true);
+  // An unread builder opens on demand; it is not pending until the open fails.
+  expect(before[1].canvasPending).toBe(false);
+  expect(collectSessions(rows, [], 'g', { crew: true, flow: true }, ['builder'])[1].canvasPending).toBe(true);
   const canvas = { id: 'canvas', chatSessionId: 'builder', name: 'builder', group_id: 'g', viewMode: 'crew', lastModified: new Date(), nodes: [], flowNodes: [] } as unknown as BuilderCanvas;
   const after = collectSessions(rows, [canvas], 'g', { crew: true, flow: true });
   expect(after.map(s => s.key)).toEqual(before.map(s => s.key));

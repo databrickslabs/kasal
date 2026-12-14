@@ -6,7 +6,7 @@ import { useSessionPreferences } from './sessionPreferences';
 import { useSessionStore } from './sessionStore';
 import { useUserStore } from '../../store/user';
 import { useErrorStore } from '../../store/error';
-import { connectBuilderSessions, pauseBuilderSessionWrites } from './builderSessionLifecycle';
+import { connectBuilderSessions, loadBuilderCanvas, pauseBuilderSessionWrites } from './builderSessionLifecycle';
 import { legacyKey, pendingCanvases, restoreCanvas, snapshot, type CanvasSnapshot } from './builderSessionPersistence';
 
 vi.mock('../../shared/api/client', () => ({ apiClient: { get: vi.fn(), put: vi.fn() } }));
@@ -14,6 +14,8 @@ let release = () => {};
 const user = 'person@example.com';
 const group = 'team-a';
 const metadata = (id: string) => ({ id, title: 'Research', mode: 'crew' as const, groupId: group, createdAt: new Date(), updatedAt: new Date() });
+// The startup pass reads only the restored canvas (and outbox/legacy ones); others load on open.
+const openOnStart = (session: string) => localStorage.setItem(`kasal-active-builder:${user}:${group}`, session);
 const canvas = (id = 'legacy-canvas', session = 'conversation'): CanvasSnapshot => ({
   id, chatSessionId: session, name: 'Research', group_id: group, viewMode: 'crew',
   nodes: [{ id: 'task', type: 'taskNode', data: { label: 'Research' }, position: { x: 30, y: 80 } }],
@@ -46,14 +48,30 @@ it('imports legacy canvases once, preserves conversation and run IDs, and retire
   expect(useSessionStore.getState().sessions[0].mode).toBe('crew');
 });
 
-it('restores a builder from the server in a browser with no local canvas', async () => {
+it('restores the active builder at startup and reads other builders only when they open', async () => {
+  openOnStart('conversation');
   vi.mocked(apiClient.get).mockResolvedValue({ data: { state: canvas(), revision: 3 } });
-  release = await connectBuilderSessions(group, [metadata('conversation')], () => false);
+  release = await connectBuilderSessions(group, [metadata('conversation'), metadata('other')], () => false);
   expect(useBuilderCanvasStore.getState().getActiveCanvas()?.nodes).toHaveLength(1);
+  expect(apiClient.get).toHaveBeenCalledTimes(1);
   expect(apiClient.put).not.toHaveBeenCalled();
 });
 
+it('loads an unread builder on demand once, without writing it back', async () => {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { state: canvas('other-canvas', 'other'), revision: 5 } });
+  release = await connectBuilderSessions(group, [metadata('other')], () => false);
+  expect(apiClient.get).not.toHaveBeenCalled();
+  const loaded = await loadBuilderCanvas('other');
+  expect(loaded?.id).toBe('other-canvas');
+  expect(await loadBuilderCanvas('other')).toBe(loaded);
+  expect(apiClient.get).toHaveBeenCalledTimes(1);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  expect(apiClient.put).not.toHaveBeenCalled();
+  expect(useBuilderCanvasStore.getState().getCanvas('other-canvas')?.nodes).toHaveLength(1);
+});
+
 it('saves edits to the originating session after navigating elsewhere', async () => {
+  openOnStart('conversation');
   vi.mocked(apiClient.get).mockResolvedValue({ data: { state: canvas(), revision: 3 } });
   vi.mocked(apiClient.put).mockResolvedValue({ data: { revision: 4 } });
   release = await connectBuilderSessions(group, [metadata('conversation')], () => false);
@@ -101,6 +119,7 @@ it('preserves a conflicting outbox rather than overwriting another browser', asy
 });
 
 it('cancels queued saves before deleting a session so it cannot be recreated', async () => {
+  openOnStart('conversation');
   vi.mocked(apiClient.get).mockResolvedValue({ data: { state: canvas(), revision: 2 } });
   release = await connectBuilderSessions(group, [metadata('conversation')], () => false);
   useBuilderCanvasStore.getState().updateCanvasName('legacy-canvas', 'About to delete');
@@ -112,6 +131,7 @@ it('cancels queued saves before deleting a session so it cannot be recreated', a
 });
 
 it('does not restore data after the requesting teamspace has changed', async () => {
+  openOnStart('conversation');
   let changed = false;
   vi.mocked(apiClient.get).mockImplementation(async () => { changed = true; return { data: { state: canvas(), revision: 1 } }; });
   release = await connectBuilderSessions(group, [metadata('conversation')], () => changed);
@@ -127,6 +147,7 @@ it('serializes canvas callbacks safely without modifying the live nodes', () => 
 });
 
 it('isolates a conflicting canvas and preserves metadata ordering while healthy sessions save', async () => {
+  openOnStart('healthy');
   const conflict = canvas();
   const healthy = canvas('healthy', 'healthy');
   const rows = [metadata('conversation'), { ...metadata('healthy'), updatedAt: new Date('2020-01-01') }];
@@ -149,6 +170,7 @@ it('isolates a conflicting canvas and preserves metadata ordering while healthy 
 });
 
 it('retains legacy archive and pin preferences under the stable conversation key', async () => {
+  openOnStart('conversation');
   useSessionPreferences.getState().update('builder:legacy-canvas', { archived: true, pinned: true });
   vi.mocked(apiClient.get).mockResolvedValue({ data: { state: canvas(), revision: 3 } });
   release = await connectBuilderSessions(group, [metadata('conversation')], () => false);

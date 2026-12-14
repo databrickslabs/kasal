@@ -31,6 +31,7 @@ export default function SessionSidebar({ onOpenSettings, onOpenCatalog, library 
   const { groupId, loadError, loading, retry } = useWorkspaceSessions();
   const tabs = useBuilderCanvasStore(state => state.canvases);
   const unavailableSessionIds = useBuilderCanvasStore(state => state.unavailableSessionIds);
+  const hydrated = useBuilderCanvasStore(state => state.hydrated);
   const activeCanvasId = useBuilderCanvasStore(state => state.activeCanvasId);
   const chats = useSessionStore(state => state.sessions);
   const currentChatId = useSessionStore(state => state.currentSessionId);
@@ -53,8 +54,8 @@ export default function SessionSidebar({ onOpenSettings, onOpenCatalog, library 
   const [opening, setOpening] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const sessions = useMemo(
-    () => collectSessions(chats, tabs, groupId, { crew: allowCrew, flow: allowFlow }, unavailableSessionIds),
-    [chats, tabs, groupId, allowCrew, allowFlow, unavailableSessionIds],
+    () => collectSessions(chats, tabs, groupId, { crew: allowCrew, flow: allowFlow }, unavailableSessionIds, hydrated),
+    [chats, tabs, groupId, allowCrew, allowFlow, unavailableSessionIds, hydrated],
   );
   const visible = sessions.filter(session => Boolean(preferences[session.key]?.archived) === archived
     && `${session.title} ${modeLabels[session.mode]}`.toLowerCase().includes(search.toLowerCase()))
