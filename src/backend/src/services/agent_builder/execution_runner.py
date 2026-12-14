@@ -13,12 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.execution_status import ExecutionStatus
 from src.services.agent_builder.process_executor import process_crew_executor
-from src.services.execution.run_timeout import resolve_run_timeout
 from src.services.execution.finalization import (
     ExecutionOutcome,
     persist_execution_outcome,
     settled_status,
 )
+from src.services.execution.run_timeout import resolve_run_timeout
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
