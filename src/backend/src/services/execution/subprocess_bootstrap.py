@@ -6,16 +6,19 @@ calls before it runs anything, plus the stdout/stderr muzzle that keeps engine
 chatter off the terminal. Its only callers are the crew and flow runners.
 """
 
+import asyncio
 import io
 import logging
 import os
 import sys
-from typing import TextIO, Tuple, Union
+from typing import Awaitable, Callable, TextIO, Tuple, Union
 
 from src.services.execution.logs.context import (
     ExecutionContextFormatter,
     set_execution_context,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def adopt_payload(payload: Union[dict, None]) -> None:
@@ -343,3 +346,42 @@ def restore_stdout_stderr(original_stdout: TextIO, original_stderr: TextIO) -> N
     """
     sys.stdout = original_stdout
     sys.stderr = original_stderr
+
+
+def finish_database_work(
+    loop: asyncio.AbstractEventLoop,
+    dispose_engines: Callable[[], Awaitable[None]],
+    *,
+    drain_timeout: float = 2.0,
+    dispose_timeout: float = 10.0,
+) -> None:
+    """Let the work a finished run left on its loop finish, then dispose engines.
+
+    The order is the point. Every session in a child shares one SQLite
+    connection, and disposing the engine closes it. A task still running at
+    that moment (memory maintenance, its embed retries) keeps a session whose
+    connection is then returned to a disposed pool, so the write fails with
+    "Cannot operate on a closed database". Pending tasks drain first, then the
+    engines are disposed. Both steps are time-bounded and best-effort: a hang
+    here must never block the run's result.
+    """
+    pending = asyncio.all_tasks(loop)
+    if pending:
+        try:
+            loop.run_until_complete(
+                asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True),
+                    timeout=drain_timeout,
+                )
+            )
+        except asyncio.TimeoutError:
+            logger.debug("Teardown: pending work still running after drain timeout")
+    try:
+        loop.run_until_complete(
+            asyncio.wait_for(dispose_engines(), timeout=dispose_timeout)
+        )
+    except asyncio.TimeoutError:
+        logger.debug("Teardown: engine dispose timed out")
+    except Exception:
+        # Best-effort teardown: a failed dispose must never block the run's result.
+        logger.debug("Teardown: engine dispose failed", exc_info=True)

@@ -1586,36 +1586,19 @@ def run_crew_in_process(
                 except Exception:
                     pass
 
-                # Dispose all SQLAlchemy async engines while the loop is still alive
-                # to avoid MissingGreenlet/loop-mismatch errors during interpreter shutdown.
-                # MUST be time-bounded: disposing the SQLite StaticPool engine can hang
-                # (not raise) when its single async connection was touched across the
-                # OTel exporter's per-write event loops — that hang would block the
-                # subprocess from returning, leaving the job stuck "running" even though
-                # the crew already completed.
+                # Finish the database work still on the loop, THEN dispose the
+                # engines (both time-bounded, best-effort; see finish_database_work
+                # for why the order matters on SQLite). Engines are disposed while
+                # the loop is alive to avoid MissingGreenlet/loop-mismatch errors.
                 try:
                     from src.db.session import dispose_engines
-
-                    loop.run_until_complete(
-                        asyncio.wait_for(dispose_engines(), timeout=10.0)
+                    from src.services.execution.subprocess_bootstrap import (
+                        finish_database_work,
                     )
-                except (asyncio.TimeoutError, Exception):
-                    # Best-effort cleanup; never let teardown block job finalization.
-                    pass
 
-                # Give async tasks time to complete before closing loop
-                try:
-                    pending = asyncio.all_tasks(loop)
-                    if pending:
-                        # Give tasks a short time to complete gracefully
-                        loop.run_until_complete(
-                            asyncio.wait_for(
-                                asyncio.gather(*pending, return_exceptions=True),
-                                timeout=2.0,
-                            )
-                        )
-                except (asyncio.TimeoutError, Exception):
-                    # Ignore timeout/errors during cleanup
+                    finish_database_work(loop, dispose_engines)
+                except Exception:
+                    # Best-effort cleanup; never let teardown block job finalization.
                     pass
                 finally:
                     # Close the loop properly
