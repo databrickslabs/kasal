@@ -11,6 +11,8 @@ benchmark reads. Three kinds of measure carry it:
 * a CALCULATE filter that replaces the query's filter on a dimension of the view, where no window over
   that dimension could be placed (``replacing_filters.py``): grouped by the dimension the view shows the
   value only where it matches. The comment carries ``replacing_filters.caveat_text``;
+* a plain ``/`` whose denominator can be zero (``division_difference``): Power BI gives Infinity (NaN
+  for 0/0) where the view gives blank, so the value differs on such a group;
 * a selection measure (option ``selection_measures``): a slicer read as a view parameter, or a switch
   on the query's filters at its grand-total branch or behind a parameter. The text starts with
   ``selection: `` and is set where the measure is translated (``slicer_parameters``); a measure that
@@ -33,6 +35,7 @@ from collections.abc import Iterable, Mapping
 
 from . import window_specs
 from .data_classes import MetricViewSpec, TranslationResult
+from .dax_var_chain import code_text
 from .replacing_filters import replacing_filter
 from .selection_grouping import PREFIX as SELECTION_PREFIX
 
@@ -85,16 +88,42 @@ def window_difference(window: object) -> str:
     return ""
 
 
+#: A plain ``/`` (not DIVIDE) whose denominator can be zero: DAX gives Infinity (NaN for 0/0), the view NULL.
+DIVISION_TEXT = (
+    "division by zero: Power BI gives Infinity (NaN for 0/0), this view gives blank"
+)
+
+_DAX_COMMENT_TEXT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+_NONZERO_LITERAL_AFTER = re.compile(r"\s*\(?\s*(\d+(?:\.\d+)?)\s*\)?(?![\w.\[(])")
+
+
+def division_difference(dax: str | None) -> str:
+    """The stated difference of a plain ``/`` in ``dax`` whose denominator is not a non-zero literal
+    (``x / 100`` cannot be zero); "" when there is none. Quoted names, strings and [bracketed] column
+    names are not operators, and comments are skipped."""
+    text = _DAX_COMMENT_TEXT.sub(" ", dax or "")
+    code = code_text(text)
+    for match in re.finditer(r"/", code):
+        literal = _NONZERO_LITERAL_AFTER.match(code, match.end())
+        if literal and float(literal.group(1)) != 0:
+            continue
+        return DIVISION_TEXT
+    return ""
+
+
 def apply(specs: Mapping[str, MetricViewSpec]) -> None:
-    """Set the window differences on the translated measures of every view. A difference another pass
-    set (a rank, a fixed what-if value) is kept."""
+    """Set the window, replacing-filter and division differences on the translated measures of every
+    view. A difference another pass set (a rank, a fixed what-if value) is kept."""
     for spec in specs.values():
         for measure in spec.measures:
             if measure.stated_difference:
                 continue
-            measure.stated_difference = window_difference(
-                measure.window_spec
-            ) or replacing_difference(spec, measure)
+            parts = (
+                window_difference(measure.window_spec),
+                replacing_difference(spec, measure),
+                division_difference(measure.dax_expression),
+            )
+            measure.stated_difference = "; ".join(part for part in parts if part)
 
 
 def already_stated(measure: TranslationResult) -> bool:

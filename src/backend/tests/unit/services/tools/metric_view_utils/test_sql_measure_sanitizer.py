@@ -6,9 +6,41 @@ from src.services.tools.metric_view_utils.sql_measure_sanitizer import (
     coalesce_wrap_base,
     detect_self_division,
     detect_silent_wrong,
+    rejection_reason,
     sanitize_measure_sql,
     strip_nullif_one,
 )
+
+
+class TestPlainQuotientsFromAnyTranslator:
+    """A quotient an LLM (or any path) writes plainly is guarded by the sanitizer every measure passes
+    through, and a denominator it cannot guard is refused."""
+
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            (
+                "(SUM(source.base) + SUM(source.vol)) / SUM(source.total)",
+                "(CASE WHEN COALESCE(SUM(source.base), SUM(source.vol)) IS NOT NULL THEN "
+                "(COALESCE(SUM(source.base), 0) + COALESCE(SUM(source.vol), 0)) END) "
+                "/ NULLIF(SUM(source.total), 0)",
+            ),
+            (
+                "SUM(source.a) FILTER (WHERE source.k = 'A') / SUM(source.b) * 100",
+                "SUM(source.a) FILTER (WHERE source.k = 'A') / NULLIF(SUM(source.b), 0) * 100",
+            ),
+        ],
+    )
+    def test_llm_shaped_quotient_is_guarded(self, sql, expected):
+        assert sanitize_measure_sql(sql, is_base=False)[0] == expected
+
+    def test_guarded_quotient_is_not_guarded_twice(self):
+        sql = "SUM(source.a) / NULLIF(SUM(source.b), 0)"
+        assert sanitize_measure_sql(sql, is_base=False)[0] == sql
+
+    def test_an_unguardable_denominator_is_refused_not_emitted(self):
+        reason = rejection_reason("a / b", "SUM(source.a) / NOT SUM(source.b)")
+        assert reason is not None and "not NULL-guarded" in reason
 
 
 class TestStripNullifOne:

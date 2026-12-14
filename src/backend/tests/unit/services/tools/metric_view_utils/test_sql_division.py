@@ -467,8 +467,64 @@ class TestDivideWithAlternateValues:
     def test_the_latest_week_ratio_is_blank_where_every_term_is(self):
         num = "COALESCE(SUM(source.a), 0) + COALESCE(SUM(source.b), 0)"
         sql = divide_sql(
-            num, "SUM(source.b)", "0", numerator_blank="COALESCE(SUM(source.a), SUM(source.b))"
+            num,
+            "SUM(source.b)",
+            "0",
+            numerator_blank="COALESCE(SUM(source.a), SUM(source.b))",
         )
         assert _evaluate(sql, [(None, None)]) is None
         assert _evaluate(sql, [(3, None)]) == 0  # 3 + blank over a blank denominator
         assert _evaluate(sql, [(2, 2)]) == 2
+
+
+# ---- a plain quotient: the guard, its precedence, and no second guard ----
+
+
+class TestPlainQuotientGuard:
+    @pytest.mark.parametrize(
+        ("sql", "expected"),
+        [
+            (
+                "MEASURE(base) / MEASURE(total)",
+                "MEASURE(base) / NULLIF(MEASURE(total), 0)",
+            ),
+            # the sum is one numerator: it is divided as a whole, the denominator is guarded
+            (
+                "(COALESCE(MEASURE(base), 0) + COALESCE(MEASURE(vol), 0)) / MEASURE(total)",
+                "(COALESCE(MEASURE(base), 0) + COALESCE(MEASURE(vol), 0)) "
+                "/ NULLIF(MEASURE(total), 0)",
+            ),
+            # / and * bind left to right: the numerator keeps its product
+            ("a * b / c", "a * b / NULLIF(c, 0)"),
+            ("a / b * c", "a / NULLIF(b, 0) * c"),
+            # a parenthesised denominator is one operand
+            ("a / (b + c)", "a / NULLIF((b + c), 0)"),
+            ("1 - a / b", "1 - a / NULLIF(b, 0)"),
+        ],
+    )
+    def test_plain_division_denominator_is_guarded_with_precedence(self, sql, expected):
+        assert null_safe_divisions(sql) == expected
+
+    @pytest.mark.parametrize(
+        "sql",
+        ["a / NULLIF(b, 0)", "a / NULLIF(b, 0) * 100", "a / 100", "a / 2.5"],
+    )
+    def test_no_second_guard(self, sql):
+        assert null_safe_divisions(sql) == sql
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "MEASURE(base) / MEASURE(total)",
+            "a * b / c + d / e",
+            "(a + b) / (c - d) * 2",
+        ],
+    )
+    def test_guard_is_idempotent(self, sql):
+        once = null_safe_divisions(sql)
+        assert null_safe_divisions(once) == once
+        assert "NULLIF(NULLIF(" not in once
+
+    def test_a_denominator_the_guard_cannot_read_is_flagged(self):
+        assert unguarded_divisions("a / NOT b") != []
+        assert unguarded_divisions("a / NULLIF(b, 0)") == []

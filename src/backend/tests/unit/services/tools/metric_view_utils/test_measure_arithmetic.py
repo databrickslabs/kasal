@@ -147,3 +147,39 @@ def test_a_text_result_is_not_arithmetic():
     colour.skip_reason = "No matching pattern"
     _, untranslatable = _run([margin], [colour], {"margin"})
     assert untranslatable == [colour] and colour.skip_reason == "No matching pattern"
+
+
+def _ratio_run(dax):
+    translated = [
+        _result("base", "x", sql="SUM(source.base)"),
+        _result("vol", "x", sql="SUM(source.vol)"),
+        _result("total", "x", sql="SUM(source.total)"),
+    ]
+    for m, original in zip(translated, ["Base", "Vol", "Total"]):
+        m.original_name = original
+    ratio = _result("ratio", dax)
+    ratio.original_name = "Ratio"
+    out_t, _ = _run(translated, [ratio], {"base", "vol", "total"})
+    return out_t[-1].sql_expr
+
+
+def test_a_plain_quotient_of_measures_is_guarded_where_it_is_written():
+    assert _ratio_run("[Base] / [Total]") == "MEASURE(base) / NULLIF(MEASURE(total), 0)"
+
+
+def test_a_quotient_of_a_sum_is_guarded_on_its_denominator_only():
+    sql = _ratio_run("([Base] + [Vol]) / [Total]")
+    assert sql.endswith(" / NULLIF(MEASURE(total), 0)")
+    assert sql.count("NULLIF(") == 1
+
+
+def test_a_quotient_keeps_its_precedence_with_a_scale_factor():
+    assert _ratio_run("[Base] / [Total] * 100") == (
+        "MEASURE(base) / NULLIF(MEASURE(total), 0) * 100"
+    )
+
+
+def test_a_difference_from_a_quotient_keeps_the_quotient_guarded():
+    assert _ratio_run("1 - [Base] / [Total]") == (
+        "1 - MEASURE(base) / NULLIF(MEASURE(total), 0)"
+    )

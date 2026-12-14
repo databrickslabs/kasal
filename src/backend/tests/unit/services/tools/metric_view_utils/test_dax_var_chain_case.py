@@ -160,7 +160,7 @@ def test_precedence_reaches_the_sql_as_the_dax_means_it() -> None:
     assert sql.startswith(
         "(CASE WHEN COALESCE(MEASURE(base_amount), MEASURE(volume_count))"
     )
-    assert sql.endswith(") / MEASURE(total_amount)")
+    assert sql.endswith(") / NULLIF(MEASURE(total_amount), 0)")
 
 
 def test_a_negated_value_subtracted_keeps_the_sign_in_sql() -> None:

@@ -23,7 +23,7 @@ from .data_classes import TranslationResult
 from .dax_var_chain import code_text
 from .prior_year_dax import _arguments
 from .sql_blank_arithmetic import blank_as_zero_sums
-from .sql_division import constant_alternate, divide_sql
+from .sql_division import constant_alternate, divide_sql, null_safe_divisions
 from .sql_division import operand as _operand  # noqa: F401 - imported by name in tests
 from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .utils import to_snake_case
@@ -223,7 +223,9 @@ def _to_sql(
     expr = _TABLE_COLUMN.sub(r"source.\1", expr)
     if _DAX_ONLY.search(re.sub(r"MEASURE\s*\([^)]*\)", "", expr)):
         return None
-    return _blank_as_zero(expr)
+    # A plain ``/`` divides by NULLIF(b, 0), as the rules and the sanitizer write it: the
+    # stored SQL is guarded where it is written, not only when the table's sanitizer runs.
+    return null_safe_divisions(_blank_as_zero(expr))
 
 
 def _calc_sum_replacement(match: re.Match[str]) -> str:
