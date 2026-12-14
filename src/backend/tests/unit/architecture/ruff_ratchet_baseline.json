@@ -602,7 +602,7 @@
   "src/services/llm/handlers/databricks_responses_llm.py::BLE001": 1,
   "src/services/llm/handlers/databricks_responses_llm.py::G004": 1,
   "src/services/llm/handlers/databricks_responses_llm.py::TRY400": 1,
-  "src/services/llm/handlers/databricks_retry_llm.py::BLE001": 12,
+  "src/services/llm/handlers/databricks_retry_llm.py::BLE001": 11,
   "src/services/llm/handlers/databricks_retry_llm.py::G004": 2,
   "src/services/llm/handlers/databricks_retry_llm.py::S110": 6,
   "src/services/llm/handlers/model_fallback.py::BLE001": 1,

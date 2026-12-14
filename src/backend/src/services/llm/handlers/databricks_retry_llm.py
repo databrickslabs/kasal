@@ -30,11 +30,19 @@ from src.core.llm.transport.budget import TOOL_CALL_PLACEHOLDER
 
 # Use centralized logger
 from src.core.logger import get_logger
+from src.services.llm.handlers.databricks_token_renewal import (
+    adopt_token,
+    refresh_llm_token,
+    renew_for_call,
+    renewed_token,
+)
 
 # Configure logger using centralized configuration
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
+    from openai import OpenAI
+
     from src.services.llm.handlers.model_fallback import ModelCandidate
 
 _T = TypeVar("_T")
@@ -233,6 +241,8 @@ class DatabricksRetryLLM(LLM):
         # Background threads don't propagate contextvars, so without this the
         # PAT lookup from DB fails and the fallback silently gives up.
         self._group_id: str | None = None
+        # How the credential was obtained, for the token-refresh log line.
+        self._credential_method: Optional[str] = None
         try:
             from src.utils.user_context import UserContext
 
@@ -529,57 +539,20 @@ class DatabricksRetryLLM(LLM):
         )
 
     def _try_refresh_token(self) -> bool:
-        """Attempt to refresh the api_key by falling back to PAT or SPN auth.
+        """Attempt to refresh the api_key after an auth error (see databricks_token_renewal)."""
+        return refresh_llm_token(self)
 
-        When the OBO token expires mid-execution, this method tries to obtain
-        a fresh token via the auth chain (PAT → SPN) and updates self.api_key.
+    @property
+    def client(self) -> "OpenAI":
+        """The OpenAI client, built on the token this call should send.
 
-        Returns:
-            True if a new token was obtained and set, False otherwise.
+        Asked on every access, so a renewable credential's token is current for
+        each attempt: a run that outlives its token does not spend a 401 retry on
+        it first (see databricks_token_renewal).
         """
-        crew_log = self._get_crew_logger()
-        try:
-
-            from src.utils.databricks_auth import get_auth_context
-
-            # Pass group_id explicitly so get_auth_context() can find the PAT
-            # from the DB even in a background thread where UserContext context
-            # vars are not propagated (Python contextvars copy-on-task-create
-            # but NOT copy-on-thread-create).
-            gid = self._group_id
-
-            # Bounded bridge on its own loop, 15 s: the PAT lookup must not run on this
-            # loop or share the database connection with it (see _run_coro_sync).
-            from src.services.tools.async_bridge import run_async_with_context
-
-            auth_ctx = run_async_with_context(
-                get_auth_context(user_token=None, group_id=gid), timeout=15
-            )
-            if auth_ctx is not None and auth_ctx.renew is not None:
-                # A renewable credential (CLI profile, SPN) is asked again, not reused.
-                from src.utils.credential_renewal import current_token
-
-                auth_ctx.token = current_token(auth_ctx, force=True)
-
-            if auth_ctx and auth_ctx.token and auth_ctx.token != self.api_key:
-                old_method = "obo"  # the one that just failed
-                crew_log.info(
-                    f"[DatabricksRetryLLM] Token refresh: {old_method} → {auth_ctx.auth_method} "
-                    f"(token length: {len(auth_ctx.token)})"
-                )
-                self.api_key = auth_ctx.token
-                self._client = None  # the cached client still holds the old token
-                return True
-            else:
-                crew_log.warning(
-                    "[DatabricksRetryLLM] Token refresh: no alternative token available"
-                )
-                return False
-        except Exception as refresh_err:
-            crew_log.warning(
-                f"[DatabricksRetryLLM] Token refresh failed: {refresh_err}"
-            )
-            return False
+        adopt_token(self, renewed_token(self._group_id))
+        client: "OpenAI" = super().client
+        return client
 
     def _get_backoff_time(self, attempt: int, is_rate_limit: bool) -> float:
         """Calculate backoff time based on error type and attempt number.
@@ -1164,6 +1137,7 @@ class DatabricksRetryLLM(LLM):
                 **kwargs,
             )
 
+        await renew_for_call(self)
         fixed_messages = self._fix_message_format_for_llama(messages, crew_log)
         fixed_messages = self._sanitize_messages_for_databricks(fixed_messages)
         if tools and isinstance(tools, list):

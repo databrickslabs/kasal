@@ -69,6 +69,33 @@ def primed_credential(group_id: Optional[str]) -> tuple[bool, Optional["AuthCont
     return True, _primed_auth
 
 
+async def current_primed_credential(
+    group_id: Optional[str],
+) -> tuple[bool, Optional["AuthContext"]]:
+    """``primed_credential`` with the bearer token asked for now.
+
+    The primed token was current when the run started; a CLI profile or service
+    principal token lasts about an hour, so a copy of it would expire. A renewable
+    credential is renewed here, off the event loop (the SDK may make an HTTP call
+    near expiry; no database is read). A failed renewal keeps the primed token, and
+    the 401 that follows forces a fresh sign-in in the caller.
+    """
+    import copy
+
+    from src.utils.credential_renewal import RenewalError, current_token
+
+    is_primed, primed = primed_credential(group_id)
+    if not is_primed or primed is None:
+        return is_primed, None
+    fresh = copy.copy(primed)
+    if fresh.renew is not None:
+        try:
+            fresh.token = await asyncio.to_thread(current_token, fresh)
+        except RenewalError as error:
+            logger.warning("[AUTH] run credential renewal failed: %s", error)
+    return True, fresh
+
+
 def reset_run_credential() -> None:
     """Forget the primed credential (tests, and a process that changes group)."""
     global _primed_group, _primed_auth, _is_primed

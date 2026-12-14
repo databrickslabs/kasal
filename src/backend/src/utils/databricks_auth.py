@@ -1141,16 +1141,14 @@ async def get_auth_context(
         # Priority 2: Try PAT from ApiKeysService (per-request lookup with group_id)
         # SECURITY: PAT tokens must be loaded with group_id for multi-tenant isolation
         # Skip this step if skip_db_auth=True (avoids session conflicts during transactions)
-        # A spawned run primed its credential on its own loop (run_credential):
-        # the PAT lookup is not repeated from a worker loop.
+        # A spawned run primed its credential on its own loop (run_credential): no
+        # PAT lookup from a worker loop, and a renewable token is asked for now.
         if not skip_db_auth:
-            from src.utils.run_credential import primed_credential
+            from src.utils.run_credential import current_primed_credential
 
-            is_primed, primed = primed_credential(group_id)
+            is_primed, primed = await current_primed_credential(group_id)
             if is_primed:
-                import copy
-
-                return copy.copy(primed) if primed is not None else None
+                return primed
         pat_token = None
         if skip_db_auth:
             logger.info("[AUTH] Priority 2: Skipping PAT lookup (skip_db_auth=True)")
