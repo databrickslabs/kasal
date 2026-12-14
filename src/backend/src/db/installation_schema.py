@@ -12,6 +12,12 @@ That needs only what every PostgreSQL grants an app role that "can connect and
 create": CREATE on the database, to create a schema. It needs no superuser, no
 ``SET ROLE``, and no CREATE on ``public``, so it behaves the same on Lakebase
 Provisioned, Lakebase Autoscaling and any other PostgreSQL.
+
+Apps that should SHARE data instead act as one NOLOGIN owner role
+(:func:`choose_owner_role`, ``core/databricks_app.py``): every connection runs
+``SET ROLE`` to it (:func:`act_as`), so all of them own, and can alter, the
+same schema. That needs the role to exist and each app's role to be a member
+WITH SET; an administrator (or ``src/deploy.py``) sets that up once.
 """
 
 from __future__ import annotations
@@ -26,12 +32,17 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from src.core.databricks_app import (
     LEGACY_DATABASE_SCHEMA,
     PGVECTOR_HOME,
+    SHARED_DATABASE_SCHEMA,
     DatabricksAppInstallation,
+    database_role,
     database_schema,
     pgvector_schema,
 )
 
 if TYPE_CHECKING:  # the self_heal package imports every heal step; keep it lazy
+    from sqlalchemy.engine.interfaces import DBAPIConnection
+    from sqlalchemy.pool import ConnectionPoolEntry
+
     from src.db.self_heal.report import HealGap
 
 logger = logging.getLogger(__name__)
@@ -161,6 +172,34 @@ async def ensure_pgvector(conn: AsyncConnection) -> str:
     return str(home)
 
 
+def set_role_statement(role: str) -> str:
+    """``SET ROLE`` for a checked identifier (``core/databricks_app.py``)."""
+    return f'SET ROLE "{role}"'
+
+
+def act_as(engine: AsyncEngine, role: str) -> None:
+    """Make every new connection of ``engine`` act as ``role``.
+
+    Committed straight away: a SET issued inside a transaction is undone by that
+    transaction's ROLLBACK, and the pool rolls back every connection it takes
+    back. Committed, it holds for the connection's whole life.
+    """
+    from sqlalchemy import event
+
+    statement = set_role_statement(role)
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_role(
+        dbapi_connection: DBAPIConnection, _connection_record: ConnectionPoolEntry
+    ) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute(statement)
+        finally:
+            cursor.close()
+        dbapi_connection.commit()
+
+
 def lakebase_endpoint_engine(endpoint: str, pg_user: str, token: str) -> AsyncEngine:
     """Async engine for a Lakebase endpoint, scoped to this installation's schema.
 
@@ -172,7 +211,7 @@ def lakebase_endpoint_engine(endpoint: str, pg_user: str, token: str) -> AsyncEn
     """
     from sqlalchemy.ext.asyncio import create_async_engine
 
-    return create_async_engine(
+    engine = create_async_engine(
         f"postgresql+asyncpg://{pg_user}:{token}@{endpoint}:5432/databricks_postgres",
         echo=False,
         connect_args={
@@ -183,6 +222,10 @@ def lakebase_endpoint_engine(endpoint: str, pg_user: str, token: str) -> AsyncEn
             },
         },
     )
+    role = database_role()
+    if role:
+        act_as(engine, role)
+    return engine
 
 
 async def _owner(conn: AsyncConnection, schema: str) -> tuple[str, bool, bool] | None:
@@ -201,17 +244,56 @@ async def _owner(conn: AsyncConnection, schema: str) -> tuple[str, bool, bool] |
     return (row[0], bool(row[1]), bool(row[2])) if row else None
 
 
+async def choose_owner_role(conn: AsyncConnection, candidate: str | None) -> str | None:
+    """The shared owner role this installation acts as, or None for a schema of its own.
+
+    None when no role is configured or it does not exist on this database: one
+    app, nothing to set up. Once the role exists the apps on this database share
+    its schema, so an app that may not act as it stops with the GRANT that fixes
+    it, rather than quietly starting on an empty schema of its own.
+    """
+    if not candidate:
+        return None
+    exists = await conn.scalar(
+        text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": candidate}
+    )
+    if not exists:
+        logger.info(
+            "No role %s on this database; this installation uses a schema of its own",
+            candidate,
+        )
+        return None
+    if await conn.scalar(
+        text("SELECT pg_has_role(session_user, :role, 'SET')"), {"role": candidate}
+    ):
+        return candidate
+    row = (await conn.execute(text("SELECT current_database(), session_user"))).one()
+    raise InstallationSchemaError(
+        f"Role {candidate} exists in database {row[0]}, so the apps on it share one "
+        f"schema and act as {candidate}, but role {row[1]} may not. Have an "
+        f'administrator of {candidate} run once: GRANT {candidate} TO "{row[1]}" '
+        f"WITH INHERIT TRUE, SET TRUE; then restart the app."
+    )
+
+
 async def choose_installation_schema(
-    conn: AsyncConnection, *, configured: str | None, default: str
+    conn: AsyncConnection,
+    *,
+    configured: str | None,
+    default: str,
+    shared: bool = False,
 ) -> str:
     """The schema this installation uses.
 
-    ``KASAL_DB_SCHEMA`` when set. Otherwise the installation's own schema, except
-    when this role already owns the ``kasal`` schema: an installation from before
-    schemas were per installation keeps its data where it is.
+    ``KASAL_DB_SCHEMA`` when set. Apps sharing an owner role use the shared
+    schema. Otherwise the installation's own schema, except when this role
+    already owns the ``kasal`` schema: an installation from before schemas were
+    per installation keeps its data where it is.
     """
     if configured:
         return configured
+    if shared:
+        return SHARED_DATABASE_SCHEMA
     if default == LEGACY_DATABASE_SCHEMA:
         return default
     legacy = await _owner(conn, LEGACY_DATABASE_SCHEMA)
@@ -255,13 +337,22 @@ async def _who(conn: AsyncConnection) -> tuple[str, str]:
 
 
 async def _comment(conn: AsyncConnection, schema: str) -> None:
-    """Label the schema with its app, since its name is a hash. Best-effort."""
+    """Label the schema with its app, since its name is a hash. Best-effort.
+
+    A shared schema is labelled with its role instead: every app would
+    otherwise overwrite the label with its own name on each start.
+    """
     installation = DatabricksAppInstallation.from_env()
     if not installation.hosted:
         return
+    role = database_role()
     label = (
-        f"Kasal installation: Databricks App {installation.app_name}, "
-        f"workspace {installation.workspace_id}"
+        f"Kasal shared schema: apps act as role {role}"
+        if role
+        else (
+            f"Kasal installation: Databricks App {installation.app_name}, "
+            f"workspace {installation.workspace_id}"
+        )
     ).replace("'", "''")
     try:
         async with conn.begin_nested():
@@ -277,21 +368,35 @@ async def prepare_installation_schema(conn: AsyncConnection, schema: str) -> Non
     safe to put in the statement. Raises :class:`InstallationSchemaError` with
     the fix when the role may not create schemas, or when the schema belongs to
     a role whose tables this one cannot alter.
+
+    Looks before creating: PostgreSQL checks CREATE on the database even for
+    ``CREATE SCHEMA IF NOT EXISTS``, and a shared owner role whose schema an
+    administrator created need not have it.
     """
-    try:
-        async with conn.begin_nested():
-            await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
-    except DBAPIError as error:
-        if _sqlstate(error) != _INSUFFICIENT_PRIVILEGE:
-            raise
-        database, role = await _who(conn)
-        raise InstallationSchemaError(
-            f"Role {role} may not create schemas in database {database}. Give the "
-            f"app's Database resource the 'Can connect and create' permission, or "
-            f'have the database owner run: GRANT CREATE ON DATABASE "{database}" '
-            f'TO "{role}";'
-        ) from error
     owner = await _owner(conn, schema)
+    if owner is None:
+        try:
+            async with conn.begin_nested():
+                await conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+        except DBAPIError as error:
+            if _sqlstate(error) != _INSUFFICIENT_PRIVILEGE:
+                raise
+            database, role = await _who(conn)
+            if database_role():
+                fix = (
+                    f"have an administrator of {role} run: CREATE SCHEMA {schema} "
+                    f"AUTHORIZATION {role};"
+                )
+            else:
+                fix = (
+                    "give the app's Database resource the 'Can connect and create' "
+                    "permission, or have the database owner run: GRANT CREATE ON "
+                    f'DATABASE "{database}" TO "{role}";'
+                )
+            raise InstallationSchemaError(
+                f"Role {role} may not create schemas in database {database}: {fix}"
+            ) from error
+        owner = await _owner(conn, schema)
     if owner is not None and not owner[2]:
         _, role = await _who(conn)
         raise InstallationSchemaError(

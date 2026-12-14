@@ -7,6 +7,9 @@ for the Lakebase pgvector memory backend.
 
 from typing import Any, Dict, Optional
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from src.core.databricks_app import database_schema
 from src.core.logger import LoggerManager
 from src.db.lakebase_session import get_lakebase_session
@@ -37,6 +40,21 @@ PGVECTOR_ADMIN_INSTRUCTIONS = (
     "Then click 'Initialize Tables' again — the app will create its schema, "
     "the memory table, and its indexes automatically."
 )
+
+
+async def _ensure_installation_schema(session: AsyncSession) -> None:
+    """Create this installation's schema before tables go in it, if it is missing.
+
+    The app's service principal may create schemas (unlike pgvector). Look
+    first: PostgreSQL checks CREATE on the database even when the schema
+    exists, and a shared owner role (db/installation_schema.py) need not have it.
+    """
+    schema = database_schema()
+    found = await session.execute(
+        text("SELECT 1 FROM pg_namespace WHERE nspname = :schema"), {"schema": schema}
+    )
+    if found.scalar() is None:
+        await session.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
 
 
 class LakebaseMemoryService:
@@ -175,13 +193,9 @@ class LakebaseMemoryService:
                         "tables": results,
                     }
 
-                # Ensure this installation's schema exists before creating tables
-                # in it; the app's service principal may create schemas (unlike
-                # the extension above). check_tables_initialized() looks in the
-                # same schema, so qualify all DDL rather than rely on search_path.
-                await session.execute(
-                    text(f"CREATE SCHEMA IF NOT EXISTS {database_schema()}")
-                )
+                # check_tables_initialized() looks in the same schema, so all DDL
+                # is qualified rather than relying on search_path.
+                await _ensure_installation_schema(session)
 
                 for memory_type, table_name in tables.items():
                     try:

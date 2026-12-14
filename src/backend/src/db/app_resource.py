@@ -180,22 +180,29 @@ async def _created_engine(factory: "LakebaseSessionFactory") -> "AsyncEngine":
 async def initialize_resource_database() -> None:
     """Initialize only the assigned database, before any seeding or requests.
 
-    The installation's tables go in its own schema (``db/installation_schema.py``).
-    On a first connection Kasal chooses that schema and makes pgvector usable;
-    both are pinned for every later engine and child process, and the engine is
-    rebuilt when its search path differs from the one it was built with.
+    The installation's tables go in its own schema (``db/installation_schema.py``),
+    or in the shared schema when its apps share an owner role. On a first
+    connection Kasal chooses the role and the schema and makes pgvector usable,
+    acting as that role; all three are pinned for every later engine and child
+    process, and the engine is rebuilt when they change what it was built with.
     """
+    from sqlalchemy import text
+
     from src.core.databricks_app import (
         configured_database_schema,
+        configured_owner_role,
         default_database_schema,
+        pin_database_role,
         pin_database_schema,
         pin_pgvector_schema,
     )
     from src.db.installation_schema import (
         choose_installation_schema,
+        choose_owner_role,
         ensure_pgvector,
         initialize_installation_tables,
         installation_search_path,
+        set_role_statement,
     )
     from src.db.lakebase_session import LakebaseSessionFactory
     from src.db.lakebase_state import mark_lakebase_activated
@@ -209,20 +216,31 @@ async def initialize_resource_database() -> None:
         built_with = installation_search_path()
         engine = await _created_engine(factory)
         async with engine.begin() as probe:
+            role = await choose_owner_role(probe, configured_owner_role())
+            if role:
+                # This transaction only (SET in a transaction ends with it); the
+                # rebuilt engine below acts as the role on every connection.
+                await probe.execute(text(set_role_statement(role)))
             schema = await choose_installation_schema(
                 probe,
                 configured=configured_database_schema(),
                 default=default_database_schema(),
+                shared=role is not None,
             )
             pgvector = await ensure_pgvector(probe)
+            if role:
+                await probe.execute(text("RESET ROLE"))
+        if role:
+            pin_database_role(role)
         pin_database_schema(schema)
         pin_pgvector_schema(pgvector)
-        if installation_search_path() != built_with:
-            engine = await _created_engine(factory)  # search path follows the pins
+        if role or installation_search_path() != built_with:
+            engine = await _created_engine(factory)  # the engine follows the pins
         logger.info(
-            "This installation's tables are in schema %s (search path %s)",
+            "This installation's tables are in schema %s (search path %s)%s",
             schema,
             installation_search_path(),
+            f", shared by the apps acting as role {role}" if role else "",
         )
         async with engine.begin() as connection:
             await initialize_installation_tables(connection, schema)

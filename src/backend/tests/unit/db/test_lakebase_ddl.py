@@ -33,6 +33,17 @@ def _conn(execute_side_effect=None, nested_supported: bool = True) -> MagicMock:
 
 @pytest.mark.asyncio
 class TestEnterSuperuser:
+    async def test_skipped_when_the_apps_share_an_owner_role(self, monkeypatch):
+        """Acting as databricks_superuser would give objects ANOTHER owner than
+        the shared role every app can alter; the session stays as it is."""
+        from src.db.lakebase_ddl import enter_superuser_sync
+
+        monkeypatch.setenv("KASAL_DB_ROLE", "kasal_owner")
+        conn = _conn()
+        assert await enter_superuser_async(conn) is False
+        assert enter_superuser_sync(conn) is False
+        conn.execute.assert_not_called()
+
     async def test_sets_role_and_returns_true_on_success(self):
         conn = _conn()
         assert await enter_superuser_async(conn) is True

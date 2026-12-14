@@ -314,6 +314,52 @@ def pin_pgvector_schema(name: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Several apps, one schema.
+#
+# A schema per installation keeps apps apart; apps that should SHARE data (a
+# horizontally scaled Kasal, or several apps over one database) need the
+# opposite. They share a schema owned by one NOLOGIN role that each app's
+# service principal may SET ROLE to: every connection acts as that role, so
+# every object (including tables created at runtime) has ONE owner that all of
+# them can alter, and no app's principal owns anything that outlives it.
+#
+# Startup turns this on only when the role EXISTS on the database (an
+# administrator creates it once; ``src/deploy.py`` can) and pins the role in
+# ``KASAL_DB_ROLE`` for every engine and child process.
+# ---------------------------------------------------------------------------
+
+#: The role apps share a schema under, unless ``KASAL_DB_OWNER_ROLE`` names
+#: another (empty: never share).
+DEFAULT_OWNER_ROLE = "kasal_owner"
+
+#: Where apps that share an owner role keep their tables, unless
+#: ``KASAL_DB_SCHEMA`` names another.
+SHARED_DATABASE_SCHEMA = "kasal_shared"
+
+
+def configured_owner_role(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """The shared owner role to look for: ``KASAL_DB_OWNER_ROLE``, else the default."""
+    env = os.environ if env is None else env
+    configured = env.get("KASAL_DB_OWNER_ROLE")
+    if configured is None:
+        return DEFAULT_OWNER_ROLE
+    configured = configured.strip()
+    return _checked_schema(configured, "KASAL_DB_OWNER_ROLE") if configured else None
+
+
+def database_role(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """The role every Lakebase connection acts as (``KASAL_DB_ROLE``), or None."""
+    env = os.environ if env is None else env
+    pinned = (env.get("KASAL_DB_ROLE") or "").strip()
+    return _checked_schema(pinned, "KASAL_DB_ROLE") if pinned else None
+
+
+def pin_database_role(name: str) -> None:
+    """Act as ``name`` on every later connection, here and in child processes."""
+    os.environ["KASAL_DB_ROLE"] = _checked_schema(name, "KASAL_DB_ROLE")
+
+
+# ---------------------------------------------------------------------------
 # What a child process may inherit.
 #
 # Crew/flow subprocesses and the MCP tool helper are Kasal code running for ONE

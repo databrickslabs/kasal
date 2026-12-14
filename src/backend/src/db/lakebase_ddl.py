@@ -31,6 +31,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from src.core.databricks_app import database_role
+
 logger = logging.getLogger("src.services.databricks.lakebase.superuser")
 
 #: The role every Lakebase identity (app SPNs + admins) is a member of. Acting
@@ -98,7 +100,12 @@ async def enter_superuser_async(conn: AsyncConnection) -> bool:
     Returns True when the session is now acting as the shared owner role, False
     when the role does not exist / is not grantable (non-Lakebase Postgres),
     in which case the caller proceeds exactly as before.
+
+    Skipped when the apps act as their own shared owner role
+    (``KASAL_DB_ROLE``): leaving it would make objects owned by someone else.
     """
+    if database_role():
+        return False
     return await _run_isolated_async(
         conn,
         f'SET ROLE "{SUPERUSER_ROLE}"',
@@ -108,7 +115,11 @@ async def enter_superuser_async(conn: AsyncConnection) -> bool:
 
 
 def enter_superuser_sync(conn: Connection) -> bool:
-    """``SET ROLE databricks_superuser`` on a sync connection. Best-effort."""
+    """``SET ROLE databricks_superuser`` on a sync connection. Best-effort.
+
+    Skipped, like the async one, when the apps share an owner role."""
+    if database_role():
+        return False
     return _run_isolated_sync(
         conn,
         f'SET ROLE "{SUPERUSER_ROLE}"',

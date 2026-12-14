@@ -207,7 +207,14 @@ _SAFE_ROLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 async def resolve_knowledge_role(
     app_session: AsyncSession, group_id: Optional[str]
 ) -> Optional[str]:
-    """The role to assume on this group's Lakebase instance, or None for none."""
+    """The role to assume on this group's Lakebase instance, or None for none.
+
+    None when the apps share an owner role: every connection already acts as it.
+    """
+    from src.core.databricks_app import database_role
+
+    if database_role():
+        return None
     try:
         from src.services.memory.config.config_service import MemoryConfigService
 

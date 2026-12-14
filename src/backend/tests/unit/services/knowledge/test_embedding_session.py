@@ -313,6 +313,13 @@ class TestKnowledgeRole:
             )
 
     @pytest.mark.asyncio
+    async def test_apps_sharing_an_owner_role_assume_nothing_more(self, monkeypatch):
+        """Every connection already acts as the shared owner role."""
+        monkeypatch.setenv("KASAL_DB_ROLE", "kasal_owner")
+        with _patch_config(_role_cfg("databricks_superuser")):
+            assert await resolve_knowledge_role(MagicMock(), "g1") is None
+
+    @pytest.mark.asyncio
     async def test_configured_role_and_empty_disables(self):
         with _patch_config(_role_cfg("kasal_owner")):
             assert await resolve_knowledge_role(MagicMock(), "g1") == "kasal_owner"

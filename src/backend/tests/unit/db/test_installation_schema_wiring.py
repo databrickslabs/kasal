@@ -26,7 +26,7 @@ _APP = {
 @pytest.fixture(autouse=True)
 def _schema_env(monkeypatch):
     """setenv before delenv, so whatever a test pins is undone at teardown."""
-    for name in ("KASAL_DB_SCHEMA", "KASAL_DB_PGVECTOR_SCHEMA"):
+    for name in ("KASAL_DB_SCHEMA", "KASAL_DB_PGVECTOR_SCHEMA", "KASAL_DB_ROLE"):
         monkeypatch.setenv(name, "unused")
         monkeypatch.delenv(name)
     return monkeypatch
@@ -145,28 +145,48 @@ async def test_the_lakebase_setup_creates_and_grants_the_installation_schema(
 # ---------------------------------------------------------------- memory
 
 
-async def test_the_memory_table_lives_in_the_installation_schema(monkeypatch):
+async def _initialize_memory(monkeypatch, *, schema_exists: bool) -> tuple[dict, list]:
     from src.services.memory.config import lakebase_service
 
     monkeypatch.setenv("KASAL_DB_SCHEMA", "kasal_abc")
+
+    async def execute(statement, *_args, **_kwargs):
+        found = "vector"  # pgvector present, every other lookup answered
+        if "pg_namespace" in str(statement):
+            found = 1 if schema_exists else None
+        return SimpleNamespace(scalar=lambda: found)
+
     session = MagicMock()
-    session.execute = AsyncMock(return_value=SimpleNamespace(scalar=lambda: "vector"))
+    session.execute = AsyncMock(side_effect=execute)
 
     @asynccontextmanager
     async def fake_session(**_kwargs):
         yield session
 
     monkeypatch.setattr(lakebase_service, "get_lakebase_session", fake_session)
-
     result = await lakebase_service.LakebaseMemoryService(
         instance_name="test"
     ).initialize_tables()
+    return result, [str(call.args[0]) for call in session.execute.call_args_list]
 
-    statements = [str(call.args[0]) for call in session.execute.call_args_list]
+
+async def test_the_memory_table_lives_in_the_installation_schema(monkeypatch):
+    result, statements = await _initialize_memory(monkeypatch, schema_exists=False)
+
     assert result["success"], result["message"]
     assert any("CREATE SCHEMA IF NOT EXISTS kasal_abc" in s for s in statements)
     assert any("kasal_abc.crew_memory" in s for s in statements)
     assert not any("kasal.crew_memory" in s for s in statements)
+
+
+async def test_an_existing_schema_is_not_created_again(monkeypatch):
+    """CREATE SCHEMA IF NOT EXISTS still needs CREATE on the database, which a
+    shared owner role acting on an administrator's schema does not have."""
+    result, statements = await _initialize_memory(monkeypatch, schema_exists=True)
+
+    assert result["success"], result["message"]
+    assert not any("CREATE SCHEMA" in s for s in statements)
+    assert any("kasal_abc.crew_memory" in s for s in statements)
 
 
 # ---------------------------------------------------------------- startup
@@ -197,7 +217,9 @@ class _FakeFactory:
         return None
 
 
-async def _boot(monkeypatch, chosen: str, pgvector: str = "public") -> AsyncMock:
+async def _boot(
+    monkeypatch, chosen: str, pgvector: str = "public", role: str | None = None
+) -> AsyncMock:
     """Run the Lakebase startup with the database parts faked out."""
     from src.db import app_resource, lakebase_session
 
@@ -210,11 +232,13 @@ async def _boot(monkeypatch, chosen: str, pgvector: str = "public") -> AsyncMock
     )
     monkeypatch.setattr(lakebase_session, "LakebaseSessionFactory", _FakeFactory)
     monkeypatch.setattr(lakebase_session, "_lakebase_factory", None)
+    _boot.choose = AsyncMock(return_value=chosen)
     with (
         patch(
-            "src.db.installation_schema.choose_installation_schema",
-            AsyncMock(return_value=chosen),
+            "src.db.installation_schema.choose_owner_role",
+            AsyncMock(return_value=role),
         ),
+        patch("src.db.installation_schema.choose_installation_schema", _boot.choose),
         patch(
             "src.db.installation_schema.ensure_pgvector",
             AsyncMock(return_value=pgvector),
@@ -245,6 +269,29 @@ async def test_startup_pins_the_installation_schema_for_children(monkeypatch):
     assert _FakeFactory.built_for == [(own, "public")]  # no rebuild needed
     assert tables.await_args.args[1] == own
     assert databricks_app.child_environment()["KASAL_DB_SCHEMA"] == own
+
+
+async def test_without_a_shared_role_startup_acts_as_its_own_role(monkeypatch):
+    own = databricks_app.default_database_schema(_APP)
+
+    await _boot(monkeypatch, chosen=own)
+
+    assert databricks_app.database_role() is None
+    assert "KASAL_DB_ROLE" not in databricks_app.child_environment()
+    assert _boot.choose.await_args.kwargs["shared"] is False
+
+
+async def test_with_a_shared_role_startup_pins_it_for_engines_and_children(monkeypatch):
+    """Apps sharing a schema act as its owner role in EVERY process: the engine
+    is rebuilt to SET ROLE on each connection, and children inherit the pin."""
+    await _boot(monkeypatch, chosen="kasal_shared", role="kasal_owner")
+
+    assert databricks_app.database_role() == "kasal_owner"
+    assert databricks_app.child_environment()["KASAL_DB_ROLE"] == "kasal_owner"
+    assert databricks_app.database_schema() == "kasal_shared"
+    assert _boot.choose.await_args.kwargs["shared"] is True
+    # Built once to probe, once more so every connection acts as the role.
+    assert len(_FakeFactory.built_for) == 2
 
 
 async def test_startup_rebuilds_its_engine_when_pgvector_lives_elsewhere(monkeypatch):
