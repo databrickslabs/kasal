@@ -443,7 +443,38 @@ def record_of(*measures: MeasureOutcome, compared: bool = False) -> BenchmarkRec
 
 class TestBusinessFigures:
     def test_the_non_business_classes_are_display_and_selected_value(self):
-        assert NON_BUSINESS_CLASSES == frozenset({"display", "selected_value"})
+        assert NON_BUSINESS_CLASSES == frozenset(
+            {"display", "display_layer", "selected_value"}
+        )
+
+    def test_the_generators_display_layer_class_leaves_the_business_scope(self):
+        # The customer inventories name the class display_layer; it must not count as business.
+        record = BenchmarkRecord(
+            model="m",
+            date="2026-12-14",
+            kasal_commit=None,
+            llm_endpoint=None,
+            run_kind="offline",
+            measures_in_scope=3,
+            translated=2,
+            untranslated=1,
+            untranslated_by_reason={},
+            compared=None,
+            cells_compared=None,
+            cells_matching=None,
+            measures_at_or_above_bar=None,
+            run_time_seconds=None,
+            measures=(
+                measure("Revenue", "aggregate", "matched"),
+                measure("Label", "display_layer", "not_translated"),
+                measure("Margin", "arithmetic", "below_bar"),
+            ),
+        )
+        assert record.measures_in_scope == 3
+        assert record.business_measures_in_scope == 2
+        assert record.business_translated == 2
+        assert record.business_share_translated == 100.0
+        assert record.by_class["display_layer"]["business"] is False
 
     def test_the_business_scope_leaves_out_the_non_business_classes(self):
         record = record_of(

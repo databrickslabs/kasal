@@ -40,8 +40,11 @@ DEFAULT_BAR_PCT = 90.0
 #: for the page (FORMAT, CONCATENATE, a text literal, a colour name, a dynamic
 #: title), and ``selected_value`` reads a slicer (SELECTEDVALUE), so its value is
 #: a choice made on the page, not a fact of the data. The business figures leave
-#: them out; every other figure keeps them. Change it here, nowhere else.
-NON_BUSINESS_CLASSES = frozenset({"display", "selected_value"})
+#: them out; every other figure keeps them. ``display_layer`` is the metric view
+#: generator's name for the same class (its ``dax_class``), and the inventories of
+#: the customer models carry that name, not ``display``: without it the display
+#: measures of such a model were counted as business. Change it here, nowhere else.
+NON_BUSINESS_CLASSES = frozenset({"display", "display_layer", "selected_value"})
 #: The label of a measure whose class is not known: it counts as a business measure.
 UNCLASSIFIED = "unclassified"
 
@@ -144,7 +147,9 @@ class MeasureOutcome:
         }
         if self.difference_known:  # an unknown difference is not written as "none"
             data["stated_difference"] = self.stated_difference
-        if self.approximation:  # written only when it is one: older results stay as they were
+        if (
+            self.approximation
+        ):  # written only when it is one: older results stay as they were
             data["approximation"] = self.approximation
         return data
 
@@ -271,7 +276,9 @@ class BenchmarkRecord:
     def difference_known(self) -> bool:
         """Whether every translated measure says how it differs from Power BI (a result written
         before the field existed does not)."""
-        return all(m.difference_known for m in self.measures if m.verdict != NOT_TRANSLATED)
+        return all(
+            m.difference_known for m in self.measures if m.verdict != NOT_TRANSLATED
+        )
 
     def _difference_split(
         self, outcomes: tuple[MeasureOutcome, ...]
@@ -297,13 +304,15 @@ class BenchmarkRecord:
     @property
     def translated_with_stated_difference(self) -> int | None:
         """Translated measures that differ from their Power BI measure in a way the view states
-        (a rank over all data, a fixed what-if value, a window correct only at its grain)."""
+        (a rank over all data, a fixed what-if value, a window correct only at its grain).
+        """
         return self._difference_split(self.measures)[1]
 
     @property
     def translated_approximated(self) -> int | None:
         """Translated measures that are an approximation: the closest form the view holds, not
-        Power BI's measure. Part of ``translated``, never of the exact or stated counts."""
+        Power BI's measure. Part of ``translated``, never of the exact or stated counts.
+        """
         return self._difference_split(self.measures)[2]
 
     @property

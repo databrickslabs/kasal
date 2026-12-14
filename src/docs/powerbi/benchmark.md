@@ -25,7 +25,7 @@ How to measure what Kasal translates from Power BI to metric views, on public mo
 
 One record per model per run. It counts Power BI measures, never column sums or helper measures the generator adds. Every number comes in two scopes: **business measures** (the headline, read first) and **all measures**.
 
-A business measure is a measure whose class is not `display` or `selected_value`. A `display` measure builds text for the page (`FORMAT`, `CONCATENATE`, a text literal, a colour name, a dynamic title), and a `selected_value` measure reads a slicer (`SELECTEDVALUE`). Neither is a number a metric view can hold, so they cannot be translated as a number and would make the comparable figure look worse than the model is. A measure of unknown class counts as a business measure. The list is one constant, `NON_BUSINESS_CLASSES`, in `packaging/kasal/sdk/benchmark/record.py`.
+A business measure is a measure whose class is not `display`, `display_layer` or `selected_value`. `display_layer` is the metric view generator's name for the display class, and the inventories of customer models use it. A `display` measure builds text for the page (`FORMAT`, `CONCATENATE`, a text literal, a colour name, a dynamic title), and a `selected_value` measure reads a slicer (`SELECTEDVALUE`). Neither is a number a metric view can hold, so they cannot be translated as a number and would make the comparable figure look worse than the model is. A measure of unknown class counts as a business measure. The list is one constant, `NON_BUSINESS_CLASSES`, in `packaging/kasal/sdk/benchmark/record.py`.
 
 | Number | Meaning | Offline |
 |---|---|---|
@@ -315,6 +315,27 @@ The numbers come from these fields of the tools' answers:
 | `run_time_seconds` | The run record | `completed_at` minus `started_at`, added up over the runs |
 
 The generator's own totals (`stats` and the summary of its migration report) are not used. They count column sums and leave out measures that were placed on no table, so they can report full coverage for a model with untranslated measures.
+
+### Why the numbers differ
+
+Each number counts a different unit, so they are not expected to agree. The figures below are from one customer model's run of 2026-12-14 (its summary and record file, kept outside the repository), and from that run's cycle-1 generator output, where the generator's own counts are quoted.
+
+| Number and where it is | What one unit is | Why it differs from the others |
+|---|---|---|
+| **470** measures in scope (`measures_in_scope`) | One distinct Power BI measure the generator was given (`measures_with_dax`) | The base of every record figure. `scope.csv` has the same 470 `measure` rows |
+| **420** business in scope (`business_measures_in_scope`) | The 470 less the 50 `display_layer` measures | Only the business figures leave out the display class; the all-measures figure keeps them |
+| **97** translated (`translated`, `business_translated`) | A measure in a generated view's YAML, or taken out or not deployed (`not_deployed`, counted as translated) | 373 are `not_translated`; 10 of the 97 are `not_deployed` |
+| **12** compared (`compared`) | A translated measure whose comparison answer gives a share (`matched` + `below_bar`) | 75 translated measures have no comparison (their view's comparison failed or holds no result, `not_compared`); 10 did not deploy |
+| **2** at the bar (`measures_at_or_above_bar`) | A compared measure with at least 90 % of its cells agreeing (`matched`) | The 10 others are `below_bar`, all at 0 % (structural) |
+| **38** `total_measures`, **24** `measures_at_100`, **63.16 %** (the generator's `cycles` and `reconciliation.overall`, cycle 1) | One (view, measure) entry of the comparison, generator-made column sums included | 26 of the 38 entries are column sums (`source` `rule` or `carried_forward`) with no Power BI measure of that name. 22 of the 24 at 100 % are these. The 12 that are Power BI measures are the 12 compared above, and 2 of them match |
+| **411** translated of **514** business (the generator's `report.md`, Executive Summary) | A row of `resolved_measures_by_table`, column sums included | 92 of its Power BI rows sit on tables whose view was never emitted, so the record does not count them as translated. The 514 uses the generator's own scope (556 in scope less 42 UI artifacts) |
+| **670** rows (`review.csv`, before the fix below) | One (view, measure) pair of a view's YAML, one untranslatable listing per table, or one removed-on-deploy entry | See the review-list breakdown below |
+
+**The review list.** After the fix described in the next paragraph, the same cycle-1 run has 667 rows: 140 column sums (`kind` `column_sum`), 108 display rows (`scope` `display`), 378 in-scope measure rows (one per Power BI measure), and 41 `counted_elsewhere` rows. A `counted_elsewhere` row is a repeat: the same measure is listed on another table, and it counts once. Of the 41, 15 existed before the fix (untranslatable listings of measures translated on another table, or removed on deploy), 23 are a measure no view holds that a second table also lists (a prior-year measure on the calendar and on its fact), and 3 are repeated listings of one measure on one table. The earlier 670 rows had 407 in-scope measure rows: those 26 repeats, and 3 more duplicates in one view (`not_deployed` next to `removed_on_deploy`), which the fix removed. 19 measure rows name a view measure whose spelling matches no Power BI measure (a snake_case view name for a Power BI measure whose name has spaces or a `%`); they count as in scope, and 462 of the 470 measures have a row.
+
+**What was a bug and is fixed.** (1) The `display_layer` class was counted as business, so the business denominator was 470 instead of 420 (23.1 % instead of 20.6 % for the same 97). (2) The review list counted a measure listed untranslated on two tables twice, and listed a measure taken out on deploy both as `not_deployed` and as `removed_on_deploy` in one view. (3) The untranslatable list repeated identical entries (the same measure, table and reason, listed four times in the cycle-1 run); the list is now de-duplicated where it is built, so new runs do not repeat them. The results already written keep their entries.
+
+**What is not changed, by design.** A measure taken out on deploy is `translated` in the record and not in the review list's in-scope translated count. The generator's "translated" counts placement rows, not measures in a view. A cycle's `total_measures` counts view entries, not Power BI measures; use the record for the Power BI figures.
 
 ### How cells are compared against reference SQL
 

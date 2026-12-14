@@ -66,7 +66,22 @@ def build_untranslatable_items(
         degree = item.get("referenced_by")
         ranked.append((degree if isinstance(degree, int) else 0, item))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
-    return [item for _, item in ranked]
+    # The same measure, the same table, the same reason, listed more than once (the writer
+    # passes can each append it): one entry. Reasons that differ stay as they are.
+    seen: set[tuple[object, object, object, object]] = set()
+    unique: list[dict[str, object]] = []
+    for _, item in ranked:
+        key = (
+            item.get("table_key"),
+            item.get("original_name"),
+            item.get("skip_reason"),
+            item.get("dax_expression"),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique
 
 
 def untranslatable_items_of(results: object) -> list[dict[str, object]]:

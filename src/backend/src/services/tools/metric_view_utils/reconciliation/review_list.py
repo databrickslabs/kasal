@@ -14,7 +14,8 @@ the run. A measure is one of:
 Each row also says what the measure is: ``kind`` is ``measure`` (a Power BI measure) or
 ``column_sum`` (a plain aggregate of one table column, which the model has no measure for),
 and ``scope`` is ``in_scope``, ``display`` (formatting or slicer logic: not a data measure),
-``counted_elsewhere`` (the same measure is listed on its primary table) or ``helper`` (a
+``counted_elsewhere`` (the same measure is listed on another table too: it counts once,
+on the table where it is translated or first listed) or ``helper`` (a
 measure the generator added for a part of another measure). ``review_overview``
 counts, per view, the in-scope measures that are translated, match Power BI, are below the
 bar, were lost on deploy or are not translated.
@@ -354,7 +355,46 @@ def build_review_list(
             str(r["measure"]),
         )
     )
-    return rows
+    return _without_repeats(rows)
+
+
+def _without_repeats(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """One row per measure and view, and one in-scope row per Power BI measure that is
+    not translated.
+
+    A measure taken out on deploy is listed once, as ``removed_on_deploy``: the row the
+    view's own measures gave it (``not_deployed``, ``not_compared``) goes. A Power BI
+    measure that no view holds, but that two tables list (a prior-year measure on the
+    calendar and on its fact), counts once: the first table listed keeps it in scope, the
+    others are ``counted_elsewhere``, as with a measure translated on one table only.
+    """
+    removed = {
+        (str(row["view"]), str(row["measure"]))
+        for row in rows
+        if row["status"] == "removed_on_deploy"
+    }
+    kept = [
+        row
+        for row in rows
+        if not (
+            row["status"] in ("not_deployed", "not_compared")
+            and (str(row["view"]), str(row["measure"])) in removed
+        )
+    ]
+    first_listed: set[str] = set()
+    for row in kept:
+        if (
+            row["status"] != "not_translated"
+            or row.get("scope") != "in_scope"
+            or row.get("kind") != "measure"
+        ):
+            continue
+        name = str(row.get("power_bi") or row["measure"])
+        if name in first_listed:
+            row["scope"] = "counted_elsewhere"
+        else:
+            first_listed.add(name)
+    return kept
 
 
 def review_summary(

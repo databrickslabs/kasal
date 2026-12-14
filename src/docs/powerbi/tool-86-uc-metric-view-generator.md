@@ -894,7 +894,7 @@ The loop's answer is the generator's answer. Its loop keys:
 | `reconcile_errors` | `{view: error}`: views whose comparison raised |
 | `not_compared` | `{view: reason}`: views compared with no compared cell |
 
-**`review.csv`** has one row per measure, with these columns: `view`, `measure`, `kind` (`measure` or `column_sum`), `scope` (`in_scope`, `display`, `counted_elsewhere` or `helper`), `power_bi`, `status`, `pct_aligned`, `cells_aligned`, `cells_total`, `classification`, `approximation`, `used_on_visuals`, `reason`, `draft_sql` and `draft_objection`.
+**`review.csv`** has one row per (view, measure) pair: a measure in a view's YAML, an untranslatable listing (one per table that lists it), or a measure removed on deploy. A row is not a Power BI measure: `kind` tells a column sum from a measure, and `scope` says whether a repeat of a measure listed on another table is `counted_elsewhere`, which the overview does not count again. The breakdown of a run's rows against its measures is in [Why the numbers differ](./benchmark.md#why-the-numbers-differ). Columns: `view`, `measure`, `kind` (`measure` or `column_sum`), `scope` (`in_scope`, `display`, `counted_elsewhere` or `helper`), `power_bi`, `status`, `pct_aligned`, `cells_aligned`, `cells_total`, `classification`, `approximation`, `used_on_visuals`, `reason`, `draft_sql` and `draft_objection`.
 
 | `status` | Meaning |
 |---|---|

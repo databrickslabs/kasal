@@ -433,3 +433,67 @@ def test_the_headline_says_the_run_in_five_numbers():
     }
     assert review_headline([])["matching_pct"] is None
     assert "review_headline" in with_review({"yaml": {}})
+
+
+def test_a_measure_taken_out_on_deploy_is_listed_once_as_removed():
+    output = {
+        "yaml": {
+            "Fact_Y": "version: '1.1'\nsource: c.s.y\nmeasures:\n"
+            "  - name: old_kpi\n    expr: SUM(source.x)\n"
+            "  - name: kept\n    expr: SUM(source.z)\n"
+        },
+        "cycles": [
+            {
+                "deploy_failures": {"Fact_Y": "error: [FIELD_NOT_FOUND] struct field"},
+                "deploy_healed": {"Fact_Y": ["measure old_kpi (error: gone)"]},
+            }
+        ],
+    }
+    rows = build_review_list(output)
+    old = [r for r in rows if r["view"] == "Fact_Y" and r["measure"] == "old_kpi"]
+    assert [r["status"] for r in old] == ["removed_on_deploy"]
+    # the view's other measure keeps its own row: not_deployed, since its view did not deploy
+    assert _status(rows, "Fact_Y", "kept")["status"] == "not_deployed"
+
+
+def test_a_measure_untranslated_on_two_tables_counts_once_in_scope():
+    from src.services.tools.metric_view_utils.reconciliation.review_list import (
+        review_overview,
+    )
+
+    output = {
+        "untranslatable_items": [
+            {"table_key": "Calendar", "original_name": "Sales PY", "skip_reason": "x"},
+            {"table_key": "Fact", "original_name": "Sales PY", "skip_reason": "x"},
+            {"table_key": "Fact", "original_name": "Other", "skip_reason": "y"},
+        ],
+    }
+    rows = build_review_list(output)
+    scopes = {(r["view"], r["measure"]): r["scope"] for r in rows}
+    assert scopes[("Calendar", "Sales PY")] == "in_scope"
+    assert scopes[("Fact", "Sales PY")] == "counted_elsewhere"
+    assert scopes[("Fact", "Other")] == "in_scope"
+    overview = review_overview(rows)
+    assert overview["total"]["in_scope"] == 2
+    assert overview["total"]["not_translated"] == 2
+
+
+def test_identical_untranslatable_items_are_listed_once_and_different_reasons_are_kept():
+    from src.services.tools.uc_metric_view_generator_utils.result_views import (
+        build_untranslatable_items,
+    )
+
+    specs = {
+        "Fact_Gen": {
+            "view_name": "mv_gen",
+            "untranslatable": [
+                {"original_name": "Gen Measure", "skip_reason": "not written"},
+                {"original_name": "Gen Measure", "skip_reason": "not written"},
+                {"original_name": "Gen Measure", "skip_reason": "other reason"},
+            ],
+        }
+    }
+    items = build_untranslatable_items(specs)
+    assert sorted(i["skip_reason"] for i in items) == ["not written", "other reason"]
+    rows = build_review_list({"untranslatable_items": items})
+    assert len([r for r in rows if r["measure"] == "Gen Measure"]) == 2
