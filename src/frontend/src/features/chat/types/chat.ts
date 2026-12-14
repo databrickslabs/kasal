@@ -28,6 +28,13 @@ export interface ChatMessage {
    * here so the reader can.
    */
   fullContent?: string;
+  /**
+   * Set on a list-loaded message whose body was cut to a preview. The full text
+   * is fetched on "Show full" (GET /chat-history/messages/{id}). Not persisted.
+   */
+  contentTruncated?: boolean;
+  /** Full body length in characters, when `contentTruncated`. Not persisted. */
+  contentLength?: number;
   /** Names of knowledge files attached to a user message (shown as chips). */
   attachments?: string[];
   /** Images attached to a user message — shown as thumbnails; the run gets their ids. */

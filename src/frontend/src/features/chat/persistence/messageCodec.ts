@@ -19,6 +19,9 @@ export interface MessageWire {
   intent?: string | null;
   generation_result?: Record<string, unknown> | null;
   timestamp: string;
+  /** Set on a list read with preview_chars: the body was cut. */
+  content_truncated?: boolean;
+  content_length?: number | null;
 }
 
 /** Backend timestamps are naive UTC — parse them as UTC, not local time. */
@@ -94,6 +97,9 @@ export const toMessage = (w: MessageWire): ChatMessage => {
       : {}),
     ...(extras.capability ? { capability: extras.capability } : {}),
     ...(extras.fullContent ? { fullContent: extras.fullContent } : {}),
+    ...(w.content_truncated
+      ? { contentTruncated: true, ...(w.content_length ? { contentLength: w.content_length } : {}) }
+      : {}),
     isStreaming: false,
   };
 };

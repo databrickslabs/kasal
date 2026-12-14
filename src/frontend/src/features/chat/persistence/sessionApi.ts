@@ -88,6 +88,11 @@ export async function renameSession(id: string, title: string): Promise<void> {
 const MESSAGES_PER_PAGE = 100;
 /** Runaway-loop guard: 50 pages = 5000 messages, far beyond any real session. */
 const MAX_MESSAGE_PAGES = 50;
+/**
+ * Characters of each message body a session list carries. A message can hold
+ * megabytes; the full body is fetched by id when the reader asks for it.
+ */
+export const MESSAGE_PREVIEW_CHARS = 20000;
 
 export async function getSessionMessages(sessionId: string): Promise<ChatMessage[]> {
   // Page through the whole session. A single page-0 fetch returned only the
@@ -97,13 +102,19 @@ export async function getSessionMessages(sessionId: string): Promise<ChatMessage
   for (let page = 0; page < MAX_MESSAGE_PAGES; page += 1) {
     const res = await getClient().get<{ messages: MessageWire[] }>(
       `${BASE}/sessions/${sessionId}/messages`,
-      { params: { page, per_page: MESSAGES_PER_PAGE } },
+      { params: { page, per_page: MESSAGES_PER_PAGE, preview_chars: MESSAGE_PREVIEW_CHARS } },
     );
     const batch = res.data?.messages || [];
     all.push(...batch);
     if (batch.length < MESSAGES_PER_PAGE) break;
   }
   return all.map(toMessage);
+}
+
+/** One message in full (its untruncated body), for a "Show full" action. */
+export async function getFullSessionMessage(messageId: string): Promise<ChatMessage> {
+  const res = await getClient().get<MessageWire>(`${BASE}/messages/${encodeURIComponent(messageId)}`);
+  return toMessage(res.data);
 }
 
 // Card-only messages (crew cards, prompts) carry no text — the backend
@@ -209,7 +220,8 @@ function updatePayload(updates: Partial<ChatMessage>): Record<string, unknown> {
   // its text in storage and a page refresh restored a stale "Thinking..." line
   // sitting above the finished answer forever. The same applies to a run whose
   // answer is carried by an A2UI surface, which also blanks the text.
-  if (updates.content !== undefined) payload.content = updates.content;
+  // A truncated preview is not the message: never write it back over the body.
+  if (updates.content !== undefined && !updates.contentTruncated) payload.content = updates.content;
   if (updates.intent) payload.intent = updates.intent;
   const extras = packExtras(updates);
   if (extras) payload.generation_result = extras;

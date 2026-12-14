@@ -232,7 +232,9 @@ function newestCopy(message: ChatMessage, sessionId: string | null): ChatMessage
  */
 function snapshotUpdate(sessionId: string, id: string, groupId: string | undefined): Promise<void> | null {
   const live = liveMessage(sessionId, id);
-  const content = live ? live.content : lastKnownContent.get(id);
+  // A message loaded as a preview has only part of its body; re-sending that
+  // would overwrite the stored text. Its content is left as it is.
+  const content = live ? (live.contentTruncated ? undefined : live.content) : lastKnownContent.get(id);
   if (content === undefined) return null;
   return resendMessageUpdate(id, mergePersistedExtras({ content }, live, id), groupId);
 }

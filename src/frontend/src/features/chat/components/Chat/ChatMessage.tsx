@@ -14,7 +14,7 @@ import { PlanData, FlowData } from '../../hooks/useDispatcher';
 import { useAppStore } from '../../store/appStore';
 import { isGenieToolRef, CrewNameConflictError } from '../../api/crews';
 import { TraceDetail, findInlineTraceRenderer } from './traces/index';
-import MessageContent from './MessageContent';
+import MessageBody from './MessageBody';
 import AssetThumb from './AssetThumb';
 import AgentCard from '../Cards/AgentCard';
 import TaskCard from '../Cards/TaskCard';
@@ -441,10 +441,12 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 full output" button; now the full text renders directly, so a
                 verbose step is readable without a click. `content` is the capped
                 preview and is only used when nothing longer exists. */}
-            <MessageContent
+            <MessageBody
               content={message.fullContent ?? message.content}
               streaming={Boolean(message.isStreaming)}
               messageId={message.id}
+              truncated={message.contentTruncated}
+              contentLength={message.contentLength}
             />
           </div>
         )}
