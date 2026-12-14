@@ -1,10 +1,12 @@
 """Whether a measure's value is text, so it gets no numeric ``format`` (pure).
 
 Unity Catalog refuses a metric view whose measure has a ``format`` (``number``, ``percentage``,
-``currency``) and returns a STRING: ``COLUMN_FORMAT_INCOMPATIBLE_WITH_COLUMN_TYPE``. A Power BI
+``currency``) unless the value is numeric: ``COLUMN_FORMAT_INCOMPATIBLE_WITH_COLUMN_TYPE``. A Power BI
 measure keeps its ``formatString`` whatever it returns, so a flag such as
 ``IF(MONTH(MAX(t[d])) = MONTH(TODAY()), "Y", "N")`` with ``0.00`` would carry a number format into
-the view, and the whole view would fail to deploy.
+the view, and the whole view would fail to deploy. A boolean flag (``CASE WHEN ... THEN TRUE ELSE
+FALSE END``) is refused the same way, and an aggregate over it would otherwise get the ``number``
+format that the aggregate rule derives.
 
 ``text_valued`` answers from the SQL the view holds, else from the DAX. It says "text" only where
 the expression's result is text for certain: a string literal, a ``CASE`` / ``IF`` / ``COALESCE``
@@ -22,7 +24,8 @@ from collections.abc import Collection
 
 #: The comment note of a measure whose format was left out.
 NOTE = (
-    " · no display format: the value is text (Power BI's number format does not apply)"
+    " · no display format: the value is text or boolean, not a number "
+    "(Power BI's number format does not apply)"
 )
 
 _SQL_TEXT_FUNCTIONS = frozenset(
@@ -254,13 +257,61 @@ def text_valued(
     return bool(dax_expr) and _text(str(dax_expr), names, dax=True)
 
 
+_BOOLEAN_LITERAL = re.compile(r"^(TRUE|FALSE)(\(\))?$", re.IGNORECASE)
+
+
+def _all_boolean(results: list[str]) -> bool:
+    """Every result that is not NULL is a boolean literal, and at least one is."""
+    kept = [_strip_parens(r) for r in results if not _is_null(r)]
+    return bool(kept) and all(_BOOLEAN_LITERAL.match(r) for r in kept)
+
+
+def _boolean(expr: str, dax: bool) -> bool:
+    """Whether the expression's result is a boolean for certain: a TRUE/FALSE literal, or a
+    ``CASE`` / ``IF`` / ``SWITCH`` whose results are all TRUE/FALSE literals. A boolean in a
+    numeric context (``CASE WHEN x THEN 1 ELSE 0``) is a number and is not read here."""
+    text = _strip_parens(expr)
+    if not text:
+        return False
+    if _BOOLEAN_LITERAL.match(text):
+        return True
+    top = _top_level(text)
+    if not dax and top and top[0] == (0, "CASE") and top[-1][1] == "END":
+        if top[-1][0] == len(text) - 3:
+            results = _case_results(text[4:-3])
+            return results is not None and _all_boolean(results)
+    call = _CALL.match(text)
+    if not call or _close(text, call.end() - 1) != len(text) - 1:
+        return False
+    name = call.group(1).upper()
+    args = _args(text[call.end() : -1])
+    if name in {"IF", "IFF"} and len(args) == 3:
+        return _all_boolean(args[1:])
+    if dax and name == "SWITCH" and len(args) >= 3:
+        results = args[2::2] + (args[-1:] if len(args) % 2 == 0 else [])
+        return _all_boolean(results)
+    return False
+
+
+def boolean_valued(sql_expr: str | None, dax_expr: str | None = "") -> bool:
+    """Whether the measure's value is a boolean: from the SQL when there is one, else from the
+    DAX. Mirrors :func:`text_valued`."""
+    if sql_expr and sql_expr.strip():
+        return _boolean(sql_expr, dax=False)
+    return bool(dax_expr) and _boolean(str(dax_expr), dax=True)
+
+
 def compatible_format(
     fmt: dict | None,
     sql_expr: str | None,
     dax_expr: str | None = "",
     text_names: Collection[str] = (),
 ) -> tuple[dict | None, bool]:
-    """``(format, dropped)``: the format, or None with ``dropped`` when the value is text."""
-    if fmt and text_valued(sql_expr, dax_expr, text_names):
+    """``(format, dropped)``: the format, or None with ``dropped`` when the value is text or a
+    boolean (neither is a number)."""
+    if fmt and (
+        text_valued(sql_expr, dax_expr, text_names)
+        or boolean_valued(sql_expr, dax_expr)
+    ):
         return None, True
     return fmt, False

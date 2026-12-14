@@ -72,7 +72,7 @@ def _measure_format(
         m_override.get("format") or meta.get("format"), expr, dax, text_names
     )
     if dropped:
-        logger.info("[UCMV] %s: no display format, the value is text", name)
+        logger.info("[UCMV] %s: no display format, the value is text or boolean", name)
     return meta, fmt
 
 

@@ -14,7 +14,12 @@ import pytest
 import yaml
 
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
-from src.services.tools.metric_view_utils.measure_value_type import NOTE, text_valued
+from src.services.tools.metric_view_utils.measure_value_type import (
+    NOTE,
+    boolean_valued,
+    compatible_format,
+    text_valued,
+)
 from src.services.tools.metric_view_utils.metadata_generator import MetadataGenerator
 from src.services.tools.metric_view_utils.reconciliation.loop import (
     LoopResult,
@@ -70,6 +75,61 @@ def test_text_valued(sql, dax):
 )
 def test_not_text_valued(sql, dax):
     assert not text_valued(sql, dax, {"flag"})
+
+
+@pytest.mark.parametrize(
+    "sql, dax",
+    [
+        ("CASE WHEN MOD(FLOOR(MAX(source.yr)), 4) = 0 THEN TRUE ELSE FALSE END", ""),
+        ("CASE WHEN SUM(source.x) > 0 THEN true ELSE false END", ""),
+        ("IF(SUM(source.x) > 0, TRUE, FALSE)", ""),
+        ("TRUE", ""),
+        ("", "IF(SUM(Sales[x]) > 0, TRUE, FALSE)"),
+        ("", "SWITCH(TRUE(), [A] > 0, TRUE(), FALSE())"),
+    ],
+)
+def test_boolean_valued(sql, dax):
+    assert boolean_valued(sql, dax)
+    assert compatible_format({"type": "number"}, sql, dax) == (None, True)
+
+
+@pytest.mark.parametrize(
+    "sql, dax",
+    [
+        ("CASE WHEN SUM(source.x) > 0 THEN 1 ELSE 0 END", ""),
+        ("SUM(source.x)", ""),
+        ("MAX(source.flag)", ""),
+        ("", "IF(SUM(Sales[x]) > 0, 1, 0)"),
+        ("", "IF(SUM(Sales[x]) > 0, TRUE, 1)"),
+    ],
+)
+def test_not_boolean_valued(sql, dax):
+    assert not boolean_valued(sql, dax)
+    fmt = {"type": "number"}
+    assert compatible_format(fmt, sql, dax) == (fmt, False)
+
+
+def test_a_boolean_measure_gets_no_number_format_when_its_source_format_is_numeric():
+    lines = ["measures:"]
+    render_dax_measures(
+        lines,
+        [
+            _measure(
+                "is_leap_year",
+                "Is Leap Year",
+                "CASE WHEN MOD(FLOOR(MAX(source.yr)), 4) = 0 THEN TRUE ELSE FALSE END",
+                "IF(MOD(MAX(Calendar[Year]), 4) = 0, TRUE, FALSE)",
+            )
+        ],
+        {},
+        MetadataGenerator(pbi_format_strings={"Is Leap Year": "0"}),
+        "_bp",
+        None,
+    )
+    measure = yaml.safe_load("\n".join(lines))["measures"][0]
+    assert measure["name"] == "is_leap_year"
+    assert "format" not in measure
+    assert "no display format" in measure["comment"]
 
 
 TMDL_FORMATS = {"Amount": "#,0.00", "Big Order Flag": "0.00", "Flag Label": "0"}
