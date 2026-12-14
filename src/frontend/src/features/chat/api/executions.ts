@@ -81,20 +81,40 @@ const TRACE_PAGE_SIZE = 500;
 /** Runaway-loop guard; mirrors the backend's own hard cap on `limit`. */
 const TRACE_FETCH_MAX = 15000;
 
+/** Trace text kept per row for the activity timeline; the timeline draws labels
+ *  from it, and a row is fetched whole by id when it is opened. Matches
+ *  TraceService's list preview. */
+export const TIMELINE_PREVIEW_CHARS = 2000;
+
+export interface JobTraceOptions {
+  /** Only rows with an id above this (the incremental cursor a live poll uses). */
+  sinceId?: number;
+  /** Trim each row's long text server-side (see TIMELINE_PREVIEW_CHARS). */
+  previewChars?: number;
+}
+
 /**
- * Fetch ALL persisted traces for a finished run by its job id. The run activity
- * (the "thinking" stream) can always be rebuilt from these — so a refresh
- * restores the full tool context even if the live per-message copy was lost.
+ * Fetch the persisted traces for a run by job id. The run activity (the
+ * "thinking" stream) can always be rebuilt from these, so a refresh restores the
+ * tool context even if the live per-message copy was lost.
  *
  * Pages through explicitly: a bare GET uses the backend default limit of 100,
- * which silently truncated the restored activity timeline for long runs.
+ * which silently truncated the restored activity timeline for long runs. With
+ * no options the request is exactly the full-history read; a live timeline
+ * passes `sinceId` (new rows only) and `previewChars` (bounded rows).
  */
-export async function getJobTraces(jobId: string): Promise<ExecutionTrace[]> {
+export async function getJobTraces(
+  jobId: string,
+  options: JobTraceOptions = {},
+): Promise<ExecutionTrace[]> {
   const all: ExecutionTrace[] = [];
+  const extra: Record<string, number> = {};
+  if (options.sinceId) extra.since_id = options.sinceId;
+  if (options.previewChars) extra.preview_chars = options.previewChars;
   for (let offset = 0; offset < TRACE_FETCH_MAX; offset += TRACE_PAGE_SIZE) {
     const response = await getClient().get<{ traces: ExecutionTrace[] }>(
       `/traces/job/${jobId}`,
-      { params: { limit: TRACE_PAGE_SIZE, offset } },
+      { params: { limit: TRACE_PAGE_SIZE, offset, ...extra } },
     );
     const page = response.data?.traces || [];
     all.push(...page);

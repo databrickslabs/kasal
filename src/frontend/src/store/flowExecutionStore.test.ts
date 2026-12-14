@@ -657,7 +657,7 @@ describe('flowExecutionStore', () => {
       await useFlowExecutionStore.getState().loadCrewStates('load-job-1');
 
       expect(mockGet).toHaveBeenCalledWith('/traces/job/load-job-1', {
-        params: { limit: 500, offset: 0 },
+        params: { limit: 500, offset: 0, preview_chars: 2000 },
       });
 
       const state = useFlowExecutionStore.getState();

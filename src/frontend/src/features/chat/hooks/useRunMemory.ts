@@ -45,6 +45,37 @@ export interface RunMemory {
   refresh: () => void;
 }
 
+/** Memory rows per page. */
+const MEMORY_TRACE_PAGE = 500;
+/** Runaway guard: the backend's own cap on `limit`. */
+const MEMORY_TRACE_MAX = 15000;
+/**
+ * Recall and save evidence is read from the rows' ids and written content, so
+ * text is trimmed only past this many characters: long enough that the ids in a
+ * recall listing and a saved record's content are never cut, short enough that
+ * one huge prompt on a memory row cannot dominate the payload.
+ */
+const MEMORY_TRACE_PREVIEW_CHARS = 20000;
+
+/** Every memory_* row for the run, in bounded pages. */
+async function fetchRunMemoryTraces(runId: string): Promise<MemoryTrace[]> {
+  const all: MemoryTrace[] = [];
+  for (let offset = 0; offset < MEMORY_TRACE_MAX; offset += MEMORY_TRACE_PAGE) {
+    const { data } = await apiClient.get<{ traces?: MemoryTrace[] }>(`/traces/job/${runId}`, {
+      params: {
+        limit: MEMORY_TRACE_PAGE,
+        offset,
+        event_type_prefix: 'memory_',
+        preview_chars: MEMORY_TRACE_PREVIEW_CHARS,
+      },
+    });
+    const page = data?.traces || [];
+    all.push(...page);
+    if (page.length < MEMORY_TRACE_PAGE) break;
+  }
+  return all;
+}
+
 export function useRunMemory(runId: string): RunMemory {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -69,14 +100,10 @@ export function useRunMemory(runId: string): RunMemory {
           apiClient.get<RecordsResponse>('/memory-backend/records', {
             params: { limit: BULK_FETCH, offset: 0 },
           }),
-          // Only the run's memory_* rows, and ALL of them: the default page is
-          // 100 rows oldest-first, and a long run's memory_write rows land
-          // last — cut off, the run would look like it saved nothing.
-          apiClient
-            .get<{ traces?: MemoryTrace[] }>(`/traces/job/${runId}`, {
-              params: { limit: 15000, event_type_prefix: 'memory_' },
-            })
-            .catch(() => ({ data: { traces: [] as MemoryTrace[] } })),
+          // Only the run's memory_* rows, and ALL of them (paged): the default
+          // page is 100 rows oldest-first, and a long run's memory_write rows
+          // land last — cut off, the run would look like it saved nothing.
+          fetchRunMemoryTraces(runId).catch(() => [] as MemoryTrace[]),
           // Graph memory, when the teamspace uses it. A failure here must not
           // cost the record view, so it reads as "not a graph teamspace".
           apiClient
@@ -86,7 +113,7 @@ export function useRunMemory(runId: string): RunMemory {
         if (cancelled) return;
         setAllRecords(recordsResp.data.records || []);
         setBackend(recordsResp.data.backend || '');
-        setTraceFacts(runTraceFacts(tracesResp.data?.traces));
+        setTraceFacts(runTraceFacts(tracesResp));
         setGraphData(graphResp.data?.enabled ? graphResp.data : null);
       } catch (err: unknown) {
         if (!cancelled) {

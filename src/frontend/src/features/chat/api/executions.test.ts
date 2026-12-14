@@ -181,3 +181,16 @@ describe('ChatMode executions api', () => {
     });
   });
 });
+
+describe('getJobTraces bounded reads', () => {
+  it('sends since_id and preview_chars for a live timeline poll', async () => {
+    const get = vi.fn().mockResolvedValue({ data: { traces: [{ id: 9 }] } });
+    mockedGetClient.mockReturnValue({ get } as unknown as ReturnType<typeof getClient>);
+
+    await getJobTraces('job-live', { sinceId: 8, previewChars: 2000 });
+
+    expect(get).toHaveBeenCalledWith('/traces/job/job-live', {
+      params: { limit: 500, offset: 0, since_id: 8, preview_chars: 2000 },
+    });
+  });
+});

@@ -14,7 +14,7 @@
  * status.
  */
 import { useEffect, useRef, useState } from 'react';
-import { getJobTraces } from '../api/executions';
+import { TIMELINE_PREVIEW_CHARS, getJobTraces, type ExecutionTrace } from '../api/executions';
 import { processTraces } from '../../executions/trace/lib/processTraces';
 import type { ProcessedTraces, Trace } from '../../../types/execution/trace';
 
@@ -41,6 +41,12 @@ export function useRunTimeline(
   // Which job the state on screen belongs to, so switching runs clears it
   // rather than showing the previous run's timeline under the new heading.
   const shownJobRef = useRef<string | undefined>(undefined);
+  // Rows fetched so far for the shown run. A live re-poll asks only for rows
+  // above the last id it holds, so it ships new rows instead of the whole run.
+  const cursorRef = useRef<{ jobId?: string; traces: ExecutionTrace[]; lastId: number }>({
+    traces: [],
+    lastId: 0,
+  });
 
   useEffect(() => {
     if (!enabled || !jobId) {
@@ -60,10 +66,23 @@ export function useRunTimeline(
     }
 
     const load = async () => {
+      if (cursorRef.current.jobId !== jobId) {
+        cursorRef.current = { jobId, traces: [], lastId: 0 };
+      }
+      const cursor = cursorRef.current;
       try {
-        const traces = await getJobTraces(jobId);
-        if (cancelled) return;
-        setProcessed(processTraces(traces as unknown as Trace[]));
+        const fresh = await getJobTraces(jobId, {
+          sinceId: cursor.lastId,
+          previewChars: TIMELINE_PREVIEW_CHARS,
+        });
+        if (cancelled || cursorRef.current !== cursor) return;
+        if (fresh.length) {
+          cursor.traces = cursor.traces.concat(fresh);
+          for (const row of fresh) {
+            if (typeof row.id === 'number' && row.id > cursor.lastId) cursor.lastId = row.id;
+          }
+        }
+        setProcessed(processTraces(cursor.traces as unknown as Trace[]));
       } catch {
         // Best-effort: a failed fetch leaves whatever is already on screen.
         // The activity panel is a view of the run, never the run itself.

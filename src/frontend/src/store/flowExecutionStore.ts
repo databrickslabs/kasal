@@ -264,9 +264,11 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
     try {
       console.log('[FlowExecutionStore] Loading crew states for job:', jobId);
 
-      // Fetch traces for the job
+      // Fetch traces for the job. Only crew/task names and states are read from
+      // them (trace_metadata, which preview_chars does not trim), so the long
+      // text of each row is cut server-side.
       const response = await apiClient.get(`/traces/job/${jobId}`, {
-        params: { limit: 500, offset: 0 }
+        params: { limit: 500, offset: 0, preview_chars: 2000 }
       });
 
       if (!response.data || !response.data.traces) {
