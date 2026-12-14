@@ -204,7 +204,13 @@ async def debug_context(group_context: GroupContextDep) -> Dict[str, Any]:
 
 @router.get("/{execution_id}", response_model=ExecutionResponse)
 async def get_execution_status(
-    execution_id: str, group_context: GroupContextDep, db: SessionDep
+    execution_id: str,
+    group_context: GroupContextDep,
+    db: SessionDep,
+    # Opt-out for callers that need only status/metadata (session previews,
+    # status polls). A run's result is its full deliverable and can be MBs;
+    # the default stays True so existing callers are unchanged.
+    include_result: Annotated[bool, Query()] = True,
 ) -> ExecutionResponse:
     """
     Get the status of a specific execution with group filtering.
@@ -212,6 +218,7 @@ async def get_execution_status(
     Args:
         execution_id: ID of the execution to get status for
         group_context: Group context for filtering
+        include_result: When False, the ``result`` field is omitted (null).
 
     Returns:
         ExecutionResponse with execution details
@@ -224,6 +231,10 @@ async def get_execution_status(
 
     if not execution_data:
         raise NotFoundError("Execution not found")
+
+    if not include_result:
+        execution_data["result"] = None
+        return ExecutionResponse(**execution_data)
 
     # Process result field if needed
     if execution_data.get("result") and isinstance(execution_data["result"], str):
