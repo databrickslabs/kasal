@@ -10,11 +10,17 @@
  * bare surface, or an older legacy doc) and hand it to the preview pane — so the
  * deliverable survives navigating away mid-run, and the pane's Customize / Look /
  * refine / download behave exactly as they do for a freshly-streamed result.
+ *
+ * Only the LATEST run's surface is downloaded on restore. A surface is often a
+ * megabyte or more, and a session holds one per run, so older runs enter the
+ * history as a lazy reference (`pending`) that `resolvePendingPreview` loads
+ * when the reader steps back to it.
  */
 import { getExecution } from '../api/executions';
 import { toSurface } from './surfaceAdapter';
 import type { ChatMessage } from '../types/chat';
 import type { PreviewContent } from '../types/preview';
+import type { Surface } from '../../../shared/a2ui/index';
 
 // Page-session cache: executionId -> stored result (or null when missing).
 // Results can be large, so switching sessions back and forth must not re-fetch.
@@ -37,65 +43,117 @@ async function fetchResult(jobId: string): Promise<unknown> {
   }
 }
 
+/** One run (or one anchorless a2ui card) as it appears in the session. */
+interface RunRef {
+  executionId?: string;
+  /** The message the preview round-trips a restyle to. */
+  messageId: string;
+  /** A surface already held on a message — no fetch needed. */
+  local: Surface | null;
+  /** A message of this run is an A2UI card, so the run has a deliverable. */
+  hasCard: boolean;
+}
 
-/**
- * Build the preview history (and current = latest) for a session by deriving
- * each run's deliverable from its execution result. Lazy: only fetches the runs
- * present in THESE messages, and only once (cached). Runs without an A2UI
- * deliverable are skipped.
- */
-export async function deriveSessionPreviews(
-  messages: ChatMessage[],
-): Promise<{ history: PreviewContent[]; current: PreviewContent | null }> {
-  // Prefetch every result this session will need IN PARALLEL. The single
-  // sequential loop below used to await each run's full-result GET one at a
-  // time — switching to a 5-run session paid 5 serial round-trips before the
-  // preview appeared. Mirrors the loop's rules: only the FIRST message per
-  // run counts, and a message-local surface makes the fetch unnecessary.
-  const prefetchSeen = new Set<string>();
-  const toFetch: string[] = [];
-  for (const m of messages) {
-    if (!m.executionId || prefetchSeen.has(m.executionId)) continue;
-    prefetchSeen.add(m.executionId);
-    const hasLocal = m.resultType === 'a2ui' && m.resultData != null && toSurface(m.resultData) != null;
-    if (!hasLocal) toFetch.push(m.executionId);
-  }
-  // Keep each prefetched answer, including a failed (null) one, so the loop
-  // below does not ask the same run a second time within this derivation.
-  const prefetched = new Map<string, unknown>();
-  await Promise.all(
-    toFetch.map(async (jobId) => prefetched.set(jobId, await fetchResult(jobId))),
-  );
+const localSurface = (m: ChatMessage): Surface | null =>
+  m.resultType === 'a2ui' && m.resultData != null ? toSurface(m.resultData) : null;
 
-  const seen = new Set<string>();
-  const history: PreviewContent[] = [];
+/** The session's runs in order; the first message per run anchors it. */
+function collectRuns(messages: ChatMessage[]): RunRef[] {
+  const byRun = new Map<string, RunRef>();
+  const runs: RunRef[] = [];
   for (const m of messages) {
     // Prefer the surface persisted ON the message (`resultData` round-trips
     // through the session API and carries any user restyle `theme`) over the
     // pristine execution.result — otherwise a "Customize → Look" palette is
     // lost on every session switch. Gated on the a2ui card type so crew cards /
     // trace payloads are never mistaken for a deliverable.
-    const local = m.resultType === 'a2ui' && m.resultData != null ? toSurface(m.resultData) : null;
-    if (m.executionId) {
-      if (seen.has(m.executionId)) continue;
-      seen.add(m.executionId);
-      let surface = local;
-      if (!surface) {
-        const result = prefetched.has(m.executionId)
-          ? prefetched.get(m.executionId)
-          : await fetchResult(m.executionId);
-        if (result) surface = toSurface(result);
-      }
-      if (surface) {
-        history.push({ type: 'ui', data: JSON.stringify(surface), sourceMessageId: m.id });
-      }
-    } else if (local) {
+    const local = localSurface(m);
+    const isCard = m.resultType === 'a2ui';
+    if (!m.executionId) {
       // An a2ui card with NO run anchor: an envelope-clobbered row (an old
       // partial update stripped executionId). Its surface — including any
       // restyle theme — is still the deliverable; don't drop it.
-      history.push({ type: 'ui', data: JSON.stringify(local), sourceMessageId: m.id });
+      if (local) runs.push({ messageId: m.id, local, hasCard: true });
+      continue;
+    }
+    const run = byRun.get(m.executionId);
+    if (!run) {
+      const ref: RunRef = { executionId: m.executionId, messageId: m.id, local, hasCard: isCard };
+      byRun.set(m.executionId, ref);
+      runs.push(ref);
+    } else if (isCard && !run.hasCard) {
+      // The run's card arrived after its first message (a trace step, say):
+      // the card is the message that holds — and persists — the surface.
+      run.hasCard = true;
+      run.messageId = m.id;
+      if (!run.local) run.local = local;
     }
   }
+  return runs;
+}
 
-  return { history, current: history.length ? history[history.length - 1] : null };
+const asPreview = (surface: Surface, messageId: string): PreviewContent => ({
+  type: 'ui',
+  data: JSON.stringify(surface),
+  sourceMessageId: messageId,
+});
+
+async function resolveRun(run: RunRef): Promise<PreviewContent | null> {
+  if (run.local) return asPreview(run.local, run.messageId);
+  if (!run.executionId) return null;
+  const result = await fetchResult(run.executionId);
+  const surface = result ? toSurface(result) : null;
+  return surface ? asPreview(surface, run.messageId) : null;
+}
+
+/** A lazy history entry: what to load when the reader navigates to it. */
+const pendingEntry = (run: RunRef): PreviewContent => ({
+  type: 'ui',
+  data: '',
+  sourceMessageId: run.messageId,
+  pending: { executionId: run.executionId, messageId: run.messageId },
+});
+
+/**
+ * Load a lazy history entry's surface. Returns null when the run has none or
+ * the fetch failed; a failed fetch is not cached, so a later call retries.
+ */
+export async function resolvePendingPreview(entry: PreviewContent): Promise<PreviewContent | null> {
+  const pending = entry.pending;
+  if (!pending) return entry;
+  return resolveRun({
+    executionId: pending.executionId,
+    messageId: pending.messageId,
+    local: null,
+    hasCard: true,
+  });
+}
+
+/**
+ * Build the preview history (and current = latest) for a session. The newest
+ * run with a deliverable is resolved in full; older runs whose surface is not
+ * already on a message become lazy entries, and older runs with no A2UI card
+ * are left out (a run's card is what marks it as having a deliverable).
+ */
+export async function deriveSessionPreviews(
+  messages: ChatMessage[],
+): Promise<{ history: PreviewContent[]; current: PreviewContent | null }> {
+  const runs = collectRuns(messages);
+  // Walk back from the newest run to the first one that yields a surface —
+  // usually the newest itself, so restore pays one full GET.
+  let latest = -1;
+  let current: PreviewContent | null = null;
+  for (let i = runs.length - 1; i >= 0 && !current; i -= 1) {
+    current = await resolveRun(runs[i]);
+    if (current) latest = i;
+  }
+  if (!current) return { history: [], current: null };
+
+  const history: PreviewContent[] = [];
+  for (const run of runs.slice(0, latest)) {
+    if (run.local) history.push(asPreview(run.local, run.messageId));
+    else if (run.hasCard && run.executionId) history.push(pendingEntry(run));
+  }
+  history.push(current);
+  return { history, current };
 }

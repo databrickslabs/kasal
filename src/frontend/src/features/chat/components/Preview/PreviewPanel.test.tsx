@@ -559,3 +559,25 @@ describe('PreviewPanel run activity', () => {
     expect(onMoveActivityToChat).toHaveBeenCalled();
   });
 });
+
+describe('PreviewPanel — lazy history entry', () => {
+  it('shows a loading state for an older run that is not loaded yet', () => {
+    render(
+      <PreviewPanel
+        content={{ type: 'ui', data: '', pending: { executionId: 'j1', messageId: 'm1' } }}
+        {...baseProps}
+      />,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Loading this result');
+  });
+
+  it('says so when the load failed', () => {
+    render(
+      <PreviewPanel
+        content={{ type: 'ui', data: '', pending: { executionId: 'j1', messageId: 'm1', failed: true } }}
+        {...baseProps}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be loaded');
+  });
+});

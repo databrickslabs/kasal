@@ -476,6 +476,16 @@ const PreviewPanel: React.FC<PreviewPanelProps> = ({ content, onClose, chatColla
             <MessageContent content={displayData} />
           </div>
         )}
+        {/* An older run's surface, loaded when the reader steps back to it. */}
+        {!activeStep && content.pending && (
+          <div
+            role={content.pending.failed ? 'alert' : 'status'}
+            className="mx-auto w-full max-w-3xl p-6 text-[14px]"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {content.pending.failed ? 'This result could not be loaded. Step away and back to retry.' : 'Loading this result…'}
+          </div>
+        )}
         {/* A run's memory — chat-styled graph/record views (see MemoryPane). */}
         {!activeStep && !uiSurface && isMemory && <MemoryPane runId={content.data} />}
       </div>

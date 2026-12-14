@@ -203,7 +203,7 @@
   "src/frontend/src/features/chat/components/Chat/ChatMessage.tsx": 1069,
   "src/frontend/src/features/chat/hooks/useDispatcher.test.ts": 1053,
   "src/frontend/src/features/chat/store/executionStore.test.ts": 2085,
-  "src/frontend/src/features/chat/store/executionStore.ts": 1921,
+  "src/frontend/src/features/chat/store/executionStore.ts": 1874,
   "src/frontend/src/features/chat/utils/crewConfigBuilder.test.ts": 1038,
   "src/frontend/src/features/configuration/components/DatabaseManagement.tsx": 1787,
   "src/frontend/src/features/configuration/components/GroupManagement.tsx": 1272,
