@@ -33,6 +33,7 @@ from .data_classes import MetricViewSpec, TranslationResult
 from .stated_differences import window_difference
 
 _MEASURE = re.compile(r"\bMEASURE\s*\(\s*`?(\w+)`?\s*\)", re.IGNORECASE)
+_FILTER_AT = re.compile(r"\s*FILTER\s*\(\s*WHERE\b", re.IGNORECASE)
 _COLUMN = re.compile(r"[A-Za-z_]\w*\.\w+")
 _COLUMN_IN = re.compile(r"(?<![\w.`])[A-Za-z_]\w*\.`?\w+`?")
 _DEPTH = 8
@@ -73,30 +74,49 @@ def without_limit(sql: str, aliases: set[str]) -> str:
     return sql
 
 
+def _trailing_filter(sql: str, at: int) -> tuple[str, int] | None:
+    """``(condition, end)`` of a ``FILTER (WHERE condition)`` starting at ``sql[at:]``."""
+    clause = _FILTER_AT.match(sql, at)
+    if clause is None:
+        return None
+    depth = 1
+    for i in range(clause.end(), len(sql)):
+        depth += {"(": 1, ")": -1}.get(sql[i], 0)
+        if depth == 0:
+            return sql[clause.end() : i].strip(), i + 1
+    return None
+
+
 def _written_out(sql: str, spec: MetricViewSpec, depth: int = 0) -> str | None:
     """``sql`` with each ``MEASURE(m)`` as ``(m's expression)``; None when ``m`` is a window,
-    is not in the view, or the references nest too deep."""
+    is not in the view, or the references nest too deep.
+
+    ``MEASURE(m) FILTER (WHERE c)`` cannot become ``(m) FILTER (WHERE c)``: a FILTER after a
+    parenthesis does not parse (PARSE_SYNTAX_ERROR). ``c`` goes onto each aggregate of ``m``
+    instead, which is the same rows for the same value."""
     if not _MEASURE.search(sql):
         return sql
     if depth >= _DEPTH:
         return None
     by_name = {m.measure_name.lower(): m for m in spec.measures}
-    missing = False
-
-    def inline(match: re.Match[str]) -> str:
-        nonlocal missing
+    parts: list[str] = []
+    pos = 0
+    for match in _MEASURE.finditer(sql):
+        if match.start() < pos:
+            continue  # inside a FILTER clause written out already
         base = by_name.get(match.group(1).lower())
         if base is None or base.window_spec or not base.sql_expr:
-            missing = True
-            return str(match.group(0))
+            return None
         inner = _written_out(str(base.sql_expr), spec, depth + 1)
+        end = match.end()
+        clause = _trailing_filter(sql, end)
+        if inner is not None and clause is not None:
+            inner, end = fact_rows_only(inner, clause[0]), clause[1]
         if inner is None:
-            missing = True
-            return str(match.group(0))
-        return f"({inner})"
-
-    out = _MEASURE.sub(inline, sql)
-    return None if missing else out
+            return None
+        parts += [sql[pos : match.start()], f"({inner})"]
+        pos = end
+    return "".join(parts) + sql[pos:]
 
 
 def limit_to_matched_rows(
