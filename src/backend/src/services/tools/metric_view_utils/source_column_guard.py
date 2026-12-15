@@ -63,24 +63,38 @@ def view_key_by_name(views: Mapping[str, str]) -> dict[str, str]:
     return {normalized_name(name): key for key, name in views.items()}
 
 
+#: Said of a column of a view whose columns are not known (``SELECT *``) but that is one of the
+#: calculated columns the view leaves as a TODO.
+TODO_NOTE = " (a DAX calculated column its source view leaves as a TODO)"
+
+
 def _missing(
     text: str,
     alias: str,
     columns: frozenset[str] | None,
     parameter_names: frozenset[str] = frozenset(),
+    absent: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Columns the expression reads through ``alias`` that the view does not have (sorted).
 
     For the fact (``alias`` is the fact qualifier) a column written without a qualifier is read
     from the fact too: Databricks resolves it against the fact's own columns, so a measure that
     names a column the fact lacks fails the deploy whichever way it is written. A bare name that
-    is one of the view's ``parameter_names`` is a parameter, not a column, and is not counted."""
-    if columns is None:
+    is one of the view's ``parameter_names`` is a parameter, not a column, and is not counted.
+    With the view's columns unknown (None), only the ``absent`` ones are missing: the TODO
+    calculated columns of a ``SELECT *`` view."""
+    if columns is None and not absent:
         return []
     read = columns_read(text, alias)
     if alias == QUALIFIER:
         read |= bare_columns_read(text) - parameter_names
+    if columns is None:
+        return sorted(read & absent)
     return sorted(read - columns)
+
+
+def _note(columns: frozenset[str] | None) -> str:
+    return TODO_NOTE if columns is None else ""
 
 
 def guard_view(
@@ -94,15 +108,21 @@ def guard_view(
     key_by_view: Mapping[str, str],
     parameter_names: frozenset[str] = frozenset(),
     unresolvable: Mapping[str, str] | None = None,
+    absent_by_key: Mapping[str, frozenset[str]] | None = None,
 ) -> GuardResult:
     """Check one bound view. ``fact_columns`` is None when the fact's columns are not known;
     ``columns_by_key`` holds the known columns (lower case) of each joined view.
     ``parameter_names``: the view's own parameters, read bare in a measure; the only bare
     names that are not checked against the fact's columns. ``unresolvable``: joins (by name)
-    dropped whatever the columns say, with the reason (``unresolvable_joins``)."""
+    dropped whatever the columns say, with the reason (``unresolvable_joins``).
+    ``absent_by_key``: for a view whose columns are NOT known (``SELECT *``), the columns
+    (lower case) known not to be there: the calculated columns it leaves as a TODO."""
+    absent_by_key = absent_by_key or {}
+    fact_absent = absent_by_key.get(key, frozenset())
     gaps: list[SourceGap] = []
     kept_joins: list[dict] = []
     join_cols: dict[str, frozenset[str] | None] = {}
+    join_absent: dict[str, frozenset[str]] = {}
     dropped: set[str] = set()
     for join in joins:
         alias = str(join.get("name") or "")
@@ -110,13 +130,16 @@ def guard_view(
         target = key_by_view.get(normalized_name(str(join.get("source") or "")))
         cols = columns_by_key.get(target) if target else None
         join_cols[alias] = cols
+        join_absent[alias] = (
+            absent_by_key.get(target, frozenset()) if target else frozenset()
+        )
         reason = (unresolvable or {}).get(alias, "")
-        fact_gap = _missing(on, QUALIFIER, fact_columns)
-        join_gap = _missing(on, alias, cols)
+        fact_gap = _missing(on, QUALIFIER, fact_columns, absent=fact_absent)
+        join_gap = _missing(on, alias, cols, absent=join_absent[alias])
         if not reason and fact_gap:
-            reason = f"its ON clause reads {', '.join(fact_gap)}, which the fact's source view does not have"
+            reason = f"its ON clause reads {', '.join(fact_gap)}, which the fact's source view does not have{_note(fact_columns)}"
         elif not reason and join_gap:
-            reason = f"its ON clause reads {', '.join(join_gap)}, which the source view of {target} does not have"
+            reason = f"its ON clause reads {', '.join(join_gap)}, which the source view of {target} does not have{_note(cols)}"
         if reason:
             dropped.add(alias)
             gaps.append(SourceGap(key, "join", alias, reason))
@@ -129,15 +152,17 @@ def guard_view(
         for alias in sorted(dropped):
             if re.search(rf"(?<![\w.]){re.escape(alias)}\.", text):
                 return f"reads join {alias}, which is not in the view"
-        missing = _missing(text, QUALIFIER, fact_columns, parameter_names)
+        missing = _missing(text, QUALIFIER, fact_columns, parameter_names, fact_absent)
         if missing:
-            return f"reads column {', '.join(missing)}, which the fact's source view does not have"
+            return f"reads column {', '.join(missing)}, which the fact's source view does not have{_note(fact_columns)}"
         for alias, cols in join_cols.items():
             if alias in dropped:
                 continue
-            gap = _missing(text, alias, cols)
+            gap = _missing(
+                text, alias, cols, absent=join_absent.get(alias, frozenset())
+            )
             if gap:
-                return f"reads column {', '.join(gap)}, which the source view of join {alias} does not have"
+                return f"reads column {', '.join(gap)}, which the source view of join {alias} does not have{_note(cols)}"
         return ""
 
     # Decide each dimension first: "own" (the fact's own column of a dropped join), "drop" (with a
@@ -208,14 +233,19 @@ def guard_bound_spec(
     *,
     columns_by_key: Mapping[str, frozenset[str]],
     key_by_view: Mapping[str, str],
+    absent_by_key: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[MetricViewSpec, GuardResult]:
     """The bound spec with the guarded joins, dimensions and measures, and what was removed.
 
     The input spec is not mutated: its lists are replaced in the returned copy. A query built
-    around the fact's view (``source_template``) adds its columns to the view's."""
+    around the fact's view (``source_template``) adds its columns to the view's.
+    ``absent_by_key``: see ``guard_view``."""
     fact_columns = columns_by_key.get(key)
     if fact_columns is not None and spec.source_template and spec.source_sql:
         fact_columns = fact_columns | {c.lower() for c in spec.derived_source_columns}
+    if absent_by_key and key in absent_by_key and spec.derived_source_columns:
+        derived = {c.lower() for c in spec.derived_source_columns}
+        absent_by_key = {**absent_by_key, key: absent_by_key[key] - derived}
     result = guard_view(
         key,
         joins=list(spec.joins),
@@ -225,6 +255,7 @@ def guard_bound_spec(
         columns_by_key=columns_by_key,
         key_by_view=key_by_view,
         parameter_names=frozenset(str(p.get("name", "")) for p in spec.parameters),
+        absent_by_key=absent_by_key,
     )
     guarded = dataclasses.replace(
         spec,

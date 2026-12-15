@@ -7,8 +7,9 @@ reads the columns each view's DDL declares (``source_view_columns``) and checks 
 combined view of several facts), each ``f.<col>`` that query reads. It also names a column of a
 materialized source view that Delta refuses (a space, a comma, parentheses...).
 
-A view whose columns the DDL does not show (``SELECT *`` of a table) is not checked; it is listed
-as unchecked. Nothing is changed: the result is a report per metric view, so a reference that
+A view whose columns the DDL does not show (``SELECT *`` of a table) is listed as unchecked, but
+the DAX calculated columns its DDL leaves as a ``-- TODO calc column`` (``todo_steps``) are known
+NOT to exist there: a reference to one is named like any missing column. Nothing is changed: the result is a report per metric view, so a reference that
 would fail on deploy with UNRESOLVED_COLUMN is named before anything is sent.
 
 Pure functions: no I/O.
@@ -35,6 +36,11 @@ _BRANCH_FROM = re.compile(
     re.IGNORECASE,
 )
 _UNION = re.compile(r"\bUNION\s+ALL\b", re.IGNORECASE)
+#: A calculated column a source view leaves as a TODO, in its DDL and in its ``todo_steps``.
+_TODO_CALC = re.compile(
+    r"(?:--\s*TODO\s+calc\s+column|^CalcColumn)\s+'([^']+)'",
+    re.IGNORECASE | re.MULTILINE,
+)
 _MAX_PROBLEMS = 50
 #: The name the check gives a view's own source query.
 _QUERY = "the source query"
@@ -76,6 +82,26 @@ def layer_columns(
     return columns, tables, problems
 
 
+def todo_columns(ddl_map: Mapping[str, object]) -> dict[str, frozenset[str]]:
+    """``{view leaf: calculated columns (lower case) it leaves as a TODO}`` of the views whose
+    columns the DDL does not show (``SELECT *``): those columns are known to be absent.
+    """
+    shown, _tables, _problems = layer_columns(ddl_map)
+    out: dict[str, frozenset[str]] = {}
+    for raw in (ddl_map or {}).values():
+        entry = raw if isinstance(raw, Mapping) else {}
+        ddl = str(entry.get("ddl") or "")
+        target = _TARGET.search(ddl)
+        if entry.get("error") or not target:
+            continue
+        leaf = _leaf(target.group(1))
+        steps = "\n".join(str(s) for s in _items(entry.get("todo_steps")))
+        names = {n.lower() for n in _TODO_CALC.findall(f"{ddl}\n{steps}")}
+        if names and leaf not in shown:
+            out[leaf] = frozenset(names)
+    return out
+
+
 def _refused(name: str) -> bool:
     return bool(re.search(r"[ ,;{}()\n\t=]", name))
 
@@ -112,10 +138,17 @@ def _joins(spec: Mapping[str, object]) -> list[Mapping[str, object]]:
 
 
 def _missing(
-    text: str, alias: str, cols: frozenset[str] | None, view: str
+    text: str,
+    alias: str,
+    cols: frozenset[str] | None,
+    view: str,
+    absent: frozenset[str] = frozenset(),
 ) -> list[str]:
     if cols is None:
-        return []
+        return [
+            f"reads {alias}.{c}, which {view} leaves as a TODO calculated column"
+            for c in sorted(columns_read(text, alias) & absent)
+        ]
     return [
         f"reads {alias}.{c}, which {view} does not have"
         for c in sorted(columns_read(text, alias) - cols)
@@ -123,7 +156,9 @@ def _missing(
 
 
 def _source_query_problems(
-    source: str, columns: Mapping[str, frozenset[str]]
+    source: str,
+    columns: Mapping[str, frozenset[str]],
+    absent: Mapping[str, frozenset[str]],
 ) -> list[str]:
     """``f.<col>`` of each UNION ALL branch of a source query, against the branch's view."""
     problems: list[str] = []
@@ -134,15 +169,21 @@ def _source_query_problems(
         leaf, alias = _leaf(found.group(1)), found.group(2)
         problems += [
             f"source query {p}"
-            for p in _missing(branch, alias, columns.get(leaf), leaf)
+            for p in _missing(
+                branch, alias, columns.get(leaf), leaf, absent.get(leaf, frozenset())
+            )
         ]
     return problems
 
 
 def check_view(
-    yaml_text: str, columns: Mapping[str, frozenset[str]]
+    yaml_text: str,
+    columns: Mapping[str, frozenset[str]],
+    absent: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """``(problems, unchecked views)`` of one metric view's YAML."""
+    """``(problems, unchecked views)`` of one metric view's YAML. ``absent``: the TODO
+    calculated columns of the views whose columns are not known (``todo_columns``)."""
+    absent = absent or {}
     try:
         spec = yaml.safe_load(yaml_text or "")
     except yaml.YAMLError as error:
@@ -155,7 +196,7 @@ def check_view(
     if re.fullmatch(r"\s*[\w`.-]+\s*", source):
         aliases["source"] = _leaf(source)
     elif source.strip():
-        problems += _source_query_problems(source, columns)
+        problems += _source_query_problems(source, columns, absent)
         query_columns = output_columns(source)
         if query_columns:
             columns = {**columns, _QUERY: frozenset(c.lower() for c in query_columns)}
@@ -172,7 +213,10 @@ def check_view(
     for what, text in texts:
         for alias, leaf in aliases.items():
             problems += [
-                f"{what} {p}" for p in _missing(text, alias, columns.get(leaf), leaf)
+                f"{what} {p}"
+                for p in _missing(
+                    text, alias, columns.get(leaf), leaf, absent.get(leaf, frozenset())
+                )
             ]
     return problems, sorted(set(unchecked))
 
@@ -193,6 +237,7 @@ def check_source_layer_references(
     source_layer: [...], unchecked_sources: [...]}``. ``problems`` is empty when every
     reference resolves (as far as the DDL shows the columns)."""
     columns, _tables, layer_problems = layer_columns(ddl_map)
+    absent = todo_columns(ddl_map)
     problems: dict[str, list[str]] = {}
     unchecked: set[str] = set()
     checked = 0
@@ -200,7 +245,7 @@ def check_source_layer_references(
         if not isinstance(text, str):
             continue
         checked += 1
-        found, not_checked = check_view(text, columns)
+        found, not_checked = check_view(text, columns, absent)
         unchecked.update(not_checked)
         if found:
             problems[str(view)] = found[:_MAX_PROBLEMS]

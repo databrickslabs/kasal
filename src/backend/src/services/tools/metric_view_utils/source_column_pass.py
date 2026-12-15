@@ -60,6 +60,26 @@ def note_calc_key_joins(
             )
 
 
+def absent_todo_columns(
+    pipeline: MetricViewPipeline,
+    views: Mapping[str, str],
+    known: Mapping[str, frozenset[str]],
+) -> dict[str, frozenset[str]]:
+    """``{table key: calculated columns (lower case)}`` its source view leaves as a TODO, for
+    each bound view whose columns are NOT ``known`` (a ``SELECT *`` of a table).
+
+    Such a view shows no column list, so nothing could be checked against it; but these
+    columns are known not to be there, and a reference to one fails the deploy
+    (FIELD_NOT_FOUND / UNRESOLVED_COLUMN). Where the columns are known, they are absent from
+    them already, so nothing changes there (or in the loop, which reads every view's columns).
+    """
+    return {
+        key: frozenset(n.lower() for n in names)
+        for key, names in pipeline._untranslated_calc_columns().items()
+        if names and key in views and key not in known
+    }
+
+
 def guard_combined_views(
     pipeline: MetricViewPipeline,
     emit_specs: dict[str, MetricViewSpec],

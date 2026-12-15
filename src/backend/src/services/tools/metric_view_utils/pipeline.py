@@ -63,7 +63,11 @@ from .slicer_parameters import (
 from .slicer_reoffer import settle_selection
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
-from .source_column_pass import guard_combined_views, note_calc_key_joins
+from .source_column_pass import (
+    absent_todo_columns,
+    guard_combined_views,
+    note_calc_key_joins,
+)
 from .source_column_spelling import spellings
 from .source_columns import (
     QUALIFIER,
@@ -1362,12 +1366,19 @@ class MetricViewPipeline:
             if key in views and cols  # an empty list: the view's columns are unknown
         }
         key_by_view = view_key_by_name(views)
+        absent = absent_todo_columns(
+            self, views, columns
+        )  # SELECT * views' TODO columns
         guarded: dict[str, MetricViewSpec] = {}
         gaps: list[dict[str, str]] = []
         for key, spec in bound.items():
             self._rename_join_references(spec, key_by_view)
             guarded[key], result = guard_bound_spec(
-                key, spec, columns_by_key=columns, key_by_view=key_by_view
+                key,
+                spec,
+                columns_by_key=columns,
+                key_by_view=key_by_view,
+                absent_by_key=absent,
             )
             gaps += [gap.to_dict() for gap in result.gaps]
             self._record_removed_measures(key, result.removed_measures)
