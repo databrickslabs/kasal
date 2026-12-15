@@ -96,6 +96,10 @@ export interface ConversionHistoryLatestWithOutputFilter {
   has_output?: string[];
   /** Top-level output keys to return. Omit for the whole output_data. */
   output_fields?: string[];
+  /** false drops input_data (large measure/DAX payloads) from the row. Default true. */
+  include_input_data?: boolean;
+  /** Top-level input_data keys to return. Omit for the whole input_data. */
+  input_fields?: string[];
 }
 
 export interface ConversionStatistics {

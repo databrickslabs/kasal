@@ -47,20 +47,22 @@ const BIArtifactsView: React.FC<BIArtifactsViewProps> = ({ jobId }) => {
     let cancelled = false;
     (async () => {
       try {
-        // Each lookup returns one row with only the output the viewers read.
+        // Each lookup returns one row with only the fields the viewers read.
         // Newest UC Metric View record that actually carries YAML, and the newest
-        // Pipeline Config record.
+        // Pipeline Config record (its input_data measures are the fallback).
         const [ucmvRec, cfgRec] = await Promise.all([
           ConverterService.getLatestHistoryWithOutput({
             execution_id: jobId,
             target_format: 'uc_metrics',
             has_output: ['yaml'],
             output_fields: UCMV_OUTPUT_FIELDS,
+            include_input_data: false,
           }),
           ConverterService.getLatestHistoryWithOutput({
             execution_id: jobId,
             target_format: 'pipeline_config',
             output_fields: CONFIG_OUTPUT_FIELDS,
+            input_fields: ['measures'],
           }),
         ]);
         if (cancelled) return;

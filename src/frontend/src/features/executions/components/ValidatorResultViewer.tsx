@@ -199,6 +199,7 @@ const ValidatorResultViewer: React.FC<{ result: ValidatorResult; jobId?: string 
           target_format: 'uc_metrics',
           has_output: ['yaml'],
           output_fields: ['yaml', 'sql'],
+          include_input_data: false,
         });
         if (!cancelled && rec?.output_data) {
           setFetchedYaml(rec.output_data.yaml as Record<string, string>);

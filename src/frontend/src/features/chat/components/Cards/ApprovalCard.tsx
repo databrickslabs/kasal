@@ -80,11 +80,13 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ data, messageId, onDecision
           target_format: 'pipeline_config',
           has_output: ['proposed_config'],
           output_fields: ['proposed_config'],
+          include_input_data: false,
         })) ??
-        // None carries one: the newest config row, whole, is the config.
+        // None carries one: the newest config row's whole output is the config.
         (await ConverterService.getLatestHistoryWithOutput({
           execution_id: data.job_id,
           target_format: 'pipeline_config',
+          include_input_data: false,
         }));
       const config = rec?.output_data?.proposed_config ?? rec?.output_data ?? {};
       navigate('/config-editor', {

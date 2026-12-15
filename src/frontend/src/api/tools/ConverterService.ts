@@ -69,6 +69,8 @@ export class ConverterService {
     if (filter.target_format) params.append('target_format', filter.target_format);
     if (filter.has_output?.length) params.append('has_output', filter.has_output.join(','));
     if (filter.output_fields?.length) params.append('output_fields', filter.output_fields.join(','));
+    if (filter.include_input_data === false) params.append('include_input_data', 'false');
+    if (filter.input_fields?.length) params.append('input_fields', filter.input_fields.join(','));
     const url = `${this.BASE_PATH}/history/latest-with-output?${params.toString()}`;
     const row = await readShared(url, () => apiClient.get<ConversionHistory | null>(url));
     return row ?? undefined;
