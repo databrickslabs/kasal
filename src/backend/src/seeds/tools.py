@@ -594,11 +594,6 @@ async def seed_async() -> None:
     """Seed the global tools (``group_id IS NULL``); workspace rows are never touched."""
     logger.info("Seeding tools table (async)...")
 
-    # Get existing tool IDs to avoid duplicates
-    async with async_session_factory() as session:
-        id_result = await session.execute(select(Tool.id))
-        existing_ids = set(id_result.scalars().all())
-
     tools_added = 0
     tools_updated = 0
     tools_skipped = 0
@@ -606,8 +601,15 @@ async def seed_async() -> None:
 
     for tool_id, title, description, icon in tools_data:
         try:
+            # The row is looked up in the same session that writes it. A list of
+            # existing ids read up front came from whichever database the factory
+            # pointed at then: at startup that can be SQLite, while the writes go
+            # to Lakebase once it is swapped in, and every insert then collides
+            # with the row already there.
             async with async_session_factory() as session:
-                if tool_id not in existing_ids:
+                result = await session.execute(select(Tool).filter(Tool.id == tool_id))
+                existing_tool = result.scalars().first()
+                if existing_tool is None:
                     # Add new tool - all tools in the list are enabled by default
                     tool = Tool(
                         id=tool_id,
@@ -622,29 +624,24 @@ async def seed_async() -> None:
                     )
                     session.add(tool)
                     tools_added += 1
-                else:
-                    result = await session.execute(
-                        select(Tool).filter(Tool.id == tool_id)
+                elif existing_tool.group_id is not None:
+                    # A workspace row created before non-seeded ids started
+                    # at ToolRepository's TOOL_ID_FLOOR holds this id. It is
+                    # theirs: never rewrite it or make it global, and never
+                    # fail startup over it.
+                    logger.warning(
+                        "Tool id %s (%r) is a workspace row; the global tool "
+                        "was not seeded",
+                        tool_id,
+                        title,
                     )
-                    existing_tool = result.scalars().first()
-                    if existing_tool and existing_tool.group_id is not None:
-                        # A workspace row created before non-seeded ids started
-                        # at ToolRepository's TOOL_ID_FLOOR holds this id. It is
-                        # theirs: never rewrite it or make it global, and never
-                        # fail startup over it.
-                        logger.warning(
-                            "Tool id %s (%r) is a workspace row; the global tool "
-                            "was not seeded",
-                            tool_id,
-                            title,
-                        )
-                        tools_skipped += 1
-                        continue
-                    if existing_tool:
-                        _refresh_global_tool(
-                            existing_tool, title, description, icon, tool_id
-                        )
-                        tools_updated += 1
+                    tools_skipped += 1
+                    continue
+                else:
+                    _refresh_global_tool(
+                        existing_tool, title, description, icon, tool_id
+                    )
+                    tools_updated += 1
 
                 try:
                     await session.commit()
