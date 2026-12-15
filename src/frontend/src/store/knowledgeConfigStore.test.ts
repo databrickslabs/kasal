@@ -366,5 +366,23 @@ describe('knowledgeConfigStore', () => {
       });
       expect(spy).toHaveBeenCalled();
     });
+
+    it('does not re-check on focus while the last read is recent', () => {
+      useKnowledgeConfigStore.setState({ lastChecked: Date.now() });
+      const spy = vi.spyOn(useKnowledgeConfigStore.getState(), 'checkConfiguration');
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(spy).not.toHaveBeenCalled();
+    });
+
+    it('starts no timer that polls the configuration', () => {
+      const timers = vi.spyOn(globalThis, 'setInterval');
+      act(() => {
+        useKnowledgeConfigStore.setState({ isMemoryBackendConfigured: true });
+      });
+      expect(timers).not.toHaveBeenCalledWith(expect.any(Function), 30000);
+      timers.mockRestore();
+    });
   });
 });
