@@ -4,10 +4,12 @@ FastAPI routes for converter management (history, jobs, saved configurations)
 """
 
 import logging
-from typing import Annotated, Any, Dict, Optional
+import re
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query, status
 
+from src.core.exceptions import BadRequestError
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.conversion import (  # History; Jobs; Saved Configs
     ConversionHistoryCreate,
@@ -90,6 +92,53 @@ async def get_statistics(
     - Most popular conversion paths
     """
     return await service.get_statistics(days)
+
+
+_OUTPUT_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_output_keys(raw: Optional[str], name: str) -> Optional[List[str]]:
+    """Split a comma-separated list of top-level output_data keys, validating each."""
+    if raw is None:
+        return None
+    keys = [part.strip() for part in raw.split(",") if part.strip()]
+    if not keys:
+        raise BadRequestError(detail=f"{name} must name at least one output key")
+    for key in keys:
+        if not _OUTPUT_KEY.match(key):
+            raise BadRequestError(detail=f"Invalid output key in {name}: {key!r}")
+    return keys
+
+
+@router.get(
+    "/history/latest-with-output",
+    response_model=Optional[ConversionHistoryResponse],
+    summary="Get Newest Conversion History With Output",
+    description=(
+        "Newest history row of one run, optionally only one whose output_data has a "
+        "non-empty value under one of has_output. output_fields projects output_data "
+        "to the listed keys. Returns null when no row qualifies."
+    ),
+)
+async def get_latest_history_with_output(
+    service: Annotated[ConverterService, Depends(get_converter_service)],
+    execution_id: str = Query(..., min_length=1, description="Execution ID"),
+    target_format: Optional[str] = Query(None, description="Filter by target format"),
+    has_output: Optional[str] = Query(
+        None,
+        description="Comma-separated output_data keys; the newest row where any is non-empty",
+    ),
+    output_fields: Optional[str] = Query(
+        None, description="Comma-separated output_data keys to return; omit for all"
+    ),
+) -> Optional[ConversionHistoryResponse]:
+    """Read one row's output in a single call instead of scanning the list."""
+    return await service.get_latest_history_with_output(
+        execution_id,
+        target_format=target_format,
+        has_output=_parse_output_keys(has_output, "has_output"),
+        output_fields=_parse_output_keys(output_fields, "output_fields"),
+    )
 
 
 @router.get(

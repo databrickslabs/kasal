@@ -259,6 +259,49 @@ class ConverterService:
             offset=filter_params.offset,
         )
 
+    async def get_latest_history_with_output(
+        self,
+        execution_id: str,
+        target_format: Optional[str] = None,
+        has_output: Optional[List[str]] = None,
+        output_fields: Optional[List[str]] = None,
+    ) -> Optional[ConversionHistoryResponse]:
+        """
+        Newest history row of a run that carries output, in one call.
+
+        Args:
+            execution_id: Execution whose rows are searched
+            target_format: Optional target format filter
+            has_output: Top-level output keys; the newest row where any is
+                non-empty is returned. Omit to return the newest row.
+            output_fields: Top-level output keys to return. Omit for all.
+
+        Returns:
+            The row (output_data projected to ``output_fields``), or None
+        """
+        group_id = self._primary_group_id()
+        if not group_id:
+            return None  # no tenant, no rows (matches list_history)
+
+        row = await self.history_repo.find_newest_with_output(
+            execution_id,
+            group_id=group_id,
+            target_format=target_format,
+            has_output=has_output,
+        )
+        if row is None:
+            return None
+
+        response = ConversionHistoryResponse.model_validate(row)
+        if output_fields is not None and response.output_data is not None:
+            wanted = set(output_fields)
+            response.output_data = {
+                key: value
+                for key, value in response.output_data.items()
+                if key in wanted
+            }
+        return response
+
     async def get_statistics(self, days: int = 30) -> ConversionStatistics:
         """
         Get conversion statistics.
