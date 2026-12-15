@@ -23,6 +23,8 @@ These are extracted directly from PBI APIs (Admin Scanner, Execute Queries, XMLA
 | `column_overrides` | Extracted from DAX | Physical column name remappings |
 | `dim_alias_map` | Derived from relationships | PBI table name to SQL alias mapping |
 
+Two optional keys for the dimension tables a view joins (see "Dimension tables of a view" in [Tool 86](powerbi/tool-86-uc-metric-view-generator.md)): `max_dimension_table_columns` (default `30`; how many columns of one joined dimension table become dimensions, `0` for none) and `column_types` (`{"<table>": {"<column>": "<type>"}}`; the column types when no source view gives them, so a join of a number to a text key is compared as numbers).
+
 ---
 
 ## Config keys that cannot be fully automated
@@ -216,6 +218,19 @@ equivalent SQL using `source.column`, `FILTER (WHERE ...)`, and `MEASURE()` refe
 
 ---
 
+## Options that change what the views read
+
+These three keys are top-level keys of the pipeline config. They are not extracted from Power BI and not filled in by the proposer: they are switches you set. The scaffold's headless runs do not set them; to set them without the UI, see [settings that decide the result](./powerbi/03-migration-without-the-ui.md#settings-that-decide-the-result-the-source-layer).
+
+| Config Key | Default | Values | Effect |
+|------------|---------|--------|--------|
+| `read_from_source_layer` | `false` | `true` / `false` (also the strings `"true"`, `"yes"`, `"on"`, `"1"`) | Read mode. Each Power BI table gets a source-layer view in the target catalog and schema, built from its Power Query (renames, filters, transforms, native SQL applied). Metric views read those views and no longer the raw tables. Only the generator's reconciliation loop deploys these views; `generate` and `deploy` do not (see the headless guide). See [Tool 86, read mode and a source query](./powerbi/tool-86-uc-metric-view-generator.md#read-mode-and-a-source-query) and the [reconciliation loop](./powerbi/tool-86-uc-metric-view-generator.md#the-reconciliation-loop-comparing-with-power-bi) |
+| `source_layer_materialized` | Single-pass generate and the deployer: `true`. Reconciliation loop (`read_from_source_layer` with `enable_reconciliation`): `false` | `true` / `false` (also `"true"`, `"yes"`, `"on"`, `"1"`) | Read mode only. `true`: each source-layer view is a materialized view, a frozen copy refreshed on every CREATE (about 40 s per view on the 2026-12-14 benchmark), which the deployer and the tool 100 refresh rely on. `false`: a plain view (`CREATE OR REPLACE VIEW`), which reads no data when created. The loop sets `false` unless the config sets the key. A row filter needs a materialized view, so such a view is materialized whatever this says. A view that exists in the other kind is dropped first, by its own name. See [Tool 86, the reconciliation loop](./powerbi/tool-86-uc-metric-view-generator.md#cost-and-time) |
+| `source_layer_naming` | `src_prefix` | `src_prefix` (`src_<table>`) or `table_name` (`<table>`) | The leaf name of the source-layer views; the generator reads it whenever it emits the DDL, whether or not read mode is on. Any other value is an error reported for each view. A view whose name would equal the table it reads is refused in either mode, with a message that asks for `src_prefix` or another schema. See [Tool 86, the parameters table](./powerbi/tool-86-uc-metric-view-generator.md#configuration) |
+| `multi_fact_views` | `off` | `off` or `conformed` | `conformed` adds one combined view per group of facts that measures over several facts connect; the facts' own views are unchanged. An unknown value is read as `off`. See [Tool 86, measures over several facts](./powerbi/tool-86-uc-metric-view-generator.md#measures-over-several-facts-multi_fact_views) |
+
+---
+
 ## Summary
 
 | Config Key | Auto-Filled? | Human Effort | Difficulty |
@@ -383,6 +398,7 @@ builds the metric views from `measures_json` + `mquery_json` and your enrichment
 
 - [Power BI tools reference](./powerbi/README.md): the tools that extract and translate PBI metadata
 - [Example crews and flows](./examples/README.md): importable UCMV pipeline definitions
+- [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md): the same config as a file on disk (`out/config/pipeline_config.json`) that you edit between `kasal run config` and `kasal run generate`
 - [PBI → UCMV pipeline architecture](./powerbi/ucmv-pipeline-architecture.md): end-to-end walkthrough of the extraction → config → generation → deploy flow, with the code location of each stage
 
 Back to the [documentation hub](./README.md).

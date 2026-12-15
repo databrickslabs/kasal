@@ -1,5 +1,6 @@
 import { useExecutionStore } from '../../features/chat/store/executionStore';
 import { apiClient } from '../../shared/api/client';
+import { fetchExecutionRow } from '../../shared/api/executionRow';
 import type { EffortSettings } from '../../types/workflow/effort';
 
 const BASE = '/decks';
@@ -56,9 +57,10 @@ export const DeckService = {
     const deadline = Date.now() + 15 * 60 * 1000;
     while (Date.now() < deadline) {
       try {
-        const { data: run } = await apiClient.get<{
+        // Shared with any other reader of this run's row (see shared/api/executionRow).
+        const run = await fetchExecutionRow<{
           status: string; result?: { section?: string; model?: string }; error?: string;
-        }>(`/executions/${encodeURIComponent(jobId)}`, { timeout: 15000 });
+        }>(jobId, { timeout: 15000 });
         const status = run.status.toUpperCase();
         if (status === 'COMPLETED') {
           return { job_id: jobId, section: run.result?.section || null, model: run.result?.model,

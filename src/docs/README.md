@@ -34,6 +34,8 @@ Reach a specific goal, assuming you already know the basics.
 - [Prompt optimization (GEPA) setup](./prompt-optimization-setup.md): the Unity Catalog grant the app service principal needs to register prompts before an optimization run.
 - [Measuring workflow-recipe effectiveness](./workflow-recipe-measurement.md): run a controlled holdout to find out whether reusing past crews actually improves generated ones.
 - [Developer guide](./DEVELOPER_GUIDE.md): local setup, local authentication, the architecture rules, and how to test your change.
+- [Installing Kasal with pip](./PIP_PACKAGE.md): install, verify, upgrade and uninstall the `kasal` package, and how its wheel is built and tested.
+- [Run Kasal without the UI](./headless-runs.md): run exported crews and flows from a terminal, a script or CI with `kasal init`, `kasal validate` and `kasal run`.
 
 ## Reference
 
@@ -41,6 +43,7 @@ Look up exact facts: endpoints, config keys, and repository layout.
 
 - [API endpoints reference](./api_endpoints.md): complete reference for every Kasal REST API endpoint, including authentication and status codes.
 - [Configuration reference](./CONFIGURATION.md): the environment variables Kasal reads, with defaults and where each is read.
+- [Headless reference](./headless-reference.md): every `kasal` command option, `kasal.yml` key, reference kind, output file and the `kasal.sdk` Python API.
 - [Continuous integration](./continuous-integration.md): the CI workflows, what gates a pull request, and how to run the same checks locally.
 - [Code structure](./CODE_STRUCTURE_GUIDE.md): a skimmable map of the repository to find the right place fast.
 - [UCMV pipeline config guide](./UCMV_PIPELINE_CONFIG_GUIDE.md): every config key in the UCMV pipeline, and which are auto-extracted versus human-supplied.
@@ -66,6 +69,7 @@ Understand why Kasal is built the way it is.
 Migrate Power BI semantic models to Unity Catalog Metric Views and run live analytics against Power BI data.
 
 - [Power BI integration](./powerbi/README.md): section hub covering the tool map, authentication, and the full UCMV migration guide.
+- [Power BI to metric views without the UI](./powerbi/03-migration-without-the-ui.md): the migration as three `kasal run` steps linked by files you review.
 - [UCMV pipeline config guide](./UCMV_PIPELINE_CONFIG_GUIDE.md): config-key reference for the migration pipeline.
 - [Example crews and flows](./examples/README.md): importable pipeline crews and flows for the migration.
 
@@ -93,6 +97,8 @@ cd kasal/src/frontend && npm ci && npm start
 ```
 
 The app is served at `http://localhost:3000`. `run.sh` turns on a local development identity (`LOCAL_DEV_AUTH`); without it, API calls get 401. For details, see the [quick start](./QUICK_START.md#run-locally) and the [developer guide](./DEVELOPER_GUIDE.md).
+
+To run a released version without a checkout, install the pip package: `pip install kasal` gives you the server with its UI and the headless commands. For more information, see [installing Kasal with pip](./PIP_PACKAGE.md).
 
 ## For contributors
 

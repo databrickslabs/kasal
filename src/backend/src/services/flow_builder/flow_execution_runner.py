@@ -14,6 +14,7 @@ from src.services.execution.finalization import (
     ExecutionOutcome,
     persist_execution_outcome,
 )
+from src.services.execution.run_timeout import resolve_run_timeout
 from src.services.flow_builder.process_executor import process_flow_executor
 from src.utils.user_context import GroupContext
 
@@ -28,6 +29,12 @@ CICD_ARTIFACT_QUERY = (
     "WHERE job_id = :jid AND CAST(output AS TEXT) LIKE '%cicd_download_url%' "
     "ORDER BY created_at ASC"
 )
+
+
+#: Statuses the child already persisted that a missing IPC result must not
+#: overwrite with FAILED: a stop, an approval pause, or COMPLETED (a large result
+#: can be lost in the queue after the child saved its success).
+_PRESERVED_STATUSES = ("STOPPED", "STOPPING", "WAITING_FOR_APPROVAL", "COMPLETED")
 
 
 async def update_execution_status_with_retry(
@@ -139,7 +146,7 @@ async def run_flow_in_process(
             flow_config=config,
             group_context=group_context,
             inputs=user_inputs,
-            timeout=3600,  # 1 hour timeout
+            timeout=resolve_run_timeout(config.get("run_timeout_seconds")),
         )
 
         logger.info(
@@ -301,13 +308,11 @@ async def run_flow_in_process(
                 if execution_record and hasattr(execution_record, "status")
                 else None
             )
-            if current_status and current_status.upper() in [
-                "STOPPED",
-                "STOPPING",
-                "WAITING_FOR_APPROVAL",
-            ]:
+            if current_status and current_status.upper() in _PRESERVED_STATUSES:
                 logger.info(
-                    f"Flow execution {execution_id} has status {current_status} - preserving it"
+                    "Flow execution %s has status %s - preserving it",
+                    execution_id,
+                    current_status,
                 )
                 final_status = None  # Don't update status
                 final_message = None

@@ -19,7 +19,7 @@ The workflows are:
 
 | Workflow | File | Jobs | Schedule |
 |---|---|---|---|
-| Code Quality | `quality.yml` | `backend-tests`, `backend-coverage`, `backend-lint`, `migrations`, `frontend`, `frontend-coverage` | None |
+| Code Quality | `quality.yml` | `backend-tests`, `backend-coverage`, `backend-lint`, `pip-package`, `migrations`, `frontend`, `frontend-coverage` | None |
 | CodeQL | `codeql.yml` | `analyze` (Python, JavaScript/TypeScript) | Mondays 05:30 UTC |
 | Secret Scan | `secret-scan.yml` | `gitleaks` | Mondays 05:00 UTC |
 | Dependency Audit | `dependency-audit.yml` | `lockfile-hygiene`, `python-cve`, `npm-cve` | Mondays 06:00 UTC |
@@ -28,18 +28,21 @@ Dependabot (`.github/dependabot.yml`) is configuration, not a workflow; see [Dep
 
 ## Code quality
 
-`quality.yml` runs six independent jobs, so a failing test does not hide lint feedback.
+`quality.yml` runs seven independent jobs, so a failing test does not hide lint feedback.
 
 The jobs are:
 
 | Job | What it runs | Gates |
 |---|---|---|
-| `backend-tests` | `uv sync --frozen`, then `run_tests.py --parallel 4 --skip-lint` on Python 3.11, without coverage (40-minute timeout) | Yes |
+| `backend-tests` | `uv sync --frozen`, then `run_tests.py --parallel 4 --skip-lint` on Python 3.11, without coverage (40-minute timeout). A second step sets `KASAL_SDK_LOCAL_APP_TEST=1` and runs `tests/unit/packaging/test_sdk_local_app.py`, which boots the real backend in-process through the pip package; it runs even when the first step failed | Yes |
 | `backend-coverage` | The same suite under branch coverage: `run_tests.py --parallel 4 --skip-lint --coverage` (75-minute timeout). Uploads `src/backend/tests/.artifacts/coverage.xml` | Yes: fails below `fail_under = 80` in `[tool.coverage.report]` in `src/backend/pyproject.toml` (85% measured on 2026-09-27) |
-| `backend-lint` | Step 1, `run_tests.py --lint-only`: `black --check`, `isort --check-only`, `ruff check`, `check_types.py` (mypy, no new errors against `mypy-baseline.json`) and `lint-imports` (the architecture contracts). The type stubs mypy needs, such as `types-psutil`, are in the `dev` dependency group, so `uv sync --frozen` installs them. Step 2, `pytest tests/unit/architecture`: the architecture tests and the shrink-only [ratchets](#ratchets) (file and function size, ruff rule counts, env reads, HTTP exception text). The size ratchet also covers `src/frontend/src`, so a frontend-only change can fail this backend check | Yes |
+| `backend-lint` | Step 1, `run_tests.py --lint-only`: `black --check`, `isort --check-only`, `ruff check`, `check_types.py` (mypy, no new errors against `mypy-baseline.json`), strict `mypy` on `packaging/kasal` with no baseline, and `lint-imports` (the architecture contracts). `black`, `isort` and `ruff` run a second time on the pip package in `packaging/`, each as its own call with the backend's `pyproject.toml` named explicitly. The type stubs mypy needs, such as `types-psutil`, are in the `dev` dependency group, so `uv sync --frozen` installs them. Step 2, `pytest tests/unit/architecture`: the architecture tests and the shrink-only [ratchets](#ratchets) (file and function size, ruff rule counts, env reads, HTTP exception text). The size ratchet also covers `src/frontend/src`, so a frontend-only change can fail this backend check | Yes |
+| `pip-package` | Writes a placeholder `src/frontend_static/index.html`, then `python src/package_pip.py --skip-frontend`: builds the wheel, checks its file layout (one top-level package, the backend, the example crews and the settings template inside), installs it into a clean Python 3.11 environment and runs `kasal --version`, `kasal --help`, an import of every `kasal.sdk` module, `kasal init` and `kasal validate` from the installed package (10-minute timeout) | Yes |
 | `migrations` | On a `pgvector/pgvector:pg16` service: exactly one Alembic head; `init_db()` builds the app schema on an empty PostgreSQL; the self-heal tests (`tests/unit/db/self_heal`) on that PostgreSQL, including a heal step forced to fail inside `create_all`'s transaction; `alembic upgrade head` from empty | The first three gate. The upgrade step is report-only (`continue-on-error`) |
 | `frontend` | Node 22: `npm ci`, `npm run test:run -- --testTimeout=30000` (Vitest), `npm run lint -- --max-warnings <N>` (ESLint), `npm run build` (`tsc -b` and `vite build`) | Yes. ESLint errors fail the job, and so do warnings above the ceiling in `quality.yml`; lower the ceiling when you fix warnings, never raise it (see [ratchets](#ratchets)) |
 | `frontend-coverage` | `vitest run --coverage` with `VITEST_COVERAGE_REPORT_ONLY=1`, which drops the per-path thresholds in `vitest.config.ts`. Uploads `coverage/` | No: the job is `continue-on-error` |
+
+The pip package (`packaging/kasal`: the `kasal` command and `kasal.sdk`) lives outside `src/backend`, so three jobs cover it between them. Its unit tests are in `src/backend/tests/unit/packaging/` and run with the backend suite in `backend-tests` and `backend-coverage`; `backend-lint` formats, lints and type-checks it; `pip-package` proves that the built wheel installs and that the headless commands run from it. The job does not build the real UI, which the smoke test never serves. The in-process boot test is a step of `backend-tests` and not of `pip-package`, because it needs the backend's environment: it enables tools, imports an example crew and an example flow and starts each without credentials, so the runs end `FAILED` at the first model call. For more information, see [how the package is tested](./PIP_PACKAGE.md#how-the-package-is-tested).
 
 The `migrations` job exists because the app does not run Alembic at startup. It builds its schema with `init_db()` (`create_all` plus the self-heal steps in `src/backend/src/db/self_heal/`), and the unit tests run on SQLite, so this job is the check that the models build a working schema on PostgreSQL. The self-heal step sets `KASAL_TEST_POSTGRES_URL`; without it the PostgreSQL cases skip, which is how they run everywhere else. Run them locally against any PostgreSQL with pgvector and a role that may create databases (each test creates and drops its own).
 
@@ -83,7 +86,7 @@ uv run python run_tests.py               # tests, then every lint step
 
 Coverage reports go to `src/backend/tests/.artifacts/` (`coverage.xml`, and `coverage_html/` with `--html-coverage`). That is the only directory where the test run's pollution guard in `tests/conftest.py` allows new files, so a report written anywhere else fails the run even when every test passes.
 
-`run_tests.py` runs every lint step even when an earlier one fails, so you see all failures at once. `--lint-only` and `--skip-lint` cannot be combined. To fix formatting rather than check it, run `uv run black src tests` and `uv run isort src tests`.
+`run_tests.py` runs every lint step even when an earlier one fails, so you see all failures at once. `--lint-only` and `--skip-lint` cannot be combined. To fix formatting rather than check it, run `uv run black src tests` and `uv run isort src tests`; for the pip package, run `uv run black --config pyproject.toml ../../packaging` and `uv run isort --settings-path pyproject.toml ../../packaging`. Keep the two apart: naming both in one call moves the tools' project root to the repository root, where the backend's configuration does not apply.
 
 Run the frontend checks from `src/frontend`:
 
@@ -94,6 +97,8 @@ npm run lint                # CI adds --max-warnings <cap> from quality.yml
 npm run build
 npx vitest run --coverage   # coverage report in coverage/
 ```
+
+To reproduce the `pip-package` job, run `python src/package_pip.py --skip-frontend` from the repository root; it needs `uv`, Python 3.11 and an existing `src/frontend_static`.
 
 To reproduce the supply-chain checks, run `uv lock --check` in `src/backend` and `npm audit --audit-level=high` in `src/frontend`.
 
@@ -143,6 +148,7 @@ To release:
 1. Set the new number in `settings.VERSION`, in both `pyproject.toml` files (the repository root and `src/backend`), and in `src/frontend/package.json` and `package-lock.json`. Then run `uv lock` in `src/backend`. `tests/unit/config/test_version.py` fails while any of them disagree.
 2. Merge, then tag the release commit `v<version>`.
 3. Run `.github/scripts/create_marketplace_tag.sh <version> <branch>` for the Marketplace tag. It refuses a number that differs from `settings.VERSION` on that branch.
+4. To publish the pip package of that version, build and upload the wheel as described under [build and publish](./PIP_PACKAGE.md#build-and-publish). The wheel takes its version from the root `pyproject.toml`.
 
 ## See also
 

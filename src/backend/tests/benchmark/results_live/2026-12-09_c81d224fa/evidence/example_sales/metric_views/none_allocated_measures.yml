@@ -1,0 +1,29 @@
+version: '1.1'
+
+source: TODO.none_allocated.measures_span_multiple_facts
+
+comment: |-
+  NONE-ALLOCATED MEASURES (none_allocated_measures) — catch-all so nothing is dropped.
+  PBI measures that did not land on any fact view are gathered here: the ones we could translate are emitted as measures below (best-effort); the rest are documented as comments with their DAX + reason. Visual / formatting / slicer measures are listed with that reason — they have no metric-view or Genie form.
+  These reference columns across multiple facts, so `source:` is a placeholder — treat this file as a reconciliation worklist, not a deployable view.
+  0 best-effort translated · 1 documented.
+
+# ─── Base Measures (1) ─────────────────────────────────────────────────────────
+
+measures:
+  - name: _documented_only_placeholder
+    expr: COUNT(1)
+    comment: Documented only placeholder
+    display_name: Documented Only Placeholder
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  # ─── Not emitted as measures (1) — grouped by reason ───
+  #
+  # [complex DAX — needs manual translation] (1) — DIVIDE sub-expression not translatable · cross-fact: columns span ['Fact_Sales', 'Sales_Targets']; shared grain ['region'] — home on a shared-grain view/column
+  #   - Revenue vs Target %
+  #       DAX:
+  #         DIVIDE([Net Revenue], SUM(Sales_Targets[target_revenue]))

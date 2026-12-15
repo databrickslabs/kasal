@@ -210,6 +210,19 @@ from databricks.sdk.config import Config
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # Re-exported: callers and tests reach it as src.utils.databricks_auth.*
+from src.utils.auth_caches import (  # noqa: F401 - re-exported for callers
+    _OBO_VALIDATION_CACHE,
+    _OBO_VALIDATION_CACHE_MAX,
+    _OBO_VALIDATION_TTL_SECONDS,
+    _PAT_TOKEN_CACHE,
+    _PAT_TOKEN_TTL_SECONDS,
+    _obo_cache_get,
+    _obo_cache_put,
+    _pat_cache_get,
+    _pat_cache_put,
+    invalidate_pat_cache,
+)
+from src.utils.credential_renewal import Renewer, service_principal_renewer
 from src.utils.databricks_mcp_cli import get_mcp_access_token
 
 logger = logging.getLogger(__name__)
@@ -272,72 +285,6 @@ async def _auth_scoped_session() -> AsyncIterator[AsyncSession]:
         _RESOLVING_AUTH.reset(token)
 
 
-# OBO token validation cache (PERF-006). The SCIM me() call only derives
-# user_identity, which doesn't need revalidation on every LLM/embedding call —
-# without this, each call paid a 100-500ms blocking round trip on the event loop.
-# Keyed by SHA-256 of the user token; values are (user_identity, expires_at).
-_OBO_VALIDATION_CACHE: Dict[str, Tuple[Optional[str], float]] = {}
-_OBO_VALIDATION_TTL_SECONDS = 300.0
-_OBO_VALIDATION_CACHE_MAX = 512
-
-
-def _obo_cache_get(token_hash: str) -> Optional[Tuple[Optional[str]]]:
-    """Return a 1-tuple with the cached identity (which may be None), or None on miss."""
-    entry = _OBO_VALIDATION_CACHE.get(token_hash)
-    if not entry:
-        return None
-    identity, expires_at = entry
-    if time.time() >= expires_at:
-        _OBO_VALIDATION_CACHE.pop(token_hash, None)
-        return None
-    return (identity,)
-
-
-def _obo_cache_put(token_hash: str, identity: Optional[str]) -> None:
-    if len(_OBO_VALIDATION_CACHE) >= _OBO_VALIDATION_CACHE_MAX:
-        # Scan a copy: request, LLM and telemetry threads write the live dict.
-        now, snapshot = time.time(), _OBO_VALIDATION_CACHE.copy()
-        for key in [k for k, (_, exp) in snapshot.items() if exp <= now]:
-            _OBO_VALIDATION_CACHE.pop(key, None)
-        if len(_OBO_VALIDATION_CACHE) >= _OBO_VALIDATION_CACHE_MAX:
-            _OBO_VALIDATION_CACHE.clear()
-    expires_at = time.time() + _OBO_VALIDATION_TTL_SECONDS
-    _OBO_VALIDATION_CACHE[token_hash] = (identity, expires_at)
-
-
-# PAT lookup cache (PERF-005). Without it, every LLM completion paid a fresh
-# DB session + up to 2 api_keys queries + a Fernet decrypt inside
-# get_auth_context. Keyed by group_id; "no PAT configured" (None) is cached
-# too, so groups relying on env/SPN auth skip the DB round trip as well.
-# ApiKeysService mutations call invalidate_pat_cache() on any key change.
-_PAT_TOKEN_CACHE: Dict[str, Tuple[Optional[str], float]] = {}
-_PAT_TOKEN_TTL_SECONDS = 60.0
-
-
-def _pat_cache_get(group_id: str) -> Optional[Tuple[Optional[str]]]:
-    """Return a 1-tuple with the cached PAT (which may be None), or None on miss."""
-    entry = _PAT_TOKEN_CACHE.get(group_id)
-    if not entry:
-        return None
-    token, expires_at = entry
-    if time.time() >= expires_at:
-        _PAT_TOKEN_CACHE.pop(group_id, None)
-        return None
-    return (token,)
-
-
-def _pat_cache_put(group_id: str, token: Optional[str]) -> None:
-    _PAT_TOKEN_CACHE[group_id] = (token, time.time() + _PAT_TOKEN_TTL_SECONDS)
-
-
-def invalidate_pat_cache(group_id: Optional[str] = None) -> None:
-    """Drop cached PAT lookups — call after API key mutations."""
-    if group_id is None:
-        _PAT_TOKEN_CACHE.clear()
-    else:
-        _PAT_TOKEN_CACHE.pop(group_id, None)
-
-
 class AuthContext:
     """
     Authentication context containing all auth artifacts for a request.
@@ -350,6 +297,7 @@ class AuthContext:
         workspace_url: str,
         auth_method: str,  # "obo", "pat", "service_principal"
         user_identity: Optional[str] = None,
+        renew: Optional[Renewer] = None,
     ):
         """
         Initialize authentication context.
@@ -366,6 +314,8 @@ class AuthContext:
             self.workspace_url = f"https://{self.workspace_url}"
         self.auth_method = auth_method
         self.user_identity = user_identity
+        # Asks for the token again on each use (CLI profile, SPN); None = static.
+        self.renew = renew
 
     def get_headers(self) -> Dict[str, str]:
         """
@@ -921,22 +871,35 @@ def local_dev_pat() -> Optional[str]:
     """A PAT from ``DATABRICKS_TOKEN`` / ``DATABRICKS_API_KEY`` — local dev only.
 
     A developer running Kasal outside Databricks Apps may export a PAT in their
-    shell; that is single-user, so honouring it is safe. Inside Apps this always
-    returns None: the environment there is shared by every workspace, and a PAT
-    comes only from the workspace's own API keys.
+    shell, or name a CLI profile (renewed on each use, see local_profile_auth);
+    both are single-user. Inside Apps this always returns None.
     """
+    return local_dev_credential()[0]
+
+
+def local_dev_credential() -> Tuple[Optional[str], Optional[Renewer]]:
+    """``local_dev_pat()`` and, when that token came from the CLI profile, its renewer.
+
+    An exported PAT wins over the profile and is static. A profile token is asked
+    for again on each use, so it gets a renewer (see credential_renewal).
+    """
+    from src.config.settings import settings
     from src.core.databricks_app import is_databricks_app
+    from src.utils.local_profile_auth import local_profile_token, profile_renewer
 
     if is_databricks_app():
-        return None
+        return None, None
     for env_key in ("DATABRICKS_TOKEN", "DATABRICKS_API_KEY"):
         env_val = os.environ.get(env_key)
         if env_val:
             logger.info(
                 f"[AUTH] Priority 2b: PAT from environment ({env_key}), local dev"
             )
-            return env_val
-    return None
+            return env_val, None
+    token = local_profile_token()
+    if token is None:
+        return None, None
+    return token, profile_renewer(settings.KASAL_LOCAL_PROFILE.strip())
 
 
 def extract_user_token_from_request(request: Any) -> Optional[str]:
@@ -974,6 +937,101 @@ def extract_user_token_from_request(request: Any) -> Optional[str]:
         return None
 
 
+async def _database_pat(group_id: Optional[str]) -> Optional[str]:
+    """Priority 2 of get_auth_context: the PAT from the API keys table.
+
+    The candidate groups are the explicit ``group_id`` or the request's groups,
+    primary first. Never raises: a failed lookup is logged and reads as no PAT."""
+    pat_token = None
+    logger.debug(
+        "[AUTH] Priority 2: Attempting PAT authentication from API Keys Service"
+    )
+    try:
+        from src.services.settings.api_keys import ApiKeysService
+        from src.utils.user_context import UserContext
+
+        # Build the candidate group_ids to look the PAT up under.
+        # Priority: 1. an explicit group_id parameter (background threads);
+        #           2. ALL of the request's groups (UserContext), primary
+        #              first. A user can belong to several groups and have
+        #              their PAT configured under ANY of them, so checking
+        #              only primary_group_id silently misses it (the bug
+        #              behind "No PAT found with group_id=<primary>").
+        candidate_group_ids: list = []
+        if group_id:
+            candidate_group_ids = [group_id]
+        else:
+            try:
+                group_context = UserContext.get_group_context()
+                if group_context is not None:
+                    gids = getattr(group_context, "group_ids", None)
+                    gids = list(gids) if isinstance(gids, (list, tuple)) else []
+                    primary = getattr(group_context, "primary_group_id", None)
+                    # Try the primary group first, then the rest.
+                    if primary:
+                        gids = [primary] + [g for g in gids if g != primary]
+                    candidate_group_ids = gids
+                    logger.debug(
+                        f"[AUTH PAT] Candidate group_ids for PAT lookup: {candidate_group_ids}"
+                    )
+            except Exception as e:
+                logger.debug(
+                    f"[AUTH PAT] Could not get group_ids from UserContext: {e}"
+                )
+
+        if not candidate_group_ids:
+            logger.debug(
+                "[AUTH] Priority 2: No group_id available for PAT lookup (neither passed nor from UserContext)"
+            )
+
+        for gid in candidate_group_ids:
+            cached_pat = _pat_cache_get(gid)
+            if cached_pat is not None:
+                if cached_pat[0]:
+                    pat_token = cached_pat[0]
+                    logger.debug(f"[AUTH PAT] ✓ PAT cache hit for group_id={gid}")
+                    break
+                # Cached negative result for this group — try the next one.
+                continue
+            logger.debug(
+                f"[AUTH PAT] Attempting to load PAT from database with group_id={gid}"
+            )
+            # Router-aware: `apikey` lives in Lakebase when it is
+            # enabled, and the raw async_session_factory is a per-process
+            # snapshot that a runtime /lakebase/enable never updates. This
+            # is the same bug class that made a configured Perplexity key
+            # read as absent — the query succeeds against the wrong
+            # database and returns nothing, so the caller reports "no PAT"
+            # and silently degrades to environment variables.
+            async with _auth_scoped_session() as session:
+                api_service = ApiKeysService(session, group_id=gid)
+                for key_name in ["DATABRICKS_TOKEN", "DATABRICKS_API_KEY"]:
+                    try:
+                        api_key = await api_service.find_by_name(key_name)
+                        if api_key and api_key.encrypted_value:
+                            from src.utils.encryption_utils import (
+                                EncryptionUtils,
+                            )
+
+                            pat_token = EncryptionUtils.decrypt_value(
+                                api_key.encrypted_value
+                            )
+                            logger.info(
+                                f"[AUTH] Priority 2: ✓ PAT loaded from database ({key_name}) with group_id={gid}"
+                            )
+                            break
+                    except Exception as e:
+                        logger.warning(f"[AUTH PAT] Error loading {key_name}: {e}")
+            _pat_cache_put(gid, pat_token)
+            if pat_token:
+                break
+            logger.debug(f"[AUTH PAT] No PAT found in database with group_id={gid}")
+
+    except Exception as e:
+        logger.error(f"[AUTH PAT] Error during PAT lookup: {e}")
+    return pat_token
+
+
 async def get_auth_context(
     user_token: Optional[str] = None,
     group_id: Optional[str] = None,
@@ -1002,29 +1060,8 @@ async def get_auth_context(
         AuthContext with all authentication artifacts, or None if auth failed
 
     Examples:
-        # With OBO (user-specific operations)
-        auth = await get_auth_context(user_token=user_token)
-        headers = auth.get_headers()
-
-        # Service-level (no OBO, uses PAT/SPN)
-        auth = await get_auth_context(user_token=None)
-        client = auth.get_workspace_client()
-
-        # Background thread with explicit group_id
-        auth = await get_auth_context(user_token=None, group_id="my_group_id")
-        headers = auth.get_headers()
-
-        # liteLLM integration (thread-safe)
-        auth = await get_auth_context(user_token=user_token)
-        params = auth.get_litellm_params()
-        response = litellm.completion(
-            model="databricks/model",
-            messages=[...],
-            **params
-        )
-
-        # From callback during database transaction (skip PAT lookup)
-        auth = await get_auth_context(user_token=None, skip_db_auth=True)
+        auth = await get_auth_context(user_token=user_token)  # OBO
+        auth = await get_auth_context(group_id="g")  # service-level
     """
     try:
         logger.debug(
@@ -1104,110 +1141,28 @@ async def get_auth_context(
         # Priority 2: Try PAT from ApiKeysService (per-request lookup with group_id)
         # SECURITY: PAT tokens must be loaded with group_id for multi-tenant isolation
         # Skip this step if skip_db_auth=True (avoids session conflicts during transactions)
+        # A spawned run primed its credential on its own loop (run_credential): no
+        # PAT lookup from a worker loop, and a renewable token is asked for now.
+        if not skip_db_auth:
+            from src.utils.run_credential import current_primed_credential
+
+            is_primed, primed = await current_primed_credential(group_id)
+            if is_primed:
+                return primed
         pat_token = None
         if skip_db_auth:
             logger.info("[AUTH] Priority 2: Skipping PAT lookup (skip_db_auth=True)")
         else:
-            logger.debug(
-                "[AUTH] Priority 2: Attempting PAT authentication from API Keys Service"
-            )
-            try:
-                from src.services.settings.api_keys import ApiKeysService
-                from src.utils.user_context import UserContext
-
-                # Build the candidate group_ids to look the PAT up under.
-                # Priority: 1. an explicit group_id parameter (background threads);
-                #           2. ALL of the request's groups (UserContext), primary
-                #              first. A user can belong to several groups and have
-                #              their PAT configured under ANY of them, so checking
-                #              only primary_group_id silently misses it (the bug
-                #              behind "No PAT found with group_id=<primary>").
-                candidate_group_ids: list = []
-                if group_id:
-                    candidate_group_ids = [group_id]
-                else:
-                    try:
-                        group_context = UserContext.get_group_context()
-                        if group_context is not None:
-                            gids = getattr(group_context, "group_ids", None)
-                            gids = list(gids) if isinstance(gids, (list, tuple)) else []
-                            primary = getattr(group_context, "primary_group_id", None)
-                            # Try the primary group first, then the rest.
-                            if primary:
-                                gids = [primary] + [g for g in gids if g != primary]
-                            candidate_group_ids = gids
-                            logger.debug(
-                                f"[AUTH PAT] Candidate group_ids for PAT lookup: {candidate_group_ids}"
-                            )
-                    except Exception as e:
-                        logger.debug(
-                            f"[AUTH PAT] Could not get group_ids from UserContext: {e}"
-                        )
-
-                if not candidate_group_ids:
-                    logger.debug(
-                        "[AUTH] Priority 2: No group_id available for PAT lookup (neither passed nor from UserContext)"
-                    )
-
-                for gid in candidate_group_ids:
-                    cached_pat = _pat_cache_get(gid)
-                    if cached_pat is not None:
-                        if cached_pat[0]:
-                            pat_token = cached_pat[0]
-                            logger.debug(
-                                f"[AUTH PAT] ✓ PAT cache hit for group_id={gid}"
-                            )
-                            break
-                        # Cached negative result for this group — try the next one.
-                        continue
-                    logger.debug(
-                        f"[AUTH PAT] Attempting to load PAT from database with group_id={gid}"
-                    )
-                    # Router-aware: `apikey` lives in Lakebase when it is
-                    # enabled, and the raw async_session_factory is a per-process
-                    # snapshot that a runtime /lakebase/enable never updates. This
-                    # is the same bug class that made a configured Perplexity key
-                    # read as absent — the query succeeds against the wrong
-                    # database and returns nothing, so the caller reports "no PAT"
-                    # and silently degrades to environment variables.
-                    async with _auth_scoped_session() as session:
-                        api_service = ApiKeysService(session, group_id=gid)
-                        for key_name in ["DATABRICKS_TOKEN", "DATABRICKS_API_KEY"]:
-                            try:
-                                api_key = await api_service.find_by_name(key_name)
-                                if api_key and api_key.encrypted_value:
-                                    from src.utils.encryption_utils import (
-                                        EncryptionUtils,
-                                    )
-
-                                    pat_token = EncryptionUtils.decrypt_value(
-                                        api_key.encrypted_value
-                                    )
-                                    logger.info(
-                                        f"[AUTH] Priority 2: ✓ PAT loaded from database ({key_name}) with group_id={gid}"
-                                    )
-                                    break
-                            except Exception as e:
-                                logger.warning(
-                                    f"[AUTH PAT] Error loading {key_name}: {e}"
-                                )
-                    _pat_cache_put(gid, pat_token)
-                    if pat_token:
-                        break
-                    logger.debug(
-                        f"[AUTH PAT] No PAT found in database with group_id={gid}"
-                    )
-
-            except Exception as e:
-                logger.error(f"[AUTH PAT] Error during PAT lookup: {e}")
+            pat_token = await _database_pat(group_id)
 
         # Priority 2b (LOCAL DEV ONLY): a PAT exported in the developer's shell.
         # Never inside Databricks Apps: there the process environment is shared
         # by every workspace this server serves, so a token found in it belongs
         # to nobody in particular (reading it once let workspace B act with
         # workspace A's PAT). Kasal itself never writes one there.
+        renew: Optional[Renewer] = None
         if not pat_token:
-            pat_token = local_dev_pat()
+            pat_token, renew = local_dev_credential()
 
         if pat_token:
             return AuthContext(
@@ -1215,6 +1170,7 @@ async def get_auth_context(
                 workspace_url=workspace_url,
                 auth_method="pat",
                 user_identity=None,
+                renew=renew,
             )
         elif not skip_db_auth:
             logger.debug("[AUTH] Priority 2: No PAT token available")
@@ -1240,6 +1196,11 @@ async def get_auth_context(
                     workspace_url=workspace_url,
                     auth_method="service_principal",
                     user_identity=None,
+                    renew=service_principal_renewer(
+                        workspace_url,
+                        _databricks_auth._client_id,
+                        _databricks_auth._client_secret,
+                    ),
                 )
             else:
                 logger.debug(

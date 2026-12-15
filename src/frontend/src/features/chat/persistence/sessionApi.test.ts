@@ -176,7 +176,7 @@ describe('sessionApi - messages', () => {
     expect(messages).toHaveLength(1);
     expect(mockGet).toHaveBeenCalledTimes(1);
     expect(mockGet).toHaveBeenCalledWith('/chat-history/sessions/s1/messages', {
-      params: { page: 0, per_page: 100 },
+      params: { page: 0, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
   });
 
@@ -196,10 +196,10 @@ describe('sessionApi - messages', () => {
 
     expect(mockGet).toHaveBeenCalledTimes(2);
     expect(mockGet).toHaveBeenNthCalledWith(1, '/chat-history/sessions/s1/messages', {
-      params: { page: 0, per_page: 100 },
+      params: { page: 0, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
     expect(mockGet).toHaveBeenNthCalledWith(2, '/chat-history/sessions/s1/messages', {
-      params: { page: 1, per_page: 100 },
+      params: { page: 1, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
     expect(messages).toHaveLength(102);
     // The newest turn (beyond page 0) survives the reload.
@@ -330,6 +330,25 @@ describe('sessionApi - messages', () => {
       id: 'm1', role: 'assistant', content: '', timestamp: new Date(),
     });
     expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('never writes a preview body back over the stored message', async () => {
+    mockPut.mockResolvedValue({ data: {} });
+
+    await api.updateMessageInSession('s1', 'm-preview', { content: 'first 20000 chars', contentTruncated: true });
+
+    expect(mockPut).not.toHaveBeenCalledWith('/chat-history/messages/m-preview', expect.objectContaining({ content: expect.anything() }));
+  });
+
+  it('fetches one full message by id for "show full"', async () => {
+    mockGet.mockResolvedValue({
+      data: { id: 'm9', session_id: 's1', message_type: 'assistant', content: 'the whole body', timestamp: '2026-01-01T00:00:00', generation_result: null },
+    });
+
+    const msg = await api.getFullSessionMessage('m9');
+
+    expect(mockGet).toHaveBeenCalledWith('/chat-history/messages/m9');
+    expect(msg.content).toBe('the whole body');
   });
 
   it('updates message content via PUT and skips transient-only updates', async () => {

@@ -1,0 +1,80 @@
+[
+  {
+    "measure_name": "order_amount",
+    "original_name": "Order Amount",
+    "dax_expression": "SUM(Orders[amount])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "order_qty",
+    "original_name": "Order Qty",
+    "dax_expression": "SUM(Orders[qty])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "average_order_value",
+    "original_name": "Average Order Value",
+    "dax_expression": "DIVIDE([Order Amount], [Order Qty])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "units_shipped",
+    "original_name": "Units Shipped",
+    "dax_expression": "SUM(Shipments[shipped_qty])",
+    "proposed_allocation": "Shipments"
+  },
+  {
+    "measure_name": "freight_cost",
+    "original_name": "Freight Cost",
+    "dax_expression": "SUM(Shipments[freight])",
+    "proposed_allocation": "Shipments"
+  },
+  {
+    "measure_name": "units_returned",
+    "original_name": "Units Returned",
+    "dax_expression": "SUM(Returns[returned_qty])",
+    "proposed_allocation": "Returns"
+  },
+  {
+    "measure_name": "stock_on_hand",
+    "original_name": "Stock on Hand",
+    "dax_expression": "SUM(Stock[on_hand])",
+    "proposed_allocation": "Stock"
+  },
+  {
+    "measure_name": "fill_rate",
+    "original_name": "Fill Rate",
+    "dax_expression": "DIVIDE([Units Shipped], [Order Qty])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "amount_plus_freight",
+    "original_name": "Amount Plus Freight",
+    "dax_expression": "[Order Amount] + [Freight Cost]",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "net_units",
+    "original_name": "Net Units",
+    "dax_expression": "[Order Qty] - [Units Returned]",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "stock_cover",
+    "original_name": "Stock Cover",
+    "dax_expression": "DIVIDE([Stock on Hand], [Order Qty])",
+    "proposed_allocation": "Stock"
+  },
+  {
+    "measure_name": "stock_gap",
+    "original_name": "Stock Gap",
+    "dax_expression": "[Stock on Hand] - SUM(Orders[AMOUNT])",
+    "proposed_allocation": "Stock"
+  },
+  {
+    "measure_name": "shipped_against_stock",
+    "original_name": "Shipped Against Stock",
+    "dax_expression": "[Units Shipped] + [Stock on Hand]",
+    "proposed_allocation": "Shipments"
+  }
+]

@@ -358,6 +358,13 @@ class TestPrecleanDax:
     def test_strips_block_comment(self):
         assert "/*" not in self._P("SUM(/* x */ a)")
 
+    def test_a_return_with_no_var_is_its_expression(self):
+        assert self._P("\nreturn\n  SUM(t[a])").strip() == "SUM(t[a])"
+        # Also once the date-picker scaffolding vars before it are dropped.
+        out = self._P("var std = CALCULATE([F_Start_date])\nreturn\n  SUM(t[a])")
+        assert out.strip() == "SUM(t[a])"
+        assert "RETURN" in self._P("VAR x = SUM(t[a]) RETURN x")
+
     def test_inline_blank_to_null(self):
         assert self._P("IF(x, BLANK(), y)") == "IF(x, NULL, y)"
 

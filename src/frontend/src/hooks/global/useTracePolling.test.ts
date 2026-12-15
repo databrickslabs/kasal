@@ -537,3 +537,45 @@ describe('useTracePolling - HITL pending-approval probe (SSE parity)', () => {
     expect(execProbeCount()).toBe(4); // status polling unaffected
   });
 });
+
+describe('useTracePolling - lean status probes', () => {
+  it('probes status without the result and reads the full row once, at completion', async () => {
+    let finished = false;
+    apiGet.mockImplementation((url: string, config?: { params?: { include_result?: boolean } }) => {
+      if (url === `/executions/${JOB}`) {
+        const lean = config?.params?.include_result === false;
+        if (!finished) return Promise.resolve({ data: { status: 'running' } });
+        return Promise.resolve({
+          data: lean
+            ? { status: 'completed', result: null }
+            : { status: 'completed', result: { text: 'the deliverable' } },
+        });
+      }
+      return Promise.resolve({ data: { traces: [] } });
+    });
+    runStatusState.handleSSEUpdate.mockClear();
+
+    renderHook(() => useTracePolling());
+    window.dispatchEvent(new CustomEvent('jobCreated', { detail: { jobId: JOB } }));
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const probes = apiGet.mock.calls.filter(([url]) => url === `/executions/${JOB}`);
+    // Every probe while running is lean; no full row was read yet.
+    expect(probes.every(([, cfg]) => cfg?.params?.include_result === false)).toBe(true);
+    expect(runStatusState.handleSSEUpdate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ result: expect.anything() }),
+    );
+
+    finished = true;
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const fullReads = apiGet.mock.calls.filter(
+      ([url, cfg]) => url === `/executions/${JOB}` && cfg?.params?.include_result !== false,
+    );
+    expect(fullReads).toHaveLength(1);
+    const last = runStatusState.handleSSEUpdate.mock.calls.at(-1)?.[0];
+    expect(last).toMatchObject({ job_id: JOB, status: 'completed', result: { text: 'the deliverable' } });
+  });
+});

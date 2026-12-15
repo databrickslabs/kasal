@@ -840,6 +840,30 @@ class TestGetExecutionHITLStatus:
         assert pa.previous_crew_output_size == len(big)  # with size
 
     @pytest.mark.asyncio
+    async def test_get_execution_hitl_status_can_omit_flow_state_snapshot(
+        self, hitl_service, mock_approval_repository
+    ):
+        """Pollers ask for include_snapshot=False; the snapshot is kept by default."""
+        snapshot = {"orders": "x" * 1000}
+        mock_approval_repository.get_all_for_execution.return_value = [
+            MockHITLApproval(
+                id=2, status=HITLApprovalStatus.PENDING, flow_state_snapshot=snapshot
+            ),
+        ]
+
+        lean = await hitl_service.get_execution_hitl_status(
+            execution_id="exec-123", group_id="group-123", include_snapshot=False
+        )
+        assert lean.pending_approval.flow_state_snapshot is None
+        assert lean.approval_history[0].flow_state_snapshot is None
+        assert lean.pending_approval.id == 2
+
+        full = await hitl_service.get_execution_hitl_status(
+            execution_id="exec-123", group_id="group-123"
+        )
+        assert full.pending_approval.flow_state_snapshot == snapshot
+
+    @pytest.mark.asyncio
     async def test_get_execution_hitl_status_no_pending(
         self, hitl_service, mock_approval_repository
     ):

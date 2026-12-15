@@ -1,0 +1,13 @@
+{
+  "multi_fact_views": "conformed",
+  "model_tables": [
+    "Calendar",
+    "Orders",
+    "Product",
+    "Region",
+    "Returns",
+    "Shipments",
+    "Stock",
+    "Store"
+  ]
+}

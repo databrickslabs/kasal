@@ -77,6 +77,8 @@ export interface ConversionHistoryFilter {
   execution_id?: string;
   limit?: number;
   offset?: number;
+  /** false: rows come back without output_data (YAML/SQL/config payloads); fetch one with getHistory. */
+  include_output_data?: boolean;
 }
 
 export interface ConversionHistoryListResponse {

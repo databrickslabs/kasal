@@ -192,3 +192,27 @@ class ScanDataParser:
     def get_no_summarize_columns(self) -> list[dict]:
         """Return columns with SummarizeBy=None (should not be aggregated)."""
         return getattr(self, "_no_summarize_columns", [])
+
+
+def raw_m_by_table(
+    mquery_expressions: dict | None, scan_data: dict, config: dict
+) -> dict[str, str]:
+    """Raw Power Query M per table, for physical-name resolution (Gaps 1-3). Prefer the explicit
+    map; otherwise recover it from scan_data if present; otherwise the config's own copy
+    (config-gen ships the raw M per table in the config, no scan_data needed). This enables
+    physical-name resolution + generated-view SQL in the flow."""
+    out: dict[str, str] = dict(mquery_expressions or {})
+    if not out and scan_data:
+        for key, info in scan_data.items():
+            raw_m = (
+                info.get("raw_m_expression") or info.get("m_expression")
+                if isinstance(info, dict)
+                else getattr(info, "raw_m_expression", None)
+            )
+            if raw_m:
+                out[key] = raw_m
+    if not out:
+        cfg_m = config.get("table_mquery_expressions")
+        if isinstance(cfg_m, dict):
+            out = {k: v for k, v in cfg_m.items() if v}
+    return out

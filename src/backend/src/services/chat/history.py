@@ -12,6 +12,10 @@ from src.models.chat_history import ChatHistory
 from src.models.chat_session import ChatSession
 from src.repositories.chat_history_repository import ChatHistoryRepository
 from src.schemas.chat_history import ChatHistoryCreate, ChatHistoryResponse
+from src.services.chat.message_preview import (
+    preview_generation_result,
+    preview_message,
+)
 from src.services.settings.engine_settings import setting as engine_setting
 from src.utils.user_context import GroupContext
 
@@ -323,6 +327,8 @@ class ChatHistoryService(BaseService[ChatHistory, ChatHistoryCreate]):
         page: int = 0,
         per_page: int = 50,
         group_context: Optional[GroupContext] = None,
+        preview_chars: int = 0,
+        result_preview_chars: int = 0,
     ) -> List[ChatHistoryResponse]:
         """
         Get chat messages for a specific session with group filtering.
@@ -332,6 +338,11 @@ class ChatHistoryService(BaseService[ChatHistory, ChatHistoryCreate]):
             page: Page number (0-based)
             per_page: Number of messages per page
             group_context: Group context for filtering
+            preview_chars: Cut each message's content to this many characters
+                (0 returns whole content). See ``preview_message``.
+            result_preview_chars: Leave the large values out of a
+                generation_result over this many JSON characters (0 keeps it
+                whole). See ``preview_generation_result``.
 
         Returns:
             List of ChatHistory messages
@@ -346,7 +357,26 @@ class ChatHistoryService(BaseService[ChatHistory, ChatHistoryCreate]):
             per_page=per_page,
         )
         # Convert SQLAlchemy models to Pydantic schemas
-        return [ChatHistoryResponse.model_validate(msg) for msg in messages]
+        return [
+            preview_generation_result(
+                preview_message(ChatHistoryResponse.model_validate(msg), preview_chars),
+                result_preview_chars,
+            )
+            for msg in messages
+        ]
+
+    async def get_message(
+        self, message_id: str, group_context: Optional[GroupContext] = None
+    ) -> Optional[ChatHistoryResponse]:
+        """Fetch one message in full (never previewed), group-checked."""
+        if not group_context or not group_context.group_ids:
+            return None
+        record = await self.repository.get_by_id_and_group(
+            message_id, group_context.group_ids
+        )
+        if not record:
+            return None
+        return ChatHistoryResponse.model_validate(record)
 
     async def get_user_sessions(
         self,

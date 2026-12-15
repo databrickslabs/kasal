@@ -1,0 +1,26 @@
+{
+  "measures": {
+    "Order Amount": "aggregate",
+    "Order Qty": "aggregate",
+    "Average Order Value": "arithmetic",
+    "Units Shipped": "aggregate",
+    "Freight Cost": "aggregate",
+    "Units Returned": "aggregate",
+    "Stock on Hand": "aggregate",
+    "Fill Rate": "arithmetic",
+    "Amount Plus Freight": "arithmetic",
+    "Net Units": "arithmetic",
+    "Stock Cover": "arithmetic",
+    "Stock Gap": "cross_fact",
+    "Shipped Against Stock": "cross_fact"
+  },
+  "by_class": {
+    "aggregate": 6,
+    "arithmetic": 5,
+    "cross_fact": 2
+  },
+  "measure_count": 13,
+  "calculation_groups": 0,
+  "calculation_items": 0,
+  "rls_roles": 0
+}

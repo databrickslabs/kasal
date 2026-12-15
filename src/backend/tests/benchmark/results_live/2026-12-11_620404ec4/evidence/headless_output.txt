@@ -1,0 +1,107 @@
+## configuration 1, default: kasal run config generate deploy check --out out_default
+starting Kasal in-process (data in <project>/.kasal)
+config: enabled tool(s) 90 for this workspace
+config: imported crew 'UCMV — Generate Pipeline Config (API-Direct)'
+config: started as <id>
+config: RUNNING
+config: COMPLETED
+warning: config: API 3 (Admin Scanner) failed: API 3 (Admin Scan trigger) HTTP 401: {'error': {'code': 'PowerBINotAuthorizedException', 'pbi.error': {'code': 'PowerBINotAuthorizedException', 'parameters': {}, 'details': [], 'exceptionCulprit': 1}}}
+warning: config: Service Principal Admin Scanner fallback failed: API 3 (Admin Scan trigger) HTTP 401: {'error': {'code': 'PowerBINotAuthorizedException', 'pbi.error': {'code': 'PowerBINotAuthorizedException', 'parameters': {}, 'details': [], 'exceptionCulprit': 1}}}
+config: COMPLETED — 9 file(s) in <project>/out_default/config
+generate: enabled tool(s) 86 for this workspace
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: RUNNING
+generate: COMPLETED
+generate: COMPLETED — 10 file(s) in <project>/out_default/generate
+deploy: enabled tool(s) 88 for this workspace
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: RUNNING
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_default/deploy
+dashboard_report: enabled tool(s) 78 for this workspace
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: RUNNING
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_default/dashboard_report
+dashboard_mapping: enabled tool(s) 94 for this workspace
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: RUNNING
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_default/dashboard_mapping
+dashboard_publish: enabled tool(s) 95 for this workspace
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: RUNNING
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_default/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl7 example_sales' at /Workspace/Shared/kasal_bench_hl7 example_sales.lvdash.json — https://<workspace-host>/sql/dashboardsv3/<id> (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_default/dashboard_publish/coverage.md
+check: imported crew 'Metric View Deployer'
+check: started as <id>
+check: RUNNING
+check: COMPLETED
+check: COMPLETED — 2 file(s) in <project>/out_default/check
+config           COMPLETED              <id>
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+check            COMPLETED              <id>
+Dashboard: 'kasal_bench_hl7 example_sales' at /Workspace/Shared/kasal_bench_hl7 example_sales.lvdash.json — https://<workspace-host>/sql/dashboardsv3/<id> (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_default/dashboard_publish/coverage.md
+Output: <project>/out_default
+[launcher] exit 0 after 202 s
+
+## configuration 2, calendar_rows: kasal run -f kasal_calendar.yml config generate deploy check --out out_calendar
+starting Kasal in-process (data in <project>/.kasal)
+config: imported crew 'UCMV — Generate Pipeline Config (API-Direct)'
+config: started as <id>
+config: RUNNING
+config: COMPLETED
+warning: config: API 3 (Admin Scanner) failed: API 3 (Admin Scan trigger) HTTP 401: {'error': {'code': 'PowerBINotAuthorizedException', 'pbi.error': {'code': 'PowerBINotAuthorizedException', 'parameters': {}, 'details': [], 'exceptionCulprit': 1}}}
+warning: config: Service Principal Admin Scanner fallback failed: API 3 (Admin Scan trigger) HTTP 401: {'error': {'code': 'PowerBINotAuthorizedException', 'pbi.error': {'code': 'PowerBINotAuthorizedException', 'parameters': {}, 'details': [], 'exceptionCulprit': 1}}}
+config: COMPLETED — 9 file(s) in <project>/out_calendar/config
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: RUNNING
+generate: COMPLETED
+generate: COMPLETED — 10 file(s) in <project>/out_calendar/generate
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: RUNNING
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_calendar/deploy
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: RUNNING
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_calendar/dashboard_report
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: RUNNING
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_calendar/dashboard_mapping
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: RUNNING
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_calendar/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl7 example_sales' at /Workspace/Shared/kasal_bench_hl7 example_sales.lvdash.json — https://<workspace-host>/sql/dashboardsv3/<id> (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_calendar/dashboard_publish/coverage.md
+check: imported crew 'Metric View Deployer'
+check: started as <id>
+check: RUNNING
+check: COMPLETED
+check: COMPLETED — 2 file(s) in <project>/out_calendar/check
+config           COMPLETED              <id>
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+check            COMPLETED              <id>
+Dashboard: 'kasal_bench_hl7 example_sales' at /Workspace/Shared/kasal_bench_hl7 example_sales.lvdash.json — https://<workspace-host>/sql/dashboardsv3/<id> (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_calendar/dashboard_publish/coverage.md
+Output: <project>/out_calendar
+[launcher] exit 0 after 213 s

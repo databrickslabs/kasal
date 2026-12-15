@@ -1,0 +1,31 @@
+{
+  "measures": {
+    "Revenue Won": "iterator",
+    "Revenue In Pipeline": "iterator",
+    "Forecast %": "arithmetic",
+    "Forecast": "arithmetic",
+    "Opportunity Count In Pipeline": "calculate_filter",
+    "Opportunity Count": "aggregate",
+    "Count of Won": "calculate_filter",
+    "Count of Lost": "calculate_filter",
+    "Close %": "arithmetic",
+    "Revenue Open": "iterator",
+    "Rev Goal": "arithmetic",
+    "Forecast Adjustment Value": "selected_value",
+    "Revenue Won Average Deal Size": "iterator",
+    "Forecast by Win/Loss Ratio": "arithmetic",
+    "Fcst adj slicer alt text": "display"
+  },
+  "by_class": {
+    "aggregate": 1,
+    "arithmetic": 5,
+    "calculate_filter": 3,
+    "display": 1,
+    "iterator": 4,
+    "selected_value": 1
+  },
+  "measure_count": 15,
+  "calculation_groups": 0,
+  "calculation_items": 0,
+  "rls_roles": 0
+}

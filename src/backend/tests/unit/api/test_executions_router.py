@@ -188,6 +188,38 @@ async def test_get_execution_status_json_string_result(MockExecSvc):
 
 @pytest.mark.asyncio
 @patch("src.api.executions_router.ExecutionService")
+async def test_get_execution_status_include_result_false_omits_result(MockExecSvc):
+    """include_result=False returns status metadata without the (large) result."""
+    svc = AsyncMock()
+    svc.get_execution_status = AsyncMock(
+        return_value=make_exec_data(result=json.dumps({"output": "x" * 5000}))
+    )
+    MockExecSvc.return_value = svc
+
+    out = await get_execution_status(
+        "e1", group_context=Ctx(), db=MagicMock(), include_result=False
+    )
+    assert out.result is None
+    assert out.status == "completed"
+    assert out.execution_id == "e1"
+
+
+@pytest.mark.asyncio
+@patch("src.api.executions_router.ExecutionService")
+async def test_get_execution_status_include_result_false_still_404s(MockExecSvc):
+    """include_result=False does not change the not-found behaviour."""
+    svc = AsyncMock()
+    svc.get_execution_status = AsyncMock(return_value=None)
+    MockExecSvc.return_value = svc
+
+    with pytest.raises(NotFoundError):
+        await get_execution_status(
+            "missing", group_context=Ctx(), db=MagicMock(), include_result=False
+        )
+
+
+@pytest.mark.asyncio
+@patch("src.api.executions_router.ExecutionService")
 async def test_get_execution_status_invalid_json_string_result(MockExecSvc):
     """get_execution_status wraps invalid JSON string in dict."""
     svc = AsyncMock()

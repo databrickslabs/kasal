@@ -1,0 +1,195 @@
+{
+  "comparison": "power_bi",
+  "not_checked": [],
+  "not_in_model": [],
+  "overall": {
+    "cells_aligned": 715,
+    "cells_total": 727,
+    "empty_on_both": 12,
+    "pct_aligned": 98.34938101788171
+  },
+  "reference_model": "example_sales",
+  "reference_source": "the published Power BI semantic model (executeQueries)",
+  "tolerance": {
+    "absolute": 1e-09,
+    "relative": 1e-06
+  },
+  "views": {
+    "Fact_Sales": {
+      "measures": {
+        "avg_order_value": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "discount_pct": {
+          "cells_aligned": 81,
+          "cells_total": 85,
+          "classification": "4 of 85 cells differ from Power BI; first, by month: 1998-09-01 00:00:00: reference 1, view NULL",
+          "differences": [
+            {
+              "check": "by month",
+              "group": [
+                "1998-09-01 00:00:00"
+              ],
+              "reference": 1.0,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-10-01 00:00:00"
+              ],
+              "reference": 1.0,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-11-01 00:00:00"
+              ],
+              "reference": 1.0,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-12-01 00:00:00"
+              ],
+              "reference": 1.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 95.29411764705883
+        },
+        "gross_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_revenue_py": {
+          "cells_aligned": 68,
+          "cells_total": 72,
+          "classification": "4 of 72 cells differ from Power BI; first, by month: 1998-09-01 00:00:00: reference 4.18898e+06, view NULL",
+          "differences": [
+            {
+              "check": "by month",
+              "group": [
+                "1998-09-01 00:00:00"
+              ],
+              "reference": 4188981.0850000004,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-10-01 00:00:00"
+              ],
+              "reference": 4220096.5625,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-11-01 00:00:00"
+              ],
+              "reference": 5244263.802099999,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-12-01 00:00:00"
+              ],
+              "reference": 4003804.8272000006,
+              "view": null
+            }
+          ],
+          "empty_on_both": 12,
+          "pct_aligned": 94.44444444444444
+        },
+        "net_revenue_ytd": {
+          "cells_aligned": 80,
+          "cells_total": 84,
+          "classification": "4 of 84 cells differ from Power BI; first, by month: 1998-09-01 00:00:00: reference 3.27444e+07, view NULL",
+          "differences": [
+            {
+              "check": "by month",
+              "group": [
+                "1998-09-01 00:00:00"
+              ],
+              "reference": 32744385.115000013,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-10-01 00:00:00"
+              ],
+              "reference": 32744385.115000013,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-11-01 00:00:00"
+              ],
+              "reference": 32744385.115000013,
+              "view": null
+            },
+            {
+              "check": "by month",
+              "group": [
+                "1998-12-01 00:00:00"
+              ],
+              "reference": 32744385.115000013,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 95.23809523809524
+        },
+        "old_margin_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "order_count": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "revenue_vs_target_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        }
+      },
+      "view": "main.kasal_bench_hl2.fact_sales"
+    }
+  }
+}

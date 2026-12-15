@@ -18,9 +18,10 @@ class TestUCMetricViewGeneratorSchema:
         schema = UCMetricViewGeneratorSchema()
         assert schema.measures_json is None
         assert schema.catalog is None
-        assert schema.inner_dim_joins is False
-        assert schema.unflatten_tables is False
-        assert schema.use_llm_fallback is False
+        # None, not False: a schema default would reach the tool as an argument.
+        assert schema.inner_dim_joins is None
+        assert schema.unflatten_tables is None
+        assert schema.use_llm_fallback is None
 
     def test_schema_with_api_fields(self):
         schema = UCMetricViewGeneratorSchema(

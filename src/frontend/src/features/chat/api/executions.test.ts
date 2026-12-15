@@ -83,6 +83,42 @@ describe('ChatMode executions api', () => {
       expect(get).toHaveBeenCalledWith('/executions/exec-5');
       expect(result).toBe(execution);
     });
+
+    it('asks for the lean row when includeResult is false', async () => {
+      get.mockResolvedValue({ data: { id: 'exec-lean', status: 'completed', result: null } });
+
+      await getExecution('exec-lean', { includeResult: false });
+
+      expect(get).toHaveBeenCalledWith('/executions/exec-lean', { params: { include_result: false } });
+    });
+
+    it('sends concurrent reads of the same run as one request', async () => {
+      let release!: (v: unknown) => void;
+      get.mockReturnValue(new Promise((res) => { release = res; }));
+
+      const a = getExecution('exec-dup');
+      const b = getExecution('exec-dup');
+      release({ data: { id: 'exec-dup' } });
+
+      await expect(a).resolves.toEqual({ id: 'exec-dup' });
+      await expect(b).resolves.toEqual({ id: 'exec-dup' });
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps lean and full reads of the same run apart', async () => {
+      get.mockImplementation(async (_url: string, cfg?: unknown) => ({
+        data: cfg ? { status: 'completed', result: null } : { status: 'completed', result: { big: true } },
+      }));
+
+      const [lean, full] = await Promise.all([
+        getExecution('exec-mix', { includeResult: false }),
+        getExecution('exec-mix'),
+      ]);
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(lean.result).toBeNull();
+      expect(full.result).toEqual({ big: true });
+    });
   });
 
   describe('stopExecution', () => {
@@ -142,6 +178,19 @@ describe('ChatMode executions api', () => {
 
       expect(get).toHaveBeenCalledTimes(30); // 15000 / 500
       expect(result).toHaveLength(15000);
+    });
+  });
+});
+
+describe('getJobTraces bounded reads', () => {
+  it('sends since_id and preview_chars for a live timeline poll', async () => {
+    const get = vi.fn().mockResolvedValue({ data: { traces: [{ id: 9 }] } });
+    mockedGetClient.mockReturnValue({ get } as unknown as ReturnType<typeof getClient>);
+
+    await getJobTraces('job-live', { sinceId: 8, previewChars: 2000 });
+
+    expect(get).toHaveBeenCalledWith('/traces/job/job-live', {
+      params: { limit: 500, offset: 0, since_id: 8, preview_chars: 2000 },
     });
   });
 });

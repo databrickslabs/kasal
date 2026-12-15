@@ -1,0 +1,272 @@
+{
+ "controls": [
+  {
+   "change_to_reference_sql": [
+    "Net Sales, total: the reference value multiplied by 1.01 (a wrong value)",
+    "Returns, total and by month: the reference sums the rows with Status 'Sold' instead of 'Returned' (a wrong definition)",
+    "Product Sales Other, by product: the reference gives NULL instead of 0 where the rank condition does not hold (the defect of an earlier run, put into the reference)"
+   ],
+   "detected": true,
+   "differences": [
+    {
+     "check": "total",
+     "group": [],
+     "measure": "net_sales",
+     "reference": 293315.4231,
+     "view": 290411.31
+    },
+    {
+     "check": "by product",
+     "group": [
+      "Product 08"
+     ],
+     "measure": "product_sales_other",
+     "reference": null,
+     "view": 0.0
+    },
+    {
+     "check": "by product",
+     "group": [
+      "Product 09"
+     ],
+     "measure": "product_sales_other",
+     "reference": null,
+     "view": 0.0
+    },
+    {
+     "check": "by product",
+     "group": [
+      "Product 10"
+     ],
+     "measure": "product_sales_other",
+     "reference": null,
+     "view": 0.0
+    },
+    {
+     "check": "total",
+     "group": [],
+     "measure": "returns",
+     "reference": 290411.31,
+     "view": 72679.45
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-01-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 9526.18,
+     "view": 1471.38
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-02-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8626.8,
+     "view": 995.13
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-03-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 7516.17,
+     "view": 2810.52
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-04-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 7968.17,
+     "view": 2971.64
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-05-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 7959.41,
+     "view": 2492.51
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-06-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8848.82,
+     "view": 1069.25
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-07-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 9598.31,
+     "view": 1436.63
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-08-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8018.78,
+     "view": 2311.4
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-09-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 7473.68,
+     "view": 2483.76
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-10-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 7722.41,
+     "view": 2807.9
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-11-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8107.17,
+     "view": 1864.51
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2017-12-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 9417.31,
+     "view": 951.88
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-01-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8975.81,
+     "view": 2142.63
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-02-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 6672.68,
+     "view": 2716.27
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-03-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8014.43,
+     "view": 2444.9
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-04-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8642.18,
+     "view": 1824.01
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-05-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 9235.94,
+     "view": 1290.64
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-07-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8135.67,
+     "view": 2407.01
+    },
+    {
+     "check": "by month",
+     "group": [
+      "2018-08-01 00:00:00"
+     ],
+     "measure": "returns",
+     "reference": 8126.83,
+     "view": 2400.38
+    }
+   ],
+   "measures_with_differences": {
+    "net_sales": {
+     "cells_aligned": 47,
+     "cells_total": 48,
+     "pct_aligned": 97.91666666666667
+    },
+    "product_sales_other": {
+     "cells_aligned": 9,
+     "cells_total": 12,
+     "pct_aligned": 75.0
+    },
+    "returns": {
+     "cells_aligned": 0,
+     "cells_total": 36,
+     "pct_aligned": 0.0
+    }
+   },
+   "measures_without_differences": 31,
+   "name": "wrong values and wrong definitions, must be detected",
+   "overall": {
+    "cells_aligned": 829,
+    "cells_total": 869,
+    "empty_on_both": 8,
+    "pct_aligned": 95.3970080552359
+   }
+  },
+  {
+   "change_to_reference_sql": [
+    "Net Sales, total: the reference value multiplied by (1 + 1e-7)"
+   ],
+   "detected": false,
+   "differences": [],
+   "measures_with_differences": {},
+   "name": "boundary probe: Net Sales total multiplied by 1 + 1e-7, must be within the tolerance",
+   "overall": {
+    "cells_aligned": 869,
+    "cells_total": 869,
+    "empty_on_both": 8,
+    "pct_aligned": 100.0
+   },
+   "tolerance": {
+    "absolute": 1e-09,
+    "relative": 1e-06
+   }
+  }
+ ],
+ "note": "The deployed views are the ones of this run, unchanged. Only a copy of the reference SQL is changed; the committed reference_sql.yml is not. Differences are capped at 20 per measure.",
+ "reference_model": "sales_returns_sample"
+}

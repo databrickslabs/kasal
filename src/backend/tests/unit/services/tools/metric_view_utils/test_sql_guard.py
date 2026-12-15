@@ -7,15 +7,14 @@ check, and the dashboard mapper's fallback queries skipped the safe-SELECT gate
 the LLM path applies.
 """
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
-
+from src.services.tools.dashboard_creator_utils.visual_matching import (
+    Match,
+    match_sql,
+)
 from src.services.tools.metric_view_utils.sql_guard import (
     is_read_only_select,
+    is_read_only_view_body,
     sql_value_literal,
-)
-from src.services.tools.mquery_conversion_pipeline_tool import (
-    MqueryConversionPipelineTool,
 )
 from src.services.tools.pbi_visual_ucmv_mapper_tool import PBIVisualUCMVMapperTool
 from tests.unit.services.tools.metric_view_utils.test_sql_literal_security import (
@@ -58,64 +57,31 @@ class TestReadOnlySelect:
             assert not is_read_only_select(sql)
 
 
-class TestMqueryValidationRunsOnlyReadOnlySql:
-    def _validate(self, tool, sql):
-        conv = MagicMock(databricks_sql=sql, create_view_sql=None)
-        conv.original_expression = "let Source = ...\nin\nSource"
-        return asyncio.run(
-            tool._validate_databricks_table(
-                "T1",
-                conv,
-                "ws",
-                "ds",
-                "tok",
-                "https://workspace.example.com",
-                "wh",
-                "pat",
-                3,
-                {},
-            )
+class TestViewBody:
+    def test_a_leading_comment_does_not_hide_the_select(self):
+        assert is_read_only_view_body(
+            "-- planned values\n/* note */ SELECT a FROM c.s.t"
         )
-
-    def test_a_non_select_is_never_executed(self):
-        tool = MqueryConversionPipelineTool()
-        with patch.object(tool, "_run_dbsql", new_callable=AsyncMock) as run:
-            result = self._validate(tool, "SELECT 1 FROM t; DROP TABLE t")
-        assert result["status"] == "skipped"
-        run.assert_not_called()
-
-    def test_an_llm_correction_is_checked_before_it_runs(self):
-        tool = MqueryConversionPipelineTool()
-        failed = {"success": False, "error": "syntax error"}
-        with (
-            patch.object(
-                tool, "_run_dbsql", new_callable=AsyncMock, return_value=failed
-            ) as run,
-            patch.object(
-                tool,
-                "_llm_correct_sql",
-                new_callable=AsyncMock,
-                return_value="DELETE FROM t",
-            ),
-        ):
-            result = self._validate(tool, "SELECT * FROM t")
-        assert result["status"] == "skipped"
-        assert run.await_count == 1  # the original only; the rewrite never ran
+        assert not is_read_only_view_body("-- SELECT\nDELETE FROM c.s.t")
 
 
 class TestDashboardFallbackSql:
-    def _sql(self, view, measures, dims, visual_type="table"):
-        tool = PBIVisualUCMVMapperTool()
-        visuals = [{"visual_id": "v1", "page_name": "p", "visual_type": visual_type}]
-        summaries = [{"view_name": view, "measures": measures, "dimensions": dims}]
-        return tool._fallback_mapping(visuals, summaries)[0]["sql"]
+    """The mapper's query of a matched visual (``visual_matching.match_sql``): names
+    quoted, the result gated. A visual no view matches has no query at all."""
+
+    def _sql(self, view, measures, dims, params=None):
+        return match_sql(Match(view, measures, dims, parameters=params or {}))
 
     def test_names_are_quoted(self):
         sql = self._sql("main.sales.mv", ["Total Sales"], ["region"])
         assert sql == (
-            "SELECT `region`, MEASURE(`Total Sales`) FROM `main`.`sales`.`mv` "
-            "GROUP BY `region`"
+            "SELECT `region`, MEASURE(`Total Sales`) AS `Total Sales` FROM "
+            "`main`.`sales`.`mv` GROUP BY ALL"
         )
+
+    def test_view_parameters_are_passed(self):
+        sql = self._sql("main.sales.mv", ["m"], ["d"], {"isinscope_t_d": 1})
+        assert "FROM `main`.`sales`.`mv`(isinscope_t_d => 1)" in sql
 
     def test_a_name_closing_the_quote_stays_one_identifier(self):
         sql = self._sql("main.sales.mv", ["x`) FROM other_table --"], ["d"])
@@ -123,3 +89,13 @@ class TestDashboardFallbackSql:
 
     def test_a_query_failing_the_gate_is_dropped(self):
         assert self._sql("main.sales.mv", ["m"], ["d; DROP TABLE t"]) is None
+
+    def test_the_fallback_maps_nothing(self):
+        tool = PBIVisualUCMVMapperTool()
+        visuals = [{"visual_id": "v1", "page_name": "p", "visual_type": "table"}]
+        summaries = [
+            {"view_name": "main.sales.mv", "measures": ["m"], "dimensions": []}
+        ]
+        mapping = tool._fallback_mapping(visuals, summaries)[0]
+        assert mapping["ucmv_view"] is None and mapping["sql"] is None
+        assert mapping["unmapped_reason"]

@@ -1,0 +1,36 @@
+{
+  "cycles": [
+    {
+      "cycle": 1,
+      "deploy_failures": {
+        "mapping:Fact_Sales": "no period dimension (fiscper, calmonth, ...); set time_dimension by hand",
+        "mapping:Sales_Targets": "no period dimension (fiscper, calmonth, ...); set time_dimension by hand",
+        "mapping:none_allocated_measures": "no measure to compare (neither DAX-translated nor a plain column aggregate)",
+        "none_allocated_measures": "skipped: no metric view: the source is still a TODO placeholder"
+      },
+      "deploy_healed": {},
+      "deploy_ok": true,
+      "failing_measures": [],
+      "measures_at_100": 0,
+      "note": "2 of 3 views deployed; not reconciled: none_allocated_measures (skipped: no metric view: the source is still a TODO placeholder)",
+      "overall_pct": 0.0,
+      "reconcile_errors": {},
+      "total_measures": 0
+    }
+  ],
+  "reconciliation": {
+    "overall": {
+      "cells_total": 0
+    },
+    "views": {}
+  },
+  "review_headline": {
+    "compared": 0,
+    "in_scope": 7,
+    "in_view": 7,
+    "matching": 0,
+    "matching_pct": null
+  },
+  "stop_reason": "no_recon",
+  "what": "The template's `benchmark` run with enable_reconciliation: true, on this model and the published Power BI model. It deployed the views and compared nothing: the generator's own reconciliation needs a period dimension and a second dimension, and the views of this model have date_month and date_year only. The comparison with Power BI in powerbi_answer.json was therefore made with `compare-powerbi`."
+}

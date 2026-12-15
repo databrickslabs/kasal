@@ -1,0 +1,92 @@
+[
+  {
+    "measure_name": "revenue_won",
+    "original_name": "Revenue Won",
+    "dax_expression": "CALCULATE( SUMX(Opportunities, Opportunities[Value]), FILTER(Opportunities, Opportunities[Status] = \"Won\") )",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "revenue_in_pipeline",
+    "original_name": "Revenue In Pipeline",
+    "dax_expression": "VAR Revenue = CALCULATE ( SUMX ( Opportunities, Opportunities[Value] ), FILTER ( Opportunities, Opportunities[Status] = \"Open\" && VALUE(LEFT(Opportunities[Sales Stage],1)) >=2 ) ) RETURN Revenue + ( Revenue * ( 'Opportunity Forecast Adjustment'[Forecast Adjustment Value] / 100 ) )",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "forecast_pct",
+    "original_name": "Forecast %",
+    "dax_expression": "(([Revenue Won]+[Revenue In Pipeline]))/ [Rev Goal]",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "forecast",
+    "original_name": "Forecast",
+    "dax_expression": "([Revenue Won]+[Revenue In Pipeline])",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "opportunity_count_in_pipeline",
+    "original_name": "Opportunity Count In Pipeline",
+    "dax_expression": "CALCULATE ( COUNT( Opportunities[Value] ), FILTER ( Opportunities, Opportunities[Status] = \"Open\" ) )",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "opportunity_count",
+    "original_name": "Opportunity Count",
+    "dax_expression": "COUNTAX(Opportunities,TRUE())",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "count_of_won",
+    "original_name": "Count of Won",
+    "dax_expression": "COUNTAX( FILTER( KEEPFILTERS(Opportunities),Opportunities[Status] = \"Won\" ), Opportunities[OpportunitySeq] )",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "count_of_lost",
+    "original_name": "Count of Lost",
+    "dax_expression": "COUNTAX( FILTER( KEEPFILTERS(Opportunities),Opportunities[Status] = \"Lost\" ), Opportunities[OpportunitySeq] )",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "close_pct",
+    "original_name": "Close %",
+    "dax_expression": "[Count of Won]/([Count of Won]+[Count of Lost])",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "revenue_open",
+    "original_name": "Revenue Open",
+    "dax_expression": "VAR Revenue = CALCULATE ( SUMX ( Opportunities, Opportunities[Value] ), FILTER ( Opportunities, Opportunities[Status] = \"Open\" ) ) RETURN Revenue + ( Revenue * ( 'Opportunity Forecast Adjustment'[Forecast Adjustment Value] / 100 ) )",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "rev_goal",
+    "original_name": "Rev Goal",
+    "dax_expression": "VAR RevenueInPipeline = CALCULATE ( SUMX ( Opportunities, Opportunities[Value] ), FILTER ( Opportunities, Opportunities[Status] = \"Open\" && VALUE(LEFT(Opportunities[Sales Stage],1)) >=2 ) ) VAR BaseGoal = MROUND(([Revenue Won]+ (RevenueInPipeline*.60)),1000000) RETURN IF(BaseGoal > 0, BaseGoal, MROUND(([Revenue Won]+ (RevenueInPipeline*.60)),100000))",
+    "proposed_allocation": "Owners"
+  },
+  {
+    "measure_name": "forecast_adjustment_value",
+    "original_name": "Forecast Adjustment Value",
+    "dax_expression": "SELECTEDVALUE('Opportunity Forecast Adjustment'[Forecast Adjustment], 0)",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "revenue_won_average_deal_size",
+    "original_name": "Revenue Won Average Deal Size",
+    "dax_expression": "AVERAGEX(Opportunities,[Revenue Won])",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "forecast_by_win_loss_ratio",
+    "original_name": "Forecast by Win/Loss Ratio",
+    "dax_expression": "[Revenue Open] * [Close %]",
+    "proposed_allocation": "Opportunities"
+  },
+  {
+    "measure_name": "fcst_adj_slicer_alt_text",
+    "original_name": "Fcst adj slicer alt text",
+    "dax_expression": "CONCATENATE(\"Use the slicer to adjust the forecast, current value is \", 'Opportunity Forecast Adjustment'[Forecast Adjustment Value])",
+    "proposed_allocation": "Opportunities"
+  }
+]

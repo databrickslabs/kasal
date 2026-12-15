@@ -1,0 +1,14 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/bookmark/1.0.0/schema.json",
+  "displayName": "Nation view",
+  "name": "bm_nation_view",
+  "explorationState": {
+    "version": "1.0",
+    "activeSection": "by_nation",
+    "sections": {
+      "by_nation": {
+        "visualContainers": {}
+      }
+    }
+  }
+}

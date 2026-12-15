@@ -1,0 +1,380 @@
+{
+  "schema_version": 1,
+  "model": "synthetic_retail",
+  "date": "2026-12-09",
+  "kasal_commit": "447405435",
+  "llm_endpoint": "databricks-claude-sonnet-4-5",
+  "run_kind": "offline",
+  "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 30,
+  "business_translated": 25,
+  "business_share_translated": 83.3,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 22,
+  "business_translated_with_stated_difference": 3,
+  "measures_in_scope": 34,
+  "translated": 25,
+  "translated_exact": 22,
+  "translated_with_stated_difference": 3,
+  "untranslated": 9,
+  "untranslated_by_reason": {
+    "FORMAT function (display-only)": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Dynamic segmentation on aggregated measure—requires source-view precompute of gross_margin_pct at the entity g": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run—DATESINPERIOD requires a window measure with trailing 3 month range, ": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (colour codes)—not a metric definition. Use the gross_margin_pct measure and apply col": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure dispatch (SWITCH/SELECTEDVALUE)—not a metric view measure. Define each option as a separate measure a": 1,
+    "LLM translation rejected: SQL uses MEASURE() of a measure the DAX does not reference: sales_amount_all_products": 1,
+    "cross-fact: its columns span the tables Returns, Sales": 2,
+    "reads columns that are in no table of the input: netvalue": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "aggregate": {
+      "business": true,
+      "in_scope": 8,
+      "translated": 8,
+      "at_or_above_bar": null
+    },
+    "arithmetic": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "calculate_filter": {
+      "business": true,
+      "in_scope": 6,
+      "translated": 6,
+      "at_or_above_bar": null
+    },
+    "context_removal": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "cross_fact": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "iterator": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "renamed_column": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "switch": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "time_intelligence": {
+      "business": true,
+      "in_scope": 5,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "display": {
+      "business": false,
+      "in_scope": 3,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "selected_value": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 44.1,
+  "measures": [
+    {
+      "name": "Sales Amount",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Total Cost",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Order Lines",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Distinct Customers",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Average Unit Price",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Largest Order Line",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Gross Margin",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Gross Margin %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Average Selling Price",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales per Customer",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Discounted Sales",
+      "class": "iterator",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Online Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Online Sales %",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Bike Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Large Order Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Returned Online Units",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales All Channels",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Share of All Products",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM translation rejected: SQL uses MEASURE() of a measure the DAX does not reference: sales_amount_all_products",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales YTD",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "to-date total: correct only when grouped by date_month; grouped by a coarser period it is not the to-date value"
+    },
+    {
+      "name": "Sales PY",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "prior year: correct only when grouped by date_month and by no other time dimension"
+    },
+    {
+      "name": "Sales YoY %",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales Previous Month",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Sales Rolling 3 Months",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run—DATESINPERIOD requires a window measure with trailing 3 month range, ",
+      "stated_difference": null
+    },
+    {
+      "name": "Margin Band",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Dynamic segmentation on aggregated measure—requires source-view precompute of gross_margin_pct at the entity g",
+      "stated_difference": null
+    },
+    {
+      "name": "Selected Metric",
+      "class": "selected_value",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Slicer-driven measure dispatch (SWITCH/SELECTEDVALUE)—not a metric view measure. Define each option as a separate measure a",
+      "stated_difference": null
+    },
+    {
+      "name": "Channel Weighted Sales",
+      "class": "switch",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Returned Units",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Return Rate",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Returns, Sales",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales After Returns",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Returns, Sales",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Value (renamed columns)",
+      "class": "renamed_column",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "reads columns that are in no table of the input: netvalue",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Margin Colour",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting (colour codes)—not a metric definition. Use the gross_margin_pct measure and apply col",
+      "stated_difference": null
+    }
+  ]
+}

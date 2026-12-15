@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { ChatMessage as ChatMessageType } from '../../types/chat';
 import {
@@ -14,7 +14,8 @@ import { PlanData, FlowData } from '../../hooks/useDispatcher';
 import { useAppStore } from '../../store/appStore';
 import { isGenieToolRef, CrewNameConflictError } from '../../api/crews';
 import { TraceDetail, findInlineTraceRenderer } from './traces/index';
-import MessageContent from './MessageContent';
+import MessageBody from './MessageBody';
+import TruncatedResult from './TruncatedResult';
 import AssetThumb from './AssetThumb';
 import AgentCard from '../Cards/AgentCard';
 import TaskCard from '../Cards/TaskCard';
@@ -35,6 +36,7 @@ import { DetectedVariable } from '../../../../utils/variableDetector';
 import { type Surface } from '../../../../shared/a2ui/index';
 import { useExecutionStore } from '../../store/executionStore';
 import A2uiSurface from './A2uiSurface';
+import OversizedBody, { bodyChars } from '../../../../shared/ui/OversizedBody';
 import { downloadSurfacePdf } from '../../utils/surfacePdf';
 
 interface ChatMessageProps {
@@ -80,8 +82,20 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
   const isOpenInPane = useExecutionStore(
     (s) => s.previewPaneOpen && s.previewSourceMessageId === message.id,
   );
+  // A deliverable can be megabytes; it waits behind "Show" rather than mounting.
+  const surfaceChars = useMemo(
+    () => (message.resultType === 'a2ui' ? bodyChars(message.resultData) : 0),
+    [message.resultType, message.resultData],
+  );
+  // A result the session list left out; once "Show" loaded it, draw it open.
+  const [openedFull, setOpenedFull] = useState(false);
 
   const renderRichContent = () => {
+    if (message.resultTruncated && message.resultData === undefined) {
+      return (
+        <TruncatedResult messageId={message.id} size={message.resultLength} onLoaded={() => setOpenedFull(true)} />
+      );
+    }
     if (!message.resultType || !message.resultData) return null;
 
     switch (message.resultType) {
@@ -313,6 +327,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
         }
         return (
           <div className="mt-3">
+            <OversizedBody size={surfaceChars} label="This result" defaultExpanded={openedFull}>
             <A2uiSurface
               blendWithHost
               surface={a2uiSurface}
@@ -338,6 +353,7 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 }
               }}
             />
+            </OversizedBody>
           </div>
         );
       }
@@ -441,10 +457,12 @@ const ChatMessageComponent: React.FC<ChatMessageProps> = ({
                 full output" button; now the full text renders directly, so a
                 verbose step is readable without a click. `content` is the capped
                 preview and is only used when nothing longer exists. */}
-            <MessageContent
+            <MessageBody
               content={message.fullContent ?? message.content}
               streaming={Boolean(message.isStreaming)}
               messageId={message.id}
+              truncated={message.contentTruncated}
+              contentLength={message.contentLength}
             />
           </div>
         )}

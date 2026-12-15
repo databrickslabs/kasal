@@ -3,27 +3,71 @@
 from __future__ import annotations
 
 import re
-from typing import Callable
+from typing import Callable, Iterable
 
-from .constants import (
-    RE_AVERAGEX_FILTER,
-    RE_COUNTX_FILTER,
-    RE_SIMPLE_SUM,
-    RE_SIMPLE_SUMX,
-    RE_SUMX_FILTER,
+from . import approximations, dax_filtered_aggregates, dax_patterns
+from .constants import RE_SIMPLE_SUM
+from .dax_model_tables import unknown_table_reference
+from .dax_whole_call import (
+    FILTER_CALL,
+    filtered_iterator,
+    sumx_of_column,
 )
+from .context_removal import translate_ref
 from .data_classes import TranslateFn, TranslationResult
+from .translation_sentinels import is_sentinel, split_sentinel
+from .placeholder_sql import usable_resolutions
+from .dax_var_chain import divide_alternate
+from .sql_division import divide_or_reason
 from .dax_condition_sql import (
     DaxConditionMixin,
     _sql_in_list,
     _sql_str_literal,
     split_top_level_args,
 )
+from .dax_preclean import preclean_dax, unwrap_keepfilters
+from .dax_filtered_iterator_sums import (
+    match_filtered_iterator_sum,
+    translate_filtered_iterator_sum,
+)
+from .dax_sumx_terms import match_sumx_terms, translate_sumx_terms
+from .dax_scalar_converters import DaxScalarConvertersMixin
+from .filter_reach import (
+    dax_table_names,
+    drop_non_filtering_filters,
+    filter_reach,
+    model_mentions,
+)
 from .join_detector import _sanitize_alias
+from .sql_measure_sanitizer import sanitize_measure_name
 from .utils import to_snake_case
 
 
-class DaxTranslator(DaxConditionMixin):
+
+
+def _outer_calculate_filters(text: str) -> tuple[str, str]:
+    """``CALCULATE(<body>, <f1>, ...)`` as ``("CALCULATE(<body>)", "<f1>, ...")``; the text
+    unchanged with "" when it is not one CALCULATE call with filter arguments after the body.
+    """
+    head = re.match(r"\s*CALCULATE\s*\(", text, re.IGNORECASE)
+    if not head:
+        return text, ""
+    depth, pos = 1, head.end()
+    while pos < len(text) and depth:
+        if text[pos] == "(":
+            depth += 1
+        elif text[pos] == ")":
+            depth -= 1
+        pos += 1
+    if depth or text[pos:].strip():
+        return text, ""
+    args = split_top_level_args(text[head.end() : pos - 1])
+    if len(args) < 2:
+        return text, ""
+    return f"CALCULATE({args[0]})", ", ".join(args[1:])
+
+
+class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
     """Pattern-based DAX→SQL translator with ordered registry."""
 
     def __init__(self, config: dict | None = None):
@@ -31,17 +75,67 @@ class DaxTranslator(DaxConditionMixin):
         self.filter_sets = cfg.get("filter_sets", {})
         self.column_overrides: dict[str, str] = cfg.get("column_overrides", {})
         self._fact_join_map_cfg = cfg.get("fact_join_map", {})
-        self._measure_resolutions: dict[str, dict] = cfg.get("measure_resolutions", {})
+        # A "TODO: fill SQL expression" note is no resolution (placeholder_sql).
+        self._measure_resolutions = usable_resolutions(cfg.get("measure_resolutions"))
         self._dim_alias_map: dict[str, str] = cfg.get("dim_alias_map", {})
+        # Every table of the model: a DAX qualifier naming one of them that the
+        # view does not own is a foreign-table reference (see _is_foreign_table).
+        self._model_tables: frozenset[str] = frozenset(cfg.get("model_tables") or [])
         self._cwc_filter_column: str = cfg.get("cwc_filter_column", "")
+        # Option ``approximations``: a rule may write a labelled approximation (context_removal).
+        self.approximate: bool = approximations.enabled(cfg)
         self._fact_joins: list[dict] = []
         self._source_col_map: dict[str, str] = {}
+        self._relationships: list[dict] = []
+        self._reach_cache: dict[str, frozenset[str] | None] = {}
+        # The view being translated: match functions get DAX only, so translate() records it.
+        self._view_key: str = ""
         self._patterns: list[tuple[str, Callable, TranslateFn]] = []
         self._register_patterns()
 
+    def set_model_tables(self, tables: Iterable[str]) -> None:
+        """Every table of the model. A ``Table[col]`` of the DAX that names a table outside
+        this set (and not the view) has no column in the view, so the measure is a gap."""
+        self._model_tables = frozenset(t for t in tables if t)
+
+    def set_model_relationships(self, relationships: list[dict]) -> None:
+        """The model's full relationship list. Without it no predicate is dropped (a list
+        that is not known says nothing about which tables filter a fact)."""
+        self._relationships = [r for r in relationships if isinstance(r, dict)]
+        self._reach_cache = {}
+
+    def _drop_non_filtering_filters(
+        self, dax: str, table_key: str
+    ) -> tuple[str, list[str]]:
+        """``(DAX, tables)``: the CALCULATE predicates on tables that do not filter the fact
+        ``table_key`` are taken out, and the tables are returned for the measure's comment.
+        """
+        if not self._relationships or not table_key:
+            return dax, []
+        if table_key not in self._reach_cache:
+            known = model_mentions(table_key, self._relationships)
+            self._reach_cache[table_key] = (
+                filter_reach(table_key, self._relationships) if known else None
+            )
+        reach = self._reach_cache[table_key]
+        if reach is None:
+            return dax, []
+        return drop_non_filtering_filters(dax, table_key, reach)
+
     def _register_patterns(self) -> None:
         """Register translation patterns in priority order. First match wins."""
-        self._patterns = [
+        # ── Defect-class matchers (IDOR/DQA post-mortem M1–M5, M9, M11) ──
+        # Prepended FIRST so they win over the generic catch-alls AND before
+        # quick_reject (M4's `IF(ISBLANK(...), BLANK(), 1 - x)` would otherwise be
+        # dropped as an "ISBLANK+BLANK guard"). Each returns None unless it fully
+        # parses its shape, so anything else falls straight through. Logic lives in
+        # dax_patterns (keeps this module from growing); translate_fn is bound to
+        # this translator so it can read _measure_resolutions.
+        defect = [
+            (name, mfn, (lambda m, d, tk, _tf=tfn: _tf(m, d, tk, self)))
+            for name, mfn, tfn in dax_patterns.DEFECT_PATTERNS
+        ]
+        self._patterns = defect + [
             ("quick_reject", self._match_quick_reject, self._translate_noop),
             (
                 "sameperiodlastyear",
@@ -56,6 +150,12 @@ class DaxTranslator(DaxConditionMixin):
                 self._translate_calculate_equality_filter,
             ),
             ("simple_sumx", self._match_simple_sumx, self._translate_simple_sumx),
+            ("sumx_terms", self._match_sumx_terms, self._translate_sumx_terms),
+            (
+                "filtered_iterator_sum",
+                lambda dax, name: match_filtered_iterator_sum(dax, self._view_key),
+                self._translate_filtered_iterator_sum,
+            ),
             (
                 "calculate_sumx_vars_divide",
                 self._match_calc_sumx_vars_divide,
@@ -74,6 +174,12 @@ class DaxTranslator(DaxConditionMixin):
             ("sumx_filter", self._match_sumx_filter, self._translate_sumx_parts),
             ("countx_filter", self._match_countx_filter, self._translate_countx),
             ("averagex_filter", self._match_averagex_filter, self._translate_averagex),
+            (
+                "calculate_filtered_aggregate",
+                self._match_calculate_filtered_aggregate,
+                self._translate_calculate_filtered_aggregate,
+            ),
+            ("countx_rows", self._match_countx_rows, self._translate_countx_rows),
             (
                 "userelationship",
                 self._match_userelationship,
@@ -131,13 +237,18 @@ class DaxTranslator(DaxConditionMixin):
     # In llm_first mode, only these patterns run as the regex fast-path (Step 3.8):
     # display-artifact rejects + the trivial single-column, high-confidence
     # aggregations. Everything else falls through to the LLM-first translator.
-    _TRIVIAL_FAST_PATH = frozenset(
+    # Defect-class matchers (dax_patterns.DEFECT_FAST_PATH) join the fast-path via
+    # the union below — deterministic, exact, reproducible, so they run in
+    # llm_first mode instead of burning an LLM call.
+    _TRIVIAL_FAST_PATH = dax_patterns.DEFECT_FAST_PATH | frozenset(
         {
             "quick_reject",
             "simple_sum",
             "simple_agg",
             "calculate_equality_filter",
             "simple_sumx",
+            "sumx_terms",
+            "filtered_iterator_sum",
             "distinctcountnoblank",
             # Deterministic scalar/date converters — cheap, reproducible, no LLM.
             "date_part",
@@ -160,6 +271,8 @@ class DaxTranslator(DaxConditionMixin):
             "sumx_filter",
             "countx_filter",
             "averagex_filter",
+            "calculate_filtered_aggregate",
+            "countx_rows",
         }
         # DELIBERATELY NOT in the fast-path (route to the skill-corpus LLM):
         #   calculate_sumx_vars_divide, calculate_sumx_filter_inner/outer.
@@ -187,9 +300,71 @@ class DaxTranslator(DaxConditionMixin):
         aren't the primary path in llm_first mode.
         """
         name = measure.get("measure_name", "")
+        self._view_key = table_key
         dax = self._preclean_dax(measure.get("dax_expression", ""))
+        keep_filters = re.search(r"\bKEEPFILTERS\s*\(", dax, re.IGNORECASE) is not None
+        dax = unwrap_keepfilters(
+            dax, lambda p: self._keepfilters_accepted(p, table_key)
+        )
+        if re.search(r"\bEXTERNALMEASURE\s*\(", dax, re.IGNORECASE):
+            # A measure of another model (DirectQuery to Analysis Services): never part of a
+            # translation, and not routed to the LLM either (table_processor).
+            return TranslationResult(
+                measure_name=sanitize_measure_name(
+                    to_snake_case(measure.get("original_name", name))
+                ),
+                original_name=measure.get("original_name", name),
+                sql_expr=None,
+                is_translatable=False,
+                skip_reason="EXTERNALMEASURE: a measure of another model is not translatable",
+                dax_expression=dax,
+                confidence="none",
+                category="external_measure",
+            )
+        wrapped, outer = _outer_calculate_filters(dax.strip())
+        if (
+            outer
+            and "DIVIDE" in wrapped.upper()
+            and not self._keepfilters_accepted(outer, table_key)
+        ):
+            # The DIVIDE translations below read the numerator and denominator and drop this
+            # filter: a filter on a model dimension wrapping a DIVIDE is not translated.
+            return TranslationResult(
+                measure_name=sanitize_measure_name(
+                    to_snake_case(measure.get("original_name", name))
+                ),
+                original_name=measure.get("original_name", name),
+                sql_expr=None,
+                is_translatable=False,
+                skip_reason="CALCULATE filter on a model dimension wraps DIVIDE",
+                dax_expression=dax,
+                confidence="none",
+                category="unassigned",
+            )
+        # A predicate on a table that does not filter this fact has no effect in Power BI and
+        # no join in the view: it is left out before any translation (rules and LLM alike).
+        dax, dropped_filter_tables = self._drop_non_filtering_filters(dax, table_key)
+        dropped = tuple(dropped_filter_tables)
         original_name = measure.get("original_name", name)
-        snake = to_snake_case(original_name)
+        # M8: guarantee a valid [a-z0-9_] identifier (dots, parens, &, commas out).
+        # to_snake_case already does this; sanitize_measure_name makes the invariant
+        # explicit and holds even if an upstream name path changes.
+        snake = sanitize_measure_name(to_snake_case(original_name))
+        unknown = self._unknown_table_reference(dax, table_key)
+        if unknown:
+            # A column of a table the model does not have: the SQL would read this view's
+            # rows for it (a term of the measure from another table, never a filter of it).
+            return TranslationResult(
+                measure_name=snake,
+                original_name=original_name,
+                sql_expr=None,
+                is_translatable=False,
+                skip_reason=f"references table {unknown}, which the model does not have",
+                dax_expression=dax,
+                confidence="none",
+                category="unassigned",
+                dropped_filter_tables=dropped,
+            )
 
         for pattern_name, match_fn, translate_fn in self._patterns:
             if trivial_only and pattern_name not in self._TRIVIAL_FAST_PATH:
@@ -202,7 +377,9 @@ class DaxTranslator(DaxConditionMixin):
                 # the regex claimed a measure it can't fully handle — reject it here
                 # so the caller routes it to the skill-corpus LLM (which CAN do the
                 # full ratio) rather than shipping a silently-wrong bare aggregate.
-                if trivial_only and sql:
+                # Also after a predicate was left out: the rewritten DAX is what is translated,
+                # and a rule that drops a component of it (a ratio's denominator) is not trusted.
+                if (trivial_only or dropped) and sql:
                     from .sql_measure_sanitizer import detect_lost_dax_component
 
                     if detect_lost_dax_component(dax, sql):
@@ -215,15 +392,10 @@ class DaxTranslator(DaxConditionMixin):
                             dax_expression=dax,
                             confidence="none",
                             category="unassigned",
+                            dropped_filter_tables=dropped,
                         )
-                window_spec = None
-                if skip_reason == "__SAMEPERIODLASTYEAR__":
-                    skip_reason = ""
-                    window_spec = {
-                        "order": "fiscper",
-                        "range": "trailing 12 month",
-                        "semiadditive": "last",
-                    }
+                sentinel = split_sentinel(skip_reason)
+                skip_reason = sentinel.skip_reason
                 return TranslationResult(
                     measure_name=snake,
                     original_name=original_name,
@@ -233,7 +405,10 @@ class DaxTranslator(DaxConditionMixin):
                     dax_expression=dax,
                     confidence="high" if sql else "none",
                     category="single_table" if sql else "unassigned",
-                    window_spec=window_spec,
+                    window_spec=sentinel.window_spec,
+                    removed_context=sentinel.removed_context,
+                    keep_filters=keep_filters,
+                    dropped_filter_tables=dropped,
                 )
 
         return TranslationResult(
@@ -245,6 +420,13 @@ class DaxTranslator(DaxConditionMixin):
             dax_expression=dax,
             confidence="none",
             category="unassigned",
+            dropped_filter_tables=dropped,
+        )
+
+    def _unknown_table_reference(self, dax: str, table_key: str) -> str | None:
+        """The first table of the DAX that the model does not have (see dax_model_tables)."""
+        return unknown_table_reference(
+            dax, table_key, self._model_tables, self._dim_alias_map, self._fact_join_map_cfg
         )
 
     def translate_expression(self, dax_expr: str, table_key: str) -> str | None:
@@ -254,8 +436,8 @@ class DaxTranslator(DaxConditionMixin):
                 continue
             match = match_fn(dax_expr, "")
             if match is not None:
-                sql, _ = translate_fn(match, dax_expr, table_key)
-                return sql
+                sql, reason = translate_fn(match, dax_expr, table_key)
+                return None if is_sentinel(reason) else sql
         # Simple table[col] reference
         m = re.match(r"\s*(\w+)\[(\w+)\]\s*$", dax_expr)
         if m:
@@ -324,13 +506,9 @@ class DaxTranslator(DaxConditionMixin):
         return None
 
     def _match_simple_sumx(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        if "FILTER(" in cleaned.upper():
-            return None
-        m = RE_SIMPLE_SUMX.search(cleaned)
-        if m:
-            return {"table": m.group(1), "column": m.group(3)}
-        return None
+        # The whole expression must be SUMX(T, T[c]): a search also matched the SUMX inside
+        # a VAR block or beside other terms, and the rest was dropped.
+        return sumx_of_column(self._strip_return(self._strip_var_block(dax)))
 
     # Simple single-column aggregations: AVERAGE / COUNT / MIN / MAX /
     # DISTINCTCOUNT / COUNTA, plus COUNTROWS(table). Deterministic, no LLM.
@@ -381,7 +559,7 @@ class DaxTranslator(DaxConditionMixin):
     # Single equality filter only; anything more complex falls through to LLM.
     def _match_calculate_equality_filter(self, dax: str, name: str) -> dict | None:
         cleaned = self._strip_return(self._strip_var_block(dax)).strip()
-        if "CALCULATE" not in cleaned.upper() or "FILTER(" in cleaned.upper():
+        if "CALCULATE" not in cleaned.upper() or FILTER_CALL.search(cleaned):
             return None
         m = re.fullmatch(
             r"\s*CALCULATE\s*\(\s*"
@@ -493,46 +671,48 @@ class DaxTranslator(DaxConditionMixin):
         return {"parts": parts, "return_expr": ret_expr}
 
     def _match_sumx_filter(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        m = RE_SUMX_FILTER.search(cleaned)
-        if m:
-            return {
-                "parts": [
-                    {
-                        "var": None,
-                        "table": m.group(1),
-                        "column": m.group(4),
-                        "condition": m.group(2),
-                        "filter_table": m.group(1),
-                    }
-                ],
-                "return_expr": None,
-            }
-        return None
+        part = filtered_iterator(self._strip_return(self._strip_var_block(dax)), "SUMX")
+        if part is None:
+            return None
+        return {"parts": [{"var": None, **part}], "return_expr": None}
 
     def _match_countx_filter(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        m = RE_COUNTX_FILTER.search(cleaned)
-        if m:
-            return {
-                "table": m.group(1),
-                "column": m.group(4),
-                "condition": m.group(2),
-                "filter_table": m.group(1),
-            }
-        return None
+        return filtered_iterator(
+            self._strip_return(self._strip_var_block(dax)), "COUNTX|COUNTAX"
+        )
 
     def _match_averagex_filter(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        m = RE_AVERAGEX_FILTER.search(cleaned)
-        if m:
-            return {
-                "table": m.group(1),
-                "column": m.group(4),
-                "condition": m.group(2),
-                "filter_table": m.group(1),
-            }
-        return None
+        return filtered_iterator(
+            self._strip_return(self._strip_var_block(dax)), "AVERAGEX"
+        )
+
+    def _match_calculate_filtered_aggregate(self, dax: str, name: str) -> dict | None:
+        cleaned = self._strip_return(self._strip_var_block(dax))
+        return dax_filtered_aggregates.match_calculate_filtered_aggregate(cleaned)
+
+    def _match_countx_rows(self, dax: str, name: str) -> dict | None:
+        cleaned = self._strip_return(self._strip_var_block(dax))
+        return dax_filtered_aggregates.match_countx_rows(cleaned)
+
+    def _translate_calculate_filtered_aggregate(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        return dax_filtered_aggregates.translate_filtered_aggregate(
+            lambda func, m: self._filtered_agg(
+                {"SUM": "SUM", "AVG": "AVG", "COUNT": "COUNT"}[func], m, table_key
+            ),
+            match,
+            table_key,
+        )
+
+    def _translate_countx_rows(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        return dax_filtered_aggregates.count_rows_sql(
+            lambda condition: self._dax_condition_to_sql(condition, table_key),
+            match,
+            table_key,
+        )
 
     def _match_userelationship(self, dax: str, name: str) -> dict | None:
         if "USERELATIONSHIP" not in dax.upper():
@@ -558,7 +738,7 @@ class DaxTranslator(DaxConditionMixin):
         cleaned = self._strip_var_block(dax)
         cleaned = self._strip_return(cleaned)
         up = cleaned.upper()
-        if "DIVIDE(" in up or "FILTER(" in up or "VAR " in up:
+        if "DIVIDE(" in up or FILTER_CALL.search(up) or "VAR " in up:
             return None
         m = re.fullmatch(
             r"\s*(?:CALCULATE\s*\(\s*)?DISTINCTCOUNTNOBLANK\s*\(\s*(\w+)\[(\w+)\]\s*\)\s*\)?\s*",
@@ -585,9 +765,22 @@ class DaxTranslator(DaxConditionMixin):
         up = cleaned.upper()
         if "DIVIDE(" not in up and "DIVIDE (" not in up:
             return None
+        # CALCULATE(DIVIDE(...), <filters>): the outer filters apply to every measure the
+        # DIVIDE reads, so they are added to each reference and taken off the wrapper.
+        cleaned, outer = _outer_calculate_filters(cleaned)
+        if outer and not self._keepfilters_accepted(outer, self._view_key):
+            return None  # an outer filter on a model dimension: not translated
         refs = self._find_calculate_measure_refs(cleaned)
         if not refs:
             return None
+        if outer:
+            refs = [
+                {
+                    **r,
+                    "filter_text": ", ".join(p for p in (r["filter_text"], outer) if p),
+                }
+                for r in refs
+            ]
         return {"cleaned": cleaned, "refs": refs}
 
     def _match_divide(self, dax: str, name: str) -> dict | None:
@@ -667,6 +860,25 @@ class DaxTranslator(DaxConditionMixin):
         col = match["column"]
         return f"SUM(source.{col})", ""
 
+    def _match_sumx_terms(self, dax: str, name: str) -> dict | None:
+        return match_sumx_terms(self._strip_return(self._strip_var_block(dax)))
+
+    def _translate_sumx_terms(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        return translate_sumx_terms(match, table_key)
+
+    def _translate_filtered_iterator_sum(
+        self, match: dict, dax: str, table_key: str
+    ) -> tuple[str | None, str]:
+        """Each term by the single filtered-SUMX rule, combined as DAX adds."""
+        return translate_filtered_iterator_sum(
+            match,
+            lambda part: self._translate_sumx_parts(
+                {"parts": [{"var": None, **part}], "return_expr": None}, dax, table_key
+            ),
+        )
+
     def _translate_simple_sumx(
         self, match: dict, dax: str, table_key: str
     ) -> tuple[str | None, str]:
@@ -705,245 +917,6 @@ class DaxTranslator(DaxConditionMixin):
         col = match["column"]
         return f"COUNT(DISTINCT source.{col})", ""
 
-    # ── Deterministic scalar/date converters (field-eng parity) ───────────
-    #
-    # These translate cheap, high-frequency DAX scalar/date functions to Spark
-    # SQL WITHOUT an LLM call. They match a single top-level function wrapping a
-    # ``Table[Column]`` reference (the common shape); anything more complex
-    # returns None so it falls through to the LLM. Column refs emit as
-    # ``source.<col>`` to match the rest of the translator.
-
-    # DAX date-part function → Spark SQL function
-    _DATE_PART_FUNCS = {
-        "YEAR": "year",
-        "MONTH": "month",
-        "DAY": "day",
-        "QUARTER": "quarter",
-        "HOUR": "hour",
-        "MINUTE": "minute",
-        "SECOND": "second",
-        "WEEKNUM": "weekofyear",
-        "WEEKDAY": "dayofweek",
-    }
-
-    def _match_date_part(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_return(self._strip_var_block(dax))
-        m = re.fullmatch(
-            r"\s*(YEAR|MONTH|DAY|QUARTER|HOUR|MINUTE|SECOND|WEEKNUM|WEEKDAY)\s*\(\s*"
-            r"(\w+)\[(\w+)\]\s*(?:,\s*\d+\s*)?\)\s*",
-            cleaned,
-            re.IGNORECASE,
-        )
-        if not m:
-            return None
-        return {"func": m.group(1).upper(), "column": m.group(3)}
-
-    def _translate_date_part(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        spark = self._DATE_PART_FUNCS.get(match["func"])
-        if not spark:
-            return None, f"Unsupported date part {match['func']}"
-        return f"{spark}(source.{match['column']})", ""
-
-    # DATEDIFF(<start>, <end>, <interval>) → Spark SQL per interval.
-    def _match_datediff(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_return(self._strip_var_block(dax))
-        if "DATEDIFF" not in cleaned.upper():
-            return None
-        m = re.fullmatch(
-            r"\s*DATEDIFF\s*\(\s*(\w+)\[(\w+)\]\s*,\s*(\w+)\[(\w+)\]\s*,\s*"
-            r"(DAY|WEEK|MONTH|QUARTER|YEAR|HOUR|MINUTE|SECOND)\s*\)\s*",
-            cleaned,
-            re.IGNORECASE,
-        )
-        if not m:
-            return None
-        return {"a": m.group(2), "b": m.group(4), "interval": m.group(5).upper()}
-
-    def _translate_datediff(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        a, b, iv = f"source.{match['a']}", f"source.{match['b']}", match["interval"]
-        if iv == "DAY":
-            return f"datediff({b}, {a})", ""
-        if iv == "WEEK":
-            return f"floor(datediff({b}, {a}) / 7)", ""
-        if iv == "MONTH":
-            return f"floor(months_between({b}, {a}))", ""
-        if iv == "QUARTER":
-            return f"floor(months_between({b}, {a}) / 3)", ""
-        if iv == "YEAR":
-            return f"floor(months_between({b}, {a}) / 12)", ""
-        # Sub-day intervals via unix-second difference.
-        divisor = {"HOUR": 3600, "MINUTE": 60, "SECOND": 1}[iv]
-        inner = f"(unix_timestamp({b}) - unix_timestamp({a}))"
-        return (inner if divisor == 1 else f"floor({inner} / {divisor})"), ""
-
-    def _resolve_scalar_inner(self, expr: str) -> str | None:
-        """Resolve an inner expression for SCALAR context (FORMAT/RANKX arg).
-
-        A bare ``Table[col]`` maps to ``source.<col>`` WITHOUT a SUM wrapper —
-        unlike ``translate_expression`` (which SUM-wraps bare columns for its
-        DIVIDE-numerator use). An aggregate/other expr is delegated as-is.
-        """
-        expr = expr.strip()
-        cm = re.fullmatch(r"\s*(\w+)\[(\w+)\]\s*", expr)
-        if cm:
-            return f"source.{cm.group(2)}"
-        # DIVIDE is a valid scalar inner but translate_expression skips it — use
-        # the divide converter directly.
-        if re.match(r"\s*DIVIDE\s*\(", expr, re.IGNORECASE):
-            dm = self._match_divide(expr, "")
-            if dm is not None:
-                sql, _ = self._translate_divide(dm, expr, "")
-                if sql:
-                    return sql
-        return self.translate_expression(expr, "")
-
-    # RANKX(<table>, <expr>, , <order>, <ties>) → rank()/dense_rank() OVER.
-    def _match_rankx(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_return(self._strip_var_block(dax))
-        if "RANKX" not in cleaned.upper():
-            return None
-        # RANKX(All/Table, <expr>, [<value>], [ASC|DESC], [Dense|Skip])
-        m = re.fullmatch(
-            r"\s*RANKX\s*\(\s*[^,]+,\s*(.+?)\s*"
-            r"(?:,\s*[^,]*)??"  # optional value arg
-            r"(?:,\s*(ASC|DESC))?"  # optional order
-            r"(?:,\s*(DENSE|SKIP))?\s*\)\s*",
-            cleaned,
-            re.IGNORECASE | re.DOTALL,
-        )
-        if not m:
-            return None
-        expr = m.group(1).strip()
-        # Only handle a simple aggregate/column expr deterministically.
-        inner = self._resolve_scalar_inner(expr)
-        if not inner:
-            return None
-        order = (m.group(2) or "DESC").upper()
-        ties = (m.group(3) or "SKIP").upper()
-        return {"inner": inner, "order": order, "dense": ties == "DENSE"}
-
-    def _translate_rankx(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        fn = "dense_rank" if match["dense"] else "rank"
-        return f"{fn}() OVER (ORDER BY {match['inner']} {match['order']})", ""
-
-    # EDATE(<date>, <n>) → add_months ; EOMONTH(<date>, <n>) → last_day(add_months)
-    def _match_edate_eomonth(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_return(self._strip_var_block(dax))
-        m = re.fullmatch(
-            r"\s*(EDATE|EOMONTH)\s*\(\s*(\w+)\[(\w+)\]\s*,\s*(-?\d+)\s*\)\s*",
-            cleaned,
-            re.IGNORECASE,
-        )
-        if not m:
-            return None
-        return {
-            "func": m.group(1).upper(),
-            "column": m.group(3),
-            "months": int(m.group(4)),
-        }
-
-    def _translate_edate_eomonth(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        base = f"add_months(source.{match['column']}, {match['months']})"
-        if match["func"] == "EDATE":
-            return base, ""
-        return f"last_day({base})", ""
-
-    # FIRSTNONBLANK / LASTNONBLANK / LASTNONBLANKVALUE → MIN/MAX simplification.
-    def _match_firstlastnonblank(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_return(self._strip_var_block(dax))
-        m = re.fullmatch(
-            r"\s*(FIRSTNONBLANK|LASTNONBLANK|LASTNONBLANKVALUE)\s*\(\s*"
-            r"(\w+)\[(\w+)\]\s*(?:,\s*[^)]+)?\)\s*",
-            cleaned,
-            re.IGNORECASE,
-        )
-        if not m:
-            return None
-        return {"func": m.group(1).upper(), "column": m.group(3)}
-
-    def _translate_firstlastnonblank(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        agg = "MIN" if match["func"] == "FIRSTNONBLANK" else "MAX"
-        return f"{agg}(source.{match['column']})", ""
-
-    # FORMAT(<expr>, "<format string>") → date_format / format_number.
-    # Format-string → (kind, spark_arg) lookup. kind: 'date' | 'number' | 'raw'.
-    _FORMAT_MAP = {
-        # Date formats (DAX format string → Spark date_format pattern)
-        "MMM YYYY": ("date", "MMM yyyy"),
-        "MMM-YYYY": ("date", "MMM-yyyy"),
-        "MMMM YYYY": ("date", "MMMM yyyy"),
-        "MMM": ("date", "MMM"),
-        "MMMM": ("date", "MMMM"),
-        "YYYY-MM-DD": ("date", "yyyy-MM-dd"),
-        "DD/MM/YYYY": ("date", "dd/MM/yyyy"),
-        "MM/DD/YYYY": ("date", "MM/dd/yyyy"),
-        "YYYY": ("date", "yyyy"),
-        "YYYY-MM": ("date", "yyyy-MM"),
-        "DDDD": ("date", "EEEE"),
-        "DDD": ("date", "EEE"),
-        # Number formats (DAX format string → Spark format_number decimal places)
-        "#,##0": ("number", 0),
-        "#,##0.0": ("number", 1),
-        "#,##0.00": ("number", 2),
-        "0": ("number", 0),
-        "0.0": ("number", 1),
-        "0.00": ("number", 2),
-    }
-
-    def _match_format_func(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_return(self._strip_var_block(dax))
-        if not re.match(r"\s*FORMAT\s*\(", cleaned, re.IGNORECASE):
-            return None
-        # FORMAT(<expr>, "<fmt>") — expr is a Table[col] or a simple aggregate.
-        m = re.fullmatch(
-            r'\s*FORMAT\s*\(\s*(.+?)\s*,\s*"([^"]*)"\s*\)\s*',
-            cleaned,
-            re.IGNORECASE | re.DOTALL,
-        )
-        if not m:
-            return None
-        expr, fmt = m.group(1).strip(), m.group(2).strip()
-        # Resolve the inner expr for scalar context (bare Table[col] → source.col,
-        # NOT SUM-wrapped; aggregates delegated as-is).
-        inner = self._resolve_scalar_inner(expr)
-        if not inner:
-            return None
-        return {"inner": inner, "fmt": fmt}
-
-    def _translate_format_func(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        inner, fmt = match["inner"], match["fmt"]
-        spec = self._FORMAT_MAP.get(fmt) or self._FORMAT_MAP.get(fmt.upper())
-        if not spec:
-            # Percent formats (contain %) → multiply *100 and format_number.
-            if "%" in fmt:
-                decimals = fmt.count("0", fmt.find(".")) if "." in fmt else 0
-                return f"CONCAT(format_number({inner} * 100, {decimals}), '%')", ""
-            # Currency (leading $/€/£) → format_number with 2 decimals + symbol.
-            cur = re.match(r"\s*([$€£])", fmt)
-            if cur:
-                return f"CONCAT('{cur.group(1)}', format_number({inner}, 2))", ""
-            # Unknown format code: keep the value unformatted rather than lose the
-            # measure (display formatting isn't essential in a UC metric view).
-            return inner, ""
-        kind, arg = spec
-        if kind == "date":
-            return f"date_format({inner}, '{arg}')", ""
-        if kind == "number":
-            return f"format_number({inner}, {arg})", ""
-        return inner, ""
-
     def _translate_calculate_measure_ref(
         self, match: dict, dax: str, table_key: str
     ) -> tuple[str | None, str]:
@@ -952,7 +925,7 @@ class DaxTranslator(DaxConditionMixin):
             r = refs[0]
             extra = self._parse_calculate_filters(r["filter_text"], table_key)
             if extra is None:
-                return None, f'Untranslatable CALCULATE filter: {r["filter_text"]}'
+                return translate_ref(self, r, table_key)
             sql = self._resolve_measure_ref(r["ref_name"], extra)
             return (sql, "") if sql else (None, f'Cannot resolve [{r["ref_name"]}]')
         result = match["cleaned"]
@@ -1013,10 +986,10 @@ class DaxTranslator(DaxConditionMixin):
         if not inner:
             return None, "Could not extract DIVIDE args after resolution"
         num_sql, den_sql = inner
-        num_s = num_sql.strip()
-        num_w = f"({num_s})" if "+" in num_s or "-" in num_s else num_s
-        final = f"{num_w} / NULLIF({den_sql.strip()}, 0)"
-        return self._resolve_remaining_dax(final), ""
+        final, reason = divide_or_reason(
+            num_sql.strip(), den_sql.strip(), divide_alternate(expr)
+        )
+        return (self._resolve_remaining_dax(final), "") if final else (None, reason)
 
     def _translate_sumx_parts(
         self, match: dict, dax: str, table_key: str
@@ -1115,11 +1088,10 @@ class DaxTranslator(DaxConditionMixin):
         num_sql = self._substitute_vars(num_expr.strip(), var_map)
         den_sql = self._substitute_vars(den_expr.strip(), var_map)
         if num_sql and den_sql:
-            num_wrapped = (
-                f"({num_sql})" if "+" in num_sql or "-" in num_sql else num_sql
+            final, reason = divide_or_reason(
+                num_sql, den_sql, divide_alternate(divide_text)
             )
-            final = f"{num_wrapped} / NULLIF({den_sql}, 0)"
-            return self._resolve_remaining_dax(final), ""
+            return (self._resolve_remaining_dax(final), "") if final else (None, reason)
         return None, "DIVIDE references variables not found"
 
     def _translate_divide(
@@ -1133,7 +1105,7 @@ class DaxTranslator(DaxConditionMixin):
         num_result = self.translate_expression(num_dax.strip(), table_key)
         den_result = self.translate_expression(den_dax.strip(), table_key)
         if num_result and den_result:
-            return f"{num_result} / NULLIF({den_result}, 0)", ""
+            return divide_or_reason(num_result, den_result, divide_alternate(raw))
         return None, "DIVIDE sub-expression not translatable"
 
     # ── Helpers ──────────────────────────────────────────────────────────
@@ -1254,64 +1226,8 @@ class DaxTranslator(DaxConditionMixin):
 
     @staticmethod
     def _preclean_dax(dax: str) -> str:
-        """PROP-6: strip DAX comments and normalize BLANK() before translation.
-
-        - Remove ``//`` and ``--`` line comments (DAX allows both); left in, an
-          inline ``-- Denominator`` leaks into the emitted SQL and comments out the
-          rest of the line.
-        - Remove ``/* ... */`` block comments.
-        - Replace standalone ``BLANK()`` with ``NULL`` (emitted literally it is not
-          valid Spark SQL).
-        """
-        if not dax:
-            return dax
-        dax = re.sub(r"/\*.*?\*/", " ", dax, flags=re.DOTALL)
-        cleaned_lines = []
-        for line in dax.split("\n"):
-            line = re.sub(r"//.*$", "", line)
-            line = re.sub(r"--.*$", "", line)
-            cleaned_lines.append(line)
-        dax = "\n".join(cleaned_lines)
-        # BLANK() → NULL, but ONLY when it's part of a larger expression. A measure
-        # that is *only* BLANK() is a display placeholder — leave it for the
-        # quick-reject matcher to drop (converting it to bare NULL would hide it).
-        if dax.strip().upper() not in ("BLANK()", "BLANK ()"):
-            dax = re.sub(r"\bBLANK\s*\(\s*\)", "NULL", dax, flags=re.IGNORECASE)
-
-        # Strip slicer-scalar date-window scaffolding vars. Many real-world ratio
-        # measures prefix the real formula with:
-        #     var std = CALCULATE([F_Start_date])
-        #     var etd = CALCULATE([F_End_date])
-        # These reference dynamic date-picker measures ([F_Start_date] etc.) that
-        # are NOT translatable and NOT used by the ratio aggregation — but left in,
-        # they poison the LLM translation (leftover [F_Start_date] trips the
-        # DAX-construct validator) and block the ~36 ratios underneath. Drop any
-        # `var <n> = ...` line whose body references only these window pickers,
-        # AND drop bare references to them elsewhere. Only touches measures that
-        # actually contain the window-picker names, so normal DAX is untouched.
-        if re.search(r"F_Start_date|F_End_date|PY_Start_date|PY_End_date", dax, re.I):
-            _picker = re.compile(
-                r"F_Start_date|F_End_date|PY_Start_date|PY_End_date", re.I
-            )
-            kept = []
-            dropped_vars: set[str] = set()
-            for line in dax.split("\n"):
-                vm = re.match(r"\s*var\s+(\w+)\s*=\s*(.+)$", line, re.IGNORECASE)
-                if (
-                    vm
-                    and _picker.search(vm.group(2))
-                    and not re.search(
-                        r"\b(SUM|SUMX|COUNT|AVERAGE|MIN|MAX)\s*\(", vm.group(2), re.I
-                    )
-                ):
-                    dropped_vars.add(vm.group(1))  # e.g. std, etd
-                    continue  # drop the scaffolding var line
-                kept.append(line)
-            dax = "\n".join(kept)
-            # remove now-dangling references to the dropped vars (bare tokens)
-            for v in dropped_vars:
-                dax = re.sub(rf"(?<![\w.])\b{re.escape(v)}\b(?![\w.(])", "", dax)
-        return dax
+        """PROP-6: strip DAX comments and normalize BLANK() before translation."""
+        return preclean_dax(dax)
 
     @staticmethod
     def _extract_divide_args(text: str) -> tuple[str, str] | None:
@@ -1321,10 +1237,7 @@ class DaxTranslator(DaxConditionMixin):
         denominator is 0/blank). We must split on BOTH top-level commas and return
         only args 1 and 2 — otherwise the denominator captures ``den, alt_result``
         and downstream produces malformed ``NULLIF(den, alt, 0)`` (invalid SQL, 3
-        args). The alt_result is intentionally dropped: our emitted
-        ``x / NULLIF(y, 0)`` already yields NULL on a zero denominator, matching
-        DAX's blank-on-zero semantics closely enough (a non-NULL alt is a rare
-        edge we do not model).
+        args). The alternate result is read separately by ``divide_alternate``.
         """
         m = re.search(r"DIVIDE\s*\(", text, re.IGNORECASE)
         if not m:
@@ -1439,8 +1352,12 @@ class DaxTranslator(DaxConditionMixin):
         conditions = []
         for part in split_top_level_args(filter_text):
             part = part.strip()
-            if not part or part.upper().startswith("ALL("):
+            if not part:
                 continue
+            if part.upper().startswith("ALL("):
+                # Removing filter context is not a row filter: the measure is not the same
+                # measure with the filter left out (see sql_measure_sanitizer, 1c).
+                return None
             fm = re.match(
                 r"FILTER\s*\(\s*(\w+)\s*,\s*(.+)\s*\)\s*$",
                 part,
@@ -1451,6 +1368,21 @@ class DaxTranslator(DaxConditionMixin):
                 return None
             conditions.append(cond)
         return conditions
+
+    def _keepfilters_accepted(self, predicate: str, table_key: str) -> bool:
+        """Whether a KEEPFILTERS predicate may be unwrapped: it reads the fact's own columns,
+        or only tables the model does not describe. A predicate on a model dimension stays
+        wrapped (refused): its column is not a fact column, and the view has no join to it.
+        """
+        others = {t.lower() for t in dax_table_names(predicate)} - {table_key.lower()}
+        if not others:
+            return True
+        related = {
+            str(r.get(end) or "").lower()
+            for r in self._relationships
+            for end in ("from_table", "to_table")
+        }
+        return not others & (related | {k.lower() for k in self._dim_alias_map})
 
     def _resolve_measure_ref(
         self, ref_name: str, extra_filters: list[str]
@@ -1519,9 +1451,19 @@ class DaxTranslator(DaxConditionMixin):
                     comma_pos = pos
                 pos += 1
             if comma_pos is not None:
-                num = sql[start:comma_pos].strip()
-                den = sql[comma_pos + 1 : pos].strip()
-                replacement = f"{num} / NULLIF({den}, 0)"
+                # DIVIDE(a, b[, alt]): the alternate result is kept (sql_division), not
+                # folded into the denominator. A non-constant one leaves the DIVIDE as it
+                # is, and the guards refuse the measure.
+                args = split_top_level_args(sql[start:pos])
+                if len(args) > 3:
+                    break
+                replacement, _reason = divide_or_reason(
+                    args[0].strip(),
+                    args[1].strip(),
+                    args[2].strip() if len(args) == 3 else None,
+                )
+                if replacement is None:
+                    break
                 sql = sql[: m.start()] + replacement + sql[pos + 1 :]
         return sql
 

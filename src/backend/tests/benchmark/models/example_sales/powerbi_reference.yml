@@ -1,0 +1,58 @@
+# What a live run of example_sales compares with Power BI.
+#
+# The Power BI side of every cell is the published model's own measure, read
+# with executeQueries: `compare-powerbi` builds the DAX query from the measure
+# name and the columns below, so no DAX is written here. The view side is
+# MEASURE(<measure>) of the deployed metric view, grouped by the same dimensions.
+#
+# `dimensions` names, for each view dimension a check groups by, the Power BI
+# column that holds the same values: the view's date_month is the month of the
+# calendar date, which the model has as Dim_Calendar[year_month].
+#
+# The groupings are the ones of reference_sql.yml: a total and a monthly
+# group-by each; Net Revenue YTD and Net Revenue PY by month only, because the
+# view's window measures are read by month.
+#
+# Revenue vs Target % divides by the total of Sales_Targets, a table with no
+# relationship: the fact view holds it as a constant column of its source.
+
+model: example_sales
+
+dimensions:
+  date_month: Dim_Calendar[year_month]
+
+measures:
+  Order Count:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}
+  Gross Revenue:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}
+  Net Revenue:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}
+  Avg Order Value:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}
+  Discount %:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}
+  Old Margin %:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}
+  Net Revenue YTD:
+    checks:
+      - {name: by month, group_by: [date_month]}
+  Net Revenue PY:
+    checks:
+      - {name: by month, group_by: [date_month]}
+  Revenue vs Target %:
+    checks:
+      - {name: total, group_by: []}
+      - {name: by month, group_by: [date_month]}

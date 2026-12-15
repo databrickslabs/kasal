@@ -166,6 +166,8 @@ def main() -> None:
         catalog=args.catalog,
         schema=args.schema,
     )
+    # The target the names were written for (metric_view_utils.config_target).
+    config["config_target"] = {"catalog": args.catalog, "schema": args.schema}
 
     # Print per-key summary
     for key, val in config.items():

@@ -20,6 +20,15 @@ are 4xx responses that pass a ``ValueError``'s text through as the client messag
 ``BadRequestError`` raised by the service with a message written for the client::
 
     uv run python tests/unit/architecture/test_no_exception_text_in_http_errors.py --update
+
+A service can leak the same way without an ``HTTPException``: a bare
+``KasalError(detail=f"Failed: {e}")`` is a 500 whose body the global handler
+sends as it is. ``POST /executions`` returned database and model-resolution
+errors like that. So the same shapes are flagged for ``KasalError`` (the base
+class only: its subclasses are 4xx refusals written for the client) in the
+packages listed in ``KASAL_ERROR_CLEAN``, with no baseline: those are clean and
+stay clean. The rest of ``src`` still has such sites (58 in 13 files when this
+was added); add a package to the list once its own are fixed.
 """
 
 from __future__ import annotations
@@ -37,26 +46,30 @@ except ImportError:  # run as a script for --update
 BACKEND = pathlib.Path(__file__).resolve().parents[3]
 API = BACKEND / "src" / "api"
 BASELINE = pathlib.Path(__file__).with_name("http_exception_text_baseline.json")
+#: Packages with no ``KasalError`` built from a caught exception. No baseline.
+KASAL_ERROR_CLEAN = (BACKEND / "src" / "services" / "execution",)
 
 
 def _mentions(node: ast.AST, names: set[str]) -> bool:
     return any(isinstance(n, ast.Name) and n.id in names for n in ast.walk(node))
 
 
-def _is_http_exception(call: ast.Call) -> bool:
+def _raises(call: ast.Call, exception: str) -> bool:
     func = call.func
     name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-    return name == "HTTPException"
+    return name == exception
 
 
-def _detail(call: ast.Call) -> ast.AST | None:
+def _detail(call: ast.Call, position: int) -> ast.AST | None:
     for keyword in call.keywords:
         if keyword.arg == "detail":
             return keyword.value
-    return call.args[1] if len(call.args) > 1 else None
+    return call.args[position] if len(call.args) > position else None
 
 
-def _leaks(tree: ast.AST) -> int:
+def _leaks(tree: ast.AST, exception: str = "HTTPException") -> int:
+    # ``detail`` is HTTPException's second positional and KasalError's first.
+    position = 1 if exception == "HTTPException" else 0
     hits = 0
     for handler in ast.walk(tree):
         if not isinstance(handler, ast.ExceptHandler) or not handler.name:
@@ -64,9 +77,9 @@ def _leaks(tree: ast.AST) -> int:
         names = {handler.name}
         for statement in handler.body:
             for node in ast.walk(statement):
-                if not isinstance(node, ast.Call) or not _is_http_exception(node):
+                if not isinstance(node, ast.Call) or not _raises(node, exception):
                     continue
-                detail = _detail(node)
+                detail = _detail(node, position)
                 if detail is not None and _mentions(detail, names):
                     hits += 1
     return hits
@@ -96,6 +109,39 @@ except OSError as e:
     raise HTTPException(status_code=500, detail="Internal error")
 """
     assert _leaks(ast.parse(source)) == 3
+
+
+def test_the_detector_sees_a_kasal_error_and_not_its_subclasses():
+    source = """
+try:
+    pass
+except Exception as e:
+    raise KasalError(detail=f"Failed to create execution: {str(e)}")
+except OSError as e:
+    raise KasalError(f"Failed: {e}", status_code=503)
+except KeyError as e:
+    raise BadRequestError(f"Unknown key {e}")
+except ValueError as e:
+    logger.exception("create failed for %s", run_id)
+    raise KasalError(f"Failed to create execution {run_id}") from e
+"""
+    assert _leaks(ast.parse(source), "KasalError") == 2
+
+
+def test_no_kasal_error_carries_exception_text_where_that_was_fixed():
+    leaking = {
+        path.relative_to(BACKEND).as_posix(): hits
+        for package in KASAL_ERROR_CLEAN
+        for path in sorted(package.rglob("*.py"))
+        if (hits := _leaks(ast.parse(path.read_text()), "KasalError"))
+    }
+    assert not leaking, (
+        "KasalError built from the caught exception (a 500 whose body is the "
+        f"exception's text): {leaking}\n\nLog it with logger.exception(...) "
+        "and raise a fixed message carrying an id the user can quote; for a "
+        "client error, raise BadRequestError / NotFoundError with a message "
+        "written for the client."
+    )
 
 
 def test_no_router_gains_an_exception_text_leak():

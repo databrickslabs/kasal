@@ -159,3 +159,36 @@ def routed_to(maker):
             yield session
 
     return routed
+
+
+#: Settings saved on a crew that every launcher of it must carry into the run.
+HIERARCHICAL_WITH_REASONING = {
+    "process": "hierarchical",
+    "manager_llm": "manager-model",
+    "reasoning": True,
+    "reasoning_llm": "reasoning-model",
+    "reasoning_config": {"reasoning_effort": "high"},
+}
+#: The same settings as the run's ``inputs`` carry them.
+HIERARCHICAL_WITH_REASONING_INPUTS = {
+    "process": "hierarchical",
+    "manager_llm": "manager-model",
+    "reasoning_llm": "reasoning-model",
+    "reasoning_config": {"reasoning_effort": "high"},
+}
+
+
+async def save_on_crew(maker, crew_id=A_CREW, **fields) -> None:
+    """Save ``fields`` on a seeded crew row, as editing the crew would."""
+    async with maker() as session:
+        crew = await session.get(Crew, crew_id)
+        for name, value in fields.items():
+            setattr(crew, name, value)
+        await session.commit()
+
+
+async def delete_task(maker, task_id=A_WRITE) -> None:
+    """Delete a task row the crew still lists: the crew can no longer run whole."""
+    async with maker() as session:
+        await session.delete(await session.get(Task, task_id))
+        await session.commit()

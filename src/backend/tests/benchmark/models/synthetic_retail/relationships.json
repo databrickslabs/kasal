@@ -1,0 +1,56 @@
+[
+  {
+    "from_table": "Sales",
+    "from_column": "product_id",
+    "to_table": "Product",
+    "to_column": "product_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Sales",
+    "from_column": "store_id",
+    "to_table": "Store",
+    "to_column": "store_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Sales",
+    "from_column": "order_date",
+    "to_table": "Calendar",
+    "to_column": "date",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Returns",
+    "from_column": "product_id",
+    "to_table": "Product",
+    "to_column": "product_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Returns",
+    "from_column": "store_id",
+    "to_table": "Store",
+    "to_column": "store_id",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  },
+  {
+    "from_table": "Returns",
+    "from_column": "return_date",
+    "to_table": "Calendar",
+    "to_column": "date",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  }
+]

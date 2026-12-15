@@ -345,10 +345,10 @@ async def get_embedding(
                                     "No embedding data found in Databricks response"
                                 )
                                 return None
-                        elif response.status == 401:
+                        elif response.status in (401, 403):
                             # Token expired, try to refresh and retry once
                             embedding_logger.warning(
-                                "Received 401 error, attempting to refresh token and retry"
+                                "Received 401/403 (token rejected), attempting to refresh token and retry"
                             )
                             try:
                                 # Re-resolve auth to pick up a refreshed token.

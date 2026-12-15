@@ -1,0 +1,571 @@
+{
+  "schema_version": 1,
+  "model": "sales_returns_sample",
+  "date": "2026-12-10",
+  "kasal_commit": "cd488d77e",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 47,
+  "business_translated": 23,
+  "business_share_translated": 48.9,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 8,
+  "business_translated_with_stated_difference": 12,
+  "business_translated_approximated": 3,
+  "measures_in_scope": 58,
+  "translated": 23,
+  "translated_exact": 8,
+  "translated_with_stated_difference": 12,
+  "translated_approximated": 3,
+  "approximated_at_or_above_bar": null,
+  "untranslated": 35,
+  "untranslated_by_reason": {
+    "FORMAT function (display-only)": 7,
+    "RANKX over a dimension: a metric view ranks the rows of a query, not the members, so no view form; set static_ranks to rank the members in the source over all data": 4,
+    "SELECTEDVALUE of what-if parameter % Return Rate[% Return Rate]: no value. Set the what_if_values option, e.g. {\"% Return Rate\": <number>}": 1,
+    "a text literal (display only, not a number)": 2,
+    "depends on [% Return Rate Value], which is not translated": 2,
+    "depends on [Product Top N], which is not translated": 3,
+    "depends on [ProductR Top N], which is not translated": 2,
+    "depends on [Store Top N], which is not translated": 2,
+    "depends on [StoreR Top N], which is not translated": 2,
+    "depends on [WIF Forecast], which is not translated": 1,
+    "depends on [WIF Profit], which is not translated": 1,
+    "depends on [WIF Same], which is not translated": 1,
+    "depends on [WIF Units Returned Average], which is not translated": 1,
+    "depends on [WIF Units Returned Difference], which is not translated": 1,
+    "reads [wif_adjusted_units_returned], which is not translated in this view": 1,
+    "reads [wif_forecast], which is not translated in this view": 1,
+    "reads [wif_profit], which is not translated in this view": 1,
+    "return_rate is not one aggregate: a window applies to one aggregate only": 1,
+    "uses a measure with removed filter context that is not in this view": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "arithmetic": {
+      "business": true,
+      "in_scope": 20,
+      "translated": 11,
+      "at_or_above_bar": null
+    },
+    "calculate_filter": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "context_removal": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 2,
+      "at_or_above_bar": null
+    },
+    "rank": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "time_intelligence": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "what_if": {
+      "business": true,
+      "in_scope": 11,
+      "translated": 2,
+      "at_or_above_bar": null
+    },
+    "display": {
+      "business": false,
+      "in_scope": 10,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "selected_value": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 0.12,
+  "measures": [
+    {
+      "name": "Net Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "RANKX over a dimension: a metric view ranks the rows of a query, not the members, so no view form; set static_ranks to rank the members in the source over all data",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Product Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Sales Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Product Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Last 2 Months Net Sales",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Net Sales PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Store Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "RANKX over a dimension: a metric view ranks the rows of a query, not the members, so no view form; set static_ranks to rank the members in the source over all data",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Sales Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Store Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Store Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Variance",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Net Sales PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Net Sales Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Net Sales PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Net Sales Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Sold Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Units Sold PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Sold Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Last 2 Months Returns",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Returns PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Returns Variance",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Returns PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Returns Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Returns PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Returned",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Returned Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Units Returned PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Returns Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "ProductR Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "RANKX over a dimension: a metric view ranks the rows of a query, not the members, so no view form; set static_ranks to rank the members in the source over all data",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Returns Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [ProductR Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Returns Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [ProductR Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "StoreR Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "RANKX over a dimension: a metric view ranks the rows of a query, not the members, so no view form; set static_ranks to rank the members in the source over all data",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Returns Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [StoreR Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [StoreR Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Return Rate",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "% Return Rate Value",
+      "class": "selected_value",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "SELECTEDVALUE of what-if parameter % Return Rate[% Return Rate]: no value. Set the what_if_values option, e.g. {\"% Return Rate\": <number>}",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Units Returned Average], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned Average",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Units Returned Difference], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned Difference",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "uses a measure with removed filter context that is not in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned_1",
+      "class": "what_if",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "ALLSELECTED('Calendar'[Date]) read as ALL('Calendar'[Date]); the value ignores the query's grouping and filter on Date_month. Equal to Power BI where nothing outside the visual (a slicer, a page or report filter) filters 'Calendar'[Date]; with such a filter Power BI keeps the selection and this view does not"
+    },
+    {
+      "name": "WIF Units Returned_2",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "reads [wif_adjusted_units_returned], which is not translated in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [% Return Rate Value], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Net Sales",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [% Return Rate Value], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Price per Unit",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Profit",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Same], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "through [WIF Units Returned_1]: ALLSELECTED('Calendar'[Date]) read as ALL('Calendar'[Date]); the value ignores the query's grouping and filter on Date_month. Equal to Power BI where nothing outside the visual (a slicer, a page or report filter) filters 'Calendar'[Date]; with such a filter Power BI keeps the selection and this view does not"
+    },
+    {
+      "name": "WIF Adjusted Sales",
+      "class": "what_if",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "through [WIF Units Returned_1]: ALLSELECTED('Calendar'[Date]) read as ALL('Calendar'[Date]); the value ignores the query's grouping and filter on Date_month. Equal to Power BI where nothing outside the visual (a slicer, a page or report filter) filters 'Calendar'[Date]; with such a filter Power BI keeps the selection and this view does not"
+    },
+    {
+      "name": "WIF Sales",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Same",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "return_rate is not one aggregate: a window applies to one aggregate only",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Forecast",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Profit], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Total Forecast",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "reads [wif_forecast], which is not translated in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Total Profit",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "reads [wif_profit], which is not translated in this view",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [WIF Forecast], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Profit Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Total Return Rate",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Association",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "depends on [Product Top N], which is not translated",
+      "stated_difference": null
+    },
+    {
+      "name": "Info Tooltip",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a text literal (display only, not a number)",
+      "stated_difference": null
+    },
+    {
+      "name": "Lift Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Info Tooltip 2",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a text literal (display only, not a number)",
+      "stated_difference": null
+    }
+  ]
+}

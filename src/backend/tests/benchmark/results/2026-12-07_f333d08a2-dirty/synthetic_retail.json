@@ -1,0 +1,268 @@
+{
+  "schema_version": 1,
+  "model": "synthetic_retail",
+  "date": "2026-12-07",
+  "kasal_commit": "f333d08a2-dirty",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "measures_in_scope": 34,
+  "translated": 17,
+  "untranslated": 17,
+  "untranslated_by_reason": {
+    "FORMAT function (display-only)": 1,
+    "No matching pattern": 5,
+    "SELECTEDVALUE+SWITCH (parameterized)": 1,
+    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.": 6,
+    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation.": 1,
+    "cross-fact: its columns span the tables Returns, Sales": 2,
+    "reads columns that are in no table of the input: netvalue": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "run_time_seconds": 0.03,
+  "measures": [
+    {
+      "name": "Sales Amount",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Total Cost",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Units Sold",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Order Lines",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Distinct Customers",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Average Unit Price",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Largest Order Line",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Gross Margin",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Gross Margin %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Average Selling Price",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales per Customer",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Discounted Sales",
+      "class": "iterator",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Online Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Store Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Online Sales %",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Bike Sales",
+      "class": "calculate_filter",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+    },
+    {
+      "name": "Large Order Sales",
+      "class": "calculate_filter",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+    },
+    {
+      "name": "Returned Online Units",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales All Channels",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+    },
+    {
+      "name": "Share of All Products",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+    },
+    {
+      "name": "Sales YTD",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX function). Original DAX needs manual translation."
+    },
+    {
+      "name": "Sales PY",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales YoY %",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales Previous Month",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+    },
+    {
+      "name": "Sales Rolling 3 Months",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation."
+    },
+    {
+      "name": "Margin Band",
+      "class": "switch",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Selected Metric",
+      "class": "switch",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "SELECTEDVALUE+SWITCH (parameterized)"
+    },
+    {
+      "name": "Channel Weighted Sales",
+      "class": "switch",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    },
+    {
+      "name": "Returned Units",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Return Rate",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Returns, Sales"
+    },
+    {
+      "name": "Net Sales After Returns",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Returns, Sales"
+    },
+    {
+      "name": "Net Value (renamed columns)",
+      "class": "renamed_column",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "reads columns that are in no table of the input: netvalue"
+    },
+    {
+      "name": "Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Margin Colour",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern"
+    }
+  ]
+}

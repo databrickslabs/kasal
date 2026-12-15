@@ -43,7 +43,7 @@ from src.utils.user_context import GroupContext
 
 MODULE = "src.services.scheduling.scheduler"
 BUILD = "src.services.scheduling.saved_targets.project_saved_crew"
-LOOKUP = "src.services.catalog.run_lookup.crew_for_run"
+LOOKUP = "src.services.catalog.crew_run_config.crew_for_run"
 CREW_ID = uuid.UUID("6f0c2a52-1b7e-4b8e-9c3a-2f6d7e8a9b10")
 FLOW_ID = uuid.UUID("0d3f8e1a-7c2b-4d5e-8f9a-1b2c3d4e5f60")
 GROUP = "team-a"
@@ -57,6 +57,15 @@ SAVED_AGENTS = {
     }
 }
 SAVED_TASKS = {"report": {"description": "Write the report", "agent": "analyst"}}
+
+# What ``project_saved_crew`` answers for it: the run of the crew as saved.
+SAVED_CREW = CrewConfig(
+    agents_yaml=SAVED_AGENTS,
+    tasks_yaml=SAVED_TASKS,
+    inputs={"process": "sequential"},
+    execution_type="crew",
+    crew_id=str(CREW_ID),
+)
 
 # The same crew as the run row stores it: masked.
 MASKED_AGENTS = {
@@ -116,7 +125,7 @@ class TestScheduleFromARun:
     @pytest.mark.asyncio
     async def test_a_saved_crew_run_is_scheduled_by_reference(self):
         service = _service(_run(crew_id=CREW_ID))
-        with patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))):
+        with patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)):
             created = await _create(service, _request(timezone="Europe/Berlin"))
 
         assert created["crew_id"] == CREW_ID
@@ -162,7 +171,7 @@ class TestScheduleFromARun:
             "inputs": {"api_key": REDACTED_PLACEHOLDER},
         }
         service = _service(_run(crew_id=CREW_ID, inputs=inputs))
-        with patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))):
+        with patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)):
             with pytest.raises(BadRequestError) as caught:
                 await _create(service, _request())
         assert caught.value.detail == saved_targets.MASKED_INPUTS_REFUSAL
@@ -180,12 +189,12 @@ class TestScheduleFromARun:
             },
         }
         service = _service(_run(crew_id=CREW_ID, inputs=inputs))
-        with patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))):
+        with patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)):
             created = await _create(service, _request())
         assert created["inputs"]["max_tokens"] == "4000"
 
         inputs["inputs"] = {"max_tokens": REDACTED_PLACEHOLDER}
-        with patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))):
+        with patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)):
             with pytest.raises(BadRequestError):
                 await _create(
                     _service(_run(crew_id=CREW_ID, inputs=inputs)), _request()
@@ -202,7 +211,7 @@ class TestScheduleFromARun:
             }
         )
         service = _service(_run(crew_id=CREW_ID, inputs=stored))
-        with patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))):
+        with patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)):
             created = await _create(service, _request())
         assert created["inputs"] == {"topic": "sales", "max_tokens": "4000"}
 
@@ -223,7 +232,7 @@ class TestScheduleFromARun:
     async def test_the_next_run_is_on_the_requested_clock(self):
         service = _service(_run(crew_id=CREW_ID))
         with (
-            patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))),
+            patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)),
             patch(f"{MODULE}.calculate_next_run_from_last") as next_run,
         ):
             next_run.return_value = datetime(2026, 10, 18, 7, 0)
@@ -286,7 +295,7 @@ async def _fire(session, schedule):
             "src.services.execution.harness_choice.resolve_run_harness",
             new=AsyncMock(return_value=SimpleNamespace(value="kasal")),
         ),
-        patch(BUILD, new=AsyncMock(return_value=(SAVED_AGENTS, SAVED_TASKS))),
+        patch(BUILD, new=AsyncMock(return_value=SAVED_CREW)),
     ):
         name.return_value = {"name": "Nightly report"}
         await SchedulerService(session).run_schedule_job(

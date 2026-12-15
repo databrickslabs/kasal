@@ -1032,6 +1032,7 @@ class TestTryRefreshToken:
         mock_auth = MagicMock()
         mock_auth.token = "new-token"
         mock_auth.auth_method = "pat"
+        mock_auth.renew = None  # a static PAT: no per-use renewal
 
         with patch(
             "src.utils.databricks_auth.get_auth_context", return_value=MagicMock()
@@ -1042,7 +1043,10 @@ class TestTryRefreshToken:
 
             # Run in thread pool (no running loop)
             with patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")):
-                with patch("asyncio.run", return_value=mock_auth):
+                with patch(
+                    "src.services.tools.async_bridge.run_async_with_context",
+                    return_value=mock_auth,
+                ):
                     result = llm._try_refresh_token()
         assert result is True
         assert llm.api_key == "new-token"
@@ -1057,9 +1061,13 @@ class TestTryRefreshToken:
 
         mock_auth = MagicMock()
         mock_auth.token = "current-token"  # same token
+        mock_auth.renew = None
 
         with patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")):
-            with patch("asyncio.run", return_value=mock_auth):
+            with patch(
+                "src.services.tools.async_bridge.run_async_with_context",
+                return_value=mock_auth,
+            ):
                 result = llm._try_refresh_token()
         assert result is False
 
@@ -1071,13 +1079,17 @@ class TestTryRefreshToken:
             llm = DatabricksRetryLLM(model="databricks/test-model")
 
         with patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")):
-            with patch("asyncio.run", side_effect=Exception("auth failed")):
+            with patch(
+                "src.services.tools.async_bridge.run_async_with_context",
+                side_effect=Exception("auth failed"),
+            ):
                 result = llm._try_refresh_token()
         assert result is False
 
     @patch.object(DatabricksRetryLLM, "_get_crew_logger")
     def test_try_refresh_token_with_running_loop(self, mock_crew_log):
-        """_try_refresh_token handles running event loop via ThreadPoolExecutor."""
+        """A running loop on the caller's thread does not change the refresh: the
+        lookup goes through the bounded bridge, never on the caller's loop."""
         mock_crew_log.return_value = MagicMock()
         with patch("litellm.request_timeout", 120.0):
             llm = DatabricksRetryLLM(model="databricks/test-model")
@@ -1086,21 +1098,20 @@ class TestTryRefreshToken:
         mock_auth = MagicMock()
         mock_auth.token = "fresh-token"
         mock_auth.auth_method = "spn"
+        mock_auth.renew = None
 
         mock_loop = MagicMock()
         mock_loop.is_running.return_value = True
 
         with patch("asyncio.get_running_loop", return_value=mock_loop):
-            with patch("concurrent.futures.ThreadPoolExecutor") as mock_executor_cls:
-                mock_future = MagicMock()
-                mock_future.result.return_value = mock_auth
-                mock_pool = MagicMock()
-                mock_pool.__enter__ = MagicMock(return_value=mock_pool)
-                mock_pool.__exit__ = MagicMock(return_value=False)
-                mock_pool.submit.return_value = mock_future
-                mock_executor_cls.return_value = mock_pool
+            with patch(
+                "src.services.tools.async_bridge.run_async_with_context",
+                return_value=mock_auth,
+            ) as bridge:
                 result = llm._try_refresh_token()
         assert result is True
+        assert llm.api_key == "fresh-token"
+        assert bridge.call_args.kwargs["timeout"] == 15
 
 
 class TestCallMethodMissingCoverage:

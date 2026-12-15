@@ -139,6 +139,17 @@ bundle README; it is never a refusal.
   `max_iter` governs instead. The same crew can therefore get a different
   budget depending on the harness. Nothing caps tool calls below that on
   either harness (the Databricks handler used to stop at 8 tool results).
+* **A repeated call.** The two harnesses stop a stuck loop differently. Kasal's
+  transport stubs a call batch it has just run with the same arguments and
+  drops the tools on the third repeat, and the task answers from what it has.
+  CrewAI 1.15 (`MAX_REPEATED_TOOL_CALLS`, not configurable) stops an agent that
+  makes the same call, with the same arguments and the same result, for the
+  fifth time in one execution. Kasal keeps that stop: the task raises
+  `ToolExecutionFailedError`, the run ends FAILED, and its error reads "...
+  Stopped because it is not making progress." No partial answer is kept. Tools
+  that poll a job (Genie, A2A, the MCP follow pairs, Power BI, metric views)
+  poll inside one call, so the agent sees one result; a tool whose answer
+  changes between calls is never stopped. See `harnesses/crewai/build.py`.
 * **A spent clock.** On both harnesses a task whose `max_execution_time` or run
   ceiling runs out ends with its partial answer under a `⚠️ Truncated` banner,
   and the run carries on. On CrewAI the cap is kept off `crewai.Agent`, whose own

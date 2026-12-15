@@ -25,6 +25,7 @@ import {
 import { toSession, toMessage, packExtras } from './messageCodec';
 import type { NamedSessionWire, MessageWire } from './messageCodec';
 import { getTabGroupId } from '../../../shared/api/tabGroup';
+import { LARGE_BODY_BYTES } from '../../../shared/ui/OversizedBody';
 
 const BASE = '/chat-history';
 
@@ -88,6 +89,17 @@ export async function renameSession(id: string, title: string): Promise<void> {
 const MESSAGES_PER_PAGE = 100;
 /** Runaway-loop guard: 50 pages = 5000 messages, far beyond any real session. */
 const MAX_MESSAGE_PAGES = 50;
+/**
+ * Characters of each message body a session list carries. A message can hold
+ * megabytes; the full body is fetched by id when the reader asks for it.
+ */
+export const MESSAGE_PREVIEW_CHARS = 20000;
+/**
+ * A message's generation_result (its A2UI surface) over this size is left out
+ * of a session list. It matches the size above which a surface is not drawn
+ * until "Show" anyway, so the list stub costs the reader nothing.
+ */
+export const RESULT_PREVIEW_CHARS = LARGE_BODY_BYTES;
 
 export async function getSessionMessages(sessionId: string): Promise<ChatMessage[]> {
   // Page through the whole session. A single page-0 fetch returned only the
@@ -97,13 +109,35 @@ export async function getSessionMessages(sessionId: string): Promise<ChatMessage
   for (let page = 0; page < MAX_MESSAGE_PAGES; page += 1) {
     const res = await getClient().get<{ messages: MessageWire[] }>(
       `${BASE}/sessions/${sessionId}/messages`,
-      { params: { page, per_page: MESSAGES_PER_PAGE } },
+      {
+        params: {
+          page,
+          per_page: MESSAGES_PER_PAGE,
+          preview_chars: MESSAGE_PREVIEW_CHARS,
+          result_preview_chars: RESULT_PREVIEW_CHARS,
+        },
+      },
     );
     const batch = res.data?.messages || [];
     all.push(...batch);
     if (batch.length < MESSAGES_PER_PAGE) break;
   }
   return all.map(toMessage);
+}
+
+/** Full-message reads in flight, so the inline "Show" and the pane share one. */
+const fullMessageReads = new Map<string, Promise<ChatMessage>>();
+
+/** One message in full (its untruncated body and result), for a "Show" action. */
+export function getFullSessionMessage(messageId: string): Promise<ChatMessage> {
+  const inFlight = fullMessageReads.get(messageId);
+  if (inFlight) return inFlight;
+  const read = getClient()
+    .get<MessageWire>(`${BASE}/messages/${encodeURIComponent(messageId)}`)
+    .then((res) => toMessage(res.data))
+    .finally(() => fullMessageReads.delete(messageId));
+  fullMessageReads.set(messageId, read);
+  return read;
 }
 
 // Card-only messages (crew cards, prompts) carry no text — the backend
@@ -209,10 +243,15 @@ function updatePayload(updates: Partial<ChatMessage>): Record<string, unknown> {
   // its text in storage and a page refresh restored a stale "Thinking..." line
   // sitting above the finished answer forever. The same applies to a run whose
   // answer is carried by an A2UI surface, which also blanks the text.
-  if (updates.content !== undefined) payload.content = updates.content;
+  // A truncated preview is not the message: never write it back over the body.
+  if (updates.content !== undefined && !updates.contentTruncated) payload.content = updates.content;
   if (updates.intent) payload.intent = updates.intent;
+  // The backend REPLACES generation_result. A list stub lacks the surface, so
+  // writing its envelope back would erase the stored one: only an update that
+  // brings its own resultData may write the envelope of a stubbed message.
   const extras = packExtras(updates);
-  if (extras) payload.generation_result = extras;
+  const stubOnly = updates.resultTruncated && updates.resultData === undefined;
+  if (extras && !stubOnly) payload.generation_result = extras;
   return payload;
 }
 

@@ -1,0 +1,618 @@
+# Reference values of the benchmark model sales_returns_sample, for a live run.
+#
+# Each check is plain SQL on the source tables of the model (the synthetic rows of
+# source_tables.sql), written from the meaning of the DAX measure. None of them reads
+# the translation or the metric views, so a difference is a difference between the
+# view and the source data.
+# This is NOT a comparison with Power BI: no Power BI model is involved, and the
+# sample's own data is not in this folder.
+#
+# A check returns one row per group: the columns named in group_by (view dimensions:
+# Date_month, the month of the sale; product; store), then `value`. The source
+# placeholder `main.kasal_bench_ms` is replaced by the scratch schema
+# for a run (see README.md). No check may end with `;`.
+#
+# Conventions of the DAX that the checks follow:
+#   - a sum over no row is BLANK (no row, or NULL): the check returns NULL or no row;
+#   - BLANK in arithmetic counts as 0, so BLANK + x = x and DIVIDE(BLANK, x, alt) = 0;
+#   - DIVIDE(x, y, alt) returns alt when y is BLANK or 0;
+#   - RANKX ranks by the value, ties share a rank and the next rank is skipped (Skip).
+#
+# Grain: a check is written at the grain where the measure is right by DAX meaning.
+#   - Previous-month measures: by Date_month only. At the total, PREVIOUSMONTH shifts
+#     every date of the filter, which is not a total of the view.
+#   - Rank measures: by the ranked dimension only (product or store, as ISINSCOPE picks
+#     it). The total of a rank is not a value of the measure.
+#   - Measures that remove the month filter (WIF Sales, Total Return Rate): total and
+#     by Date_month, where each month carries the unfiltered value.
+#   - The what-if value (% Return Rate Value, WIF Adjusted Net Sales): the value the run
+#     supplies (25), checked at the total and by month. The view states that the value
+#     is fixed; a different report value is a different measure.
+#
+# The month base B is the set of months with any sales row (the groups of the view).
+
+model: sales_returns_sample
+source: main.kasal_bench_ms (synthetic rows, source_tables.sql)
+
+measures:
+  Net Sales:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                 SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+          GROUP BY 1
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT p.Product AS product,
+                 SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+          JOIN main.kasal_bench_ms.src_product p ON s.ProductID = p.ProductID
+          GROUP BY p.Product
+
+  Units Sold:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                 SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+          GROUP BY 1
+
+  Returns:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                 SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+          GROUP BY 1
+
+  Units Returned:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(CASE WHEN s.Status = 'Returned' THEN s.Unit END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                 SUM(CASE WHEN s.Status = 'Returned' THEN s.Unit END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+          GROUP BY 1
+
+  WIF Sales:
+    # CALCULATE([Net Sales], ALL('Calendar'[Date].[Month])): the month filter is removed,
+    # so every month carries the Net Sales of all months.
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month, t.v AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          CROSS JOIN (SELECT SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_sales s) t
+
+  Net Sales PM:
+    # CALCULATE([Net Sales], PREVIOUSMONTH('Calendar'[Date])): by month only.
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month, p.v AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Units Sold PM:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month, p.v AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Returns PM:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month, p.v AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Units Returned PM:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month, p.v AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Returned' THEN s.Unit END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Last 2 Months Net Sales:
+    # [Net Sales] + [Net Sales PM]: BLANK + x = x; BLANK only when both are BLANK.
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN c.v IS NULL AND p.v IS NULL THEN NULL
+                      ELSE COALESCE(c.v, 0) + COALESCE(p.v, 0) END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Net Sales Variance:
+    # [Net Sales] - [Net Sales PM]
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN c.v IS NULL AND p.v IS NULL THEN NULL
+                      ELSE COALESCE(c.v, 0) - COALESCE(p.v, 0) END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Net Sales Variance %:
+    # DIVIDE([Net Sales], [Net Sales PM], 0) - 1: a BLANK or zero PM gives 0 - 1.
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN COALESCE(p.v, 0) = 0 THEN -1
+                      ELSE COALESCE(c.v, 0) / p.v - 1 END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Units Sold Variance %:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN COALESCE(p.v, 0) = 0 THEN -1
+                      ELSE COALESCE(c.v, 0) / p.v - 1 END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Last 2 Months Returns:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN c.v IS NULL AND p.v IS NULL THEN NULL
+                      ELSE COALESCE(c.v, 0) + COALESCE(p.v, 0) END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Returns Variance:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN c.v IS NULL AND p.v IS NULL THEN NULL
+                      ELSE COALESCE(c.v, 0) - COALESCE(p.v, 0) END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Returns Variance %:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN COALESCE(p.v, 0) = 0 THEN -1
+                      ELSE COALESCE(c.v, 0) / p.v - 1 END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Units Returned Variance %:
+    checks:
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month,
+                 CASE WHEN COALESCE(p.v, 0) = 0 THEN -1
+                      ELSE COALESCE(c.v, 0) / p.v - 1 END AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          LEFT JOIN (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                            SUM(CASE WHEN s.Status = 'Returned' THEN s.Unit END) AS v
+                     FROM main.kasal_bench_ms.src_sales s GROUP BY 1) c
+            ON c.Date_month = b.Date_month
+          LEFT JOIN (SELECT add_months(m.Date_month, 1) AS Date_month, m.v AS v
+                     FROM (SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                                  SUM(CASE WHEN s.Status = 'Returned' THEN s.Unit END) AS v
+                           FROM main.kasal_bench_ms.src_sales s
+                           GROUP BY 1) m) p
+            ON p.Date_month = b.Date_month
+
+  Return Rate:
+    # DIVIDE(ROUND(DIVIDE(Returns, SUM(Amount), 0) * 100, 0), 100, 0)
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT ROUND(COALESCE(
+                   COALESCE(SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END), 0)
+                   / NULLIF(SUM(s.Amount), 0), 0) * 100, 0) / 100 AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                 ROUND(COALESCE(
+                   COALESCE(SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END), 0)
+                   / NULLIF(SUM(s.Amount), 0), 0) * 100, 0) / 100 AS value
+          FROM main.kasal_bench_ms.src_sales s
+          GROUP BY 1
+
+  Total Return Rate:
+    # CALCULATE([Return Rate], ALL('Calendar'[Date].[Month])): every month carries the total.
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT ROUND(COALESCE(
+                   COALESCE(SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END), 0)
+                   / NULLIF(SUM(s.Amount), 0), 0) * 100, 0) / 100 AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT b.Date_month AS Date_month, t.v AS value
+          FROM (SELECT DISTINCT date_trunc('MONTH', s.Date) AS Date_month
+                FROM main.kasal_bench_ms.src_sales s) b
+          CROSS JOIN (SELECT ROUND(COALESCE(
+                        COALESCE(SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END), 0)
+                        / NULLIF(SUM(s.Amount), 0), 0) * 100, 0) / 100 AS v
+                      FROM main.kasal_bench_ms.src_sales s) t
+
+  WIF Price per Unit:
+    # DIVIDE([Net Sales], [Units Sold], 0)
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT CASE WHEN COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END), 0) = 0 THEN 0
+                      ELSE COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END), 0)
+                           / SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) END AS value
+          FROM main.kasal_bench_ms.src_sales s
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT date_trunc('MONTH', s.Date) AS Date_month,
+                 CASE WHEN COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END), 0) = 0 THEN 0
+                      ELSE COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END), 0)
+                           / SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) END AS value
+          FROM main.kasal_bench_ms.src_sales s
+          GROUP BY 1
+
+  WIF Adjusted Net Sales:
+    # (SUM(Unit) * price) - DIVIDE(SUM(Unit) * [% Return Rate Value], 1, 0) * price, with
+    # the value supplied for the what-if (25 %) and price = WIF Price per Unit.
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT t.u * t.p - t.u * (25 / 100.0) * t.p AS value
+          FROM (SELECT SUM(s.Unit) AS u,
+                       CASE WHEN COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END), 0) = 0 THEN 0
+                            ELSE COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END), 0)
+                                 / SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) END AS p
+                FROM main.kasal_bench_ms.src_sales s) t
+      - name: by month
+        group_by: [Date_month]
+        sql: |
+          SELECT t.m AS Date_month, t.u * t.p - t.u * (25 / 100.0) * t.p AS value
+          FROM (SELECT date_trunc('MONTH', s.Date) AS m,
+                       SUM(s.Unit) AS u,
+                       CASE WHEN COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END), 0) = 0 THEN 0
+                            ELSE COALESCE(SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END), 0)
+                                 / SUM(CASE WHEN s.Status = 'Sold' THEN s.Unit END) END AS p
+                FROM main.kasal_bench_ms.src_sales s
+                GROUP BY 1) t
+
+  "% Return Rate Value":
+    # SELECTEDVALUE of the what-if table, which the run fixes at 25: 25 / 100.
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT 25 / 100.0 AS value
+
+  Product Top N:
+    # RANKX(ALL(Product), [Net Sales]): by product, ties skipped. Products with sales only.
+    checks:
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT r.product AS product, RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS value
+          FROM (SELECT p.Product AS product,
+                       SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                FROM main.kasal_bench_ms.src_product p
+                JOIN main.kasal_bench_ms.src_sales s ON s.ProductID = p.ProductID
+                GROUP BY p.Product) r
+
+  Store Top N:
+    checks:
+      - name: by store
+        group_by: [store]
+        sql: |
+          SELECT r.store AS store, RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS value
+          FROM (SELECT t.Store AS store,
+                       SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                FROM main.kasal_bench_ms.src_store t
+                JOIN main.kasal_bench_ms.src_sales s ON s.StoreID = t.StoreID
+                GROUP BY t.Store) r
+
+  ProductR Top N:
+    # RANKX(ALL(Product), [Returns]): by product on the returned amount.
+    checks:
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT r.product AS product, RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS value
+          FROM (SELECT p.Product AS product,
+                       SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                FROM main.kasal_bench_ms.src_product p
+                JOIN main.kasal_bench_ms.src_sales s ON s.ProductID = p.ProductID
+                GROUP BY p.Product) r
+
+  StoreR Top N:
+    checks:
+      - name: by store
+        group_by: [store]
+        sql: |
+          SELECT r.store AS store, RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS value
+          FROM (SELECT t.Store AS store,
+                       SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                FROM main.kasal_bench_ms.src_store t
+                JOIN main.kasal_bench_ms.src_sales s ON s.StoreID = t.StoreID
+                GROUP BY t.Store) r
+
+  Product Sales Top 3:
+    # IF([Product Top N] < 4, [Net Sales], 0): the value, or 0 for the other products.
+    checks:
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT q.product AS product, CASE WHEN q.rk < 4 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.product AS product, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT p.Product AS product,
+                             SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_product p
+                      JOIN main.kasal_bench_ms.src_sales s ON s.ProductID = p.ProductID
+                      GROUP BY p.Product) r) q
+
+  Product Sales Other:
+    # IF([Product Top N] > 3, [Net Sales], 0)
+    checks:
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT q.product AS product, CASE WHEN q.rk > 3 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.product AS product, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT p.Product AS product,
+                             SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_product p
+                      JOIN main.kasal_bench_ms.src_sales s ON s.ProductID = p.ProductID
+                      GROUP BY p.Product) r) q
+
+  Store Sales Top 3:
+    # IF([Store Top N] < 4, [Net Sales], 0)
+    checks:
+      - name: by store
+        group_by: [store]
+        sql: |
+          SELECT q.store AS store, CASE WHEN q.rk < 4 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.store AS store, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT t.Store AS store,
+                             SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_store t
+                      JOIN main.kasal_bench_ms.src_sales s ON s.StoreID = t.StoreID
+                      GROUP BY t.Store) r) q
+
+  Store Sales Other:
+    # IF([Store Top N] > 3, [Net Sales], 0)
+    checks:
+      - name: by store
+        group_by: [store]
+        sql: |
+          SELECT q.store AS store, CASE WHEN q.rk > 3 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.store AS store, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT t.Store AS store,
+                             SUM(CASE WHEN s.Status = 'Sold' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_store t
+                      JOIN main.kasal_bench_ms.src_sales s ON s.StoreID = t.StoreID
+                      GROUP BY t.Store) r) q
+
+  Product Returns Top 3:
+    # IF([ProductR Top N] < 4, [Returns], 0)
+    checks:
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT q.product AS product, CASE WHEN q.rk < 4 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.product AS product, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT p.Product AS product,
+                             SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_product p
+                      JOIN main.kasal_bench_ms.src_sales s ON s.ProductID = p.ProductID
+                      GROUP BY p.Product) r) q
+
+  Product Returns Other:
+    # IF([ProductR Top N] > 3, [Returns], 0)
+    checks:
+      - name: by product
+        group_by: [product]
+        sql: |
+          SELECT q.product AS product, CASE WHEN q.rk > 3 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.product AS product, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT p.Product AS product,
+                             SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_product p
+                      JOIN main.kasal_bench_ms.src_sales s ON s.ProductID = p.ProductID
+                      GROUP BY p.Product) r) q
+
+  Returns Sales Top 3:
+    # IF([StoreR Top N] < 4, [Returns], 0)
+    checks:
+      - name: by store
+        group_by: [store]
+        sql: |
+          SELECT q.store AS store, CASE WHEN q.rk < 4 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.store AS store, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT t.Store AS store,
+                             SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_store t
+                      JOIN main.kasal_bench_ms.src_sales s ON s.StoreID = t.StoreID
+                      GROUP BY t.Store) r) q
+
+  Store Returns Other:
+    # IF([StoreR Top N] > 3, [Returns], 0)
+    checks:
+      - name: by store
+        group_by: [store]
+        sql: |
+          SELECT q.store AS store, CASE WHEN q.rk > 3 THEN q.v ELSE 0 END AS value
+          FROM (SELECT r.store AS store, r.v AS v,
+                       RANK() OVER (ORDER BY r.v DESC NULLS LAST) AS rk
+                FROM (SELECT t.Store AS store,
+                             SUM(CASE WHEN s.Status = 'Returned' THEN s.Amount END) AS v
+                      FROM main.kasal_bench_ms.src_store t
+                      JOIN main.kasal_bench_ms.src_sales s ON s.StoreID = t.StoreID
+                      GROUP BY t.Store) r) q

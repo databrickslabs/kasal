@@ -878,9 +878,9 @@ class TestParseCalculateFilters:
         )
         assert len(result) > 0
 
-    def test_all_removed(self, translator):
+    def test_all_removed_is_not_translatable(self, translator):
         result = translator._parse_calculate_filters("ALL(Sales)", "fact")
-        assert result == []
+        assert result is None
 
     def test_plain_condition(self, translator):
         result = translator._parse_calculate_filters('Sales[Type] = "B"', "fact")

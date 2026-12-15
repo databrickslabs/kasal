@@ -1,0 +1,180 @@
+name: Power BI migration benchmark
+
+# Manual only. The offline job needs nothing but the repository. The live job
+# needs a Databricks workspace, a SQL warehouse and a published Power BI model,
+# so it never runs on a push or a pull request.
+#
+# See src/docs/powerbi/benchmark.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Also run one model live (deploy, check, compare with Power BI)
+        type: boolean
+        default: false
+      model:
+        description: 'Live: the benchmark model (a folder of src/backend/tests/benchmark/models)'
+        type: string
+        default: example_sales
+      pbi_workspace_id:
+        description: 'Live: Power BI workspace id of the published model'
+        type: string
+        default: ''
+      pbi_dataset_id:
+        description: 'Live: Power BI dataset id of the published model'
+        type: string
+        default: ''
+      catalog:
+        description: 'Live: catalog of the scratch schema'
+        type: string
+        default: main
+      schema_name:
+        description: 'Live: scratch schema the metric views are deployed to'
+        type: string
+        default: kasal_benchmark
+      warehouse_id:
+        description: 'Live: SQL warehouse id'
+        type: string
+        default: ''
+      margin:
+        description: Points the share at the 90 % bar may fall
+        type: string
+        default: '2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+# Actions are pinned to full commit SHAs and the runner to ubuntu-24.04, as in
+# quality.yml.
+
+jobs:
+  offline:
+    name: Offline (deterministic translation, not reconciled)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/backend
+    env:
+      PYTHONPATH: ${{ github.workspace }}/packaging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          python-version: '3.11'
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: The committed results to compare with
+        id: previous
+        run: |
+          previous="$(uv run python -c 'from tests.benchmark import offline; print(offline.latest_results() or "")')"
+          test -n "$previous" || { echo "no committed result in tests/benchmark/results"; exit 1; }
+          echo "dir=$previous" >> "$GITHUB_OUTPUT"
+      - name: Run every model offline
+        run: uv run python -m tests.benchmark.offline --results "$RUNNER_TEMP/results"
+      - name: Regression gate
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.dir }}
+          MARGIN: ${{ inputs.margin }}
+        run: |
+          new="$(find "$RUNNER_TEMP/results" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          cat "$new/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          uv run python -m kasal.sdk.benchmark compare "$new" "$PREVIOUS" --margin "$MARGIN"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-offline
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
+
+  # Runs `benchmark` and `benchmark_check` of the SDK template with
+  # `kasal run --results --compare-to --margin` (see "Run it live" in
+  # src/docs/powerbi/benchmark.md). Not executed yet against a workspace.
+  #
+  # Repository secrets: DATABRICKS_HOST, DATABRICKS_CLIENT_ID,
+  # DATABRICKS_CLIENT_SECRET (a service principal that may use the warehouse
+  # and create views in the scratch schema), and the Power BI service principal
+  # as KASAL_SECRET_TENANT_ID, KASAL_SECRET_CLIENT_ID, KASAL_SECRET_CLIENT_SECRET.
+  live:
+    name: Live (deploy, check, compare with Power BI)
+    if: ${{ inputs.live }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: src/backend
+    env:
+      PYTHONPATH: ${{ github.workspace }}/packaging
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+      KASAL_SECRET_TENANT_ID: ${{ secrets.KASAL_SECRET_TENANT_ID }}
+      KASAL_SECRET_CLIENT_ID: ${{ secrets.KASAL_SECRET_CLIENT_ID }}
+      KASAL_SECRET_CLIENT_SECRET: ${{ secrets.KASAL_SECRET_CLIENT_SECRET }}
+      MODEL: ${{ inputs.model }}
+      PBI_WORKSPACE_ID: ${{ inputs.pbi_workspace_id }}
+      PBI_DATASET_ID: ${{ inputs.pbi_dataset_id }}
+      CATALOG: ${{ inputs.catalog }}
+      SCHEMA_NAME: ${{ inputs.schema_name }}
+      WAREHOUSE_ID: ${{ inputs.warehouse_id }}
+      MARGIN: ${{ inputs.margin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          python-version: '3.11'
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: The inputs of a live run are set
+        run: |
+          for flag in --results --compare-to --margin; do
+            uv run python -m kasal run --help | grep -q -- "$flag" || {
+              echo "::error::kasal run has no $flag"
+              exit 1
+            }
+          done
+          test -d "tests/benchmark/models/$MODEL" || {
+            echo "::error::no benchmark model named $MODEL in tests/benchmark/models"
+            exit 1
+          }
+          test -n "$PBI_WORKSPACE_ID" && test -n "$PBI_DATASET_ID" && test -n "$WAREHOUSE_ID" || {
+            echo "::error::pbi_workspace_id, pbi_dataset_id and warehouse_id are required for a live run"
+            exit 1
+          }
+      - name: A project folder from the template, signed in from the environment
+        run: |
+          uv run python -m kasal init "$RUNNER_TEMP/project"
+          sed -i 's/^  auth: profile /  auth: env     /' "$RUNNER_TEMP/project/kasal.yml"
+          grep -q '^  auth: env' "$RUNNER_TEMP/project/kasal.yml"
+      - name: Run the benchmark and gate it
+        working-directory: ${{ runner.temp }}/project
+        env:
+          BACKEND: ${{ github.workspace }}/src/backend
+        run: |
+          previous="$(cd "$BACKEND" && uv run python -c 'from tests.benchmark import offline; print(offline.latest_results() or "")')"
+          uv run --project "$BACKEND" python -m kasal run config benchmark benchmark_check \
+            --var "benchmark_model=$MODEL" \
+            --var "benchmark_inventory=$BACKEND/tests/benchmark/models/$MODEL/inventory.json" \
+            --var "workspace_id=$PBI_WORKSPACE_ID" \
+            --var "dataset_id=$PBI_DATASET_ID" \
+            --var "catalog=$CATALOG" \
+            --var "schema_name=$SCHEMA_NAME" \
+            --var "warehouse_id=$WAREHOUSE_ID" \
+            --results "$RUNNER_TEMP/results" \
+            --compare-to "$previous" \
+            --margin "$MARGIN"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-live
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn

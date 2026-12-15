@@ -1,0 +1,40 @@
+{
+  "note": "Dashboard of run (b), published, read in the browser (accessibility tree and screenshots) and compared with SQL on the deployed view; then trashed.",
+  "pages": 3,
+  "widgets": 7,
+  "datasets": 3,
+  "visuals_of_report": 7,
+  "rebuilt": "1 filter, 6 mapped",
+  "checks": [
+    {
+      "widget": "net_revenue_card",
+      "dashboard": "426,848,786.9",
+      "view": "426848786.9018"
+    },
+    {
+      "widget": "variance_card",
+      "dashboard": "95.24%",
+      "view": "0.952381"
+    },
+    {
+      "widget": "segment_bar",
+      "dashboard": "5 bars, Machinery longest, then Household, Building, Furniture, Automobile; no empty member drawn",
+      "view": "5 segments + one NULL member whose value is NULL (calendar rows; the widget keeps the metric-view dataset because the year filter reaches it)"
+    },
+    {
+      "widget": "nation_table",
+      "dashboard": "25 rows, no empty row; e.g. Jordan 27,192,240.53 / 25,879,191.06 / 173",
+      "view": "25 nations with kasal_fact_row = 1 (26 with a NULL member without the filter); Jordan 27192240.53 / 25879191.06 / 173"
+    },
+    {
+      "widget": "customer_table",
+      "dashboard": "no empty row at either end of the name sort (ascending starts Customer#000000001, descending Customer#000745001 1,832,473.19 / 11); sampled rows equal the view",
+      "view": "200 customers with kasal_fact_row = 1 (201 with a NULL member without the filter)"
+    },
+    {
+      "widget": "month_line",
+      "dashboard": "line from Jan 1992; falls in Aug 1998 (last order 1998-08-01); no points after",
+      "view": "net_revenue NULL on the four calendar-only months"
+    }
+  ]
+}

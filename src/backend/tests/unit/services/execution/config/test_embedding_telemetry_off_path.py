@@ -30,9 +30,11 @@ async def _databricks_embedder():
     builder = EmbedderConfigBuilder(config, user_token="user-tok")
     with (
         patch(
-            "src.utils.databricks_auth.get_databricks_auth_headers",
+            "src.utils.databricks_auth.get_auth_context",
             new_callable=AsyncMock,
-            return_value=({"Authorization": "Bearer t"}, None),
+            return_value=MagicMock(
+                get_headers=MagicMock(return_value={"Authorization": "Bearer t"})
+            ),
         ),
         patch.object(
             builder,

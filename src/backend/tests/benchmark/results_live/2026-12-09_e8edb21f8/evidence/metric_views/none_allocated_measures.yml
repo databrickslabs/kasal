@@ -1,0 +1,34 @@
+version: '1.1'
+
+source: TODO.none_allocated.measures_span_multiple_facts
+
+comment: |-
+  NONE-ALLOCATED MEASURES (none_allocated_measures) — catch-all so nothing is dropped.
+  PBI measures that did not land on any fact view are gathered here: the ones we could translate are emitted as measures below (best-effort); the rest are documented as comments with their DAX + reason. Visual / formatting / slicer measures are listed with that reason — they have no metric-view or Genie form.
+  These reference columns across multiple facts, so `source:` is a placeholder — treat this file as a reconciliation worklist, not a deployable view.
+  0 best-effort translated · 2 documented.
+
+# ─── Base Measures (1) ─────────────────────────────────────────────────────────
+
+measures:
+  - name: _documented_only_placeholder
+    expr: COUNT(1)
+    comment: Documented only placeholder
+    display_name: Documented Only Placeholder
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  # ─── Not emitted as measures (2) — grouped by reason ───
+  #
+  # [display artifact] (1) — formatting/label only — not a data measure
+  #   - Lift Label
+  #       DAX:
+  #         CONCATENATE(FORMAT(SUM(Association[Importance]),"0.0"),"x")
+  #
+  # [complex DAX — needs manual translation] (1) — No matching pattern
+  #   - Association
+  #       DAX:
+  #         VALUE(CONCATENATE([Product Top N],(SUM(Association[Importance]))))

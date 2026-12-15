@@ -240,6 +240,7 @@ class TestLifespanStartup:
             "src.db.session.init_db": AsyncMock(),
             "src.db.session.set_main_event_loop": MagicMock(),
             "src.db.session.dispose_engines": AsyncMock(),
+            "src.utils.aiohttp_session.close_shared_sessions": AsyncMock(),
             # hitl service imported lazily
             "src.services.hitl.timeout.start_hitl_timeout_service": AsyncMock(),
             "src.services.hitl.timeout.stop_hitl_timeout_service": AsyncMock(),
@@ -386,6 +387,47 @@ class TestLifespanStartup:
             ctx = lifespan(fake_app)
             async with ctx:
                 pass
+
+    @pytest.mark.asyncio
+    async def test_shutdown_closes_the_shared_http_sessions(self):
+        """The shared aiohttp sessions are closed while the loop is alive; left open they are
+        reported as unclosed when the process exits."""
+        from fastapi import FastAPI
+
+        from src.main import lifespan
+
+        fake_app = FastAPI()
+
+        with ExitStack() as stack:
+            p = self._base_patches()
+            p.update(
+                {
+                    "src.main.settings": None,
+                    "src.main.os.path.exists": MagicMock(return_value=False),
+                    "src.main.os.path.getsize": MagicMock(return_value=0),
+                }
+            )
+            mocks = self._apply_patches(stack, p)
+            settings = mocks["src.main.settings"]
+            settings.DATABASE_URI = "sqlite:///test.db"
+            settings.SQLITE_DB_PATH = "/tmp/nonexistent.db"
+            settings.AUTO_SEED_DATABASE = False
+            self._setup_logger_mock(mocks["src.main.LoggerManager"])
+            for svc_key in (
+                "src.services.trace.trace_broadcast_service",
+                "src.services.execution.broadcast.execution_broadcast_service",
+            ):
+                mocks[svc_key].start = Mock()
+                mocks[svc_key].stop = Mock()
+
+            async with lifespan(fake_app):
+                mocks[
+                    "src.utils.aiohttp_session.close_shared_sessions"
+                ].assert_not_awaited()
+
+            mocks[
+                "src.utils.aiohttp_session.close_shared_sessions"
+            ].assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_lifespan_db_init_failure_continues(self):

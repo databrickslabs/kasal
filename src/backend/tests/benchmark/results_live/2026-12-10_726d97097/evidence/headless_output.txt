@@ -1,0 +1,74 @@
+## run (a), default options: kasal run generate deploy
+generate: warning: ${output:config/pipeline_config.json}, ${output:config/measures.json}, ${output:config/mquery.json}, ${output:config/relationships.json} use the existing files from an earlier invocation — name 'config' before 'generate' to write them anew
+generate: enabled tool(s) 86 for this workspace
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: COMPLETED
+generate: COMPLETED — 10 file(s) in <project>/out_a/generate
+deploy: enabled tool(s) 88 for this workspace
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_a/deploy
+dashboard_report: enabled tool(s) 78 for this workspace
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_a/dashboard_report
+dashboard_mapping: enabled tool(s) 94 for this workspace
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_a/dashboard_mapping
+dashboard_publish: enabled tool(s) 95 for this workspace
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_a/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl2 example_sales' at /Workspace/Shared/kasal_bench_hl2 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_a/dashboard_publish/coverage.md
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+Dashboard: 'kasal_bench_hl2 example_sales' at /Workspace/Shared/kasal_bench_hl2 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_a/dashboard_publish/coverage.md
+Output: <project>/out_a
+
+## run (a): kasal run check
+check            COMPLETED              <id>
+Output: <project>/out_a
+
+## run (b), calendar_rows: calendar (no crew file changed): kasal run generate deploy --var calendar_rows=calendar
+generate: warning: ${output:config/pipeline_config.json}, ${output:config/measures.json}, ${output:config/mquery.json}, ${output:config/relationships.json} use the existing files from an earlier invocation — name 'config' before 'generate' to write them anew
+generate: imported crew 'UC Metric View Generator — JSON Mode'
+generate: started as <id>
+generate: COMPLETED
+generate: COMPLETED — 10 file(s) in <project>/out_b/generate
+deploy: imported crew 'Metric View Deployer'
+deploy: started as <id>
+deploy: COMPLETED
+deploy: COMPLETED — 3 file(s) in <project>/out_b/deploy
+dashboard_report: imported crew 'PBI Report References'
+dashboard_report: started as <id>
+dashboard_report: COMPLETED
+dashboard_report: COMPLETED — 3 file(s) in <project>/out_b/dashboard_report
+dashboard_mapping: imported crew 'PBI Visual-UCMV Mapper'
+dashboard_mapping: started as <id>
+dashboard_mapping: COMPLETED
+dashboard_mapping: COMPLETED — 3 file(s) in <project>/out_b/dashboard_mapping
+dashboard_publish: imported crew 'Databricks Dashboard Creator'
+dashboard_publish: started as <id>
+dashboard_publish: COMPLETED
+dashboard_publish: COMPLETED — 4 file(s) in <project>/out_b/dashboard_publish
+dashboard_publish: Dashboard: 'kasal_bench_hl2 example_sales' at /Workspace/Shared/kasal_bench_hl2 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_b/dashboard_publish/coverage.md
+generate         COMPLETED              <id>
+deploy           COMPLETED              <id>
+dashboard_report COMPLETED              <id>
+dashboard_mapping COMPLETED              <id>
+dashboard_publish COMPLETED              <id>
+Dashboard: 'kasal_bench_hl2 example_sales' at /Workspace/Shared/kasal_bench_hl2 example_sales.lvdash.json — https://<workspace-host>/... (7 visual(s), 100 % rebuilt: 1 filter, 6 mapped); coverage: <project>/out_b/dashboard_publish/coverage.md
+Output: <project>/out_b
+
+## run (b): kasal run check
+check            COMPLETED              <id>
+Output: <project>/out_b

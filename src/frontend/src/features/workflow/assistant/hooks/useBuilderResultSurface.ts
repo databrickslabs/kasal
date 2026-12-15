@@ -5,17 +5,20 @@ import { streamExecution } from '../../../chat/api/streaming';
 import { toSurface } from '../../../chat/utils/surfaceAdapter';
 import { useChatMessagesStore } from '../store/chatMessagesStore';
 import { builderResultContent, hasBuilderDeck } from '../utils/resultContent';
+import { loadFullMessageContent } from '../utils/fullMessageContent';
 import type { ChatMessage } from '../types';
 import type { Surface } from '../../../../shared/a2ui';
 
-/** Upgrade the existing transcript row; never append a second deliverable. */
+/** Upgrade the existing transcript row; never append a second deliverable.
+ *  `content` must be a whole body (a run's result, or an edit of the full
+ *  row), never a list preview: it replaces the stored row. */
 function saveContent(messageId: string, content: string) {
   const store = useChatMessagesStore.getState();
   const entry = Object.entries(store.messagesBySession).find(([, messages]) =>
     messages.some(item => item.id === messageId));
   if (!entry) return;
   const current = entry[1].find(item => item.id === messageId)!;
-  store.updateMessage(entry[0], messageId, { content });
+  store.updateMessage(entry[0], messageId, { content, contentTruncated: false, contentLength: undefined });
   // In-flight saves attach their backend id and persist the latest content.
   if (current.backendId) {
     void ChatHistoryServiceEnhanced.updateMessageContent(current.backendId, content)
@@ -65,7 +68,7 @@ export function useBuilderResultSurface(message: ChatMessage) {
     return () => { disposed = true; clearTimeout(timer); close(); };
   }, [messageId, timestamp, jobId, finalResult, hasSurface, hasDeck]);
 
-  const restyle = (surface: Surface) => {
+  const restyleWhole = (whole: string, surface: Surface) => {
     let replaced = false;
     const replace = (value: unknown): unknown => {
       if (typeof value === 'string') {
@@ -83,10 +86,21 @@ export function useBuilderResultSurface(message: ChatMessage) {
       }
       return value;
     };
-    const updated = replace(content);
-    const next = JSON.stringify(replaced ? updated : { text: content, a2ui: surface });
+    const updated = replace(whole);
+    const next = JSON.stringify(replaced ? updated : { text: whole, a2ui: surface });
     setResolved({ id: messageId, content: next });
     saveContent(messageId, next);
+  };
+  // A row loaded as a preview is read in full first: the restyled result is
+  // written back over the stored row, and a preview there would lose the rest.
+  const restyle = (surface: Surface) => {
+    if (resolved?.id === messageId || !message.contentTruncated) {
+      restyleWhole(content, surface);
+      return;
+    }
+    void loadFullMessageContent(message)
+      .then(whole => restyleWhole(whole, surface))
+      .catch(error => console.warn('[Builder] Could not load the full result to restyle', error));
   };
   // Deck edits also replace the resolved view, which may otherwise keep showing
   // an earlier composed result after the transcript message has been updated.

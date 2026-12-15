@@ -1,5 +1,7 @@
 import { getClient } from './client';
 import { Execution, ExecutionConfig } from '../types/execution';
+import { shareInFlight } from '../../../shared/api/inFlight';
+import { executionRowKey } from '../../../shared/api/executionRow';
 
 export async function createExecution(
   config: ExecutionConfig
@@ -28,9 +30,30 @@ export async function getExecutionStatus(id: string): Promise<Execution> {
  * omits the result), this hits /executions/{id}. Used to derive the chat
  * preview on demand from the stored result instead of a separate preview copy.
  */
-export async function getExecution(id: string): Promise<Execution> {
-  const response = await getClient().get<Execution>(`/executions/${id}`);
-  return response.data;
+export interface GetExecutionOptions {
+  /** false omits the (possibly multi-MB) result; the row comes back with result null. */
+  includeResult?: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * Concurrent callers for the same run and the same shape share one request
+ * (see shared/api/inFlight). Lean and full reads use different keys so a
+ * status-only poll never answers a caller that needs the result.
+ */
+export function getExecution(id: string, options: GetExecutionOptions = {}): Promise<Execution> {
+  const includeResult = options.includeResult !== false;
+  return shareInFlight(
+    executionRowKey(id, includeResult),
+    async () => {
+      const url = `/executions/${id}`;
+      const response = includeResult
+        ? await getClient().get<Execution>(url)
+        : await getClient().get<Execution>(url, { params: { include_result: false } });
+      return response.data;
+    },
+    options.signal,
+  );
 }
 
 export async function stopExecution(id: string): Promise<void> {
@@ -58,20 +81,40 @@ const TRACE_PAGE_SIZE = 500;
 /** Runaway-loop guard; mirrors the backend's own hard cap on `limit`. */
 const TRACE_FETCH_MAX = 15000;
 
+/** Trace text kept per row for the activity timeline; the timeline draws labels
+ *  from it, and a row is fetched whole by id when it is opened. Matches
+ *  TraceService's list preview. */
+export const TIMELINE_PREVIEW_CHARS = 2000;
+
+export interface JobTraceOptions {
+  /** Only rows with an id above this (the incremental cursor a live poll uses). */
+  sinceId?: number;
+  /** Trim each row's long text server-side (see TIMELINE_PREVIEW_CHARS). */
+  previewChars?: number;
+}
+
 /**
- * Fetch ALL persisted traces for a finished run by its job id. The run activity
- * (the "thinking" stream) can always be rebuilt from these — so a refresh
- * restores the full tool context even if the live per-message copy was lost.
+ * Fetch the persisted traces for a run by job id. The run activity (the
+ * "thinking" stream) can always be rebuilt from these, so a refresh restores the
+ * tool context even if the live per-message copy was lost.
  *
  * Pages through explicitly: a bare GET uses the backend default limit of 100,
- * which silently truncated the restored activity timeline for long runs.
+ * which silently truncated the restored activity timeline for long runs. With
+ * no options the request is exactly the full-history read; a live timeline
+ * passes `sinceId` (new rows only) and `previewChars` (bounded rows).
  */
-export async function getJobTraces(jobId: string): Promise<ExecutionTrace[]> {
+export async function getJobTraces(
+  jobId: string,
+  options: JobTraceOptions = {},
+): Promise<ExecutionTrace[]> {
   const all: ExecutionTrace[] = [];
+  const extra: Record<string, number> = {};
+  if (options.sinceId) extra.since_id = options.sinceId;
+  if (options.previewChars) extra.preview_chars = options.previewChars;
   for (let offset = 0; offset < TRACE_FETCH_MAX; offset += TRACE_PAGE_SIZE) {
     const response = await getClient().get<{ traces: ExecutionTrace[] }>(
       `/traces/job/${jobId}`,
-      { params: { limit: TRACE_PAGE_SIZE, offset } },
+      { params: { limit: TRACE_PAGE_SIZE, offset, ...extra } },
     );
     const page = response.data?.traces || [];
     all.push(...page);

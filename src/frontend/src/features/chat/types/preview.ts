@@ -20,4 +20,20 @@ export interface PreviewContent {
    *  (persisted via the session API), so a "Customize → Look" palette survives
    *  session switches instead of living only in this in-memory slot. */
   sourceMessageId?: string;
+  /** Set on a history entry whose surface has not been downloaded yet (an
+   *  older run on session restore). `data` is empty until it is loaded; the
+   *  pane shows a loading state and the store loads it on navigation. */
+  pending?: PendingPreview;
+}
+
+/** Where a lazy history entry's surface comes from. */
+export interface PendingPreview {
+  executionId?: string;
+  /** The run's A2UI card message (also the entry's sourceMessageId). */
+  messageId: string;
+  /** The card's surface was left out of the session list (a stub): read the
+   *  full message, which keeps any restyle theme, before execution.result. */
+  fromMessage?: boolean;
+  /** The last load failed; navigating to the entry again retries. */
+  failed?: boolean;
 }

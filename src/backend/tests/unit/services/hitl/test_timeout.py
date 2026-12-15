@@ -143,10 +143,47 @@ class TestStart:
             with patch("asyncio.sleep", side_effect=asyncio.CancelledError):
                 await service.start()
 
-            assert mock_check.await_count == 1
+            # Cancelled during the first interval: no expiry pass ran.
+            assert mock_check.await_count == 0
         # After CancelledError breaks the loop, _running remains True
         # because only stop() resets it.
         assert service._running is True
+
+    @pytest.mark.asyncio
+    async def test_first_pass_runs_one_interval_after_startup_reap(self, service):
+        """The startup reap runs first, then the first expiry pass waits an interval.
+
+        Running the sweep at t=0 put its commit on the shared SQLite connection
+        while startup writes were pending there.
+        """
+        events = []
+
+        async def fake_sleep(seconds):
+            events.append(("sleep", seconds))
+            if len(events) >= 3:
+                raise asyncio.CancelledError()
+
+        async def fake_check():
+            events.append(("check",))
+
+        with (
+            patch.object(
+                service, "_reap_abandoned_gates", new_callable=AsyncMock
+            ) as mock_reap,
+            patch(
+                "src.services.hitl.timeout.HITLTimeoutService._check_expired_approvals",
+                side_effect=fake_check,
+            ),
+            patch("asyncio.sleep", side_effect=fake_sleep),
+        ):
+            await service.start()
+
+        mock_reap.assert_awaited_once()
+        assert events == [
+            ("sleep", HITL_TIMEOUT_CHECK_INTERVAL),
+            ("check",),
+            ("sleep", HITL_TIMEOUT_CHECK_INTERVAL),
+        ]
 
     @pytest.mark.asyncio
     async def test_start_is_idempotent(self, service):
@@ -161,13 +198,13 @@ class TestStart:
 
     @pytest.mark.asyncio
     async def test_start_calls_check_and_sleeps(self, service):
-        """start() calls _check_expired_approvals then sleeps in a loop."""
+        """start() sleeps an interval, runs the expiry pass, and repeats."""
         call_count = 0
 
         async def counting_sleep(seconds):
             nonlocal call_count
             call_count += 1
-            if call_count >= 2:
+            if call_count >= 3:
                 raise asyncio.CancelledError()
 
         with patch(
@@ -195,7 +232,7 @@ class TestStart:
         async def limited_sleep(seconds):
             nonlocal sleep_count
             sleep_count += 1
-            if sleep_count >= 2:
+            if sleep_count >= 3:
                 raise asyncio.CancelledError()
 
         with patch(

@@ -1,0 +1,12 @@
+{
+  "changed": [
+    {
+      "measure": "Fact_Sales.old_margin_pct",
+      "now": "(CASE WHEN COALESCE(MEASURE(net_revenue), MEASURE(gross_revenue)) IS NOT NULL THEN (COALESCE(MEASURE(net_revenue), 0) - COALESCE(MEASURE(gross_revenue), 0)) END) / NULLIF(MEASURE(gross_revenue), 0)",
+      "previous": "(MEASURE(net_revenue) - MEASURE(gross_revenue)) / NULLIF(MEASURE(gross_revenue), 0)",
+      "whitespace_only": false
+    }
+  ],
+  "compared_with": "2026-12-09_a646eaefc-dirty/evidence/metric_views",
+  "expressions_compared": 13
+}

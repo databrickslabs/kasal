@@ -7,6 +7,7 @@ import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.schemas.execution import CrewConfig
 from src.services.triggers.queue_consumer_service import TriggerQueueConsumerService
 from src.utils.sensitive_data_utils import REDACTED_PLACEHOLDER
 
@@ -57,8 +58,16 @@ async def test_stored_inputs_are_masked_and_the_run_gets_plaintext():
         patch(f"{MODULE}.routed_scoped_session", _routed(session)),
         patch(f"{MODULE}.TriggerQueueRepository", return_value=repo),
         patch(
-            "src.services.catalog.crew_config.build_crew_execution_config_by_id",
-            AsyncMock(return_value=(agents, tasks)),
+            "src.services.catalog.crew_run_config.saved_crew_run_config",
+            AsyncMock(
+                return_value=CrewConfig(
+                    agents_yaml=agents,
+                    tasks_yaml=tasks,
+                    inputs={**snap["payload"]["inputs"], "process": "sequential"},
+                    execution_type="crew",
+                    crew_id="crew-1",
+                )
+            ),
         ),
         patch.object(service, "_resolve_run_name", AsyncMock(return_value="run")),
         patch(
@@ -90,7 +99,11 @@ async def test_stored_inputs_are_masked_and_the_run_gets_plaintext():
     callback = stored["tasks_yaml"]["extract"]["callback_config"]
     assert callback["volume_path"] == "/Volumes/a/b/c"
     assert stored["tasks_yaml"]["extract"]["config"]["timeout"] == 30
-    assert stored["inputs"] == {"topic": "t", "client_secret": REDACTED_PLACEHOLDER}
+    assert stored["inputs"] == {
+        "topic": "t",
+        "client_secret": REDACTED_PLACEHOLDER,
+        "process": "sequential",
+    }
 
     launched = run.await_args.kwargs["config"]
     assert INPUT_SECRET not in launched.tasks_yaml["extract"]["description"]
@@ -101,8 +114,6 @@ async def test_stored_inputs_are_masked_and_the_run_gets_plaintext():
 
 
 def _event_config(inputs):
-    from src.schemas.execution import CrewConfig
-
     return CrewConfig(
         agents_yaml={"a": {"role": "r"}},
         tasks_yaml={"t1": {"description": "Do.", "expected_output": "X"}},

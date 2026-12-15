@@ -1,0 +1,18 @@
+{
+  "measures": {
+    "Order Amount": "aggregate",
+    "Order Qty": "aggregate",
+    "Shipped Qty": "aggregate",
+    "On Hand": "aggregate",
+    "Orders Less Shipped": "cross_fact",
+    "Stock Balance Gap": "cross_fact"
+  },
+  "by_class": {
+    "aggregate": 4,
+    "cross_fact": 2
+  },
+  "measure_count": 6,
+  "calculation_groups": 0,
+  "calculation_items": 0,
+  "rls_roles": 0
+}

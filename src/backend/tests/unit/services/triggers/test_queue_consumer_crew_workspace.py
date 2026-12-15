@@ -41,7 +41,7 @@ async def db():
         yield maker
 
 
-async def _dispatch(maker, group_id, crew_id):
+async def _dispatch(maker, group_id, crew_id, inputs=None):
     """Dispatch one crew-target row; returns the mocks it touched."""
     repo = MagicMock()
     for name in ("mark_dispatched", "mark_failed", "requeue"):
@@ -56,7 +56,7 @@ async def _dispatch(maker, group_id, crew_id):
         "id": 11,
         "group_id": group_id,
         "target": {"kind": "crew", "id": str(crew_id)},
-        "payload": {"inputs": {}},
+        "payload": {"inputs": inputs or {}},
         "attempts": 1,
     }
     with (

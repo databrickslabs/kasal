@@ -1,6 +1,7 @@
 import { apiClient } from '../../shared/api/client';
 import { setServerDefaultModel } from '../../config/defaultModel';
 import type { EnabledModelRow, Models } from '../../types/config/models';
+import { readShared } from '../../shared/api/sharedReads';
 
 interface EnabledModelsResponse {
   models: EnabledModelRow[];
@@ -17,9 +18,9 @@ interface EnabledModelsResponse {
  * instead of swapping in a placeholder.
  */
 export async function fetchEnabledModelRows(): Promise<EnabledModelRow[]> {
-  const response = await apiClient.get<EnabledModelsResponse>('/models/enabled');
-  setServerDefaultModel(response.data?.default_model);
-  const rows = response.data?.models;
+  const data = await readShared<EnabledModelsResponse>('/models/enabled', () => apiClient.get('/models/enabled'));
+  setServerDefaultModel(data?.default_model);
+  const rows = data?.models;
   if (!Array.isArray(rows)) throw new Error('Unexpected /models/enabled response');
   return rows.filter((row) => !!row && !!row.key);
 }

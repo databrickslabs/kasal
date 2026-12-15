@@ -22,6 +22,21 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Statuses a finalization write must not replace (``update_status`` with
+#: ``preserve_terminal``). Shared with ``finalization.settled_status`` so the
+#: write and the "what did the run actually end as" read agree.
+PRESERVED_STATUSES = frozenset(
+    {
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED",
+        "STOPPED",
+        "REJECTED",
+        "STOPPING",
+        "WAITING_FOR_APPROVAL",
+    }
+)
+
 
 class ExecutionStatusService:
     """
@@ -90,24 +105,18 @@ class ExecutionStatusService:
                 if (
                     preserve_terminal
                     and prior_status != status.upper()
-                    and prior_status
-                    in {
-                        "COMPLETED",
-                        "FAILED",
-                        "CANCELLED",
-                        "STOPPED",
-                        "REJECTED",
-                        "STOPPING",
-                        "WAITING_FOR_APPROVAL",
-                    }
+                    and prior_status in PRESERVED_STATUSES
                 ):
+                    # Nothing was written. Reporting False keeps callers from
+                    # logging a success they did not achieve; finalization reads
+                    # the stored status to tell "superseded" from "failed".
                     logger.info(
                         "Execution %s already settled or paused at %s; ignoring finalization to %s",
                         job_id,
                         prior_status,
                         status,
                     )
-                    return True
+                    return False
                 logger.debug(
                     f"[ExecutionStatusService] Found record_id: {record_id} for job_id: {job_id}. Preparing update data."
                 )

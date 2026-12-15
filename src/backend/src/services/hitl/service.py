@@ -78,7 +78,7 @@ def _already_decided(approval_id: int) -> HITLApprovalAlreadyProcessedError:
     )
 
 
-def _summary(a: HITLApproval) -> HITLApprovalResponse:
+def _summary(a: HITLApproval, include_snapshot: bool = True) -> HITLApprovalResponse:
     """An approval as the list and status reads return it.
 
     Without ``previous_crew_output``: those reads are polled to detect gates,
@@ -99,7 +99,7 @@ def _summary(a: HITLApproval) -> HITLApprovalResponse:
         previous_crew_output_size=(
             len(a.previous_crew_output) if a.previous_crew_output else None
         ),
-        flow_state_snapshot=a.flow_state_snapshot,
+        flow_state_snapshot=a.flow_state_snapshot if include_snapshot else None,
         responded_by=a.responded_by,
         responded_at=a.responded_at,
         approval_comment=a.approval_comment,
@@ -484,7 +484,7 @@ class HITLService:
             raise HITLServiceError(f"Failed to get pending approvals: {str(e)}")
 
     async def get_execution_hitl_status(
-        self, execution_id: str, group_id: str
+        self, execution_id: str, group_id: str, include_snapshot: bool = True
     ) -> ExecutionHITLStatus:
         """
         Get HITL status for an execution.
@@ -492,6 +492,8 @@ class HITLService:
         Args:
             execution_id: Job ID of the execution
             group_id: Group ID for authorization
+            include_snapshot: Keep each approval's flow_state_snapshot. Pollers pass
+                False; the snapshot is re-sent on every tick otherwise.
 
         Returns:
             ExecutionHITLStatus with approval history
@@ -507,7 +509,7 @@ class HITLService:
                 (a for a in approvals if a.status == HITLApprovalStatus.PENDING), None
             )
 
-            approval_responses = [_summary(a) for a in approvals]
+            approval_responses = [_summary(a, include_snapshot) for a in approvals]
 
             pending_response = next(
                 (

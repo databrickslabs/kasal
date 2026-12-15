@@ -22,7 +22,7 @@ export const builderSessionKey = (tab: BuilderCanvas) => `builder:${tab.chatSess
 
 export function collectSessions(
   chats: ChatSession[], canvases: BuilderCanvas[], groupId: string,
-  permissions: { crew: boolean; flow: boolean }, unavailableSessionIds: string[] = [],
+  permissions: { crew: boolean; flow: boolean }, unavailableSessionIds: string[] = [], hydrated = true,
 ): WorkspaceSession[] {
   const scoped = canvases.filter(tab => tab.group_id === groupId);
   const bySession = new Map(scoped.map(tab => [tab.chatSessionId || tab.id, tab]));
@@ -39,7 +39,8 @@ export function collectSessions(
       // Hydration must not change the server list's ordering timestamp.
       updatedAt: new Date(chat.updatedAt).getTime(),
       running: Boolean(chat.runningJobId) || tab?.executionStatus === 'running',
-      ...(mode !== 'chat' ? { canvasPending: !tab || unavailableSessionIds.includes(chat.id) } : {}),
+      // An unread canvas opens on demand once hydration is done; before that it is pending.
+      ...(mode !== 'chat' ? { canvasPending: unavailableSessionIds.includes(chat.id) || (!tab && !hydrated) } : {}),
     });
   }
   for (const tab of scoped) {

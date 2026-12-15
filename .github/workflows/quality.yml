@@ -48,6 +48,19 @@ jobs:
       - run: uv sync --frozen
       - name: Tests
         run: uv run python run_tests.py --parallel 4 --skip-lint
+      # The one test of the headless path against the REAL backend: the app is
+      # booted in-process on a temporary SQLite directory, an example crew and
+      # an example flow are imported through the pip package's client, their
+      # tools enabled, and each is started (`POST /crews/{id}/run`, the flow
+      # run). It needs no credentials: the runs end FAILED at the first model
+      # call, which is past everything this checks. Skipped in the suite above
+      # because it boots the whole app twice (about 30 s locally); it is here,
+      # not in pip-package, because it needs the backend's environment.
+      - name: Headless runs against the real backend (in-process boot)
+        if: ${{ !cancelled() }}
+        env:
+          KASAL_SDK_LOCAL_APP_TEST: '1'
+        run: uv run pytest -q -rs tests/unit/packaging/test_sdk_local_app.py
 
   # GATING: fails below [tool.coverage.report] fail_under (80, branch
   # coverage) in src/backend/pyproject.toml. Runs the whole suite again under
@@ -105,6 +118,36 @@ jobs:
       # waiting for the full test job.
       - name: Architecture and ratchet tests
         run: uv run pytest -q tests/unit/architecture
+
+  # `pip install kasal`: the wheel builds, has the documented layout, and the
+  # commands that run without the server (`kasal init`, `kasal validate`,
+  # `import kasal.sdk`) work from the INSTALLED wheel, in an environment that
+  # has neither the source tree nor the backend's dependencies.
+  #
+  # The real UI is not built here (the frontend job owns that, and it takes
+  # minutes): the packager only needs src/frontend_static/index.html to exist,
+  # and nothing in the smoke test serves it. A release build runs
+  # `python src/package_pip.py` without --skip-frontend and so packages the
+  # real one. The unit tests of the package (tests/unit/packaging) run in the
+  # backend-tests job; its formatting, lint and typing in backend-lint.
+  pip-package:
+    name: Pip package builds and its headless commands run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          python-version: '3.11'
+          enable-cache: true
+      - name: Placeholder UI (the smoke test does not serve it)
+        run: |
+          mkdir -p src/frontend_static
+          echo '<!doctype html><title>placeholder</title>' > src/frontend_static/index.html
+      - name: Build the wheel and smoke-test it installed
+        run: uv run --no-project python src/package_pip.py --skip-frontend
 
   migrations:
     name: Migrations and schema on PostgreSQL

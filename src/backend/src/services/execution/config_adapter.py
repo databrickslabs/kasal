@@ -115,6 +115,8 @@ def adapt_config(config: CrewConfig) -> Dict[str, Any]:
             "reasoning": config.reasoning,
         },
         "model": config.model or DEFAULT_ENGINE_MODEL,
+        # Whole-run limit the caller asked for; None means the server default.
+        "run_timeout_seconds": config.run_timeout_seconds,
         "max_rpm": config.inputs.get("max_rpm", 10) if config.inputs else 10,
         # Read by CrewConfigBuilder to resolve the run-level wall clock from the
         # same budget profile the per-agent caps above came from.

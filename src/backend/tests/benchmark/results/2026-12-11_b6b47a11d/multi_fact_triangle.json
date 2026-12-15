@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "model": "multi_fact_triangle",
+  "date": "2026-12-11",
+  "kasal_commit": "b6b47a11d",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 6,
+  "business_translated": 6,
+  "business_share_translated": 100.0,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 4,
+  "business_translated_with_stated_difference": 0,
+  "business_translated_approximated": 2,
+  "measures_in_scope": 6,
+  "translated": 6,
+  "translated_exact": 4,
+  "translated_with_stated_difference": 0,
+  "translated_approximated": 2,
+  "approximated_at_or_above_bar": null,
+  "untranslated": 0,
+  "untranslated_by_reason": {},
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "aggregate": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "cross_fact": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 2,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 0.03,
+  "measures": [
+    {
+      "name": "Order Amount",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Order Qty",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Shipped Qty",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "On Hand",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Orders Less Shipped",
+      "class": "cross_fact",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "the part from Shipments is joined on store_id, once per key of Orders: equal to Power BI at the grand total and a query grouped by store_id alone; in another grouping only the sum over the groups is Power BI's; keys that Orders does not have are not included, and a filter on another column of Orders that removes a key's first row removes that key's part"
+    },
+    {
+      "name": "Stock Balance Gap",
+      "class": "cross_fact",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "the part from Shipments is joined on store_id, the part from Stock is joined on product_id, once per key of Orders: equal to Power BI at the grand total; in another grouping only the sum over the groups is Power BI's; keys that Orders does not have are not included, and a filter on another column of Orders that removes a key's first row removes that key's part"
+    }
+  ]
+}

@@ -16,6 +16,9 @@ from pathlib import Path
 # Relative to src/backend (main() chdirs there). See run_tests() for why.
 COVERAGE_DIR = "tests/.artifacts"
 
+# The pip package, relative to src/backend. See run_linting().
+PIP_PACKAGE = "../../packaging"
+
 
 def run_command(command, description):
     """Run a command and handle errors."""
@@ -92,13 +95,45 @@ def run_linting():
     """Run every static check and report all failures, not just the first."""
     python_module = [sys.executable, "-m"]
     targets = ["src", "tests", "run_tests.py", "check_types.py"]
+    # PIP_PACKAGE is the wrapper the wheel ships around the backend (the
+    # `kasal` command and `kasal.sdk`). It lives outside src/backend, so it is
+    # named here or nothing formats or lints it.
+    #
+    # Each tool runs on it SEPARATELY, with this directory's pyproject.toml
+    # named explicitly. Adding it to `targets` instead moves the tools' project
+    # root: black takes the common ancestor of every target, which becomes the
+    # repository root, whose pyproject.toml has no [tool.black] — the backend
+    # then loses its `extend-exclude` and a vendored template file is reported.
+    config = "pyproject.toml"
     linting_commands = [
         (python_module + ["black", "--check", *targets], "Black formatting"),
         (python_module + ["isort", "--check-only", *targets], "Import sorting"),
         (python_module + ["ruff", "check", *targets], "Ruff linting"),
         (
+            python_module + ["black", "--check", "--config", config, PIP_PACKAGE],
+            "Black formatting: pip package",
+        ),
+        (
+            python_module
+            + ["isort", "--check-only", "--settings-path", config, PIP_PACKAGE],
+            "Import sorting: pip package",
+        ),
+        (
+            python_module + ["ruff", "check", "--config", config, PIP_PACKAGE],
+            "Ruff linting: pip package",
+        ),
+        (
             [sys.executable, "check_types.py"],
             "Mypy: no new errors against the documented baseline",
+        ),
+        (
+            # check_types.py above covers `src` only, so the pip package is
+            # type-checked here: strict, with no baseline, because the package
+            # is small and new and stays clean. --follow-imports=silent keeps
+            # the backend's own baselined diagnostics (reached through the
+            # lazy `src.main` import) out of this result.
+            python_module + ["mypy", f"{PIP_PACKAGE}/kasal", "--follow-imports=silent"],
+            "Mypy: pip package (strict, no baseline)",
         ),
         (
             [str(Path(sys.executable).parent / "lint-imports")],

@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "model": "example_sales",
+  "date": "2026-12-08",
+  "kasal_commit": "944d843de-dirty",
+  "llm_endpoint": null,
+  "run_kind": "reference",
+  "label": "live: deployed, checked and compared with reference SQL on the source tables, not with Power BI",
+  "bar_pct": 90.0,
+  "measures_in_scope": 9,
+  "translated": 8,
+  "untranslated": 1,
+  "untranslated_by_reason": {
+    "cross-fact: its columns span the tables Fact_Sales, Sales_Targets": 1
+  },
+  "compared": 8,
+  "cells_compared": 634,
+  "cells_matching": 634,
+  "measures_at_or_above_bar": 8,
+  "share_at_bar": 88.9,
+  "run_time_seconds": 74.1,
+  "measures": [
+    {
+      "name": "Order Count",
+      "class": "aggregate",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Gross Revenue",
+      "class": "aggregate",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Net Revenue",
+      "class": "aggregate",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Avg Order Value",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Discount %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Net Revenue YTD",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Net Revenue PY",
+      "class": "time_intelligence",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    },
+    {
+      "name": "Revenue vs Target %",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Fact_Sales, Sales_Targets"
+    },
+    {
+      "name": "Old Margin %",
+      "class": "arithmetic",
+      "verdict": "matched",
+      "match_share": 100.0,
+      "reason": ""
+    }
+  ]
+}

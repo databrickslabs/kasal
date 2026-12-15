@@ -1,0 +1,183 @@
+# Reference values of the benchmark model example_sales, for a live run.
+#
+# Each check is plain SQL on the source data (samples.tpch), written from the
+# meaning of the DAX measure. None of them reads the translation or the metric
+# views, so a difference is a difference between the view and the source data.
+# This is NOT a comparison with Power BI: no Power BI model is involved.
+#
+# A check returns one row per group: the columns named in group_by (view
+# dimensions; the model's views have one, date_month, the month of the order
+# date), then `value`. `kasal`'s comparison reads the first column of each group
+# as text and `value` as a number. No check may end with `;`.
+#
+# The fact table of the model has one row per order, built from the order and
+# its line items (source_tables.sql). The checks use the same grain.
+#
+# Not checked, on purpose:
+#   - Revenue vs Target %: it needs two facts (cross-fact), so no view holds it.
+#   - Net Revenue YTD and Net Revenue PY, at any grain but the month: a window
+#     measure of the view is read by date_month, so the reference checks only its
+#     monthly values. Their other grains are reported apart, as limitations.
+#
+# Net Revenue YTD is the running total of the net revenue from the first month of
+# the calendar year to the month, so it is checked by month only.
+# Net Revenue PY is the net revenue of the same month one year before, and NULL
+# where that month has no order (the first year).
+
+model: example_sales
+source: samples.tpch
+
+measures:
+  Order Count:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT COUNT(DISTINCT o.o_orderkey) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                 COUNT(DISTINCT o.o_orderkey) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+          GROUP BY 1
+
+  Gross Revenue:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(l.l_extendedprice) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                 SUM(l.l_extendedprice) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+          GROUP BY 1
+
+  Net Revenue:
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(l.l_extendedprice * (1 - l.l_discount)) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                 SUM(l.l_extendedprice * (1 - l.l_discount)) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+          GROUP BY 1
+
+  Avg Order Value:
+    # DIVIDE(Net Revenue, Order Count)
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT SUM(l.l_extendedprice * (1 - l.l_discount))
+                 / COUNT(DISTINCT o.o_orderkey) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                 SUM(l.l_extendedprice * (1 - l.l_discount))
+                 / COUNT(DISTINCT o.o_orderkey) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+          GROUP BY 1
+
+  Discount %:
+    # 1 - DIVIDE(Net Revenue, Gross Revenue)
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT 1 - SUM(l.l_extendedprice * (1 - l.l_discount))
+                 / SUM(l.l_extendedprice) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                 1 - SUM(l.l_extendedprice * (1 - l.l_discount))
+                 / SUM(l.l_extendedprice) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+          GROUP BY 1
+
+  Old Margin %:
+    # DIVIDE(Net Revenue - Gross Revenue, Gross Revenue)
+    checks:
+      - name: total
+        group_by: []
+        sql: |
+          SELECT (SUM(l.l_extendedprice * (1 - l.l_discount)) - SUM(l.l_extendedprice))
+                 / SUM(l.l_extendedprice) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                 (SUM(l.l_extendedprice * (1 - l.l_discount)) - SUM(l.l_extendedprice))
+                 / SUM(l.l_extendedprice) AS value
+          FROM samples.tpch.orders o
+          JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+          GROUP BY 1
+
+  Net Revenue YTD:
+    # TOTALYTD([Net Revenue], Dim_Calendar[date]), by month only: the running total
+    # of the net revenue of the calendar year, from January to the month.
+    checks:
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT m.date_month AS date_month,
+                 SUM(m.net) OVER (
+                   PARTITION BY year(m.date_month)
+                   ORDER BY m.date_month
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                 ) AS value
+          FROM (
+            SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                   SUM(l.l_extendedprice * (1 - l.l_discount)) AS net
+            FROM samples.tpch.orders o
+            JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+            GROUP BY 1
+          ) m
+
+  Net Revenue PY:
+    # CALCULATE([Net Revenue], SAMEPERIODLASTYEAR(date)), by month only
+    checks:
+      - name: by month
+        group_by: [date_month]
+        sql: |
+          SELECT m.date_month AS date_month, p.net AS value
+          FROM (
+            SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                   SUM(l.l_extendedprice * (1 - l.l_discount)) AS net
+            FROM samples.tpch.orders o
+            JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+            GROUP BY 1
+          ) m
+          LEFT JOIN (
+            SELECT date_trunc('MONTH', o.o_orderdate) AS date_month,
+                   SUM(l.l_extendedprice * (1 - l.l_discount)) AS net
+            FROM samples.tpch.orders o
+            JOIN samples.tpch.lineitem l ON l.l_orderkey = o.o_orderkey
+            GROUP BY 1
+          ) p ON p.date_month = date_trunc('MONTH', add_months(m.date_month, -12))

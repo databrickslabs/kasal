@@ -8,7 +8,9 @@ copied them ran with the placeholder as the secret, and failed auth on every run
 So a schedule made from a past run names what the run was built from:
 
 - a crew run of a saved crew stores ``crew_id``, and each run is rebuilt from
-  that crew's current definition, where the secrets decrypt on load;
+  that crew's current definition, where the secrets decrypt on load, with the
+  settings saved on the crew (process, manager model, reasoning) rather than
+  those of the run it was made from;
 - a flow run of a saved flow stores ``flow_id`` without nodes, so each run loads
   the saved flow (``kasal_service.run_flow_execution`` does so when no nodes are
   passed).
@@ -19,13 +21,19 @@ that copy is complete, and is refused when masking took something out of it.
 
 import logging
 import uuid
-from typing import Dict, List, Optional, Tuple, TypedDict
+from typing import Dict, List, Mapping, Optional, TypedDict
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import BadRequestError, ForbiddenError
 from src.models.execution_history import ExecutionHistory
 from src.schemas.execution import CrewConfig
+from src.services.catalog.crew_run_config import (
+    SavedCrewNotFound,
+    SavedCrewNotRunnable,
+    saved_crew_run_config,
+    without_engine_inputs,
+)
 from src.services.execution.stored_inputs import mask_run_inputs
 from src.utils.sensitive_data_utils import REDACTED_PLACEHOLDER
 from src.utils.user_context import GroupContext
@@ -44,8 +52,6 @@ MASKED_INPUTS_REFUSAL = (
 )
 
 Spec = Dict[str, object]
-#: A crew's agents or tasks, keyed by name — the shape CrewConfig takes.
-Entries = Dict[str, Dict[str, object]]
 
 
 class ScheduleTarget(TypedDict, total=False):
@@ -101,35 +107,35 @@ def carries_masked_values(value: object) -> bool:
 
 
 async def project_saved_crew(
-    session: AsyncSession, crew_id: uuid.UUID, group_context: Optional[GroupContext]
-) -> Optional[Tuple[Entries, Entries]]:
-    """The saved crew's current ``(agents_yaml, tasks_yaml)``, or None.
+    session: AsyncSession,
+    crew_id: uuid.UUID,
+    group_context: Optional[GroupContext],
+    inputs: Optional[Mapping[str, object]] = None,
+) -> Optional[CrewConfig]:
+    """The saved crew as a run of it now (``catalog.crew_run_config``), or None.
 
-    None means the lookup answered "not there": a deleted crew, another
-    workspace's crew, or a crew none of whose agents or tasks the workspace
-    can read. A database error RAISES, so a caller can tell a crew that is gone
-    from one it could not reach this time. Secrets come back decrypted.
+    None means the lookup answered "not there": a deleted crew or another
+    workspace's. A crew that is there but cannot run whole (a lost agent or
+    task row, two rows of one name, nothing to run) raises
+    ``SavedCrewNotRunnable``, which says what is wrong with it. A database
+    error RAISES too, so a caller can tell a crew that is gone from one it
+    could not reach this time. Secrets come back decrypted.
 
-    Not ``build_crew_execution_config_by_id``: it turns every error into None,
-    which would retire a healthy schedule over a dropped connection.
+    ``inputs`` are a schedule's stored inputs. They are a copy of the run the
+    schedule was made from, and a canvas run carries the crew's settings there
+    (``process``, ``manager_llm``, the reasoning keys). Those are dropped, not
+    refused: the crew as it is saved now supplies them.
     """
-    from src.services.catalog.crew_config import build_crew_execution_config
-    from src.services.catalog.crews import CrewService
-    from src.services.catalog.run_lookup import crew_for_run
-
-    crew = await crew_for_run(CrewService(session), crew_id, group_context, logger)
-    if crew is None:
+    try:
+        return await saved_crew_run_config(
+            session, crew_id, group_context, without_engine_inputs(inputs)
+        )
+    except SavedCrewNotFound:
         return None
-    agents_yaml, tasks_yaml = await build_crew_execution_config(
-        session, crew, group_context
-    )
-    if not agents_yaml or not tasks_yaml:
-        return None
-    return agents_yaml, tasks_yaml
 
 
 class SavedTargetGone(ValueError):
-    """The saved crew or flow a schedule runs can no longer be read."""
+    """The saved crew or flow a schedule runs can no longer be read or run."""
 
 
 async def use_saved_target(
@@ -137,14 +143,19 @@ async def use_saved_target(
 ) -> None:
     """Point a schedule's run at its saved crew or flow as it is now.
 
-    A crew schedule with a ``crew_id`` is rebuilt from that crew. A flow
-    schedule with a ``flow_id`` and no stored nodes must still find its flow.
-    Raises ``SavedTargetGone`` only when the lookup says the crew or flow is
-    not there (deleted, or no longer the workspace's): running the masked
-    display copy instead would send ``***REDACTED***`` as the secret, and a
-    flow run would fail later with nothing recorded. Any other error, such as
-    a database error, propagates unchanged: the run is skipped and the
-    schedule stays on.
+    A crew schedule with a ``crew_id`` is rebuilt from that crew: its agents
+    and tasks, and the settings saved on it (process, manager model,
+    reasoning). A flow schedule with a ``flow_id`` and no stored nodes must
+    still find its flow.
+
+    Raises ``SavedTargetGone`` when the lookup says the crew or flow is not
+    there (deleted, or no longer the workspace's), or when the crew is there
+    but cannot be run as it is saved. Running the masked display copy instead
+    would send ``***REDACTED***`` as the secret, a thinner crew would report
+    success for work it did not do, and a flow run would fail later with
+    nothing recorded; none of that mends itself by the next tick. Any other
+    error, such as a database error, propagates unchanged: the run is skipped
+    and the schedule stays on.
     """
     if (config.execution_type or "crew") == "flow":
         await _require_saved_flow(session, config, group_context)
@@ -152,18 +163,28 @@ async def use_saved_target(
     crew_id = saved_id(config.crew_id)
     if crew_id is None:
         return
-    projected = await project_saved_crew(session, crew_id, group_context)
+    try:
+        projected = await project_saved_crew(
+            session, crew_id, group_context, config.inputs
+        )
+    except SavedCrewNotRunnable as broken:
+        raise SavedTargetGone(
+            f"{broken.detail} The schedule was turned off; switch it back on "
+            "once the crew is fixed."
+        ) from broken
     if projected is None:
         raise SavedTargetGone(
             f"Its saved crew {crew_id} was deleted or is not readable in this "
             "workspace, so the schedule was turned off."
         )
-    config.agents_yaml, config.tasks_yaml = projected
+    config.agents_yaml, config.tasks_yaml = projected.agents_yaml, projected.tasks_yaml
+    config.inputs, config.reasoning = projected.inputs, projected.reasoning
     logger.info(
-        "Scheduled run rebuilt from saved crew %s: %d agent(s), %d task(s)",
+        "Scheduled run rebuilt from saved crew %s: %d agent(s), %d task(s), %s",
         crew_id,
-        len(projected[0]),
-        len(projected[1]),
+        len(projected.agents_yaml),
+        len(projected.tasks_yaml),
+        (projected.inputs or {}).get("process"),
     )
 
 
@@ -222,7 +243,10 @@ async def _crew_target(
         if projected is not None:
             # Stored for display only, so stored masked; each run re-projects.
             shown = mask_run_inputs(
-                {"agents_yaml": projected[0], "tasks_yaml": projected[1]}
+                {
+                    "agents_yaml": projected.agents_yaml,
+                    "tasks_yaml": projected.tasks_yaml,
+                }
             )
             return {
                 "crew_id": crew_id,

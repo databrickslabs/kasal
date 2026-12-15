@@ -257,11 +257,29 @@ def crew_memory(crew: Any) -> Any:
 
 
 def wire_memory(crew: Any, provider: Any = None, sink: Any = None) -> None:
-    """Attach recall and persistence to a CrewAI crew."""
+    """Attach recall and persistence to a CrewAI crew.
+
+    Recall goes through the context provider, which is bounded. CrewAI also
+    recalls by itself whenever an agent has ``memory`` set, and formats every
+    match's full content into the prompt, past that bound. So once the provider
+    is wired, each agent's ``memory`` is cleared to stop the second injection.
+    """
     if provider is not None:
         crew.context_providers.append(provider)
+        _detach_agent_memory(crew)
     if sink is not None:
         crew.output_sinks.append(sink)
+
+
+def _detach_agent_memory(crew: object) -> None:
+    """Stop CrewAI's own agent-level recall; the bounded provider remains."""
+    for agent in getattr(crew, "agents", None) or []:
+        if getattr(agent, "memory", None) is None:
+            continue
+        try:
+            agent.memory = None
+        except Exception as exc:  # noqa: BLE001 — recall must not break the run
+            logger.debug("[crewai] could not detach agent memory: %s", exc)
 
 
 def _seed_task(task: Any, output: Any) -> None:

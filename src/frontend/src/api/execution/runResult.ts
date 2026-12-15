@@ -1,4 +1,4 @@
-import { apiClient } from '../../shared/api/client';
+import { fetchExecutionRow } from '../../shared/api/executionRow';
 
 const FAILED = ['FAILED', 'CANCELLED', 'CANCELED', 'STOPPED'];
 
@@ -11,14 +11,17 @@ const FAILED = ['FAILED', 'CANCELLED', 'CANCELED', 'STOPPED'];
 export async function waitForRunResult<T>(jobId: string, key: string, signal?: AbortSignal): Promise<T> {
   for (;;) {
     signal?.throwIfAborted();
-    const { data: run } = await apiClient.get<{ status: string; result?: Record<string, unknown> | string; error?: string }>(`/executions/${jobId}`, { signal });
-    const status = run.status.toUpperCase();
+    // Poll lean: the result is only read once the run has completed, so the
+    // full row is fetched a single time instead of every second.
+    const lean = await fetchExecutionRow<{ status: string; error?: string }>(jobId, { includeResult: false, signal });
+    const status = lean.status.toUpperCase();
     if (status === 'COMPLETED') {
+      const run = await fetchExecutionRow<{ result?: Record<string, unknown> | string }>(jobId, { signal });
       const result = typeof run.result === 'string' ? JSON.parse(run.result) : run.result;
       if (!result || !(key in result)) throw new Error('Generation finished without a result');
       return result[key] as T;
     }
-    if (FAILED.includes(status)) throw new Error(run.error || 'Generation did not complete');
+    if (FAILED.includes(status)) throw new Error(lean.error || 'Generation did not complete');
     await new Promise<void>((resolve, reject) => {
       const cleanup = () => signal?.removeEventListener('abort', abort);
       const timer = setTimeout(() => { cleanup(); resolve(); }, 1000);

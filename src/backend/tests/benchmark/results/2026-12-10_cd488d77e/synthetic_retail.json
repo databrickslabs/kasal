@@ -1,0 +1,382 @@
+{
+  "schema_version": 1,
+  "model": "synthetic_retail",
+  "date": "2026-12-10",
+  "kasal_commit": "cd488d77e",
+  "llm_endpoint": null,
+  "run_kind": "offline",
+  "label": "offline, deterministic translation only, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 30,
+  "business_translated": 22,
+  "business_share_translated": 73.3,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 18,
+  "business_translated_with_stated_difference": 4,
+  "business_translated_approximated": 0,
+  "measures_in_scope": 34,
+  "translated": 23,
+  "translated_exact": 18,
+  "translated_with_stated_difference": 5,
+  "translated_approximated": 0,
+  "approximated_at_or_above_bar": null,
+  "untranslated": 11,
+  "untranslated_by_reason": {
+    "FORMAT function (display-only)": 1,
+    "No matching pattern": 2,
+    "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.": 3,
+    "a conditional text result (display only, not a number)": 2,
+    "in no view: it is homed on no table, and it reads more than one fact (Returns, Sales), and a view reads one; on its own its DAX is not translated: DIVIDE sub-expression not translatable": 1,
+    "in no view: it is homed on no table, and it reads more than one fact (Returns, Sales), and a view reads one; on its own its DAX is not translated: No matching pattern": 1,
+    "in no view: it is homed on no table, and the columns it reads are in no table the input gives columns for: netvalue; on its own its DAX is not translated: No matching pattern": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "aggregate": {
+      "business": true,
+      "in_scope": 8,
+      "translated": 8,
+      "at_or_above_bar": null
+    },
+    "arithmetic": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 3,
+      "at_or_above_bar": null
+    },
+    "calculate_filter": {
+      "business": true,
+      "in_scope": 6,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "context_removal": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 2,
+      "at_or_above_bar": null
+    },
+    "cross_fact": {
+      "business": true,
+      "in_scope": 2,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "iterator": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": null
+    },
+    "renamed_column": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "switch": {
+      "business": true,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "time_intelligence": {
+      "business": true,
+      "in_scope": 5,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "display": {
+      "business": false,
+      "in_scope": 3,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "selected_value": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 1,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 0.09,
+  "measures": [
+    {
+      "name": "Sales Amount",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Total Cost",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Order Lines",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Distinct Customers",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Average Unit Price",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Largest Order Line",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Gross Margin",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Gross Margin %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Average Selling Price",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales per Customer",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Discounted Sales",
+      "class": "iterator",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Online Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Online Sales %",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Bike Sales",
+      "class": "calculate_filter",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.",
+      "stated_difference": null
+    },
+    {
+      "name": "Large Order Sales",
+      "class": "calculate_filter",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.",
+      "stated_difference": null
+    },
+    {
+      "name": "Returned Online Units",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales All Channels",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Share of All Products",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales YTD",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "to-date total: correct only when grouped by date_month; grouped by a coarser period it is not the to-date value"
+    },
+    {
+      "name": "Sales PY",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "prior year: correct only when grouped by date_month and by no other time dimension"
+    },
+    {
+      "name": "Sales YoY %",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Sales PY]: prior year: correct only when grouped by date_month and by no other time dimension"
+    },
+    {
+      "name": "Sales Previous Month",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Sales Rolling 3 Months",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "TODO — not emitted (would be silently wrong/invalid: untranslated DAX (SUMX/FILTER/CALCULATE)). Original DAX needs manual translation.",
+      "stated_difference": null
+    },
+    {
+      "name": "Margin Band",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a conditional text result (display only, not a number)",
+      "stated_difference": null
+    },
+    {
+      "name": "Selected Metric",
+      "class": "selected_value",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "selection: equals Power BI when the report's slicer on Metric_Selector[metric] has the value passed as metric_selector_metric (the cases 'Sales', 'Margin', 'Units'); with no value passed it is Power BI's result with nothing selected"
+    },
+    {
+      "name": "Channel Weighted Sales",
+      "class": "switch",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Returned Units",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Return Rate",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "in no view: it is homed on no table, and it reads more than one fact (Returns, Sales), and a view reads one; on its own its DAX is not translated: DIVIDE sub-expression not translatable",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales After Returns",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "in no view: it is homed on no table, and it reads more than one fact (Returns, Sales), and a view reads one; on its own its DAX is not translated: No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Value (renamed columns)",
+      "class": "renamed_column",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "in no view: it is homed on no table, and the columns it reads are in no table the input gives columns for: netvalue; on its own its DAX is not translated: No matching pattern",
+      "stated_difference": null
+    },
+    {
+      "name": "Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Margin Colour",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "a conditional text result (display only, not a number)",
+      "stated_difference": null
+    }
+  ]
+}

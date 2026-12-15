@@ -7,9 +7,10 @@ import { describe, it, expect, vi, beforeEach, Mock } from 'vitest';
 import apiClient from '../../shared/api/client';
 import { runService } from './ExecutionHistoryService';
 
-vi.mock('../../shared/api/client', () => ({
-  default: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
-}));
+vi.mock('../../shared/api/client', () => {
+  const apiClient = { get: vi.fn(), post: vi.fn(), delete: vi.fn() };
+  return { default: apiClient, apiClient };
+});
 
 const mockGet = apiClient.get as Mock;
 

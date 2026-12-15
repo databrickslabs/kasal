@@ -121,6 +121,7 @@ class RelationshipsLoader:
                 "join_on": f"source.{from_col} = {alias}.{to_col}",
                 "dim_columns": list(dim_info.group_by_columns),
                 "_auto": True,
+                "_pbi_table": dim_key,
             }
 
             enrichment.setdefault(fact_key, []).append(join_entry)

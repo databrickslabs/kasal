@@ -8,16 +8,33 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
+from . import approximations, window_specs
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .dependency_graph import build_dependency_graph
+from .filtered_measure_refs import plain_aggregate, resolve_filtered_references
+from .implicit_column_builder import build_implicit_measures
 from .join_detector import _sanitize_alias
+from .llm_answer_checks import column_line, known_names, table_columns
 from .m_transform_folder import MTransformFolder
+from .measure_arithmetic import resolve_measure_arithmetic
 from .pbi_parameter_resolver import PbiParameterResolver
+from .slicer_parameter_text import with_parameter_lines
+from .sql_division import with_divide_alternate
+from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .sql_post_processor import SqlPostProcessor
-from .utils import col_to_readable, run_async, spark_sql_compat, to_snake_case
+from .table_structure import build_table_structure
+from .table_unflatten import UnflattenPolicy
+from .utils import (
+    col_to_readable,
+    free_name,
+    run_async,
+    spark_sql_compat,
+    to_snake_case,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +149,23 @@ class TableProcessorContext:
     cross_table_measures: list[TranslationResult]
     filter_warnings: list[str]
     limitations: dict[str, list]
+    source_columns: dict[str, list[str]] = field(default_factory=dict)
+    # Where a flattened name may be rebuilt (table_unflatten); None: from the flag and config.
+    unflatten_policy: UnflattenPolicy | None = None
+    # The view's selector parameters the LLM is told about (slicer_parameter_text).
+    slicer_parameters: list[dict] = field(default_factory=list)
+    # Measures the LLM fallback is not offered (original names, lower case): a what-if
+    # parameter's value is decided by its own route (what_if_values.held_from_llm).
+    llm_held: frozenset[str] = frozenset()
+
+
+def _unflatten_policy(ctx: TableProcessorContext) -> UnflattenPolicy:
+    """The run's unflatten policy; one from the flag and the config when none was given."""
+    if ctx.unflatten_policy is None:
+        ctx.unflatten_policy = UnflattenPolicy.from_inputs(
+            ctx.unflatten_tables, ctx.config
+        )
+    return ctx.unflatten_policy
 
 
 def expand_calculation_groups(
@@ -176,6 +210,372 @@ def expand_calculation_groups(
     return expanded
 
 
+def _keep_switch(
+    built: TranslationResult,
+    switch_measures: list[TranslationResult],
+    untranslatable: list[TranslationResult],
+) -> bool:
+    """File a built SWITCH measure; one the config cannot build (join alias still a
+    TODO) becomes a gap instead of aborting the table."""
+    if not built.is_translatable:
+        untranslatable.append(built)
+        return False
+    switch_measures.append(built)
+    return True
+
+
+def _route_dax_measures(
+    dax_measures: list[dict],
+    table_key: str,
+    ctx: "TableProcessorContext",
+    trivial_only: bool,
+    llm_enabled: bool,
+    clean_unresolved_vars_fn: Callable[[str], str],
+    base_names: set,
+    translated: list,
+    untranslatable: list,
+    group_by_columns: Sequence[str] = (),
+) -> int:
+    """Rule-translate each measure (only trivial ones in llm_first mode); the rest goes to
+    ``untranslatable`` for the LLM. A measure the previous verify-numbers cycle flagged
+    (``refinement_feedback_by_measure``) always goes to the LLM with its hint: on the rule
+    path it would get the same SQL again, and the cycle could not improve it.
+
+    A rule's SQL the guards reject (``rejection_reason``) is not a translation: the measure
+    goes to ``untranslatable`` with the finding, here and not only when the view is finished,
+    so that the LLM step is offered it and nothing is resolved against it. Last, the measures
+    that are a plain aggregate of this view under a filter on the fact's own columns are
+    translated (``filtered_measure_refs``). Returns the number of cross-table measures
+    translated."""
+    feedback = (ctx.llm_config or {}).get("refinement_feedback_by_measure") or {}
+    cross_table_translated = 0
+    aggregates: dict[str, str] = {}
+    for dm in dax_measures:
+        result = ctx.translator.translate(dm, table_key, trivial_only=trivial_only)
+        flagged = llm_enabled and (
+            result.original_name in feedback or result.measure_name in feedback
+        )
+        if result.is_translatable and flagged and result.dax_expression:
+            result.is_translatable = False
+            result.skip_reason = (
+                "did not match Power BI: re-translate with the deviation"
+            )
+        if result.is_translatable:
+            result.sql_expr = clean_unresolved_vars_fn(result.sql_expr)
+            # Another Power BI measure has this view name ("OT BP" and "OT_BP"): a name of
+            # its own, so that neither is lost (a column sum of the name is still merged).
+            if any(
+                t.measure_name == result.measure_name
+                and t.original_name != result.original_name
+                for t in translated
+            ):
+                result.measure_name = free_name(result.measure_name, base_names)
+            # A rule that dropped DIVIDE's alternate result gets it back where that is safe.
+            if result.sql_expr:
+                result.sql_expr = with_divide_alternate(
+                    result.dax_expression, result.sql_expr
+                )[0]
+            if result.measure_name in base_names:
+                if not result.window_spec and plain_aggregate(result.sql_expr):
+                    aggregates[result.original_name] = result.sql_expr
+                continue
+            # A rule's window measure is judged on the finished view, as before: steps
+            # 5a-fix and 5a-fix2 below still change or drop its window.
+            # A removed-context measure is judged once its windows are placed (context_removal).
+            bad = (
+                None
+                if result.window_spec or result.removed_context
+                else rejection_reason(result.dax_expression, result.sql_expr)
+            )
+            if bad:
+                result.is_translatable = False
+                result.sql_expr = None
+                result.window_spec = None
+                result.skip_reason = not_emitted_reason(bad)
+                untranslatable.append(result)
+                continue
+            translated.append(result)
+            base_names.add(result.measure_name)
+            if (
+                not result.window_spec
+                and not result.removed_context
+                and plain_aggregate(result.sql_expr)
+            ):
+                aggregates[result.original_name] = result.sql_expr
+            if result.category == "cross_table_translated":
+                cross_table_translated += 1
+        else:
+            untranslatable.append(result)
+            if result.category == "cross_table":
+                ctx.cross_table_measures.append(result)
+    for found in resolve_filtered_references(
+        untranslatable,
+        table_key,
+        aggregates,
+        group_by_columns,
+        lambda condition, key: ctx.translator._dax_condition_to_sql(condition, key),
+    ):
+        untranslatable.remove(found)
+        if found.measure_name not in base_names:
+            translated.append(found)
+            base_names.add(found.measure_name)
+    return cross_table_translated
+
+
+def _source_column_names(table_info: TableInfo) -> list[str]:
+    """The fact's source column names (its aggregate columns), empty names dropped."""
+    names = (
+        c.get("source_col") or c.get("name")
+        for c in (table_info.aggregate_columns or [])
+    )
+    return [n for n in names if n]
+
+
+def _fact_table_context(
+    table_info: TableInfo,
+    source_table: str | None,
+    joins: list[dict],
+    view_columns: list[str] | None = None,
+    known_columns: list[str] | None = None,
+) -> str:
+    """The fact-table block the LLM reads for a table's measures: its source columns,
+    group-by columns, joined aliases and static filters. Built once per table.
+    ``view_columns``: the deployed source view's real columns, when they are known."""
+    _ctx_lines = [f"- source table: {source_table or '(unknown)'}"]
+    _agg_cols: list[str] = _source_column_names(table_info)
+    if view_columns:  # the Power Query's inner names are not columns of the view
+        _ctx_lines.append(
+            "- columns of the source view (the ONLY names valid as source.<col>): "
+            + ", ".join(sorted(set(view_columns))[:200])
+        )
+    elif _agg_cols:
+        _ctx_lines.append(
+            f"- fact source columns (use as source.<col>): {', '.join(sorted(set(_agg_cols))[:60])}"
+        )
+    if (
+        not view_columns and known_columns
+    ):  # the query's select list (llm_answer_checks)
+        _ctx_lines.append(column_line(known_columns))
+    if table_info.group_by_columns:
+        _ctx_lines.append(
+            f"- dimension / group-by columns: {', '.join(table_info.group_by_columns[:60])}"
+        )
+    # Joined dimensions the LLM may reference as alias.<col>. Source these from
+    # the AUTHORITATIVE `joins` list (DAX-detected + relationship-enrichment +
+    # fact joins, Step 3) — NOT just table_info.dim_source_tables, which carries
+    # only MQuery-embedded joins and omitted the enrichment joins, causing the
+    # LLM to (correctly, given its context) report "missing join to Dim_X" for
+    # measures whose dim join WAS in fact declared on the emitted spec.
+    # Show ONLY the alias (never the physical table name): the alias is the
+    # single valid namespace in the emitted view, and the DAX dim name maps to
+    # it by lowercase (Dim_Wkctr → dim_wkctr). Displaying "alias → table" led
+    # the LLM to reference the physical table name instead of the alias.
+    _join_aliases: list[str] = []
+    _seen_alias: set[str] = set()
+    for _j in joins:
+        _nm = _j.get("name")
+        if _nm and _nm not in _seen_alias:
+            _seen_alias.add(_nm)
+            _join_aliases.append(_nm)
+    for alias in getattr(table_info, "dim_source_tables", None) or {}:
+        if alias not in _seen_alias:
+            _seen_alias.add(alias)
+            _join_aliases.append(alias)
+    if _join_aliases:
+        _ctx_lines.append(
+            "- joined dimensions (reference columns as ALIAS.<col> using EXACTLY "
+            "these aliases; a DAX filter on a dim table maps to its alias, "
+            "e.g. Dim_Wkctr[x] → dim_wkctr.x): "
+            f"{', '.join(_join_aliases[:30])}"
+        )
+    if getattr(table_info, "static_filters", None):
+        _ctx_lines.append(
+            f"- table-level filters already applied: {'; '.join(table_info.static_filters[:10])}"
+        )
+    return "\n".join(_ctx_lines)
+
+
+def _llm_context(
+    ctx: TableProcessorContext,
+    table_key: str,
+    table_info: TableInfo,
+    source_table: str | None,
+    joins: list[dict],
+) -> str:
+    """``_fact_table_context`` with the fact's real view columns, when the run knows them,
+    and the view's selector parameters."""
+    return with_parameter_lines(
+        _fact_table_context(
+            table_info,
+            source_table,
+            joins,
+            ctx.source_columns.get(table_key),
+            table_columns(table_info),
+        ),
+        ctx.slicer_parameters,
+    )
+
+
+def _llm_fallback_step(
+    ctx: TableProcessorContext,
+    table_key: str,
+    table_info: TableInfo,
+    joins: list[dict],
+    translated: list[TranslationResult],
+    untranslatable: list[TranslationResult],
+    base_names: set[str],
+    original_to_snake: dict[str, str],
+    _topo_priority: dict[str, int],
+) -> tuple[list[TranslationResult], list[TranslationResult]]:
+    """Step 5d: offer every measure that has no valid translation to the LLM (opt-in,
+    ``use_llm_fallback``). Returns ``(translated, untranslatable)``; ``base_names`` and
+    ``original_to_snake`` are updated in place with what the LLM translated.
+
+    "No valid translation" is what the rules and their guards left: a measure no rule
+    matched, and a measure whose rule SQL the guards rejected (``_route_dax_measures``,
+    ``measure_arithmetic``). The LLM's answer passes the same guards before it counts
+    (``dax_llm_fallback._apply_parsed``), and the pipeline checks the finished view again.
+    """
+    if not (ctx.llm_config and ctx.llm_config.get("use_llm_fallback")):
+        return translated, untranslatable
+    source_table = table_info.source_table
+    from .dax_llm_fallback import translate_batch_with_llm
+
+    # Precedence: if config-gen supplied an AUTHORITATIVE SWITCH decomposition
+    # for a measure (Step 6, real SQL from the $SYSTEM.MDSCHEMA_MEASURES API),
+    # that customer-validated SQL wins over a best-effort LLM attempt: exclude it.
+    #
+    # BUT `derive_switch_decompositions` also emits SKELETON entries whose
+    # `raw_expr` is a literal "TODO: SQL expression for SWITCH measure ..."
+    # placeholder (no real SQL). Those are NOT authoritative — they're exactly
+    # the measures we want the skill-corpus LLM to translate. So only a
+    # decomposition carrying real SQL (structured num/den, or a raw_expr that
+    # isn't a TODO stub) suppresses the LLM. TODO skeletons fall through.
+    _decomp_entries = ctx.config.get("switch_decompositions", {}).get(table_key, {})
+    _authoritative_names: set[str] = set()
+    if isinstance(_decomp_entries, list):
+        _authoritative_names = {
+            d.get("name", "") for d in _decomp_entries if _is_real_switch_decomp(d)
+        }
+    elif isinstance(_decomp_entries, dict):
+        # dict form: values are per-branch sql_expr maps — treat any present
+        # branch SQL as authoritative (Step 6 emits it directly).
+        _authoritative_names = {
+            k for k, v in _decomp_entries.items() if isinstance(v, dict) and v
+        }
+    _llm_batch = [
+        m
+        for m in untranslatable
+        if m.category != "external_measure"  # EXTERNALMEASURE: never translated in part
+        and m.original_name not in _authoritative_names
+        and to_snake_case(m.original_name) not in _authoritative_names
+        and m.original_name.strip().lower() not in ctx.llm_held
+    ]
+
+    _table_context = _llm_context(ctx, table_key, table_info, source_table, joins)
+    _agg_cols: list[str] = _source_column_names(table_info)
+
+    try:
+        llm_results = run_async(
+            translate_batch_with_llm(
+                measures=_llm_batch,
+                table_key=table_key,
+                base_names=base_names,
+                original_to_snake=original_to_snake,
+                view_columns=frozenset(c.lower() for c in _agg_cols),
+                # The names an answer may read: a name that is no column of the fact or of
+                # a join, and no measure or parameter of the view, is refused.
+                known_names=known_names(
+                    table_key,
+                    joins,
+                    ctx.mquery_tables,
+                    ctx.source_columns,
+                    [
+                        *base_names,
+                        *(m.measure_name for m in [*translated, *untranslatable]),
+                        *(str(p.get("name") or "") for p in ctx.slicer_parameters),
+                    ],
+                ).with_measure_sql(
+                    # The rules' SQL of each translated measure: a reference keeps its filters.
+                    {m.original_name: m.sql_expr for m in translated if m.sql_expr}
+                ),
+                # The DAX of the view's measures, for the one-level reference rule: a
+                # measure a referenced measure reads is a legitimate MEASURE() target.
+                measure_dax={
+                    m.original_name: m.dax_expression
+                    for m in [*translated, *untranslatable]
+                    if m.dax_expression
+                },
+                model=ctx.llm_config.get("llm_model", "databricks-claude-sonnet-4-5"),
+                # Feed the dependency-graph topo order so a dependent measure
+                # lands in a later concurrency chunk than the measure it
+                # references — its MEASURE() ref resolves (Step 3.9).
+                topo_priority=_topo_priority,
+                # Fact-table schema/join context so the LLM uses real column
+                # and alias names instead of guessing.
+                table_context=_table_context,
+                # Reconciliation feedback from a prior iterative-loop cycle:
+                # {original_measure_name -> mismatch hint}. Absent on the first
+                # pass and in non-iterative runs.
+                feedback=(ctx.llm_config or {}).get("refinement_feedback_by_measure"),
+                # Optional customer-supplied domain context (vocabulary,
+                # business rules, fiscal-calendar quirks). Same for every
+                # measure on the table, so it rides the per-batch prompt.
+                domain_context=(ctx.llm_config or {}).get("domain_context", ""),
+                # Time-intelligence is only translated when reconciliation is
+                # active to validate it; otherwise the model declines it (no
+                # unvalidated prior-year/YTD math).
+                time_intel_enabled=bool(
+                    (ctx.llm_config or {}).get("reconciliation_active")
+                ),
+                approximate=approximations.round_scope(ctx.config),
+            )
+        )
+        llm_translated = []
+        for m in llm_results:
+            if m.is_translatable:
+                llm_translated.append(m)
+                base_names.add(m.measure_name)
+                original_to_snake[m.original_name] = m.measure_name
+        if llm_translated:
+            translated.extend(llm_translated)
+            untranslatable = [
+                m
+                for m in untranslatable
+                if m.measure_name not in {t.measure_name for t in llm_translated}
+            ]
+            logger.info(
+                f"[DAX_LLM] {len(llm_translated)} measures translated via LLM fallback for {table_key}"
+            )
+    except Exception as e:
+        logger.warning(f"[DAX_LLM] LLM fallback failed for {table_key}: {e}")
+        # Fail-open: LLM errors never block measures
+    return translated, untranslatable
+
+
+_IDENTITY_RATIO = re.compile(r"^\(?(.*?)\)?\s*/\s*NULLIF\(\(?(\1)\)?,\s*0\)$")
+
+
+def _drop_switch_stubs(
+    translated: list[TranslationResult],
+    untranslatable: list[TranslationResult],
+    replaced: set[str],
+) -> list[TranslationResult]:
+    """``translated`` without the DAX stubs a SWITCH decomposition stands in for: a measure
+    the decomposition built under the same name (``replaced``), and an identity ratio (the
+    same expression over itself, always 1), which goes to ``untranslatable`` with the reason
+    (the decomposition's name, when it has one, says it is covered)."""
+    kept = []
+    for m in translated:
+        if _IDENTITY_RATIO.match(m.sql_expr or ""):
+            m.sql_expr, m.is_translatable = None, False
+            m.skip_reason = "the translation is a ratio of one expression to itself"
+            untranslatable.append(m)
+        elif m.measure_name not in replaced:
+            kept.append(m)
+    return kept
+
+
 def process_table(
     table_key: str,
     table_info: TableInfo,
@@ -194,160 +594,24 @@ def process_table(
     """
     source_table = table_info.source_table
 
-    # ── Step 1: Auto-generate base measures from MQuery SUM columns ───
-    # Build a DAX-column → source-output-column map so BOTH base and derived
-    # measures reference the column the emitted `source:` SELECT exposes: a
-    # pre-aggregating source (SUM(kbi_value) AS value) outputs its ALIAS (`name`),
-    # not the physical `source_col` (which would fail: column not found).
-    _src_alias_map: dict[str, str] = {}
-    for _c in table_info.aggregate_columns:
-        _sc = _c.get("source_col")
-        _nm = _c.get("name")
-        if _sc and _nm and _sc != _nm:
-            _src_alias_map[_sc] = _nm  # kbi_value -> value (source output col)
-    ctx.translator.set_source_col_map(_src_alias_map)
-
-    base_measures: list[TranslationResult] = []
-    base_names: set[str] = set()
-    for agg_col in table_info.aggregate_columns:
-        name = agg_col["name"]
-        if "expr" in agg_col:
-            expr = agg_col["expr"]
-        else:
-            # Reference the source's OUTPUT column (`name`), which is what the
-            # emitted source SELECT exposes — not the inner `source_col`.
-            expr = f"SUM(source.{name})"
-        base_measures.append(
-            TranslationResult(
-                measure_name=name,
-                original_name=name,
-                sql_expr=expr,
-                is_translatable=True,
-                skip_reason=col_to_readable(name),
-                dax_expression="",
-                confidence="high",
-                category="base",
-            )
-        )
-        base_names.add(name)
-
-    # ── Step 2: Auto-generate dimensions from GROUP BY + calculated columns
-    dimensions: list[dict] = []
-    for col in table_info.group_by_columns:
-        dimensions.append(
-            {
-                "name": col,
-                "expr": f"source.{col}",
-                "comment": col_to_readable(col),
-            }
-        )
-    for calc in table_info.calculated_columns:
-        expr = calc["expr"]
-        for gb_col in table_info.group_by_columns:
-            expr = re.sub(
-                rf"(?<![.\w])\b{re.escape(gb_col)}\b(?!\s*\()",
-                f"source.{gb_col}",
-                expr,
-            )
-        # Normalize DATE() -> MAKE_DATE() for Databricks UC Metric Views
-        expr = re.sub(r"\bDATE\s*\(", "MAKE_DATE(", expr)
-        dimensions.append(
-            {
-                "name": calc["name"],
-                "expr": expr,
-                "comment": f"Calculated: {col_to_readable(calc['name'])}",
-            }
-        )
-
-    # ── Step 3: Auto-detect joins from DAX dimension refs ─────────────
-    joins = ctx.join_detector.detect(
-        table_key, dax_measures, table_info, inner_dim_joins=ctx.inner_dim_joins
+    # ── Steps 1-4: base measures, dimensions, joins (table_structure.py) ──
+    structure = build_table_structure(
+        table_key,
+        table_info,
+        dax_measures,
+        translator=ctx.translator,
+        join_detector=ctx.join_detector,
+        enrichment_joins=ctx.enrichment_joins,
+        inactive_rels=ctx.inactive_rels,
+        mquery_tables=ctx.mquery_tables,
+        inner_dim_joins=ctx.inner_dim_joins,
+        dimension_exclusions=ctx.dimension_exclusions,
     )
-
-    # 3b. Auto-detect fact-to-fact joins for cross-table DIVIDEs
-    fact_joins = ctx.join_detector.detect_fact_joins(
-        table_key, dax_measures, table_info
-    )
-    joins.extend(fact_joins)
-
-    # 3c. Add enrichment joins (domain-specific lookups not in DAX).
-    enrichment_cfg = ctx.enrichment_joins.get(table_key, [])
-    detected_aliases = {j["name"] for j in joins}
-    for ej in enrichment_cfg:
-        if ej["name"] in detected_aliases:
-            continue  # DAX detector already added this join
-        joins.append(
-            {
-                "name": ej["name"],
-                "source": ej["source"],
-                "join_on": ej["join_on"],
-            }
-        )
-        detected_aliases.add(ej["name"])
-        for col in ej.get("dim_columns", []):
-            if isinstance(col, dict):
-                dim_name = col["name"]
-                dim_expr = f"{ej['name']}.{col['expr']}"
-            else:
-                dim_name = col
-                dim_expr = f"{ej['name']}.{col}"
-            dimensions.append(
-                {
-                    "name": dim_name,
-                    "expr": dim_expr,
-                    "comment": f"{col_to_readable(dim_name)} from {ej['name']}",
-                }
-            )
-
-    # 3d. Detect USERELATIONSHIP measures and generate alternate join aliases
-    userel_pattern = re.compile(
-        r"USERELATIONSHIP\s*\(\s*(\w+)\[(\w+)\]\s*,\s*(\w+)\[(\w+)\]\s*\)",
-        re.IGNORECASE,
-    )
-    inactive_rels = ctx.inactive_rels
-    for dm in dax_measures:
-        dax = dm.get("dax_expression", "")
-        for match in userel_pattern.finditer(dax):
-            fact_col = match.group(2)  # e.g. ShipDate
-            dim_table = match.group(3)  # e.g. Calendar
-            dim_col = match.group(4)  # e.g. Date
-            # Find matching inactive relationship
-            for irel in inactive_rels:
-                if (
-                    irel["from_column"].lower() == fact_col.lower()
-                    and irel["to_table"].lower() == dim_table.lower()
-                ):
-                    # Generate alternate join alias
-                    base_alias = dim_table.lower()
-                    alt_alias = f"{base_alias}_{fact_col.lower()}"
-                    # Check if this join already exists
-                    if not any(j["name"] == alt_alias for j in joins):
-                        dim_info = ctx.mquery_tables.get(irel["to_table"])
-                        if dim_info and dim_info.source_table:
-                            joins.append(
-                                {
-                                    "name": alt_alias,
-                                    "source": dim_info.source_table,
-                                    "join_on": f"source.{fact_col.lower()} = {alt_alias}.{dim_col.lower()}",
-                                    "_userelationship": True,
-                                }
-                            )
-
-    # ── Step 4: Add dimension columns from joined tables ──────────────
-    dim_dims = ctx.join_detector.get_dim_dimensions(joins, table_info)
-    dimensions.extend(dim_dims)
-
-    # 4b. Normalize dimension names to lowercase
-    for d in dimensions:
-        if d["name"] != d["name"].lower():
-            old_name = d["name"]
-            d["name"] = old_name.lower()
-            d["expr"] = d["expr"].replace(old_name, old_name.lower())
-
-    # 4c. Remove excluded dimensions (join/filter-only columns, not user-facing)
-    excluded = ctx.dimension_exclusions.get(table_key, set())
-    if excluded:
-        dimensions = [d for d in dimensions if d["name"] not in excluded]
+    base_measures = structure.base_measures
+    base_names = structure.base_names
+    dimensions = structure.dimensions
+    joins = structure.joins
+    fact_joins = structure.fact_joins
 
     # ── Step 5: Translate DAX measures (pass fact_joins for cross-table resolution)
     translated: list[TranslationResult] = []
@@ -364,19 +628,18 @@ def process_table(
     _llm_enabled = bool(ctx.llm_config and ctx.llm_config.get("use_llm_fallback"))
     _trivial_only = _llm_enabled and _mode == "llm_first"
 
-    for dm in dax_measures:
-        result = ctx.translator.translate(dm, table_key, trivial_only=_trivial_only)
-        if result.is_translatable:
-            result.sql_expr = clean_unresolved_vars_fn(result.sql_expr)
-            if result.measure_name not in base_names:
-                translated.append(result)
-                base_names.add(result.measure_name)
-                if result.category == "cross_table_translated":
-                    cross_table_translated_count += 1
-        else:
-            untranslatable.append(result)
-            if result.category == "cross_table":
-                ctx.cross_table_measures.append(result)
+    cross_table_translated_count += _route_dax_measures(
+        dax_measures,
+        table_key,
+        ctx,
+        _trivial_only,
+        _llm_enabled,
+        clean_unresolved_vars_fn,
+        base_names,
+        translated,
+        untranslatable,
+        table_info.group_by_columns,
+    )
 
     # 5a-fix. window.order: hardcoded 'date_key' -> the table's GROUP BY period dim.
     _PERIOD_DIM_PRIORITY = ctx.config.get(
@@ -387,12 +650,11 @@ def process_table(
         "date_key",
     )
     for m in translated:
-        if (
-            m.window_spec
-            and m.window_spec.get("order") == "date_key"
-            and period_dim != "date_key"
-        ):
-            m.window_spec["order"] = period_dim
+        if period_dim == "date_key":
+            continue
+        for spec in window_specs.specs(m.window_spec):
+            if spec.get("order") == "date_key":
+                spec["order"] = period_dim
 
     # 5a-fix2. Drop window measures on INT period columns (configurable).
     _INT_PERIOD_DIMS = set(
@@ -459,284 +721,28 @@ def process_table(
     # Build topo order lookup for processing priority
     _topo_priority = {name: i for i, name in enumerate(dep_graph.get("topo_order", []))}
 
-    for _pass2_iter in range(5):
-        pass2_resolved: list[TranslationResult] = []
-        still_untranslatable: list[TranslationResult] = []
-        # Process in topological order (leaves first, composed measures later)
-        sorted_untranslatable = sorted(
-            untranslatable, key=lambda m: _topo_priority.get(m.original_name, 999)
-        )
-        for m in sorted_untranslatable:
-            dax_expr = m.dax_expression
-            # Pre-clean: strip comment lines and date var lines BEFORE ref extraction
-            dax_clean_lines = []
-            for _line in dax_expr.split("\n"):
-                _s = _line.strip()
-                if _s.startswith("//"):
-                    continue
-                if re.match(
-                    r"^var\s+\w+\s*=\s*CALCULATE\s*\(\s*\[(F_Start_date|F_End_date|PY_Start_date|PY_End_date)\]",
-                    _s,
-                    re.IGNORECASE,
-                ):
-                    continue
-                if re.match(r"^var\s+(std|etd)\b", _s, re.IGNORECASE):
-                    continue
-                dax_clean_lines.append(_s)
-            dax_clean = "\n".join(dax_clean_lines)
-            # Find standalone [Ref] (not Table[col])
-            measure_refs: set[str] = set()
-            for ref_match in re.finditer(r"\[([^\]]+)\]", dax_clean):
-                ref_name = ref_match.group(1)
-                before = dax_clean[: ref_match.start()].rstrip()
-                if before and re.search(r"\w$", before):
-                    continue  # Table[col] -- skip
-                measure_refs.add(ref_name)
-            # Check all refs resolve to translated measures on THIS table
-            if measure_refs and all(
-                original_to_snake.get(r, to_snake_case(r)) in base_names
-                for r in measure_refs
-            ):
-                expr = dax_expr
-                # Strip var/return and comments
-                expr_lines: list[str] = []
-                for line in expr.split("\n"):
-                    s = line.strip()
-                    if not s or s.startswith("//"):
-                        continue
-                    if re.match(r"^var\s+(std|etd|x|y)\b", s, re.IGNORECASE):
-                        continue
-                    if re.match(
-                        r"^var\s+\w+\s*=\s*CALCULATE\s*\(\s*\[(F_Start|F_End|PY_Start|PY_End)",
-                        s,
-                        re.IGNORECASE,
-                    ):
-                        continue
-                    vm = re.match(r"^var\s+(\w+)\s*=\s*(.+)$", s, re.IGNORECASE)
-                    if vm:
-                        expr_lines.append(s)
-                        continue
-                    if s.lower().startswith("return "):
-                        s = s[7:]
-                    expr_lines.append(s)
-                expr = " ".join(
-                    item_value.strip()
-                    for item_value in expr_lines
-                    if item_value.strip()
-                )
-                # Resolve simple var chains
-                expr = resolve_var_chain_fn(expr)
-                # Replace [Ref] with MEASURE(snake_case)
-                for ref_name in sorted(measure_refs, key=len, reverse=True):
-                    snake = original_to_snake.get(ref_name, to_snake_case(ref_name))
-                    expr = expr.replace(f"[{ref_name}]", f"MEASURE({snake})")
-                # Convert DIVIDE(a, b) -> a / NULLIF(b, 0)
-                while "DIVIDE(" in expr.upper():
-                    div_args = extract_divide_args_fn(expr)
-                    if not div_args:
-                        break
-                    d_start, d_end, num, den = div_args
-                    expr = (
-                        expr[:d_start]
-                        + f"{num.strip()} / NULLIF({den.strip()}, 0)"
-                        + expr[d_end:]
-                    )
-                # Clean up DAX remnants
-                expr = re.sub(r"\bBLANK\(\)", "NULL", expr, flags=re.IGNORECASE)
-                expr = re.sub(
-                    r"\bIF\s*\(\s*ISBLANK\s*\(\s*(MEASURE\([^)]+\))\s*\)\s*,\s*0\s*,\s*\1\s*\)",
-                    r"\1",
-                    expr,
-                    flags=re.IGNORECASE,
-                )
-                # Strip SAMEPERIODLASTYEAR wrapper BEFORE CALCULATE strip
-                expr = re.sub(
-                    r",\s*SAMEPERIODLASTYEAR\([^)]+\)", "", expr, flags=re.IGNORECASE
-                )
-                # Strip leftover CALCULATE() wrappers (bare, no filter)
-                expr = re.sub(
-                    r"\bCALCULATE\(\s*(MEASURE\([^)]+\))\s*\)",
-                    r"\1",
-                    expr,
-                    flags=re.IGNORECASE,
-                )
-
-                # Convert CALCULATE(SUM(Table[col]))*N -> SUM(source.col) * N
-                def _repl_calc_sum(cm: re.Match[str]) -> str:
-                    s = f"SUM(source.{cm.group(1)})"
-                    if cm.group(2):
-                        s += f" * {cm.group(2)}"
-                    if cm.group(3):
-                        s += f" * {cm.group(3)}"
-                    return s
-
-                expr = re.sub(
-                    r"\bCALCULATE\s*\(\s*SUM\s*\(\s*\w+\[(\w+)\]\s*\)\s*(?:\*\s*(\d+)\s*)?\)"
-                    r"(?:\s*\*\s*(\d+))?",
-                    _repl_calc_sum,
-                    expr,
-                    flags=re.IGNORECASE,
-                )
-                # Convert bare SUM(Table[col]) -> SUM(source.col)
-                expr = re.sub(
-                    r"\bSUM\s*\(\s*\w+\[(\w+)\]\s*\)",
-                    r"SUM(source.\1)",
-                    expr,
-                    flags=re.IGNORECASE,
-                )
-                # Convert bare Table[col] refs -> source.col
-                expr = re.sub(r"\b\w+\[(\w+)\]", r"source.\1", expr)
-                # Validation gate: reject if DAX-only functions/keywords remain
-                # Strip MEASURE(...) wrappers before checking — MEASURE() is valid SQL
-                _DAX_ONLY = re.compile(
-                    r"\b(SELECTEDVALUE|ISFILTERED|HASONEVALUE|FORMAT|CONTAINSSTRING|"
-                    r"SWITCH|CALCULATE\s*\(|SAMEPERIODLASTYEAR|DATEADD|"
-                    r"FIRSTDATE|LASTDATE|EARLIER|VALUES|SUMX|SUMMARIZE|"
-                    r"var\s+\w+\s*=|return\s)\b",
-                    re.IGNORECASE,
-                )
-                _check_str = re.sub(r"MEASURE\s*\([^)]*\)", "", expr)
-                if _DAX_ONLY.search(_check_str):
-                    still_untranslatable.append(m)
-                    continue
-                m.sql_expr = expr
-                m.is_translatable = True
-                m.skip_reason = ""
-                m.category = "measure_arithmetic"
-                pass2_resolved.append(m)
-            else:
-                still_untranslatable.append(m)
-        if not pass2_resolved:
-            break  # no progress
-        for m in pass2_resolved:
-            original_to_snake[m.original_name] = m.measure_name
-            base_names.add(m.measure_name)
-        translated.extend(pass2_resolved)
-        untranslatable = still_untranslatable
+    translated, untranslatable = resolve_measure_arithmetic(
+        translated,
+        untranslatable,
+        base_names,
+        original_to_snake,
+        _topo_priority,
+        resolve_var_chain_fn=resolve_var_chain_fn,
+        extract_divide_args_fn=extract_divide_args_fn,
+    )
 
     # ── Step 5d: LLM fallback for remaining untranslatable measures (opt-in) ──
-    if ctx.llm_config and ctx.llm_config.get("use_llm_fallback"):
-        from .dax_llm_fallback import translate_batch_with_llm
-
-        # Precedence: if config-gen supplied an AUTHORITATIVE SWITCH decomposition
-        # for a measure (Step 6, real SQL from the $SYSTEM.MDSCHEMA_MEASURES API),
-        # that customer-validated SQL wins over a best-effort LLM attempt — exclude
-        # it from the LLM batch so it isn't preempted.
-        #
-        # BUT `derive_switch_decompositions` also emits SKELETON entries whose
-        # `raw_expr` is a literal "TODO: SQL expression for SWITCH measure ..."
-        # placeholder (no real SQL). Those are NOT authoritative — they're exactly
-        # the measures we want the skill-corpus LLM to translate. So only a
-        # decomposition carrying real SQL (structured num/den, or a raw_expr that
-        # isn't a TODO stub) suppresses the LLM. TODO skeletons fall through.
-        _decomp_entries = ctx.config.get("switch_decompositions", {}).get(table_key, {})
-        _authoritative_names: set[str] = set()
-        if isinstance(_decomp_entries, list):
-            _authoritative_names = {
-                d.get("name", "") for d in _decomp_entries if _is_real_switch_decomp(d)
-            }
-        elif isinstance(_decomp_entries, dict):
-            # dict form: values are per-branch sql_expr maps — treat any present
-            # branch SQL as authoritative (Step 6 emits it directly).
-            _authoritative_names = {
-                k for k, v in _decomp_entries.items() if isinstance(v, dict) and v
-            }
-        _llm_batch = [
-            m
-            for m in untranslatable
-            if m.original_name not in _authoritative_names
-            and to_snake_case(m.original_name) not in _authoritative_names
-        ]
-
-        # Build the fact-table context block ONCE (stable across this table's
-        # measures) so the LLM emits real source columns / join aliases instead
-        # of guessing. Goes in the per-measure user prompt (not the cached prefix).
-        _ctx_lines = [f"- source table: {source_table or '(unknown)'}"]
-        _agg_cols_raw = [
-            c.get("source_col") or c.get("name")
-            for c in (table_info.aggregate_columns or [])
-        ]
-        _agg_cols: list[str] = [c for c in _agg_cols_raw if c]
-        if _agg_cols:
-            _ctx_lines.append(
-                f"- fact source columns (use as source.<col>): {', '.join(sorted(set(_agg_cols))[:60])}"
-            )
-        if table_info.group_by_columns:
-            _ctx_lines.append(
-                f"- dimension / group-by columns: {', '.join(table_info.group_by_columns[:60])}"
-            )
-        # Joined dimensions the LLM may reference as alias.<col>. Source these from
-        # the AUTHORITATIVE `joins` list (DAX-detected + relationship-enrichment +
-        # fact joins, Step 3) — NOT just table_info.dim_source_tables, which carries
-        # only MQuery-embedded joins and omitted the enrichment joins, causing the
-        # LLM to (correctly, given its context) report "missing join to Dim_X" for
-        # measures whose dim join WAS in fact declared on the emitted spec.
-        # Show ONLY the alias (never the physical table name): the alias is the
-        # single valid namespace in the emitted view, and the DAX dim name maps to
-        # it by lowercase (Dim_Wkctr → dim_wkctr). Displaying "alias → table" led
-        # the LLM to reference the physical table name instead of the alias.
-        _join_aliases: list[str] = []
-        _seen_alias: set[str] = set()
-        for _j in joins:
-            _nm = _j.get("name")
-            if _nm and _nm not in _seen_alias:
-                _seen_alias.add(_nm)
-                _join_aliases.append(_nm)
-        for alias in getattr(table_info, "dim_source_tables", None) or {}:
-            if alias not in _seen_alias:
-                _seen_alias.add(alias)
-                _join_aliases.append(alias)
-        if _join_aliases:
-            _ctx_lines.append(
-                "- joined dimensions (reference columns as ALIAS.<col> using EXACTLY "
-                "these aliases; a DAX filter on a dim table maps to its alias, "
-                "e.g. Dim_Wkctr[x] → dim_wkctr.x): "
-                f"{', '.join(_join_aliases[:30])}"
-            )
-        if getattr(table_info, "static_filters", None):
-            _ctx_lines.append(
-                f"- table-level filters already applied: {'; '.join(table_info.static_filters[:10])}"
-            )
-        _table_context = "\n".join(_ctx_lines)
-
-        try:
-            llm_results = run_async(
-                translate_batch_with_llm(
-                    measures=_llm_batch,
-                    table_key=table_key,
-                    base_names=base_names,
-                    original_to_snake=original_to_snake,
-                    model=ctx.llm_config.get(
-                        "llm_model", "databricks-claude-sonnet-4-5"
-                    ),
-                    # Feed the dependency-graph topo order so a dependent measure
-                    # lands in a later concurrency chunk than the measure it
-                    # references — its MEASURE() ref resolves (Step 3.9).
-                    topo_priority=_topo_priority,
-                    # Fact-table schema/join context so the LLM uses real column
-                    # and alias names instead of guessing.
-                    table_context=_table_context,
-                )
-            )
-            llm_translated = []
-            for m in llm_results:
-                if m.is_translatable:
-                    llm_translated.append(m)
-                    base_names.add(m.measure_name)
-                    original_to_snake[m.original_name] = m.measure_name
-            if llm_translated:
-                translated.extend(llm_translated)
-                untranslatable = [
-                    m
-                    for m in untranslatable
-                    if m.measure_name not in {t.measure_name for t in llm_translated}
-                ]
-                logger.info(
-                    f"[DAX_LLM] {len(llm_translated)} measures translated via LLM fallback for {table_key}"
-                )
-        except Exception as e:
-            logger.warning(f"[DAX_LLM] LLM fallback failed for {table_key}: {e}")
-            # Fail-open: LLM errors never block measures
+    translated, untranslatable = _llm_fallback_step(
+        ctx,
+        table_key,
+        table_info,
+        joins,
+        translated,
+        untranslatable,
+        base_names,
+        original_to_snake,
+        _topo_priority,
+    )
 
     # ── Step 5c: Multi-pass cascade — reclassify DIVIDE/SAMEPERIODLASTYEAR/No-match
     for _cascade_pass in range(5):
@@ -793,12 +799,11 @@ def process_table(
                     defn["name"] not in base_names
                     or defn["name"] in dax_translated_names
                 ):
-                    switch_measures.append(
-                        build_switch_measure_fn(
-                            defn, filter_sets=ctx.translator.filter_sets
-                        )
+                    built = build_switch_measure_fn(
+                        defn, filter_sets=ctx.translator.filter_sets
                     )
-                    base_names.add(defn["name"])
+                    if _keep_switch(built, switch_measures, untranslatable):
+                        base_names.add(defn["name"])
         elif isinstance(entries, dict):
             for parent_name, branches in entries.items():
                 if not isinstance(branches, dict):
@@ -826,23 +831,8 @@ def process_table(
             # a) identity ratios (num == den -> always 1.0) -- replaced by decomposed measures
             # b) duplicated by a SWITCH measure with same name
             switch_names = {d["name"] for d in entries}
-            added_switch_names = {sm.measure_name for sm in switch_measures}
-            filtered_translated = []
-            for m in translated:
-                expr = m.sql_expr or ""
-                # Detect identity ratio: same expression on both sides of / NULLIF(...)
-                identity_match = re.match(
-                    r"^\(?(.*?)\)?\s*/\s*NULLIF\(\(?(\1)\)?,\s*0\)$", expr
-                )
-                if identity_match:
-                    continue
-                if (
-                    m.measure_name in switch_names
-                    and m.measure_name in added_switch_names
-                ):
-                    continue
-                filtered_translated.append(m)
-            translated = filtered_translated
+            added = switch_names & {sm.measure_name for sm in switch_measures}
+            translated = _drop_switch_stubs(translated, untranslatable, added)
 
             # 6b. Reclassify untranslatable DAX measures covered by SWITCH decompositions
             reclassified_untranslatable = []
@@ -856,6 +846,19 @@ def process_table(
                     m.skip_reason = "Covered by SWITCH decomposition (not a gap)"
                 reclassified_untranslatable.append(m)
             untranslatable = reclassified_untranslatable
+
+    # ── Step 6b-late: arithmetic over measures the LLM, SWITCH or prior-year pass
+    # translated after Step 5b (a measure the LLM declined only because its base was not
+    # in the list yet).
+    translated, untranslatable = resolve_measure_arithmetic(
+        translated,
+        untranslatable,
+        base_names,
+        original_to_snake,
+        _topo_priority,
+        resolve_var_chain_fn=resolve_var_chain_fn,
+        extract_divide_args_fn=extract_divide_args_fn,
+    )
 
     # ── Step 6c: Auto-add joins referenced by SWITCH/DAX measures ──────
     _all_translated_measures = translated + switch_measures
@@ -945,8 +948,13 @@ def process_table(
                                 )
                         break
 
-    # ── Step 7: Merge: base + DAX translated + SWITCH decomposed ──────
-    all_measures = base_measures + translated + switch_measures
+    # Step 6d: implicit visual-column measures (see implicit_column_builder.py).
+    implicit_measures = build_implicit_measures(
+        ctx.config.get("implicit_column_measures", {}).get(table_key, []), base_names
+    )
+
+    # ── Step 7: Merge: base + DAX translated + SWITCH decomposed + implicit ──
+    all_measures = base_measures + translated + switch_measures + implicit_measures
 
     # Expand calculation groups if configured (Agent 8)
     calc_expanded = expand_calculation_groups(
@@ -1184,6 +1192,7 @@ def process_table(
         folder = MTransformFolder()
         post_processor = SqlPostProcessor(
             unflatten_tables=ctx.unflatten_tables,
+            unflatten_policy=_unflatten_policy(ctx),
             expand_re_version=bool(
                 ctx.config.get("parameter_defaults", {}).get("RE_Version_ranges")
             ),
@@ -1400,23 +1409,16 @@ def process_table(
                 )
 
     # ── Step 7e: Unflatten join source table names ────────────────────
+    # Only where the rebuilt table is known to exist (table_unflatten).
     if ctx.unflatten_tables and joins:
+        policy = _unflatten_policy(ctx)
         for j in joins:
-            src = j.get("source", "")
-            if "__" in src and "\n" not in src:
-                parts = src.split(".")
-                if len(parts) == 3 and "__" in parts[2]:
-                    sub = parts[2].split("__")
-                    if len(sub) >= 3:
-                        j["source"] = ".".join(sub)
-                elif len(parts) == 2 and "__" in parts[1]:
-                    sub = parts[1].split("__")
-                    if len(sub) >= 3:
-                        j["source"] = ".".join(sub)
+            j["source"] = policy.rebuild(str(j.get("source", "")))
 
     # ── Build comment block ───────────────────────────────────────────
     t_count = len(translated)
     sw_count = len(switch_measures)
+    ic_count = len(implicit_measures)
     u_count = len(untranslatable)
     table_short = table_key.replace("fact_", "").replace("FT_", "").replace("Fact_", "")
     comment_lines = [
@@ -1434,6 +1436,13 @@ def process_table(
             else ""
         ),
         *([] if sw_count == 0 else [f"{sw_count} SWITCH-decomposed measures"]),
+        *(
+            []
+            if ic_count == 0
+            else [
+                f"{ic_count} aggregated-column measures (visual-only, no PBI measure)"
+            ]
+        ),
         f"{u_count} untranslatable DAX measures (documented below)",
     ]
 
@@ -1483,6 +1492,7 @@ def process_table(
         base_measure_count=len(base_measures),
         dax_measure_count=len(translated),
         switch_measure_count=len(switch_measures),
+        implicit_measure_count=len(implicit_measures),
         source_filter=source_filter,
         source_sql=source_sql,
     )

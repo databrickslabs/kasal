@@ -30,6 +30,7 @@ import DownloadForOfflineIcon from '@mui/icons-material/DownloadForOffline';
 import { useNavigate } from 'react-router-dom';
 import apiClient from '../../../shared/api/client';
 import ReactMarkdown from 'react-markdown';
+import OversizedBody, { bodyChars } from '../../../shared/ui/OversizedBody';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
@@ -51,7 +52,12 @@ import { DatabricksService } from '../../../api/databricks/DatabricksService';
 import UCMVResultViewer, { isUCMVResult, UCMVResult } from './UCMVResultViewer';
 import { UCMVResultWithAutoSave } from './UCMVResultWithAutoSave';
 import ValidatorResultViewer, { isValidatorResult } from './ValidatorResultViewer';
+import ConfigGenResultView, { isPipelineConfigResult } from './ConfigGenResultView';
+import BIArtifactsView from './BIArtifactsView';
+import DashboardCoverageDownload from './DashboardCoverageDownload';
 import ReevaluationResultViewer, { isReevaluationResult } from './ReevaluationResultViewer';
+import DriftResultViewer from './drift/DriftResultViewer';
+import { isDriftResult } from './drift/driftResult';
 import { runService } from '../../../api/execution/ExecutionHistoryService';
 
 const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
@@ -298,6 +304,8 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
   // previously detection only fired for a top-level doc, so it rendered only
   // "sometimes" depending on how the run result happened to be wrapped.
   const uiSurface = useMemo(() => toSurface(result), [result]);
+  // Megabyte results wait behind "Show" instead of rendering on open.
+  const resultChars = useMemo(() => bodyChars(result), [result]);
 
   // Update the hasOpened ref when dialog opens and set view mode based on content
   useEffect(() => {
@@ -719,20 +727,27 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
         try {
           const inner = JSON.parse(contentEntries[0][1] as string);
           if (typeof inner === 'object' && inner !== null) {
+            // Before isUCMVResult: the drift report carries a `yaml` key for the deployer handoff.
+            if (isDriftResult(inner)) return <DriftResultViewer result={inner} />;
             if (isUCMVResult(inner)) {
               return run?.job_id
                 ? <UCMVResultWithAutoSave result={inner as Parameters<typeof UCMVResultViewer>[0]['result']} jobId={run.job_id} savedJobRef={autoSavedUcmvJobRef} onSave={handleSaveUcmvResult} />
                 : <UCMVResultViewer result={inner as Parameters<typeof UCMVResultViewer>[0]['result']} />;
             }
             if (isValidatorResult(inner)) {
-              return <ValidatorResultViewer result={inner as Parameters<typeof ValidatorResultViewer>[0]['result']} />;
+              return <ValidatorResultViewer result={inner as Parameters<typeof ValidatorResultViewer>[0]['result']} jobId={run?.job_id} />;
             }
             if (isReevaluationResult(inner)) {
               return <ReevaluationResultViewer result={inner as Parameters<typeof ReevaluationResultViewer>[0]['result']} />;
             }
+            if (isPipelineConfigResult(inner)) {
+              return <ConfigGenResultView cfg={inner as Record<string, unknown>} jobId={run?.job_id} />;
+            }
           }
         } catch { /* not JSON */ }
       }
+
+      if (isDriftResult(parsed)) return <DriftResultViewer result={parsed} />;
 
       // UCMV Builder result: structured metric-view display
       if (isUCMVResult(parsed)) {
@@ -741,7 +756,12 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
 
       // UCMV Quality Validator result: green/amber/red quality report
       if (isValidatorResult(parsed)) {
-        return <ValidatorResultViewer result={parsed as Parameters<typeof ValidatorResultViewer>[0]['result']} />;
+        return <ValidatorResultViewer result={parsed as Parameters<typeof ValidatorResultViewer>[0]['result']} jobId={run?.job_id} />;
+      }
+
+      // Pipeline Config Generator result: summary + downloadable extracted JSON
+      if (isPipelineConfigResult(parsed)) {
+        return <ConfigGenResultView cfg={parsed as Record<string, unknown>} jobId={run?.job_id} />;
       }
 
       // If there's only one key called 'Value', render its content directly
@@ -784,8 +804,9 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
               if (typeof value === 'string' && value.trim().startsWith('{')) {
                 try {
                   const innerParsed = JSON.parse(value);
+                  if (isDriftResult(innerParsed)) return <DriftResultViewer result={innerParsed} />;
                   if (isValidatorResult(innerParsed)) {
-                    return <ValidatorResultViewer result={innerParsed as Parameters<typeof ValidatorResultViewer>[0]['result']} />;
+                    return <ValidatorResultViewer result={innerParsed as Parameters<typeof ValidatorResultViewer>[0]['result']} jobId={run?.job_id} />;
                   }
                   if (isUCMVResult(innerParsed)) {
                     return <UCMVResultViewer result={innerParsed as Parameters<typeof UCMVResultViewer>[0]['result']} />;
@@ -1301,6 +1322,12 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
           display: 'flex',
           flexDirection: 'column',
         }}>
+          {/* BI-migration runs persist a dashboard surface, so the structured
+              UCMV / config-gen viewers (with YAML/SQL/JSON downloads + review)
+              never trigger. Surface them here from conversion_history by job_id —
+              renders nothing for non-BI runs. */}
+          {run?.job_id && <BIArtifactsView jobId={run.job_id} />}
+          <OversizedBody size={resultChars} label="This result">
           {viewMode === 'ui' && uiSurface ? (
             // Render through the SAME chat preview pane (PreviewPanel) — not a
             // separate viewer — so the Jobs "Show result" matches the chat exactly.
@@ -1327,6 +1354,7 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
           ) : (
             renderContent(memoizedResult)
           )}
+          </OversizedBody>
         </Box>
       </DialogContent>
       <DialogActions sx={{ px: 3, py: 2, gap: 1 }}>
@@ -1379,6 +1407,7 @@ const ShowResult = memo<ShowResultProps>(({ open, onClose, result, run }) => {
             </Button>
           </Tooltip>
         )}
+        <DashboardCoverageDownload result={result} />
         {cicdArtifacts.map((artifact, idx) => (
           <Tooltip
             key={idx}

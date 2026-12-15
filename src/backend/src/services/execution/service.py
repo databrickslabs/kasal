@@ -179,9 +179,9 @@ class ExecutionService:
             # Re-raise Kasal exceptions
             raise
         except Exception as e:
-            error_msg = f"Unexpected error in execute_flow: {str(e)}"
-            logger.error(error_msg, exc_info=True)
-            raise KasalError(detail=error_msg)
+            # Logged with its trace; the client gets the job id to quote.
+            logger.exception("Unexpected error in execute_flow (job %s)", job_id)
+            raise KasalError(f"Unexpected error in execute_flow (job {job_id})") from e
 
     async def get_run_by_job_id(
         self, job_id: str, group_ids: Optional[List[str]] = None
@@ -496,8 +496,8 @@ class ExecutionService:
                 str(flow_id)
             )
         except Exception as e:
-            logger.error(f"Error getting executions: {str(e)}", exc_info=True)
-            raise KasalError(detail=f"Error getting executions: {str(e)}")
+            logger.exception("Error getting executions of flow %s", flow_id)
+            raise KasalError(detail="Error getting executions") from e
 
     # Methods from ExecutionRunnerService
     @staticmethod
@@ -1298,9 +1298,9 @@ class ExecutionService:
             "[ExecutionService.create_execution] Received request to create execution."
         )
 
+        # Before the try: the error answer quotes it.
+        execution_id = ExecutionService.create_execution_id()
         try:
-            # Generate a new execution ID
-            execution_id = ExecutionService.create_execution_id()
             logger.debug(
                 f"[ExecutionService.create_execution] Generated execution_id: {execution_id}"
             )
@@ -1740,12 +1740,12 @@ class ExecutionService:
         except KasalError:
             raise
         except Exception as e:
-            logger.error(
-                f"[ExecutionService.create_execution] Error during initial creation for execution: {str(e)}",
-                exc_info=True,
-            )
-            # Re-raise as KasalError for the API boundary
-            raise KasalError(detail=f"Failed to create execution: {str(e)}")
+            # The exception's text (SQL, hosts, a model-resolution error) stays
+            # in the log; the client gets a fixed message and the id to quote.
+            logger.exception("create_execution failed for %s", execution_id)
+            raise KasalError(
+                f"Failed to create execution {execution_id}; see the server log."
+            ) from e
 
     @staticmethod
     async def _run_in_background(

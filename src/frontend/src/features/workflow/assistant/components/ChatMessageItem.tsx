@@ -28,6 +28,7 @@ import BuilderCatalogAction from './BuilderCatalogAction';
 import { UiSurfaceResult } from './UiSurfaceResult';
 import { useBuilderResultSurface } from '../hooks/useBuilderResultSurface';
 import BuilderRichText from './BuilderRichText';
+import TruncatedContentNotice from './TruncatedContentNotice';
 import { hasRichHtml } from '../utils/resultContent';
 import { isDeck } from '../../../chat/utils/htmlDeck';
 import { saveBuilderDeck } from '../utils/builderDeckEditing';
@@ -223,7 +224,11 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message, onOpe
 
     // Process content to remove ANSI codes
     const processedContent = stripAnsiEscapes(resultContent);
-    const renderAnswer = (content: string) => hasRichHtml(content)
+    // A cut HTML document or deck would render broken; a preview of one shows
+    // only the "Show full result" notice below until the rest is loaded.
+    const renderAnswer = (content: string) => message.contentTruncated && hasRichHtml(content)
+      ? null
+      : hasRichHtml(content)
       ? <BuilderRichText content={content} streaming={Boolean(message.isIntermediate)} onDeckChange={editDeck} model={model} />
       : <MessageContent uniformTypography={panel} content={normalizeResultMarkdown(content)} />;
 
@@ -245,7 +250,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message, onOpe
                 {renderAnswer(answerText)}
               </Box>
             )}
-            <UiSurfaceResult surface={surface} messageId={message.id} onRestyle={restyle} />
+            <UiSurfaceResult surface={surface} messageId={message.id} jobId={message.jobId} onRestyle={restyle} />
           </Box>
         );
       }
@@ -565,6 +570,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message, onOpe
               >
                 {renderMessageContent()}
               </Box>
+              <TruncatedContentNotice message={message} />
                 {showCatalogAction && message.type === 'assistant' && !message.isIntermediate && (
                 message.metadata?.catalogKind ||
                 message.content.includes('✓ Crew generated successfully') || message.content.includes('Your flow is on the canvas.')

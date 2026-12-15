@@ -4,6 +4,7 @@ Install Kasal in minutes, from the Databricks Marketplace or a quick local insta
 
 - [Install from the Databricks Marketplace](#install-from-the-databricks-marketplace)
 - [Run locally](#run-locally)
+- [Install with pip](#install-with-pip)
 - [Build your first workflow](#build-your-first-workflow)
 - [Next steps](#next-steps)
 
@@ -61,6 +62,18 @@ The app is served at `http://localhost:3000`.
 - **A safe port check.** If port 8000 is held by something other than a Kasal server from this checkout, `run.sh` refuses to start. Use `KASAL_PORT=<port>`, or set `KASAL_KILL_PORT_OWNER=true` to terminate the owner. The dev frontend reads the same `KASAL_PORT` (or `VITE_KASAL_PORT`), so start it with the same value, for example `KASAL_PORT=8001 npm start`.
 
 Run `./run.sh -h` for the logging flags and `./run.sh postgres` to use PostgreSQL instead. For the full list of settings, see the [configuration reference](./CONFIGURATION.md); for day-to-day development, see the [developer guide](./DEVELOPER_GUIDE.md).
+
+## Install with pip
+
+To run a released version without a checkout, install the `kasal` package on Python 3.11. It contains the server with its built UI, and commands that run crews and flows with no UI at all:
+
+```bash
+pip install kasal
+export LOCAL_DEV_AUTH=true
+kasal                    # UI and API on http://127.0.0.1:8000
+```
+
+For install options, upgrades and the `LOCAL_DEV_AUTH` caveat, see [installing Kasal with pip](./PIP_PACKAGE.md). To run exported crews and flows from a terminal or CI, see [run Kasal without the UI](./headless-runs.md).
 
 ## Build your first workflow
 

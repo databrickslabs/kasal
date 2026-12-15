@@ -24,7 +24,11 @@ import type {
 } from '../../types/config/converter';
 
 export class ConverterService {
-  private static readonly BASE_PATH = '/converters';
+  // The backend converter_router is mounted at prefix "/api/converters" and the
+  // apiClient already prepends the "/api/v1" base, so the full path is
+  // "/api/v1/api/converters/…". Using "/converters" here 404'd every call
+  // (conversion history, config-editor loader, the BI download/review views).
+  private static readonly BASE_PATH = '/api/converters';
 
   // ===== Conversion History Methods =====
 
@@ -47,6 +51,24 @@ export class ConverterService {
       `${this.BASE_PATH}/history/${historyId}`
     );
     return response.data;
+  }
+
+  /**
+   * The first row, in the given order, whose full output passes `accept`.
+   *
+   * Lean lists omit output_data, so a caller that needs a payload picks the
+   * row from the list and reads that one row's output by id. Rows are read one
+   * at a time, newest first, and only until one passes.
+   */
+  static async firstHistoryWithOutput(
+    rows: ConversionHistory[],
+    accept: (output: Record<string, any>) => boolean,
+  ): Promise<ConversionHistory | undefined> {
+    for (const row of rows) {
+      const full = await this.getHistory(row.id);
+      if (full.output_data && accept(full.output_data)) return full;
+    }
+    return undefined;
   }
 
   /**
@@ -78,6 +100,7 @@ export class ConverterService {
       if (filters.execution_id) params.append('execution_id', filters.execution_id);
       if (filters.limit) params.append('limit', filters.limit.toString());
       if (filters.offset) params.append('offset', filters.offset.toString());
+      if (filters.include_output_data === false) params.append('include_output_data', 'false');
     }
 
     const response = await apiClient.get<ConversionHistoryListResponse>(

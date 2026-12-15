@@ -1,0 +1,573 @@
+{
+  "schema_version": 1,
+  "model": "sales_returns_sample",
+  "date": "2026-12-10",
+  "kasal_commit": "5729ab267",
+  "llm_endpoint": "databricks-claude-sonnet-4-5",
+  "run_kind": "offline",
+  "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
+  "bar_pct": 90.0,
+  "business_measures_in_scope": 47,
+  "business_translated": 23,
+  "business_share_translated": 48.9,
+  "business_measures_at_or_above_bar": null,
+  "business_share_at_bar": null,
+  "business_translated_exact": 8,
+  "business_translated_with_stated_difference": 12,
+  "business_translated_approximated": 3,
+  "measures_in_scope": 58,
+  "translated": 23,
+  "translated_exact": 8,
+  "translated_with_stated_difference": 12,
+  "translated_approximated": 3,
+  "approximated_at_or_above_bar": null,
+  "untranslated": 35,
+  "untranslated_by_reason": {
+    "FORMAT function (display-only)": 7,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs a parameter, '% Return Rate'[% Return Rate Value] (no parameter of this view reads '% Return Rate'[% Ret": 2,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Adjusted Units Returned]; Cannot translate: depends on [WIF Adjusted Units Returned] wh": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Forecast] ([WIF Forecast] has no translation in this view); Cannot translate without th": 2,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Units Returned Difference] ([WIF Units Returned Difference] has no translation in this ": 1,
+    "LLM declined [composed] — depends on other measures that must be defined first; needs the measure [[WIF Adjusted Net Sales]] ([WIF Adjusted Net Sales] has no translation in this view); Depends on [WIF": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs ISFILTERED / a selection test on Product hierarchy level (Product[Product], Product[Segment], Product[Category]) (no ": 2,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs text or formatting (Info Tooltip (literal string)); Literal string for tooltip/image link — display-layer element, no": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs text or formatting (Info Tooltip 2 (literal string)); Literal string for tooltip/image link — display-layer element, ": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs text or formatting ([Product Top N]); Display-layer text manipulation (CONCATENATE + VALUE) — not a numeric aggregati": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [% Return Rate Value] ([% Return Rate Value] has no translation in this view); [% Return Rate Value] has ": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[Product Top N]] ([Product Top N] has no translation in this view); Depends on [Product Top N] which is ": 2,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[ProductR Top N]] ([ProductR Top N] has no translation in this view); Depends on [ProductR Top N] which ": 2,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[Store Top N]] ([Store Top N] has no translation in this view); Depends on [Store Top N] which is not av": 2,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[StoreR Top N]] ([StoreR Top N] has no translation in this view); Depends on [StoreR Top N] which is not": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; needs ROW_NUMBER() OVER (ORDER BY net_sales DESC) precompute in source view; RANKX is a top-N row selection; metric views do not support inli": 1,
+    "LLM declined [unsupported] — no UC metric-view equivalent; needs ROW_NUMBER() OVER (ORDER BY returns DESC) precompute in source view; RANKX is a top-N row selection; metric views do not support inline": 1,
+    "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [WIF Units Returned Average] ([WIF Units Returned Average] has no translation in this view); Cannot translate: depends on [": 1,
+    "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [wif profit] ([wif profit] has no translation in this view); Measure [WIF Profit] is not available in the translated measur": 2,
+    "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [wif units returned_2] ([wif units returned_2] has no translation in this view); Required measure [WIF Units Returned_2] ha": 1,
+    "SELECTEDVALUE of what-if parameter % Return Rate[% Return Rate]: no value. Set the what_if_values option, e.g. {\"% Return Rate\": <number>}": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "by_class": {
+    "arithmetic": {
+      "business": true,
+      "in_scope": 20,
+      "translated": 11,
+      "at_or_above_bar": null
+    },
+    "calculate_filter": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "context_removal": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 2,
+      "at_or_above_bar": null
+    },
+    "rank": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "time_intelligence": {
+      "business": true,
+      "in_scope": 4,
+      "translated": 4,
+      "at_or_above_bar": null
+    },
+    "what_if": {
+      "business": true,
+      "in_scope": 11,
+      "translated": 2,
+      "at_or_above_bar": null
+    },
+    "display": {
+      "business": false,
+      "in_scope": 10,
+      "translated": 0,
+      "at_or_above_bar": null
+    },
+    "selected_value": {
+      "business": false,
+      "in_scope": 1,
+      "translated": 0,
+      "at_or_above_bar": null
+    }
+  },
+  "run_time_seconds": 127.3,
+  "measures": [
+    {
+      "name": "Net Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs ISFILTERED / a selection test on Product hierarchy level (Product[Product], Product[Segment], Product[Category]) (no ",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[Product Top N]] ([Product Top N] has no translation in this view); Depends on [Product Top N] which is ",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Sales Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[Product Top N]] ([Product Top N] has no translation in this view); Depends on [Product Top N] which is ",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Last 2 Months Net Sales",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Net Sales PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Store Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; needs ROW_NUMBER() OVER (ORDER BY net_sales DESC) precompute in source view; RANKX is a top-N row selection; metric views do not support inli",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Sales Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[Store Top N]] ([Store Top N] has no translation in this view); Depends on [Store Top N] which is not av",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[Store Top N]] ([Store Top N] has no translation in this view); Depends on [Store Top N] which is not av",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Variance",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Net Sales PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Net Sales Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Net Sales PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Net Sales Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Sold PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Sold Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Units Sold PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Sold Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Last 2 Months Returns",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Returns PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Returns Variance",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Returns PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Returns Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Returns PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Returned",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned PM",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Units Returned Variance %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": "through [Units Returned PM]: previous period: correct only when grouped by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period"
+    },
+    {
+      "name": "Returns Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "ProductR Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs ISFILTERED / a selection test on Product hierarchy level (Product[Product], Product[Segment], Product[Category]) (no ",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Returns Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[ProductR Top N]] ([ProductR Top N] has no translation in this view); Depends on [ProductR Top N] which ",
+      "stated_difference": null
+    },
+    {
+      "name": "Product Returns Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[ProductR Top N]] ([ProductR Top N] has no translation in this view); Depends on [ProductR Top N] which ",
+      "stated_difference": null
+    },
+    {
+      "name": "StoreR Top N",
+      "class": "rank",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; needs ROW_NUMBER() OVER (ORDER BY returns DESC) precompute in source view; RANKX is a top-N row selection; metric views do not support inline",
+      "stated_difference": null
+    },
+    {
+      "name": "Store Returns Other",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[StoreR Top N]] ([StoreR Top N] has no translation in this view); Depends on [StoreR Top N] which is not",
+      "stated_difference": null
+    },
+    {
+      "name": "Returns Sales Top 3",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [[StoreR Top N]] ([StoreR Top N] has no translation in this view); Depends on [StoreR Top N] which is not",
+      "stated_difference": null
+    },
+    {
+      "name": "Units Returned Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Return Rate",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "% Return Rate Value",
+      "class": "selected_value",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "SELECTEDVALUE of what-if parameter % Return Rate[% Return Rate]: no value. Set the what_if_values option, e.g. {\"% Return Rate\": <number>}",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [WIF Units Returned Average] ([WIF Units Returned Average] has no translation in this view); Cannot translate: depends on [",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned Average",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Units Returned Difference] ([WIF Units Returned Difference] has no translation in this ",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned Difference",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [wif units returned_2] ([wif units returned_2] has no translation in this view); Required measure [WIF Units Returned_2] ha",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Units Returned_1",
+      "class": "what_if",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "ALLSELECTED('Calendar'[Date]) read as ALL('Calendar'[Date]); the value ignores the query's grouping and filter on Date_month. Equal to Power BI where nothing outside the visual (a slicer, a page or report filter) filters 'Calendar'[Date]; with such a filter Power BI keeps the selection and this view does not"
+    },
+    {
+      "name": "WIF Units Returned_2",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Adjusted Units Returned]; Cannot translate: depends on [WIF Adjusted Units Returned] wh",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Units Returned",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs a parameter, '% Return Rate'[% Return Rate Value] (no parameter of this view reads '% Return Rate'[% Ret",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Adjusted Net Sales",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs a parameter, '% Return Rate'[% Return Rate Value] (no parameter of this view reads '% Return Rate'[% Ret",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Price per Unit",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Profit",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [composed] — depends on other measures that must be defined first; needs the measure [[WIF Adjusted Net Sales]] ([WIF Adjusted Net Sales] has no translation in this view); Depends on [WIF",
+      "stated_difference": null
+    },
+    {
+      "name": "Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "through [WIF Units Returned_1]: ALLSELECTED('Calendar'[Date]) read as ALL('Calendar'[Date]); the value ignores the query's grouping and filter on Date_month. Equal to Power BI where nothing outside the visual (a slicer, a page or report filter) filters 'Calendar'[Date]; with such a filter Power BI keeps the selection and this view does not"
+    },
+    {
+      "name": "WIF Adjusted Sales",
+      "class": "what_if",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null,
+      "approximation": "through [WIF Units Returned_1]: ALLSELECTED('Calendar'[Date]) read as ALL('Calendar'[Date]); the value ignores the query's grouping and filter on Date_month. Equal to Power BI where nothing outside the visual (a slicer, a page or report filter) filters 'Calendar'[Date]; with such a filter Power BI keeps the selection and this view does not"
+    },
+    {
+      "name": "WIF Sales",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Same",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs the measure [% Return Rate Value] ([% Return Rate Value] has no translation in this view); [% Return Rate Value] has ",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Forecast",
+      "class": "what_if",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [wif profit] ([wif profit] has no translation in this view); Measure [WIF Profit] is not available in the translated measur",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Total Forecast",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Forecast] ([WIF Forecast] has no translation in this view); Cannot translate without th",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Total Profit",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [unsupported] — no UC metric-view equivalent; needs the measure [wif profit] ([wif profit] has no translation in this view); Measure [WIF Profit] is not available in the translated measur",
+      "stated_difference": null
+    },
+    {
+      "name": "Net Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "WIF Profit Difference",
+      "class": "arithmetic",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); needs the measure [WIF Forecast] ([WIF Forecast] has no translation in this view); Cannot translate without th",
+      "stated_difference": null
+    },
+    {
+      "name": "Profit Indicator",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Total Return Rate",
+      "class": "context_removal",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI",
+      "stated_difference": null
+    },
+    {
+      "name": "Association",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs text or formatting ([Product Top N]); Display-layer text manipulation (CONCATENATE + VALUE) — not a numeric aggregati",
+      "stated_difference": null
+    },
+    {
+      "name": "Info Tooltip",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs text or formatting (Info Tooltip (literal string)); Literal string for tooltip/image link — display-layer element, no",
+      "stated_difference": null
+    },
+    {
+      "name": "Lift Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)",
+      "stated_difference": null
+    },
+    {
+      "name": "Info Tooltip 2",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; needs text or formatting (Info Tooltip 2 (literal string)); Literal string for tooltip/image link — display-layer element, ",
+      "stated_difference": null
+    }
+  ]
+}

@@ -182,6 +182,13 @@ deeper pipeline can raise the env var; a cycle should be re-wired.
   dead-lettered (`status='dead'`, `last_error` set). A **permanent** failure — a
   malformed target/config (`ValueError`) — dead-letters immediately: retrying a
   bad message five times just burns the queue.
+- **A `crew` target runs the crew as it is saved**: its agents and tasks, and
+  the settings saved on it (process, manager model, reasoning). The event's
+  inputs fill placeholders only. An input that names an engine setting (the
+  keys listed under "Run a saved crew by id" in
+  [API endpoints](./api_endpoints.md#run-a-saved-crew-by-id)), whether it came
+  from the payload or from an `input_mapping`, and a crew that lost an agent or
+  task row, dead-letter the row immediately with the reason in `last_error`.
 - **Retention.** Finished rows (`dispatched`/`dead`) older than ~7 days are
   purged by the consumer's housekeeping tick, so the queue table does not grow
   forever. Pending/claimed rows are never purged.

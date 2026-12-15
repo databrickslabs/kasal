@@ -79,9 +79,14 @@ def create(**params):  # a model that never stops searching
                                   tool_calls=None, reasoning_content=None)
         reason = "stop"
     else:
+        # A new question each round: CrewAI stops an agent that repeats the same
+        # call with the same result five times (see test_run_limits.py).
+        query = f"query {len(seen['requests'])}"
         call = SimpleNamespace(
             id=f"call-{len(seen['requests'])}",
-            function=SimpleNamespace(name="search", arguments='{"q": "x"}'),
+            function=SimpleNamespace(
+                name="search", arguments=json.dumps({"q": query})
+            ),
         )
         message = SimpleNamespace(content=None, tool_calls=[call],
                                   reasoning_content=None)

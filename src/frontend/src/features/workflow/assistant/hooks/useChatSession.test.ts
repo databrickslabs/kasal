@@ -108,3 +108,19 @@ describe('saving after a failure streak', () => {
     expect(history.saveMessage).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'text d' }));
   });
 });
+
+describe('session reads carry previews', () => {
+  it('asks for bounded bodies and marks a cut row', async () => {
+    history.getSessionMessages.mockResolvedValue({ messages: [{
+      id: 'big', session_id: 'session-1', message_type: 'result', content: '{"text":"start"}',
+      timestamp: new Date().toISOString(), generation_result: { jobId: 'job-1' },
+      content_truncated: true, content_length: 2_064_831,
+    }], total_messages: 1 });
+    const { result } = renderHook(() => useChatSession('session-1'));
+    await act(async () => { await result.current.loadSessionMessages('session-1'); });
+    expect(history.getSessionMessages).toHaveBeenCalledWith('session-1', 0, 100, { preview_chars: 20000 });
+    expect(useChatMessagesStore.getState().getMessages('session-1')[0]).toMatchObject({
+      id: 'big', jobId: 'job-1', contentTruncated: true, contentLength: 2_064_831,
+    });
+  });
+});

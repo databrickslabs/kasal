@@ -1,0 +1,177 @@
+{
+  "controls": [
+    {
+      "changed_expression": "SUM(COALESCE(source.net_revenue, 0)) * 1.001",
+      "control": "net_revenue of the view multiplied by 1.001",
+      "first_difference": {
+        "avg_order_value": {
+          "check": "total",
+          "group": [],
+          "reference": 144205.6712506084,
+          "view": 144349.8769218587
+        },
+        "discount_pct": {
+          "check": "total",
+          "group": [],
+          "reference": 0.04935881924665109,
+          "view": 0.04840817806590003
+        },
+        "net_revenue": {
+          "check": "total",
+          "group": [],
+          "reference": 426848786.9018009,
+          "view": 427275635.68870175
+        },
+        "net_revenue_py": {
+          "check": "by month",
+          "group": [
+            "1993-01-01 00:00:00"
+          ],
+          "reference": 3975941.4928,
+          "view": 3979917.4342928
+        },
+        "net_revenue_ytd": {
+          "check": "by month",
+          "group": [
+            "1992-01-01 00:00:00"
+          ],
+          "reference": 3975941.4928,
+          "view": 3979917.4342928
+        },
+        "old_margin_pct": {
+          "check": "total",
+          "group": [],
+          "reference": -0.049358819246651045,
+          "view": -0.048408178065900004
+        }
+      },
+      "measures": {
+        "avg_order_value": {
+          "cells_aligned": 0,
+          "cells_total": 81,
+          "pct_aligned": 0.0
+        },
+        "discount_pct": {
+          "cells_aligned": 0,
+          "cells_total": 85,
+          "pct_aligned": 0.0
+        },
+        "gross_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        },
+        "net_revenue": {
+          "cells_aligned": 0,
+          "cells_total": 81,
+          "pct_aligned": 0.0
+        },
+        "net_revenue_py": {
+          "cells_aligned": 0,
+          "cells_total": 72,
+          "pct_aligned": 0.0
+        },
+        "net_revenue_ytd": {
+          "cells_aligned": 0,
+          "cells_total": 84,
+          "pct_aligned": 0.0
+        },
+        "old_margin_pct": {
+          "cells_aligned": 0,
+          "cells_total": 81,
+          "pct_aligned": 0.0
+        },
+        "order_count": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        }
+      },
+      "overall": {
+        "cells_aligned": 162,
+        "cells_total": 646,
+        "empty_on_both": 12,
+        "pct_aligned": 25.077399380804952
+      }
+    },
+    {
+      "changed_expression": "SUM(COALESCE(source.net_revenue, 0)) * 1.00000001",
+      "control": "net_revenue of the view multiplied by 1.00000001 (inside the relative tolerance 1e-6)",
+      "first_difference": {
+        "discount_pct": {
+          "check": "by month",
+          "group": [
+            "1998-09-01 00:00:00"
+          ],
+          "reference": 1.0,
+          "view": null
+        },
+        "net_revenue_py": {
+          "check": "by month",
+          "group": [
+            "1998-09-01 00:00:00"
+          ],
+          "reference": 4188981.0850000004,
+          "view": null
+        },
+        "net_revenue_ytd": {
+          "check": "by month",
+          "group": [
+            "1998-09-01 00:00:00"
+          ],
+          "reference": 32744385.115000013,
+          "view": null
+        }
+      },
+      "measures": {
+        "avg_order_value": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        },
+        "discount_pct": {
+          "cells_aligned": 81,
+          "cells_total": 85,
+          "pct_aligned": 95.29411764705883
+        },
+        "gross_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        },
+        "net_revenue": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        },
+        "net_revenue_py": {
+          "cells_aligned": 68,
+          "cells_total": 72,
+          "pct_aligned": 94.44444444444444
+        },
+        "net_revenue_ytd": {
+          "cells_aligned": 80,
+          "cells_total": 84,
+          "pct_aligned": 95.23809523809524
+        },
+        "old_margin_pct": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        },
+        "order_count": {
+          "cells_aligned": 81,
+          "cells_total": 81,
+          "pct_aligned": 100.0
+        }
+      },
+      "overall": {
+        "cells_aligned": 634,
+        "cells_total": 646,
+        "empty_on_both": 12,
+        "pct_aligned": 98.14241486068111
+      }
+    }
+  ],
+  "what": "The comparison with Power BI run against a deliberately altered copy of the Fact_Sales view. The unaltered run is powerbi_answer.json."
+}

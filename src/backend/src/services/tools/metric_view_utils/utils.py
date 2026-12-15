@@ -9,6 +9,8 @@ import json
 import re
 from typing import Any, Coroutine, TypeVar
 
+from .m_text_literal import decode_m_escapes
+
 _T = TypeVar("_T")
 
 
@@ -64,6 +66,14 @@ def to_snake_case(name: str) -> str:
     return s
 
 
+def free_name(wanted: str, taken: set[str]) -> str:
+    """``wanted_2``, ``wanted_3``... the first that is not in ``taken``."""
+    number = 2
+    while f"{wanted}_{number}" in taken:
+        number += 1
+    return f"{wanted}_{number}"
+
+
 def col_to_readable(col_name: str) -> str:
     """Convert snake_case column to readable comment."""
     return col_name.replace("_", " ").strip().capitalize()
@@ -77,9 +87,8 @@ def spark_sql_compat(
     # source query is embedded in an M string literal: #(lf)=newline,
     # #(tab)=tab, #(cr)=carriage return. Left in place they appear verbatim in
     # the emitted SQL (e.g. "process_run_id,#(lf) if(...)") → invalid.
-    expr = re.sub(r"#\(lf\)", "\n", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"#\(cr\)", "\r", expr, flags=re.IGNORECASE)
-    expr = re.sub(r"#\(tab\)", "\t", expr, flags=re.IGNORECASE)
+    # Every escape of the M specification (#(cr,lf), #(#), #(XXXX)): m_text_literal.
+    expr = decode_m_escapes(expr)
     # Collapse M doubled-quote string literals ("" .. "") to single-quoted SQL
     # strings ('..') — these come from escaping quotes inside an M string.
     expr = re.sub(r'""([^"]*)""', r"'\1'", expr)

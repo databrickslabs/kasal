@@ -1,0 +1,33 @@
+{
+  "note": "Copies of the deployed fact view (fact_sales) with net_revenue multiplied by 1.001 (its own copy of the view, in the scratch schema), compared with Power BI by compare-powerbi, then dropped. Tolerance: relative 1e-6, absolute 1e-9.",
+  "run_a_default": {
+    "factor": "1.001",
+    "stdout": [
+      "Fact_Sales.order_count: 81 of 81 compared cells agree with Power BI (100.0 %), 0 empty on both sides",
+      "Fact_Sales.gross_revenue: 81 of 81 compared cells agree with Power BI (100.0 %), 0 empty on both sides",
+      "Fact_Sales.net_revenue: 0 of 81 compared cells agree with Power BI (0.0 %), 0 empty on both sides",
+      "Fact_Sales.avg_order_value: 0 of 81 compared cells agree with Power BI (0.0 %), 0 empty on both sides",
+      "Fact_Sales.discount_pct: 0 of 85 compared cells agree with Power BI (0.0 %), 0 empty on both sides",
+      "Fact_Sales.old_margin_pct: 0 of 81 compared cells agree with Power BI (0.0 %), 0 empty on both sides",
+      "Fact_Sales.net_revenue_ytd: 80 of 84 compared cells agree with Power BI (95.2 %), 0 empty on both sides",
+      "Fact_Sales.net_revenue_py: 68 of 72 compared cells agree with Power BI (94.4 %), 12 empty on both sides",
+      "Fact_Sales.revenue_vs_target_pct: 0 of 81 compared cells agree with Power BI (0.0 %), 0 empty on both sides",
+      "Power BI: 310 of 727 compared cells agree, 12 empty on both sides"
+    ]
+  },
+  "run_b_calendar_rows": {
+    "factor": "1.001",
+    "stdout": [
+      "Fact_Sales.order_count: 81 of 81 compared cells agree with Power BI (100.0 %), 4 empty on both sides",
+      "Fact_Sales.gross_revenue: 81 of 81 compared cells agree with Power BI (100.0 %), 4 empty on both sides",
+      "Fact_Sales.net_revenue: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+      "Fact_Sales.avg_order_value: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+      "Fact_Sales.discount_pct: 4 of 85 compared cells agree with Power BI (4.7 %), 0 empty on both sides",
+      "Fact_Sales.old_margin_pct: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+      "Fact_Sales.net_revenue_ytd: 84 of 84 compared cells agree with Power BI (100.0 %), 0 empty on both sides",
+      "Fact_Sales.net_revenue_py: 72 of 72 compared cells agree with Power BI (100.0 %), 12 empty on both sides",
+      "Fact_Sales.revenue_vs_target_pct: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+      "Power BI: 322 of 727 compared cells agree, 36 empty on both sides"
+    ]
+  }
+}

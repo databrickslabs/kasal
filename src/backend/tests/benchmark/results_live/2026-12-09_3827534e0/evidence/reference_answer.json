@@ -1,0 +1,624 @@
+{
+  "comparison": "reference_sql",
+  "not_checked": [],
+  "not_in_model": [],
+  "overall": {
+    "cells_aligned": 829,
+    "cells_total": 869,
+    "empty_on_both": 8,
+    "pct_aligned": 95.3970080552359
+  },
+  "reference_model": "sales_returns_sample",
+  "reference_source": "main.kasal_bench_ms (synthetic rows, source_tables.sql)",
+  "tolerance": {
+    "absolute": 1e-09,
+    "relative": 1e-06
+  },
+  "views": {
+    "Sales": {
+      "measures": {
+        "last_2_months_net_sales": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "last_2_months_returns": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_sales": {
+          "cells_aligned": 48,
+          "cells_total": 48,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_sales_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "net_sales_variance": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_sales_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "pct_return_rate_value": {
+          "cells_aligned": 1,
+          "cells_total": 1,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "product_returns_other": {
+          "cells_aligned": 9,
+          "cells_total": 12,
+          "classification": "3 of 12 cells differ from the reference SQL; first, by product: Product 08: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by product",
+              "group": [
+                "Product 08"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 09"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 10"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 75.0
+        },
+        "product_returns_top_3": {
+          "cells_aligned": 3,
+          "cells_total": 12,
+          "classification": "9 of 12 cells differ from the reference SQL; first, by product: Product 01: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by product",
+              "group": [
+                "Product 01"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 02"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 03"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 04"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 05"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 06"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 07"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 11"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 12"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 25.0
+        },
+        "product_sales_other": {
+          "cells_aligned": 9,
+          "cells_total": 12,
+          "classification": "3 of 12 cells differ from the reference SQL; first, by product: Product 08: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by product",
+              "group": [
+                "Product 08"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 09"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 10"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 75.0
+        },
+        "product_sales_top_3": {
+          "cells_aligned": 3,
+          "cells_total": 12,
+          "classification": "9 of 12 cells differ from the reference SQL; first, by product: Product 01: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by product",
+              "group": [
+                "Product 01"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 02"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 03"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 04"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 05"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 06"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 07"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 11"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by product",
+              "group": [
+                "Product 12"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 25.0
+        },
+        "product_top_n": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "productr_top_n": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "return_rate": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "returns_sales_top_3": {
+          "cells_aligned": 3,
+          "cells_total": 8,
+          "classification": "5 of 8 cells differ from the reference SQL; first, by store: Store 02: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by store",
+              "group": [
+                "Store 02"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 03"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 04"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 06"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 08"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 37.5
+        },
+        "returns_variance": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "store_returns_other": {
+          "cells_aligned": 5,
+          "cells_total": 8,
+          "classification": "3 of 8 cells differ from the reference SQL; first, by store: Store 01: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by store",
+              "group": [
+                "Store 01"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 05"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 07"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 62.5
+        },
+        "store_sales_other": {
+          "cells_aligned": 5,
+          "cells_total": 8,
+          "classification": "3 of 8 cells differ from the reference SQL; first, by store: Store 03: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by store",
+              "group": [
+                "Store 03"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 05"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 07"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 62.5
+        },
+        "store_sales_top_3": {
+          "cells_aligned": 3,
+          "cells_total": 8,
+          "classification": "5 of 8 cells differ from the reference SQL; first, by store: Store 01: reference 0, view NULL",
+          "differences": [
+            {
+              "check": "by store",
+              "group": [
+                "Store 01"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 02"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 04"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 06"
+              ],
+              "reference": 0.0,
+              "view": null
+            },
+            {
+              "check": "by store",
+              "group": [
+                "Store 08"
+              ],
+              "reference": 0.0,
+              "view": null
+            }
+          ],
+          "empty_on_both": 0,
+          "pct_aligned": 37.5
+        },
+        "store_top_n": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "storer_top_n": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "total_return_rate": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_returned": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_returned_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "units_returned_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_sold": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_sold_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "units_sold_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "wif_adjusted_net_sales": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "wif_price_per_unit": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "wif_sales": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        }
+      },
+      "view": "main.kasal_bench_ms.sales"
+    }
+  }
+}

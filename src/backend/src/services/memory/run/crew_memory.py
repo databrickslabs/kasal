@@ -469,8 +469,9 @@ class CrewMemoryService:
             # the workspace's configured embedder (EmbedderConfigBuilder reads
             # ApiKeysService), never from the shared process environment.
             reason = (
-                "DEFAULT backend and no embedder at all: no Databricks embedder "
-                "and no configured provider"
+                "no embedding backend is available: Databricks sign-in is not "
+                "available for embeddings and no embedder provider is configured; "
+                "memory is off for this run"
             )
             logger.warning("Disabling memory — %s", reason)
             self.last_memory_error = reason

@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "model": "synthetic_retail",
+  "date": "2026-12-07",
+  "kasal_commit": "f333d08a2-dirty",
+  "llm_endpoint": "databricks-claude-sonnet-4-5",
+  "run_kind": "offline",
+  "label": "offline model definition, LLM translation on (databricks-claude-sonnet-4-5), not deployed, not reconciled",
+  "bar_pct": 90.0,
+  "measures_in_scope": 34,
+  "translated": 22,
+  "untranslated": 12,
+  "untranslated_by_reason": {
+    "FORMAT function (display-only)": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over channel dimension for share-of-total pattern": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over product dimension for share-of-total pattern": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run - requires LAG window or calendar self-join for prior-month offset": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run - requires window measure for YTD cumulative aggregation": 1,
+    "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run - requires window measure with trailing 3 month range": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting on aggregated measure - handle in dashboard or requires dynamic segmentation with sour": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer logic (conditional color formatting) has no metric view equivalent. Use the underlying measure 'gross_margin_": 1,
+    "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer slicer dispatch - define each metric separately and handle selection in dashboard": 1,
+    "cross-fact: its columns span the tables Returns, Sales": 2,
+    "reads columns that are in no table of the input: netvalue": 1
+  },
+  "compared": null,
+  "cells_compared": null,
+  "cells_matching": null,
+  "measures_at_or_above_bar": null,
+  "share_at_bar": null,
+  "run_time_seconds": 44.6,
+  "measures": [
+    {
+      "name": "Sales Amount",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Total Cost",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Units Sold",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Order Lines",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Distinct Customers",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Average Unit Price",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Largest Order Line",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Gross Margin",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Gross Margin %",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Average Selling Price",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales per Customer",
+      "class": "arithmetic",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Discounted Sales",
+      "class": "iterator",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Online Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Store Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Online Sales %",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Bike Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Large Order Sales",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Returned Online Units",
+      "class": "calculate_filter",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales All Channels",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over channel dimension for share-of-total pattern"
+    },
+    {
+      "name": "Share of All Products",
+      "class": "context_removal",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Requires window measure with range: all over product dimension for share-of-total pattern"
+    },
+    {
+      "name": "Sales YTD",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run - requires window measure for YTD cumulative aggregation"
+    },
+    {
+      "name": "Sales PY",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales YoY %",
+      "class": "time_intelligence",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Sales Previous Month",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run - requires LAG window or calendar self-join for prior-month offset"
+    },
+    {
+      "name": "Sales Rolling 3 Months",
+      "class": "time_intelligence",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [architecture_change] — needs a source-model change (not expressible as-is); Time-intelligence not validated this run - requires window measure with trailing 3 month range"
+    },
+    {
+      "name": "Margin Band",
+      "class": "switch",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer conditional formatting on aggregated measure - handle in dashboard or requires dynamic segmentation with sour"
+    },
+    {
+      "name": "Selected Metric",
+      "class": "switch",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer slicer dispatch - define each metric separately and handle selection in dashboard"
+    },
+    {
+      "name": "Channel Weighted Sales",
+      "class": "switch",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Returned Units",
+      "class": "aggregate",
+      "verdict": "not_compared",
+      "match_share": null,
+      "reason": "not compared with Power BI"
+    },
+    {
+      "name": "Return Rate",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Returns, Sales"
+    },
+    {
+      "name": "Net Sales After Returns",
+      "class": "cross_fact",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "cross-fact: its columns span the tables Returns, Sales"
+    },
+    {
+      "name": "Net Value (renamed columns)",
+      "class": "renamed_column",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "reads columns that are in no table of the input: netvalue"
+    },
+    {
+      "name": "Sales Label",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "FORMAT function (display-only)"
+    },
+    {
+      "name": "Margin Colour",
+      "class": "display",
+      "verdict": "not_translated",
+      "match_share": null,
+      "reason": "LLM declined [display_layer] — display/formatting only — not a data measure; Display-layer logic (conditional color formatting) has no metric view equivalent. Use the underlying measure 'gross_margin_"
+    }
+  ]
+}

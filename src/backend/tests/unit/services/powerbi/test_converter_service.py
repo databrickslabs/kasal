@@ -269,6 +269,34 @@ class TestConverterServiceHistory:
         converter_service.history_repo.find_successful.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_list_history_lean_omits_output_data(self, converter_service):
+        """include_output_data=False returns rows without their (large) output."""
+        row = MockConversionHistory(status="success")
+        row.output_data = {"yaml": {"t": "x" * 10000}}
+        converter_service.history_repo.find_successful.return_value = [row]
+
+        result = await converter_service.list_history(
+            ConversionHistoryFilter(status="success", include_output_data=False)
+        )
+
+        assert result.count == 1
+        assert result.history[0].output_data is None
+        assert result.history[0].id == 1
+
+    @pytest.mark.asyncio
+    async def test_list_history_default_keeps_output_data(self, converter_service):
+        """The default list still carries output_data (opt-in lean mode)."""
+        row = MockConversionHistory(status="success")
+        row.output_data = {"yaml": {"t": "x"}}
+        converter_service.history_repo.find_successful.return_value = [row]
+
+        result = await converter_service.list_history(
+            ConversionHistoryFilter(status="success")
+        )
+
+        assert result.history[0].output_data == {"yaml": {"t": "x"}}
+
+    @pytest.mark.asyncio
     async def test_get_statistics(self, converter_service):
         """Test get conversion statistics."""
         mock_stats = {

@@ -1,0 +1,296 @@
+{
+  "comparison": "reference_sql",
+  "not_checked": [],
+  "not_in_model": [],
+  "overall": {
+    "cells_aligned": 869,
+    "cells_total": 869,
+    "empty_on_both": 8,
+    "pct_aligned": 100.0
+  },
+  "reference_model": "sales_returns_sample",
+  "reference_source": "main.kasal_bench_ms (synthetic rows, source_tables.sql)",
+  "tolerance": {
+    "absolute": 1e-09,
+    "relative": 1e-06
+  },
+  "views": {
+    "Sales": {
+      "measures": {
+        "last_2_months_net_sales": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "last_2_months_returns": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_sales": {
+          "cells_aligned": 48,
+          "cells_total": 48,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_sales_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "net_sales_variance": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "net_sales_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "pct_return_rate_value": {
+          "cells_aligned": 1,
+          "cells_total": 1,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "product_returns_other": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "product_returns_top_3": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "product_sales_other": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "product_sales_top_3": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "product_top_n": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "productr_top_n": {
+          "cells_aligned": 12,
+          "cells_total": 12,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "return_rate": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "returns_sales_top_3": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns_variance": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "returns_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "store_returns_other": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "store_sales_other": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "store_sales_top_3": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "store_top_n": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "storer_top_n": {
+          "cells_aligned": 8,
+          "cells_total": 8,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "total_return_rate": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_returned": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_returned_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "units_returned_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_sold": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "units_sold_pm": {
+          "cells_aligned": 33,
+          "cells_total": 33,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 2,
+          "pct_aligned": 100.0
+        },
+        "units_sold_variance_pct": {
+          "cells_aligned": 35,
+          "cells_total": 35,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "wif_adjusted_net_sales": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "wif_price_per_unit": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        },
+        "wif_sales": {
+          "cells_aligned": 36,
+          "cells_total": 36,
+          "classification": "",
+          "differences": [],
+          "empty_on_both": 0,
+          "pct_aligned": 100.0
+        }
+      },
+      "view": "main.kasal_bench_ms.sales"
+    }
+  }
+}

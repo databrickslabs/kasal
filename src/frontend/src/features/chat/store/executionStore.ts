@@ -5,16 +5,12 @@ import type { ExecutionContext } from '../types/execution';
 import type { PreviewContent } from '../types/preview';
 import { parsePreviewContent } from '../utils/preview';
 import { useSessionStore } from '../../../app/sessions/sessionStore';
-import {
-  saveSessionPreview,
-  getSessionPreview,
-  getSessionMessages,
-} from '../persistence/sessionApi';
+import { saveSessionPreview } from '../persistence/sessionApi';
 import {
   persistActiveExecution,
   clearActiveExecution,
 } from './activeExecutionMarker';
-import { deriveSessionPreviews } from '../utils/sessionPreview';
+import { loadDerivedOrStoredPreview, ensurePreviewLoaded } from './previewRestore';
 import { applyA2uiMessage } from '../../../shared/a2ui/stream';
 import type { A2uiMessage } from '../../../shared/a2ui/stream';
 import type { Surface } from '../../../shared/a2ui/index';
@@ -686,59 +682,6 @@ function enqueueStreamText(jobId: string, chunk: string): void {
   streamTimers.set(jobId, requestAnimationFrame(tick));
 }
 
-// Load a session's preview into the live slot when there's no in-memory
-// snapshot. Single source of truth: derive each run's deliverable from its
-// stored execution.result (survives navigating away mid-run), falling back to
-// the legacy persisted preview copy for sessions whose runs predate executionId
-// stamping. Shared by restoreSessionState and reopenPreview. No-ops if the user
-// navigates away while the (cached) results are fetched.
-async function loadDerivedOrStoredPreview(
-  sessionId: string,
-  set: (partial: Partial<ExecutionStore>) => void,
-): Promise<void> {
-  const stillHere = () =>
-    useSessionStore.getState().currentSessionId === sessionId;
-  let history: PreviewContent[] = [];
-  try {
-    // The session switch that triggers this restore has ALREADY loaded the
-    // session's messages into the store — reuse them instead of re-downloading
-    // the whole (surface-laden) message page a second time per switch.
-    const sess = useSessionStore.getState();
-    const loaded =
-      sess.currentSessionId === sessionId && Array.isArray(sess.messages) && sess.messages.length > 0
-        ? sess.messages
-        : null;
-    const msgs = loaded ?? (await getSessionMessages(sessionId));
-    history = (await deriveSessionPreviews(msgs)).history;
-  } catch {
-    /* fall through to the legacy persisted preview */
-  }
-  if (!stillHere()) return;
-  if (history.length) {
-    set({
-      previewContent: history[history.length - 1],
-      previewOwnerSessionId: sessionId,
-      previewHistory: history,
-      previewIndex: history.length - 1,
-    });
-    return;
-  }
-  const stored = await getSessionPreview(sessionId);
-  if (stored && stillHere()) {
-    const content: PreviewContent = {
-      type: stored.type as PreviewContent['type'],
-      data: stored.data,
-      title: stored.title,
-    };
-    set({
-      previewContent: content,
-      previewOwnerSessionId: sessionId,
-      previewHistory: [content],
-      previewIndex: 0,
-    });
-  }
-}
-
 export const useExecutionStore = create<ExecutionStore>()(
   persist(
     (set, get) => ({
@@ -830,11 +773,13 @@ export const useExecutionStore = create<ExecutionStore>()(
       return { previewContent: updated, previewHistory };
     }),
   // Page back/forward through the captured task-output previews.
-  navigatePreview: (index) =>
-    set((s) => {
-      if (index < 0 || index >= s.previewHistory.length) return {};
-      return { previewContent: s.previewHistory[index], previewIndex: index };
-    }),
+  // An older run's entry is lazy on restore: landing on it loads it, once.
+  navigatePreview: (index) => {
+    const entry = get().previewHistory[index];
+    if (!entry) return;
+    set({ previewContent: entry, previewIndex: index });
+    ensurePreviewLoaded(get, set, entry);
+  },
   // Open the side pane, optionally focusing a specific surface. The per-surface
   // "expand" control passes the clicked content (focused in history, appended if
   // new); with no argument it opens on the current/last preview.
@@ -859,11 +804,18 @@ export const useExecutionStore = create<ExecutionStore>()(
         }
         return { previewPaneOpen: true, previewSourceMessageId: sourceId };
       }
-      const existingIdx = s.previewHistory.findIndex(
+      let existingIdx = s.previewHistory.findIndex(
         (p) => p.type === content.type && p.data === content.data,
       );
-      const previewHistory =
-        existingIdx >= 0 ? s.previewHistory : [...s.previewHistory, content];
+      let previewHistory = s.previewHistory;
+      // A lazy entry for the same card is filled with the surface in hand.
+      const lazyIdx = existingIdx < 0 && sourceId ? s.previewHistory.findIndex((p) => p.pending && p.sourceMessageId === sourceId) : -1;
+      if (lazyIdx >= 0) {
+        previewHistory = s.previewHistory.slice();
+        previewHistory[lazyIdx] = { ...content, sourceMessageId: sourceId! };
+        existingIdx = lazyIdx;
+      }
+      if (existingIdx < 0) previewHistory = [...s.previewHistory, content];
       const previewIndex = existingIdx >= 0 ? existingIdx : previewHistory.length - 1;
       return {
         previewPaneOpen: true,
@@ -928,6 +880,7 @@ export const useExecutionStore = create<ExecutionStore>()(
         previewOwnerSessionId: sessionId,
         previewPaneOpen: true,
       });
+      ensurePreviewLoaded(get, set, s0.previewHistory[idx]);
       return;
     }
     // History was dropped (e.g. after a page reload): open the pane and derive the

@@ -30,6 +30,13 @@ logger = logging.getLogger(__name__)
 # Caller-injected LLM: takes a list of {"role","content"} messages, returns text.
 LLMCall = Callable[[List[Dict[str, str]]], str]
 
+#: The most answer text the composer will send to a model. The composer's user
+#: message is the WHOLE answer, so a multi-megabyte deliverable became a
+#: 1.8 M-token request that every model (and every fallback) refused. 200 000
+#: characters (about 50k tokens) covers any answer a layout can be drawn from;
+#: a larger one stays readable as markdown and no model is called.
+MAX_COMPOSER_INPUT_CHARS = 200_000
+
 
 class ComposeStream:
     """What the composer tells its host as a surface is being generated.
@@ -966,6 +973,16 @@ def compose_a2ui(
     # plain text on every model, strong ones included. Fold the purpose in so the
     # two gates agree.
     if not wants_rich_surface(text, f"{query}\n{purpose}"):
+        return _done(markdown_surface(text))
+    if len(text) > MAX_COMPOSER_INPUT_CHARS:
+        # Too large to be a layout's input: no model call, and the answer is
+        # still shown in full as markdown.
+        logger.info(
+            "[a2ui] answer is %d characters, over the composer limit of %d; "
+            "no surface is composed",
+            len(text),
+            MAX_COMPOSER_INPUT_CHARS,
+        )
         return _done(markdown_surface(text))
     try:
         user_content = text

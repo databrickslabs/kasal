@@ -61,15 +61,18 @@ async def execute_db_operation_with_fresh_engine(
     # Import the global nullpool_engine from session.py
     # For SQLite: nullpool_engine = engine (same StaticPool)
     # For PostgreSQL: nullpool_engine = separate NullPool for background tasks
-    from src.db.session import nullpool_engine
+    from src.db.session import foreign_loop_session_factory, nullpool_engine
 
-    # Create session factory using the EXISTING global engine
-    # No engine creation, no disposal - engine lifecycle managed by session.py
-    session_factory = async_sessionmaker(
-        nullpool_engine,  # Reuse existing engine
-        expire_on_commit=False,
-        autoflush=False,
-    )
+    # Off the owner loop on SQLite, take a private connection instead of the
+    # shared one (see src/db/sqlite_loop_ownership.py). Otherwise reuse the
+    # EXISTING global engine: no engine creation, no disposal.
+    session_factory = foreign_loop_session_factory()
+    if session_factory is None:
+        session_factory = async_sessionmaker(
+            nullpool_engine,  # Reuse existing engine
+            expire_on_commit=False,
+            autoflush=False,
+        )
 
     try:
         # Create a session and execute the operation
@@ -136,6 +139,34 @@ async def execute_db_operation_smart(
                     return result
             except Exception as e:
                 last_error = e
+                # A connection the Lakebase server closed under a long-idle run (an
+                # 18-min UCMV reconciliation does no DB I/O while the LLM works) is
+                # handed back UN-PINGED — pool_pre_ping is off for the do_connect
+                # token pattern — so the next checkout can be the SAME dead
+                # connection and the retry fails identically. On that specific
+                # "connection is closed" error, dispose the factory so the next
+                # attempt rebuilds a fresh engine/connection. Without this, a run
+                # that finished its work and deployed its UCMVs fails to persist its
+                # terminal status and a real success is reported as a failure.
+                from src.db.lakebase_session import _is_disposed_connection_error
+
+                if _is_disposed_connection_error(e):
+                    try:
+                        from src.db.lakebase_session import (
+                            dispose_current_lakebase_factory,
+                        )
+
+                        await dispose_current_lakebase_factory()
+                        logger.warning(
+                            "Lakebase connection was closed; disposed the factory so "
+                            "the next retry reconnects fresh."
+                        )
+                    except Exception as disp_err:  # noqa: BLE001 — best-effort
+                        logger.debug(
+                            "Lakebase factory dispose after closed connection "
+                            "skipped: %s",
+                            disp_err,
+                        )
                 if attempt < max_retries - 1:
                     delay = backoff_delays[attempt]
                     logger.warning(

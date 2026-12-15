@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { apiClient } from '../../../../shared/api/client';
+import { fetchExecutionRow } from '../../../../shared/api/executionRow';
 import { useMLflowEnabled } from '../../../../hooks/global/useMLflowEnabled';
 import MLflowRunAction from '../../../chat/components/Cards/MLflowRunAction';
 
@@ -11,7 +11,7 @@ export default function BuilderGenerationActions({ jobId }: { jobId: string }) {
     setGeneration(false);
     if (!enabled) return;
     const controller = new AbortController();
-    void apiClient.get<{ result?: { builder_result?: unknown }; status: string }>(`/executions/${jobId}`, { signal: controller.signal }).then(({ data }) => {
+    void fetchExecutionRow<{ result?: { builder_result?: unknown }; status: string }>(jobId, { signal: controller.signal }).then((data) => {
       if (!controller.signal.aborted) setGeneration(Boolean(data.result?.builder_result) && data.status.toLowerCase() === 'completed');
     }).catch(() => { /* The activity remains usable without a tracing destination. */ });
     return () => controller.abort();

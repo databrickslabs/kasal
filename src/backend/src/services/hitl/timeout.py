@@ -49,18 +49,26 @@ class HITLTimeoutService:
         logger.info("Starting HITL timeout service...")
         await self._reap_abandoned_gates()
 
+        # The first expiry pass waits one interval. Startup is when the rest of
+        # the process writes: on SQLite every session shares one connection
+        # (StaticPool), and this sweep's commit fails with "cannot commit
+        # transaction - SQL statements in progress" whenever another coroutine's
+        # write is still pending on it. The reap above has already closed what a
+        # restart left open, so nothing is lost by waiting.
         while self._running:
-            try:
-                await self._check_expired_approvals()
-            except Exception as e:
-                logger.error(f"Error in HITL timeout check: {str(e)}")
-
             # Wait for next check interval
             try:
                 await asyncio.sleep(HITL_TIMEOUT_CHECK_INTERVAL)
             except asyncio.CancelledError:
                 logger.info("HITL timeout service cancelled")
                 break
+            if not self._running:
+                break
+
+            try:
+                await self._check_expired_approvals()
+            except Exception as e:
+                logger.error(f"Error in HITL timeout check: {str(e)}")
 
         logger.info("HITL timeout service stopped")
 

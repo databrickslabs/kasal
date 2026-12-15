@@ -836,7 +836,9 @@ class SchedulerService:
                             tasks_yaml=schedule.tasks_yaml or {},
                             inputs=schedule.inputs or {},
                             model=schedule.model,
-                            reasoning=False,  # Default value for scheduled jobs
+                            # A saved crew's own setting replaces this, and its
+                            # inputs' engine keys, in use_saved_target.
+                            reasoning=False,
                             execution_type=execution_type,
                             schema_detection_enabled=True,  # Default value
                             # Flow-specific fields

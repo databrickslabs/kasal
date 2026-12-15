@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from src.services.tools.uc_metric_view_generator_tool import UCMetricViewGeneratorTool
 
 
@@ -172,7 +174,53 @@ class TestSaveDaxToConversionHistory:
         assert data["input_data"]["dax_raw"] == raw_dax
         assert data["input_data"]["workspace_id"] == "ws-1"
         assert data["measure_count"] == 1
+        # Mapping defaults to {} (never None) when omitted, like yaml/sql.
+        assert data["output_data"]["pbi_ucmv_mapping"] == {}
         mock_repo.session.commit.assert_awaited_once()
+
+    def test_persists_pbi_ucmv_mapping(self):
+        """The PBI<->UCMV mapping draft lands in output_data so it is
+        downloadable by execution_id, like yaml/sql."""
+        tool = UCMetricViewGeneratorTool()
+        captured = {}
+        mock_repo = MagicMock()
+
+        async def _create(payload, *_a, **_k):
+            captured["data"] = (
+                payload.model_dump() if hasattr(payload, "model_dump") else payload
+            )
+            return SimpleNamespace(id=9, group_id=None)
+
+        mock_repo.create_history = AsyncMock(side_effect=_create)
+        mock_repo.session = MagicMock()
+        mock_repo.session.commit = AsyncMock()
+
+        @asynccontextmanager
+        async def _repo_ctx(*_a, **_k):
+            yield mock_repo
+
+        mapping = {
+            "Fact_OTC": "measures:\n  - ucmv_measure: order_accuracy__pct\n",
+            "Fact_NPS": "measures:\n  - ucmv_measure: nps_agg\n",
+        }
+        with patch(
+            "src.services.tools.tool_session_provider.ToolSessionProvider.converter_service",
+            _repo_ctx,
+        ):
+            self._run(
+                tool._save_dax_to_conversion_history(
+                    raw_dax=[],
+                    yaml_output={"Fact_OTC": "version: '1.1'"},
+                    sql_output={"Fact_OTC": "-- sql"},
+                    workspace_id="ws",
+                    dataset_id="ds",
+                    catalog="main",
+                    schema="default",
+                    pbi_ucmv_mapping=mapping,
+                )
+            )
+
+        assert captured["data"]["output_data"]["pbi_ucmv_mapping"] == mapping
 
     def test_json_mode_counts_views_not_zero(self):
         """JSON/flow mode: raw_dax empty but views generated → count = views, not 0.
@@ -548,3 +596,200 @@ class TestAgentJunkKwargsGuard:
         result = tool._run(measures_json="", mquery_json="", config_json="")
         data = json.loads(result)
         assert not data.get("error", "").startswith("Invalid JSON")
+
+
+# ===========================================================================
+# Configured options against arguments (through run(), as the executor calls it)
+# ===========================================================================
+_RECONCILABLE = {
+    "warehouse_id": "wh",
+    "workspace_id": "ws",
+    "dataset_id": "ds",
+    "access_token": "token",
+    "enable_reconciliation": True,
+}
+
+
+def _loop_limits(configured: dict, **arguments: object) -> tuple[int, float]:
+    """The cycle limit and stop target the reconciliation loop was started with.
+
+    The tool is called through ``run()``, which validates the arguments against
+    the schema and passes the result on with the schema's defaults filled in;
+    ``_run()`` alone skips that step, which is where a configured option was lost.
+    """
+    tool = UCMetricViewGeneratorTool(**_RECONCILABLE, **configured)
+    with patch(
+        "src.services.tools.ucmv_iterative_recon.run_iterative_ucmv_generation",
+        return_value={"loop": "ran"},
+    ) as loop:
+        answer = json.loads(tool.run(measures_json="[]", **arguments))
+    assert answer == {"loop": "ran"}
+    return loop.call_args.kwargs["max_cycles"], loop.call_args.kwargs["target_pct"]
+
+
+class TestConfiguredReconciliationLimits:
+    def test_with_nothing_configured_or_passed_the_defaults_hold(self):
+        assert _loop_limits({}) == (5, 100.0)
+
+    def test_configured_limits_hold_when_the_agent_omits_them(self):
+        limits = _loop_limits(
+            {"max_reconciliation_cycles": 2, "reconciliation_target_pct": 95.0}
+        )
+
+        assert limits == (2, 95.0)
+
+    def test_an_argument_beats_the_configured_limit(self):
+        limits = _loop_limits(
+            {"max_reconciliation_cycles": 2, "reconciliation_target_pct": 95.0},
+            max_reconciliation_cycles=3,
+            reconciliation_target_pct=90.0,
+        )
+
+        assert limits == (3, 90.0)
+
+
+_SALES_MEASURES = json.dumps(
+    [
+        {
+            "measure_name": "total_sales",
+            "original_name": "Total Sales",
+            "dax_expression": "SUM(fact_sales[amount])",
+            "proposed_allocation": "fact_sales",
+        }
+    ]
+)
+_SALES_MQUERY = json.dumps(
+    [
+        {
+            "table_name": "fact_sales",
+            "transpiled_sql": "SELECT region, SUM(amount) AS amount "
+            "FROM cat.sch.sales GROUP BY region",
+            "validation_passed": "Yes",
+        }
+    ]
+)
+_OVERRIDE = {
+    "name": "sales_per_row",
+    "expr": "SUM(source.amount) / NULLIF(COUNT(*), 0)",
+    "comment": "Hand-verified",
+}
+
+
+def _generate(configured: dict, **arguments: object) -> dict:
+    tool = UCMetricViewGeneratorTool(mquery_json=_SALES_MQUERY, **configured)
+    return json.loads(tool.run(measures_json=_SALES_MEASURES, **arguments))
+
+
+class TestManualOverridesOption:
+    """Hand-written SQL per fact table, ``{table key: [{name, expr, ...}]}``."""
+
+    @pytest.mark.parametrize("as_text", [False, True], ids=["mapping", "json text"])
+    def test_a_configured_override_lands_in_the_view(self, as_text):
+        overrides = {"fact_sales": [_OVERRIDE]}
+        configured = json.dumps(overrides) if as_text else overrides
+
+        out = _generate({"manual_overrides": configured})
+
+        assert "error" not in out
+        assert _OVERRIDE["expr"] in out["yaml"]["fact_sales"]
+        assert "total_sales" in out["yaml"]["fact_sales"]
+
+    def test_without_it_the_view_has_no_override(self):
+        assert "sales_per_row" not in _generate({})["yaml"]["fact_sales"]
+
+    def test_an_argument_is_added_to_the_configured_overrides(self):
+        passed = {"name": "max_amount", "expr": "MAX(source.amount)"}
+
+        out = _generate(
+            {"manual_overrides": {"fact_sales": [_OVERRIDE]}},
+            manual_overrides=json.dumps({"fact_sales": [passed]}),
+        )
+
+        assert _OVERRIDE["expr"] in out["yaml"]["fact_sales"]
+        assert passed["expr"] in out["yaml"]["fact_sales"]
+
+    def test_for_the_same_measure_the_argument_wins(self):
+        passed = {"name": "sales_per_row", "expr": "AVG(source.amount)"}
+
+        out = _generate(
+            {"manual_overrides": {"fact_sales": [_OVERRIDE]}},
+            manual_overrides=json.dumps({"fact_sales": [passed]}),
+        )
+
+        assert "AVG(source.amount)" in out["yaml"]["fact_sales"]
+        assert _OVERRIDE["expr"] not in out["yaml"]["fact_sales"]
+
+    @pytest.mark.parametrize(
+        ("bad", "said"),
+        [
+            ("not json", "not valid JSON"),
+            (["fact_sales"], "table key"),
+            ({"fact_sales": _OVERRIDE}, "a list"),
+            ({"fact_sales": ["sales_per_row"]}, "entry 1"),
+            ({"fact_sales": [{"expr": "SUM(source.amount)"}]}, "name"),
+            ({"fact_sales": [{"name": "sales_per_row", "expr": " "}]}, "expr"),
+            ({"fact_sales": [{**_OVERRIDE, "window": "trailing"}]}, "window"),
+        ],
+    )
+    def test_a_malformed_value_is_refused_and_nothing_is_generated(self, bad, said):
+        out = _generate({"manual_overrides": bad})
+
+        assert set(out) == {"error"}
+        assert "manual_overrides" in out["error"]
+        assert said in out["error"]
+
+
+_WHAT_IF_MEASURES = json.dumps(
+    [
+        {
+            "measure_name": "total_sales",
+            "original_name": "Total Sales",
+            "dax_expression": "SUM(fact_sales[amount])",
+            "proposed_allocation": "fact_sales",
+        },
+        {
+            "measure_name": "uplifted",
+            "original_name": "Uplifted",
+            "dax_expression": "SUM(fact_sales[amount]) * SELECTEDVALUE('Uplift'[Uplift])",
+            "proposed_allocation": "fact_sales",
+        },
+    ]
+)
+
+
+def _what_if(configured: dict, **arguments: object) -> list:
+    tool = UCMetricViewGeneratorTool(mquery_json=_SALES_MQUERY, **configured)
+    out = json.loads(tool.run(measures_json=_WHAT_IF_MEASURES, **arguments))
+    found = out["limitations"]["what_if_parameters"]["parameters"]
+    return [(p["parameter"], p["value"], p["source"]) for p in found]
+
+
+class TestWhatIfValuesOption:
+    """``what_if_values`` as a mapping (a nested mapping of ``kasal.yml``) or as its JSON text."""
+
+    SUPPLIED = [("Uplift[Uplift]", 25.0, "supplied")]
+
+    @pytest.mark.parametrize("value", [{"Uplift": 25}, '{"Uplift": 25}'], ids=["mapping", "json text"])
+    def test_a_configured_value_reaches_the_translation(self, value):
+        assert _what_if({"what_if_values": value}) == self.SUPPLIED
+
+    @pytest.mark.parametrize("value", [{"Uplift": 25}, '{"Uplift": 25}'], ids=["mapping", "json text"])
+    def test_a_value_passed_as_an_argument_reaches_the_translation(self, value):
+        assert _what_if({}, what_if_values=value) == self.SUPPLIED
+
+    def test_without_it_the_parameter_has_no_value(self):
+        assert _what_if({}) == [("Uplift[Uplift]", None, None)]
+
+    @pytest.mark.parametrize(
+        ("bad", "said"),
+        [
+            ("25", "must be a JSON object"),
+            ("Uplift=25", "is not JSON"),
+            ([25], "must be a JSON object"),
+            ({"Uplift": "25"}, "must be a number"),
+            ({"Uplift": {"value": 25}}, "must be a number"),
+        ],
+    )
+    def test_a_value_that_cannot_be_read_is_refused_not_dropped(self, bad, said):
+        with pytest.raises(ValueError, match=said):
+            _what_if({"what_if_values": bad})

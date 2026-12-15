@@ -461,11 +461,16 @@ async def test_finalization_preserves_existing_outcome_or_approval(current):
     )
     repo.update_execution = AsyncMock()
     with patch.object(module, "ExecutionRepository", return_value=repo):
-        assert await Svc.update_status(
-            "run",
-            "COMPLETED",
-            "late recovery",
-            session=AsyncMock(),
-            preserve_terminal=True,
+        # Nothing was written, so the result must say so: callers log "updated"
+        # on True.
+        assert (
+            await Svc.update_status(
+                "run",
+                "COMPLETED",
+                "late recovery",
+                session=AsyncMock(),
+                preserve_terminal=True,
+            )
+            is False
         )
     repo.update_execution.assert_not_awaited()

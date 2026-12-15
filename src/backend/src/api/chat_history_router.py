@@ -112,6 +112,28 @@ async def get_chat_session_messages(
     group_context: GroupContextDep,
     page: int = Query(0, ge=0, description="Page number (0-based)"),
     per_page: int = Query(50, ge=1, le=100, description="Messages per page"),
+    preview_chars: int = Query(
+        0,
+        ge=0,
+        le=100000,
+        description=(
+            "Cut each message's content to this many characters (0 = whole). "
+            "Truncated rows set content_truncated; fetch the full row with "
+            "GET /chat-history/messages/{message_id}."
+        ),
+    ),
+    result_preview_chars: Annotated[
+        int,
+        Query(
+            ge=0,
+            description=(
+                "Leave the large values out of a generation_result over this "
+                "many JSON characters (0 = whole). Stubbed rows set "
+                "generation_result_truncated; the full row is at "
+                "GET /chat-history/messages/{message_id}."
+            ),
+        ),
+    ] = 0,
 ) -> ChatHistoryListResponse:
     """
     Get chat messages for a specific session with group filtering.
@@ -120,6 +142,8 @@ async def get_chat_session_messages(
         session_id: Chat session identifier
         page: Page number for pagination
         per_page: Number of messages per page
+        preview_chars: Optional content preview length (0 = whole content)
+        result_preview_chars: Optional generation_result stub threshold (0 = whole)
         service: Chat history service injected by dependency
         group_context: Group context from headers
 
@@ -134,6 +158,8 @@ async def get_chat_session_messages(
         page=page,
         per_page=per_page,
         group_context=group_context,
+        preview_chars=preview_chars,
+        result_preview_chars=result_preview_chars,
     )
 
     # Get total count for pagination
@@ -433,6 +459,21 @@ async def clear_session_running_job(
         raise BadRequestError("No valid group context provided")
     # Idempotent: missing session → nothing to clear.
     await service.set_running_job(session_id, None, group_context=group_context)
+
+
+@router.get("/messages/{message_id}", response_model=ChatHistoryResponse)
+async def get_chat_message(
+    message_id: Annotated[str, Path(..., description="Message identifier")],
+    service: ChatHistoryServiceDep,
+    group_context: GroupContextDep,
+) -> ChatHistoryResponse:
+    """Fetch one chat message in full, group-checked (the untruncated body)."""
+    if not group_context or not group_context.is_valid():
+        raise BadRequestError("No valid group context provided")
+    message = await service.get_message(message_id, group_context=group_context)
+    if not message:
+        raise NotFoundError("Chat message not found")
+    return message
 
 
 @router.put("/messages/{message_id}", response_model=ChatHistoryResponse)

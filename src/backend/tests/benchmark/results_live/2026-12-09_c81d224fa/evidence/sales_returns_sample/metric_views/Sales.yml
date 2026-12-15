@@ -1,0 +1,517 @@
+version: '1.1'
+
+source: |-
+  SELECT _rk_src.*, _rk_r0.product_net_sales_rank AS product_net_sales_rank, _rk_r1.store_net_sales_rank AS store_net_sales_rank, _rk_r2.product_returns_rank AS product_returns_rank, _rk_r3.store_returns_rank AS store_returns_rank
+  FROM (
+  SELECT * FROM main.kasal_bench_ms.src_sales
+  ) _rk_src
+  LEFT JOIN main.kasal_bench_ms.src_product _rk_j0 ON _rk_src.ProductID = _rk_j0.ProductID
+  LEFT JOIN (SELECT _rk_v._rk_member AS _rk_member, RANK() OVER (ORDER BY _rk_v._rk_value DESC NULLS LAST) AS product_net_sales_rank FROM (SELECT DISTINCT _rk_m.Product AS _rk_member FROM main.kasal_bench_ms.src_product _rk_m) _rk_mem LEFT JOIN (SELECT _rk_d.Product AS _rk_member, SUM(CASE WHEN _rk_a.Status = 'Sold' THEN _rk_a.Amount END) AS _rk_value FROM (SELECT * FROM main.kasal_bench_ms.src_sales) _rk_a JOIN main.kasal_bench_ms.src_product _rk_d ON _rk_a.ProductID = _rk_d.ProductID GROUP BY _rk_d.Product) _rk_v ON _rk_mem._rk_member = _rk_v._rk_member) _rk_r0 ON _rk_j0.Product = _rk_r0._rk_member
+  LEFT JOIN main.kasal_bench_ms.src_store _rk_j1 ON _rk_src.StoreID = _rk_j1.StoreID
+  LEFT JOIN (SELECT _rk_v._rk_member AS _rk_member, RANK() OVER (ORDER BY _rk_v._rk_value DESC NULLS LAST) AS store_net_sales_rank FROM (SELECT DISTINCT _rk_m.Store AS _rk_member FROM main.kasal_bench_ms.src_store _rk_m) _rk_mem LEFT JOIN (SELECT _rk_d.Store AS _rk_member, SUM(CASE WHEN _rk_a.Status = 'Sold' THEN _rk_a.Amount END) AS _rk_value FROM (SELECT * FROM main.kasal_bench_ms.src_sales) _rk_a JOIN main.kasal_bench_ms.src_store _rk_d ON _rk_a.StoreID = _rk_d.StoreID GROUP BY _rk_d.Store) _rk_v ON _rk_mem._rk_member = _rk_v._rk_member) _rk_r1 ON _rk_j1.Store = _rk_r1._rk_member
+  LEFT JOIN main.kasal_bench_ms.src_product _rk_j2 ON _rk_src.ProductID = _rk_j2.ProductID
+  LEFT JOIN (SELECT _rk_v._rk_member AS _rk_member, RANK() OVER (ORDER BY _rk_v._rk_value DESC NULLS LAST) AS product_returns_rank FROM (SELECT DISTINCT _rk_m.Product AS _rk_member FROM main.kasal_bench_ms.src_product _rk_m) _rk_mem LEFT JOIN (SELECT _rk_d.Product AS _rk_member, SUM(CASE WHEN _rk_a.Status = 'Returned' THEN _rk_a.Amount END) AS _rk_value FROM (SELECT * FROM main.kasal_bench_ms.src_sales) _rk_a JOIN main.kasal_bench_ms.src_product _rk_d ON _rk_a.ProductID = _rk_d.ProductID GROUP BY _rk_d.Product) _rk_v ON _rk_mem._rk_member = _rk_v._rk_member) _rk_r2 ON _rk_j2.Product = _rk_r2._rk_member
+  LEFT JOIN main.kasal_bench_ms.src_store _rk_j3 ON _rk_src.StoreID = _rk_j3.StoreID
+  LEFT JOIN (SELECT _rk_v._rk_member AS _rk_member, RANK() OVER (ORDER BY _rk_v._rk_value DESC NULLS LAST) AS store_returns_rank FROM (SELECT DISTINCT _rk_m.Store AS _rk_member FROM main.kasal_bench_ms.src_store _rk_m) _rk_mem LEFT JOIN (SELECT _rk_d.Store AS _rk_member, SUM(CASE WHEN _rk_a.Status = 'Returned' THEN _rk_a.Amount END) AS _rk_value FROM (SELECT * FROM main.kasal_bench_ms.src_sales) _rk_a JOIN main.kasal_bench_ms.src_store _rk_d ON _rk_a.StoreID = _rk_d.StoreID GROUP BY _rk_d.Store) _rk_v ON _rk_mem._rk_member = _rk_v._rk_member) _rk_r3 ON _rk_j3.Store = _rk_r3._rk_member
+
+comment: |-
+  SALES — UC Metric View (Sales)
+  Auto-generated from MQuery Conversion Report + DAX translation.
+  
+  Source: src_sales
+  Target catalog/schema: main.kasal_bench_ms
+  
+  0 base measures (from MQuery SUM columns)
+  27 DAX-translated measures
+  22 untranslatable DAX measures (documented below)
+  
+  Untranslatable:
+    WIF Units Returned_1 — ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)
+    WIF Adjusted Units Returned — DIVIDE sub-expression not translatable
+    Net Sales Label — FORMAT function (display-only)
+    Info Tooltip — a text literal (display only, not a number)
+    Info Tooltip 2 — a text literal (display only, not a number)
+    WIF Units Returned_2 — ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)
+    WIF Adjusted Sales — depends on [WIF Units Returned_1], which is not translated
+    Net Sales Indicator — FORMAT function (display-only)
+    Units Sold Indicator — FORMAT function (display-only)
+    Returns Indicator — FORMAT function (display-only)
+    Units Returned Indicator — FORMAT function (display-only)
+    WIF Units Returned Difference — depends on [WIF Units Returned_1], which is not translated
+    Profit Difference — depends on [WIF Adjusted Sales], which is not translated
+    WIF Units Returned Average — depends on [WIF Units Returned Difference], which is not translated
+    WIF Units Returned — depends on [WIF Units Returned Average], which is not translated
+    Profit Indicator — FORMAT function (display-only)
+    WIF Same — return_rate is not one aggregate: a window applies to one aggregate only
+    WIF Total Forecast — wif_forecast is not one aggregate: a window applies to one aggregate only
+    WIF Total Profit — wif_profit is not one aggregate: a window applies to one aggregate only
+    WIF Profit — uses a measure with removed filter context that is not in this view
+    WIF Forecast — uses a measure with removed filter context that is not in this view
+    WIF Profit Difference — uses a measure with removed filter context that is not in this view
+parameters:
+  # % Return Rate[% Return Rate]: what-if value, default 25; passed at query time
+  - name: what_if_return_rate
+    data_type: double
+    default: 25
+
+
+# ─── Joins ────────────────────────────────────────────────────────────────────
+
+joins:
+  - name: product
+    source: main.kasal_bench_ms.src_product
+    "on": source.ProductID = product.ProductID
+  - name: store
+    source: main.kasal_bench_ms.src_store
+    "on": source.StoreID = store.StoreID
+  - name: calendar
+    source: main.kasal_bench_ms.src_calendar
+    "on": source.Date = calendar.Date
+
+# ─── Dimensions ───────────────────────────────────────────────────────────────
+
+dimensions:
+  - name: Date_month
+    expr: "DATE_TRUNC('MONTH', TRY_CAST(calendar.Date AS DATE))"
+    comment: "Month of the calendar date. Prior-year and previous-period measures are read by it: group by it, and by no other time dimension."
+    display_name: Date Month
+  - name: product
+    expr: product.Product
+    comment: The product member a rank ranks
+    display_name: Product
+  - name: product_net_sales_rank
+    expr: source.product_net_sales_rank
+    comment: "Rank of each product member by Net Sales over all data (DESC, Skip ties). Static: see the measures that read it."
+    display_name: Product Net Sales Rank
+  - name: store
+    expr: store.Store
+    comment: The store member a rank ranks
+    display_name: Store
+  - name: store_net_sales_rank
+    expr: source.store_net_sales_rank
+    comment: "Rank of each store member by Net Sales over all data (DESC, Skip ties). Static: see the measures that read it."
+    display_name: Store Net Sales Rank
+  - name: product_returns_rank
+    expr: source.product_returns_rank
+    comment: "Rank of each product member by Returns over all data (DESC, Skip ties). Static: see the measures that read it."
+    display_name: Product Returns Rank
+  - name: store_returns_rank
+    expr: source.store_returns_rank
+    comment: "Rank of each store member by Returns over all data (DESC, Skip ties). Static: see the measures that read it."
+    display_name: Store Returns Rank
+
+measures:
+  # ─── DAX-Translated Measures (36) ────────────────────────────────────────────────
+
+  - name: net_sales
+    expr: "SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END)"
+    comment: "PBI: Net Sales · dax#f65872f7 — referenced by 17 measures"
+    display_name: Net Sales
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: units_sold
+    expr: "SUM(CASE WHEN source.Status = 'Sold' THEN source.Unit END)"
+    comment: "PBI: Units Sold · dax#6d23bd7c — referenced by 3 measures"
+    display_name: Units Sold
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: returns
+    expr: "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END)"
+    comment: "PBI: Returns · dax#32e59ac3 — referenced by 11 measures"
+    display_name: Returns
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: units_returned
+    expr: "SUM(CASE WHEN source.Status = 'Returned' THEN source.Unit END)"
+    comment: "PBI: Units Returned · dax#4b9ca4da — referenced by 4 measures"
+    display_name: Units Returned
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: wif_sales
+    expr: MEASURE(net_sales)
+    window:
+      - order: Date_month
+        range: all
+    comment: "PBI: WIF Sales · dax#d960914b · context removed on Date_month: the value ignores the query's grouping and filter on them, as the filter of the measure does"
+    display_name: Wif Sales
+
+  - name: net_sales_pm
+    expr: MEASURE(net_sales)
+    window:
+      - order: Date_month
+        range: current
+        offset: -1 month
+        semiadditive: last
+    comment: "PBI: Net Sales PM · dax#377d70e6 · previous period: the value 1 month before each Date_month. Group by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period — referenced by 3 measures"
+    display_name: Net Sales Pm
+
+  - name: units_sold_pm
+    expr: MEASURE(units_sold)
+    window:
+      - order: Date_month
+        range: current
+        offset: -1 month
+        semiadditive: last
+    comment: "PBI: Units Sold PM · dax#61f45106 · previous period: the value 1 month before each Date_month. Group by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period — referenced by 1 measure"
+    display_name: Units Sold Pm
+
+  - name: returns_pm
+    expr: MEASURE(returns)
+    window:
+      - order: Date_month
+        range: current
+        offset: -1 month
+        semiadditive: last
+    comment: "PBI: Returns PM · dax#774bf9fb · previous period: the value 1 month before each Date_month. Group by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period — referenced by 3 measures"
+    display_name: Returns Pm
+
+  - name: units_returned_pm
+    expr: MEASURE(units_returned)
+    window:
+      - order: Date_month
+        range: current
+        offset: -1 month
+        semiadditive: last
+    comment: "PBI: Units Returned PM · dax#4ac53f8f · previous period: the value 1 month before each Date_month. Group by Date_month and by no other time dimension; grouped by a coarser period it is not the previous period — referenced by 1 measure"
+    display_name: Units Returned Pm
+
+  - name: return_rate
+    expr: CASE WHEN NULLIF(100, 0) IS NULL THEN 0 ELSE (ROUND(((CASE WHEN NULLIF(SUM(source.Amount), 0) IS NULL THEN 0 ELSE MEASURE(returns) / NULLIF(SUM(source.Amount), 0) END)*100),0)) / NULLIF(100, 0) END
+    comment: "PBI: Return Rate · dax#eecee4bc — referenced by 2 measures"
+    display_name: Return Rate
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: wif_price_per_unit
+    expr: CASE WHEN NULLIF(MEASURE(units_sold), 0) IS NULL THEN 0 ELSE MEASURE(net_sales) / NULLIF(MEASURE(units_sold), 0) END
+    comment: "PBI: WIF Price per Unit · dax#ad0cbf93 — referenced by 2 measures"
+    display_name: Wif Price Per Unit
+
+  - name: last_2_months_net_sales
+    expr: CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0) + COALESCE(MEASURE(net_sales_pm), 0)) END
+    comment: "PBI: Last 2 Months Net Sales · dax#0cec3b4d"
+    display_name: Last 2 Months Net Sales
+
+  - name: net_sales_variance
+    expr: CASE WHEN COALESCE(MEASURE(net_sales), MEASURE(net_sales_pm)) IS NOT NULL THEN (COALESCE(MEASURE(net_sales), 0) - COALESCE(MEASURE(net_sales_pm), 0)) END
+    comment: "PBI: Net Sales Variance · dax#1c559796"
+    display_name: Net Sales Variance
+
+  - name: net_sales_variance_pct
+    expr: CASE WHEN NULLIF(MEASURE(net_sales_pm), 0) IS NULL THEN 0 ELSE MEASURE(net_sales) / NULLIF(MEASURE(net_sales_pm), 0) END-1
+    comment: "PBI: Net Sales Variance % · dax#d90ecb33 — referenced by 1 measure"
+    display_name: Net Sales Variance Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: units_sold_variance_pct
+    expr: CASE WHEN NULLIF(MEASURE(units_sold_pm), 0) IS NULL THEN 0 ELSE MEASURE(units_sold) / NULLIF(MEASURE(units_sold_pm), 0) END-1
+    comment: "PBI: Units Sold Variance % · dax#4f201ef6 — referenced by 1 measure"
+    display_name: Units Sold Variance Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: last_2_months_returns
+    expr: CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0) + COALESCE(MEASURE(returns_pm), 0)) END
+    comment: "PBI: Last 2 Months Returns · dax#c5f3d000"
+    display_name: Last 2 Months Returns
+
+  - name: returns_variance
+    expr: CASE WHEN COALESCE(MEASURE(returns), MEASURE(returns_pm)) IS NOT NULL THEN (COALESCE(MEASURE(returns), 0) - COALESCE(MEASURE(returns_pm), 0)) END
+    comment: "PBI: Returns Variance · dax#f8141f39"
+    display_name: Returns Variance
+
+  - name: returns_variance_pct
+    expr: (CASE WHEN NULLIF(MEASURE(returns_pm), 0) IS NULL THEN 0 ELSE MEASURE(returns) / NULLIF(MEASURE(returns_pm), 0) END-1)
+    comment: "PBI: Returns Variance % · dax#f1655d02 — referenced by 2 measures"
+    display_name: Returns Variance Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: units_returned_variance_pct
+    expr: CASE WHEN NULLIF(MEASURE(units_returned_pm), 0) IS NULL THEN 0 ELSE MEASURE(units_returned) / NULLIF(MEASURE(units_returned_pm), 0) END-1
+    comment: "PBI: Units Returned Variance % · dax#ff63c8d1"
+    display_name: Units Returned Variance Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: wif_adjusted_net_sales
+    expr: (SUM(source.Unit)*MEASURE(wif_price_per_unit))-CASE WHEN NULLIF(1, 0) IS NULL THEN 0 ELSE (SUM(source.Unit)*((what_if_return_rate)/100)) END*MEASURE(wif_price_per_unit)
+    comment: "PBI: WIF Adjusted Net Sales · dax#4e9510f4 · what-if parameter what_if_return_rate (default 25): an interactive value; pass one at query time with FROM <view>(what_if_return_rate => <value>) — referenced by 1 measure"
+    display_name: Wif Adjusted Net Sales
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: returns_all
+    expr: "SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END)"
+    window:
+      - order: Date_month
+        range: all
+    comment: "PBI: Total Return Rate (all) · dax#63b90359 · context removed on Date_month: the value ignores the query's grouping and filter on them, as the filter of the measure does"
+    display_name: Returns All
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: amount_all
+    expr: SUM(source.Amount)
+    window:
+      - order: Date_month
+        range: all
+    comment: "PBI: Total Return Rate (all) · dax#63b90359 · context removed on Date_month: the value ignores the query's grouping and filter on them, as the filter of the measure does"
+    display_name: Amount All
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: total_return_rate
+    expr: ((ROUND(((CASE WHEN NULLIF(MEASURE(amount_all), 0) IS NULL THEN 0 ELSE MEASURE(returns_all) / NULLIF(MEASURE(amount_all), 0) END) * 100), 0) / 100))
+    comment: "PBI: Total Return Rate · dax#3b714752"
+    display_name: Total Return Rate
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: pct_return_rate_value
+    expr: (what_if_return_rate)/100
+    comment: "PBI: % Return Rate Value · dax#a64becfb · what-if parameter what_if_return_rate (default 25): an interactive value; pass one at query time with FROM <view>(what_if_return_rate => <value>)"
+    display_name: Pct Return Rate Value
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: product_top_n
+    expr: MIN(source.product_net_sales_rank)
+    comment: "PBI: Product Top N · dax#8aeebed8 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a product member; group by product · Power BI ranks the Product level's other branches at the other visual levels; this view ranks the members of the dimension only — referenced by 2 measures"
+    display_name: Product Top N
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: store_top_n
+    expr: MIN(source.store_net_sales_rank)
+    comment: "PBI: Store Top N · dax#f32bac34 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a store member; group by store — referenced by 2 measures"
+    display_name: Store Top N
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: productr_top_n
+    expr: MIN(source.product_returns_rank)
+    comment: "PBI: ProductR Top N · dax#58bab55b · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a product member; group by product · Power BI ranks the Product level's other branches at the other visual levels; this view ranks the members of the dimension only — referenced by 2 measures"
+    display_name: Productr Top N
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: storer_top_n
+    expr: MIN(source.store_returns_rank)
+    comment: "PBI: StoreR Top N · dax#00f7b7b5 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: the rank of a store member; group by store — referenced by 2 measures"
+    display_name: Storer Top N
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: product_sales_top_3
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE product_net_sales_rank < 4), 0)"
+    comment: "PBI: Product Sales Top 3 · dax#3b6d5c89 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    display_name: Product Sales Top 3
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: product_sales_other
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE product_net_sales_rank > 3), 0)"
+    comment: "PBI: Product Sales Other · dax#37e9da4a · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    display_name: Product Sales Other
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: store_sales_other
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE store_net_sales_rank > 3), 0)"
+    comment: "PBI: Store Sales Other · dax#8777c8c4 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    display_name: Store Sales Other
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: store_sales_top_3
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Sold' THEN source.Amount END) FILTER (WHERE store_net_sales_rank < 4), 0)"
+    comment: "PBI: Store Sales Top 3 · dax#5eac8796 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    display_name: Store Sales Top 3
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: product_returns_other
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE product_returns_rank > 3), 0)"
+    comment: "PBI: Product Returns Other · dax#2497c85f · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    display_name: Product Returns Other
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: product_returns_top_3
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE product_returns_rank < 4), 0)"
+    comment: "PBI: Product Returns Top 3 · dax#04c5fe3e · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by product"
+    display_name: Product Returns Top 3
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: store_returns_other
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE store_returns_rank > 3), 0)"
+    comment: "PBI: Store Returns Other · dax#948f5d64 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    display_name: Store Returns Other
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: returns_sales_top_3
+    expr: "COALESCE(SUM(CASE WHEN source.Status = 'Returned' THEN source.Amount END) FILTER (WHERE store_returns_rank < 4), 0)"
+    comment: "PBI: Returns Sales Top 3 · dax#841cec53 · stated difference: rank over all data; does not react to the query's filters — equals Power BI only when no other filter is active · grain: group by store"
+    display_name: Returns Sales Top 3
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  # ─── Not emitted as measures (22) — grouped by reason ───
+  #
+  # [display artifact] (8) — formatting/label only — not a data measure
+  #   - Net Sales Label
+  #       DAX:
+  #         CONCATENATE("",FORMAT([Net Sales],"$0,000"))
+  #   - Info Tooltip
+  #       DAX:
+  #         "image link removed"
+  #   - Info Tooltip 2
+  #       DAX:
+  #         "image link removed"
+  #   - Net Sales Indicator
+  #       DAX:
+  #         CONCATENATE(IF([Net Sales Variance %]<=0,"","+"),FORMAT([Net Sales Variance %],"0.0%"))
+  #   - Units Sold Indicator
+  #       DAX:
+  #         CONCATENATE(IF([Units Sold Variance %]<=0,"","+"),FORMAT([Units Sold Variance %],"0.0%"))
+  #   - Returns Indicator
+  #       DAX:
+  #         CONCATENATE(IF([Returns Variance %]<=0,"","+"),FORMAT([Returns Variance %],"0.0%"))
+  #   - Units Returned Indicator
+  #       DAX:
+  #         CONCATENATE(IF([Returns Variance %]<=0,"","+"),FORMAT([Returns Variance %],"0.0%"))
+  #   - Profit Indicator
+  #       DAX:
+  #         CONCATENATE(IF([WIF Profit Difference]<=0,"","+"),FORMAT([WIF Profit Difference],"0.0%"))
+  #
+  # [distinct-count pattern] (1) — depends on [WIF Units Returned Difference], which is not translated
+  #   - WIF Units Returned Average — referenced by 1 measure
+  #       DAX:
+  #         DIVIDE([WIF Units Returned Difference],CALCULATE(DISTINCTCOUNT('Calendar'[Date]), ALL('Calendar')),0)
+  #
+  # [complex DAX — needs manual translation] (13) — ALLSELECTED('Calendar'[Date]): keeps the report's selections, which range: all drops too; no window of the view expresses it (not translated)
+  #   - WIF Units Returned_1 — referenced by 2 measures
+  #       DAX:
+  #         CALCULATE([Units Returned], ALLSELECTED('Calendar'[Date]))
+  #   - WIF Profit — referenced by 2 measures
+  #       DAX:
+  #         IF([WIF Same]=0,0,IF(ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)<0,0,ROUNDDOWN([WIF Adjusted Net Sales]-[Net Sales],0)))
+  #   - WIF Forecast — referenced by 2 measures
+  #       DAX:
+  #         [Net Sales]+[WIF Profit]
+  #   - WIF Adjusted Units Returned — referenced by 1 measure
+  #       DAX:
+  #         DIVIDE((SUM(Sales[Unit])*'% Return Rate'[% Return Rate Value]),1,0)
+  #   - WIF Units Returned_2 — referenced by 1 measure
+  #       DAX:
+  #         CALCULATE([WIF Adjusted Units Returned], ALLSELECTED('Calendar'[Date]))
+  #   - WIF Adjusted Sales — referenced by 1 measure
+  #       DAX:
+  #         [WIF Units Returned_1]*[WIF Price per Unit]
+  #   - WIF Units Returned Difference — referenced by 1 measure
+  #       DAX:
+  #         [WIF Units Returned_1]-[WIF Units Returned_2]
+  #   - WIF Same — referenced by 1 measure
+  #       DAX:
+  #         IF([% Return Rate Value]>=CALCULATE([Return Rate],ALL(Store[Type]),ALL(Store[Store])),0,1)
+  #   - WIF Profit Difference — referenced by 1 measure
+  #       DAX:
+  #         DIVIDE([WIF Forecast],[Net Sales],0)-1
+  #   - Profit Difference
+  #       DAX:
+  #         DIVIDE([WIF Adjusted Sales],[Net Sales],0)-1
+  #   - WIF Units Returned
+  #       DAX:
+  #         IF([Units Returned]-[WIF Units Returned Average]<0,0,[Units Returned]-[WIF Units Returned Average])
+  #   - WIF Total Forecast
+  #       DAX:
+  #         CALCULATE([WIF Forecast],ALL('Calendar'[Date].[Month]))
+  #   - WIF Total Profit
+  #       DAX:
+  #         CALCULATE([WIF Profit],ALL('Calendar'[Date].[Month]))

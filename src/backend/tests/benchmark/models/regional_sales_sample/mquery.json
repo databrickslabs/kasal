@@ -1,0 +1,12 @@
+[
+  {
+    "table_name": "Opportunities",
+    "transpiled_sql": "SELECT OpportunitySeq, SystemUserSeq, Status, `Sales Stage`, Value FROM main.kasal_benchmark_regional_sales.opportunities",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Owners",
+    "transpiled_sql": "SELECT SystemUserSeq, Owner, Manager FROM main.kasal_benchmark_regional_sales.owners",
+    "validation_passed": "Yes"
+  }
+]

@@ -1,13 +1,16 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { apiClient } from '../../shared/api/client';
 import { generateWithTrace } from './builderGeneration';
-vi.mock('../../shared/api/client', () => ({ apiClient: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('../../shared/api/client', () => {
+  const apiClient = { get: vi.fn(), post: vi.fn() };
+  return { apiClient, default: apiClient };
+});
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
 
 it('publishes the trace identity while generation is still running and returns its answer', async () => {
   vi.useFakeTimers();
   vi.mocked(apiClient.post).mockResolvedValue({ data: { generation_id: 'generation' } });
-  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { status: 'RUNNING' } }).mockResolvedValueOnce({ data: { status: 'COMPLETED', result: { builder_result: { name: 'Plan' } } } });
+  vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { status: 'RUNNING' } }).mockResolvedValueOnce({ data: { status: 'COMPLETED' } }).mockResolvedValueOnce({ data: { status: 'COMPLETED', result: { builder_result: { name: 'Plan' } } } });
   const started = vi.fn();
   const pending = generateWithTrace('flow', { prompt: 'Connect crews' }, started);
   await vi.advanceTimersByTimeAsync(0);

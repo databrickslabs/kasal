@@ -3,6 +3,7 @@ import { replaceDeckInContent, mergeDeckSegments, isDeck } from '../../../chat/u
 import { splitDiagramSegments } from '../../../chat/utils/mdSandboxDiagram';
 import { useChatMessagesStore } from '../store/chatMessagesStore';
 import { normalizeBuilderHtml } from './resultContent';
+import { loadFullMessageContent } from './fullMessageContent';
 
 /** Replace only the selected deck, retaining result envelopes and A2UI siblings. */
 export function replaceBuilderDeck(content: string, next: string, previous: string): string {
@@ -48,8 +49,11 @@ export async function saveBuilderDeck(
   const store = useChatMessagesStore.getState();
   const message = store.messagesBySession[sessionId]?.find(item => item.id === messageId);
   if (!message?.backendId) throw new Error('The message has not been saved yet.');
-  const content = replaceBuilderDeck(message.content, next, previous);
+  // The edit is written over the stored row, so it starts from the whole body,
+  // not from the preview a session read carries.
+  const whole = message.contentTruncated ? await loadFullMessageContent(message) : message.content;
+  const content = replaceBuilderDeck(whole, next, previous);
   await ChatHistoryServiceEnhanced.updateMessageContent(message.backendId, content, groupId);
-  store.updateMessage(sessionId, messageId, { content });
+  store.updateMessage(sessionId, messageId, { content, contentTruncated: false, contentLength: undefined });
   return content;
 }

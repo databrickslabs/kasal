@@ -6,16 +6,32 @@ calls before it runs anything, plus the stdout/stderr muzzle that keeps engine
 chatter off the terminal. Its only callers are the crew and flow runners.
 """
 
+import asyncio
 import io
 import logging
 import os
 import sys
-from typing import TextIO, Tuple, Union
+from typing import Awaitable, Callable, TextIO, Tuple, Union
 
 from src.services.execution.logs.context import (
     ExecutionContextFormatter,
     set_execution_context,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def adopt_payload(payload: Union[dict, None]) -> None:
+    """Pin the harness and the run's own time limit from the payload a child got.
+
+    Both are decided by the parent for THIS run, so the payload is the only
+    source a spawned interpreter should trust for them.
+    """
+    from src.services.execution.harness_choice import adopt_in_subprocess
+    from src.services.execution.run_timeout import adopt_run_timeout
+
+    adopt_in_subprocess(payload)
+    adopt_run_timeout(payload)
 
 
 def prepare_child_environment(execution_id: str, process_type: str = "crew") -> None:
@@ -62,10 +78,18 @@ async def open_child_database() -> bool:
     from the database the server uses. Returns whether Lakebase is active.
     """
     from src.db.database_router import activate_lakebase_in_subprocess
+    from src.db.sqlite_loop_ownership import register_db_owner_loop
     from src.services.settings import engine_settings_loader
+    from src.utils.run_credential import prime_run_credential
 
+    # This child's run loop owns the shared SQLite connection; crew threads and
+    # telemetry writers that open their own loops get private connections.
+    register_db_owner_loop()
     lakebase_active = await activate_lakebase_in_subprocess()
     await engine_settings_loader.load()
+    # The run's credential is resolved here, on this loop, once; tools and LLM
+    # calls then reuse it instead of a PAT lookup from a worker loop.
+    await prime_run_credential()
     return lakebase_active
 
 
@@ -264,10 +288,6 @@ def configure_subprocess_logging(
         "src.services.agent_builder.execution_runner",  # Add execution runner logger
         "src.services.knowledge.databricks_service",  # Add knowledge service logger for search debugging
         "src.services.tools.tool_factory",  # Tool factory creation + config injection logs
-        "src.services.tools.powerbi_analysis_tool",  # Add PowerBI tool logger
-        "src.services.tools.powerbi_semantic_model_dax_tool",  # DAX Generator tool logs
-        "src.services.tools.powerbi_metadata_reducer_tool",  # Metadata Reducer tool logs
-        "src.services.tools.powerbi_semantic_model_fetcher_tool",  # Fetcher tool logs
         "src.services.tools.databricks_jobs_tool",  # Add Databricks jobs tool logger
         "src.services.agent_builder.task_adapter",  # Task tool resolution logs
         "src.services.agent_builder.agent_adapter",  # Agent tool resolution logs
@@ -285,11 +305,7 @@ def configure_subprocess_logging(
         if any(
             t in logger_name
             for t in [
-                "powerbi_analysis_tool",
                 "databricks_jobs_tool",
-                "powerbi_semantic_model_dax_tool",
-                "powerbi_metadata_reducer_tool",
-                "powerbi_semantic_model_fetcher_tool",
                 "tool_factory",
             ]
         ):
@@ -338,3 +354,42 @@ def restore_stdout_stderr(original_stdout: TextIO, original_stderr: TextIO) -> N
     """
     sys.stdout = original_stdout
     sys.stderr = original_stderr
+
+
+def finish_database_work(
+    loop: asyncio.AbstractEventLoop,
+    dispose_engines: Callable[[], Awaitable[None]],
+    *,
+    drain_timeout: float = 2.0,
+    dispose_timeout: float = 10.0,
+) -> None:
+    """Let the work a finished run left on its loop finish, then dispose engines.
+
+    The order is the point. Every session in a child shares one SQLite
+    connection, and disposing the engine closes it. A task still running at
+    that moment (memory maintenance, its embed retries) keeps a session whose
+    connection is then returned to a disposed pool, so the write fails with
+    "Cannot operate on a closed database". Pending tasks drain first, then the
+    engines are disposed. Both steps are time-bounded and best-effort: a hang
+    here must never block the run's result.
+    """
+    pending = asyncio.all_tasks(loop)
+    if pending:
+        try:
+            loop.run_until_complete(
+                asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True),
+                    timeout=drain_timeout,
+                )
+            )
+        except asyncio.TimeoutError:
+            logger.debug("Teardown: pending work still running after drain timeout")
+    try:
+        loop.run_until_complete(
+            asyncio.wait_for(dispose_engines(), timeout=dispose_timeout)
+        )
+    except asyncio.TimeoutError:
+        logger.debug("Teardown: engine dispose timed out")
+    except Exception:
+        # Best-effort teardown: a failed dispose must never block the run's result.
+        logger.debug("Teardown: engine dispose failed", exc_info=True)

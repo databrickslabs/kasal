@@ -1,0 +1,23 @@
+{
+  "note": "Copy of the calendar_rows Fact_Sales view named nc_fact_sales in the scratch schema, with net_revenue multiplied by 1.001 in its source (SELECT * EXCEPT (net_revenue), net_revenue * 1.001 AS net_revenue). Deployed under its own name, compared with Power BI by compare-powerbi with the same spec and tolerances (relative 1e-6, absolute 1e-9), then dropped. Its deploy folder is the calendar deploy with only the view name of Fact_Sales changed.",
+  "factor": "1.001",
+  "stdout": [
+    "Fact_Sales.order_count: 81 of 81 compared cells agree with Power BI (100.0 %), 4 empty on both sides",
+    "Fact_Sales.gross_revenue: 81 of 81 compared cells agree with Power BI (100.0 %), 4 empty on both sides",
+    "Fact_Sales.net_revenue: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+    "Fact_Sales.avg_order_value: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+    "Fact_Sales.discount_pct: 4 of 85 compared cells agree with Power BI (4.7 %), 0 empty on both sides",
+    "Fact_Sales.old_margin_pct: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+    "Fact_Sales.net_revenue_ytd: 0 of 84 compared cells agree with Power BI (0.0 %), 0 empty on both sides",
+    "Fact_Sales.net_revenue_py: 0 of 72 compared cells agree with Power BI (0.0 %), 12 empty on both sides",
+    "Fact_Sales.revenue_vs_target_pct: 0 of 81 compared cells agree with Power BI (0.0 %), 4 empty on both sides",
+    "Power BI: 166 of 727 compared cells agree, 36 empty on both sides"
+  ],
+  "overall": {
+    "cells_aligned": 166,
+    "cells_total": 727,
+    "empty_on_both": 36,
+    "pct_aligned": 22.833562585969737
+  },
+  "dropped": true
+}

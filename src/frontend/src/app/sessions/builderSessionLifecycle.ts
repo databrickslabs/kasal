@@ -11,14 +11,24 @@ import { keepPending, legacyCanvases, legacyActiveCanvas, pendingCanvases, readC
 
 const deletionBarriers = new Map<string, () => Promise<() => void>>();
 let canvasOwner: string | null = null;
+let deferredLoader: ((sessionId: string) => Promise<BuilderCanvas | null>) | null = null;
 export async function pauseBuilderSessionWrites(id: string) {
   return await deletionBarriers.get(id)?.() || (() => {});
+}
+
+/**
+ * Loads one builder canvas that the startup pass did not read. Resolves to the live
+ * store canvas, or null when no lifecycle is connected for the current user.
+ */
+export function loadBuilderCanvas(sessionId: string): Promise<BuilderCanvas | null> {
+  return deferredLoader ? deferredLoader(sessionId) : Promise.resolve(null);
 }
 
 /** One lifecycle above the mode views; writes continue across session navigation. */
 export async function connectBuilderSessions(group: string, sessions: ChatSession[], cancelled: () => boolean,
   onError: (cause: unknown) => void = () => {},
 ) {
+  deferredLoader = null;
   const user = useUserStore.getState().currentUser?.email;
   if (!user || !group) return () => {};
   if (canvasOwner !== user) {
@@ -35,8 +45,13 @@ export async function connectBuilderSessions(group: string, sessions: ChatSessio
   const legacy = legacyCanvases(group);
   const legacyActive = legacyActiveCanvas();
   const pending = pendingCanvases(user, group);
-  const ids = new Set([...sessions.filter(s => s.mode === 'crew' || s.mode === 'flow').map(s => s.id),
-    ...legacy.map(canvas => canvas.chatSessionId || canvas.id), ...Object.keys(pending)]);
+  const activeKey = `kasal-active-builder:${user}:${group}`;
+  const restoredId = localStorage.getItem(activeKey) || legacyActive;
+  const restoredBuilder = sessions.some(s => s.id === restoredId && (s.mode === 'crew' || s.mode === 'flow'));
+  // Only sessions with local state, and the canvas that opens first, are read on load.
+  // Every other builder canvas is read when it is opened (loadBuilderCanvas).
+  const ids = new Set([...legacy.map(canvas => canvas.chatSessionId || canvas.id), ...Object.keys(pending),
+    ...(restoredId && restoredBuilder ? [restoredId] : [])]);
   // Read sequentially to bound DB/crypto work during large legacy imports.
   for (const id of ids) {
     if (!owned()) return () => {};
@@ -90,9 +105,7 @@ export async function connectBuilderSessions(group: string, sessions: ChatSessio
   const prior = useBuilderCanvasStore.getState();
   const importedIds = new Set(imported.map(canvas => canvas.id));
   const canvases = [...prior.canvases.filter(canvas => canvas.group_id !== group || !importedIds.has(canvas.id)), ...imported];
-  const activeKey = `kasal-active-builder:${user}:${group}`;
-  const restoredId = localStorage.getItem(activeKey) || legacyActive;
-  const activeId = imported.find(canvas => canvas.id === restoredId)?.id ||
+  const activeId = imported.find(canvas => (canvas.chatSessionId || canvas.id) === restoredId)?.id ||
     canvases.find(canvas => canvas.id === prior.activeCanvasId && canvas.group_id === group && !blocked.has(canvas.chatSessionId || canvas.id))?.id || imported[0]?.id || null;
   useBuilderCanvasStore.setState({ canvases, activeCanvasId: activeId, hydrated: true, unavailableSessionIds: [...blocked] });
 
@@ -110,6 +123,29 @@ export async function connectBuilderSessions(group: string, sessions: ChatSessio
   // Existing metadata owns the timestamp; reading a canvas is not an edit.
   imported.filter(canvas => !useSessionStore.getState().sessions.some(session => session.id === canvas.chatSessionId))
     .forEach(canvas => publish(canvas.chatSessionId!, snapshot(canvas)));
+
+  // Adding the canvas to the store runs changed(), which registers its barrier. The
+  // acknowledged snapshot is set first, so reading a canvas never writes it back.
+  const loader = async (sessionId: string) => {
+    const loaded = useBuilderCanvasStore.getState().canvases.find(canvas =>
+      canvas.group_id === group && (canvas.chatSessionId || canvas.id) === sessionId);
+    if (loaded) return loaded;
+    if (stopped || !owned()) return null;
+    const saved = await readCanvas(sessionId, group);
+    if (stopped || !owned()) return null;
+    if (!saved?.state) throw new Error('Saved builder canvas is unavailable.');
+    const serverCanvas = restoreCanvas(saved.state, group, sessionId);
+    revisions.set(sessionId, saved.revision || 0);
+    acknowledged.set(sessionId, JSON.stringify(snapshot(serverCanvas, saved.state.declaredFlowState)));
+    if (saved.state.declaredFlowState) useFlowStateStore.getState().setDeclared(serverCanvas.id, saved.state.declaredFlowState);
+    else useFlowStateStore.getState().clearDeclared(serverCanvas.id);
+    const preferences = useSessionPreferences.getState();
+    const oldPreference = preferences.entries[`builder:${serverCanvas.id}`];
+    if (oldPreference && !preferences.entries[builderSessionKey(serverCanvas)]) preferences.update(builderSessionKey(serverCanvas), oldPreference);
+    useBuilderCanvasStore.setState(store => ({ canvases: [...store.canvases, serverCanvas] }));
+    return serverCanvas;
+  };
+  deferredLoader = loader;
 
   const flush = (id: string) => {
     if (stopped || !owned() || writes.has(id) || paused.has(id)) return;
@@ -136,7 +172,9 @@ export async function connectBuilderSessions(group: string, sessions: ChatSessio
   const changed = () => {
     if (!owned() || stopped) return;
     const store = useBuilderCanvasStore.getState();
-    if (store.activeCanvasId) localStorage.setItem(activeKey, store.activeCanvasId);
+    const active = store.getActiveCanvas();
+    // Store the conversation ID: the startup pass reads canvases by it.
+    if (active) localStorage.setItem(activeKey, active.chatSessionId || active.id);
     for (const canvas of store.canvases.filter(c => c.group_id === group)) {
       const id = canvas.chatSessionId || canvas.id;
       if (paused.has(id) || blocked.has(id)) continue;
@@ -161,7 +199,7 @@ export async function connectBuilderSessions(group: string, sessions: ChatSessio
   const unsubscribeFlow = useFlowStateStore.subscribe(changed);
   changed();
   return () => {
-    stopped = true; unsubscribe(); unsubscribeFlow();
+    stopped = true; if (deferredLoader === loader) deferredLoader = null; unsubscribe(); unsubscribeFlow();
     timers.forEach(timer => clearTimeout(timer));
     registered.forEach(id => deletionBarriers.delete(id));
   };

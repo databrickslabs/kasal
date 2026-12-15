@@ -1,0 +1,38 @@
+[
+  {
+    "measure_name": "order_amount",
+    "original_name": "Order Amount",
+    "dax_expression": "SUM(Orders[amount])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "order_qty",
+    "original_name": "Order Qty",
+    "dax_expression": "SUM(Orders[qty])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "shipped_qty",
+    "original_name": "Shipped Qty",
+    "dax_expression": "SUM(Shipments[shipped_qty])",
+    "proposed_allocation": "Shipments"
+  },
+  {
+    "measure_name": "on_hand",
+    "original_name": "On Hand",
+    "dax_expression": "SUM(Stock[on_hand])",
+    "proposed_allocation": "Stock"
+  },
+  {
+    "measure_name": "orders_less_shipped",
+    "original_name": "Orders Less Shipped",
+    "dax_expression": "SUM(Orders[qty]) - SUM(Shipments[shipped_qty])",
+    "proposed_allocation": "Orders"
+  },
+  {
+    "measure_name": "stock_balance_gap",
+    "original_name": "Stock Balance Gap",
+    "dax_expression": "SUM(Orders[qty]) - SUM(Shipments[shipped_qty]) + SUM(Stock[on_hand])",
+    "proposed_allocation": "Orders"
+  }
+]

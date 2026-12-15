@@ -1,0 +1,127 @@
+version: '1.1'
+
+source: main.kasal_bench_live2.src_fact_sales
+
+comment: |-
+  SALES — UC Metric View (Fact_Sales)
+  Auto-generated from MQuery Conversion Report + DAX translation.
+  
+  Source: src_fact_sales
+  Target catalog/schema: main.kasal_bench_live2
+  
+  3 base measures (from MQuery SUM columns)
+  6 DAX-translated measures
+  0 untranslatable DAX measures (documented below)
+
+# ─── Joins ────────────────────────────────────────────────────────────────────
+
+joins:
+  - name: dim_customer
+    source: main.kasal_bench_live2.src_dim_customer
+    "on": source.customer_key = dim_customer.customer_key
+  - name: dim_calendar
+    source: main.kasal_bench_live2.src_dim_calendar
+    "on": source.order_date = dim_calendar.date
+
+# ─── Dimensions ───────────────────────────────────────────────────────────────
+
+dimensions:
+  - name: date_month
+    expr: "DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))"
+    comment: "Month of the calendar date. Prior-year and previous-period measures are read by it: group by it, and by no other time dimension."
+    display_name: Date Month
+  - name: date_year
+    expr: "DATE_TRUNC('YEAR', TRY_CAST(dim_calendar.date AS DATE))"
+    comment: "Period of the calendar date, for to-date measures (year, quarter or month to date): they reset in it. Group by the month (or the day, for a month to date), and by no coarser time dimension."
+    display_name: Date Year
+
+# ─── Base Measures (3) ─────────────────────────────────────────────────────────
+
+measures:
+  - name: quantity
+    expr: SUM(COALESCE(source.quantity, 0))
+    comment: Quantity
+    display_name: Quantity
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: gross_revenue
+    expr: SUM(COALESCE(source.gross_revenue, 0))
+    comment: Gross revenue
+    display_name: Gross Revenue
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: net_revenue
+    expr: SUM(COALESCE(source.net_revenue, 0))
+    comment: Net revenue
+    display_name: Net Revenue
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  # ─── DAX-Translated Measures (6) ─────────────────────────────────────────────────
+
+  - name: order_count
+    expr: COUNT(*)
+    comment: "PBI: Order Count · dax#f7fe550e — referenced by 1 measure"
+    display_name: Order Count
+    format:
+      type: number
+      decimal_places:
+        type: max
+        places: 2
+
+  - name: avg_order_value
+    expr: MEASURE(net_revenue) / NULLIF(MEASURE(order_count), 0)
+    comment: "PBI: Avg Order Value · dax#26296e78"
+    display_name: Avg Order Value
+
+  - name: discount_pct
+    expr: 1 - MEASURE(net_revenue) / NULLIF(MEASURE(gross_revenue), 0)
+    comment: "PBI: Discount % · dax#848f1dcc"
+    display_name: Discount Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+
+  - name: net_revenue_ytd
+    expr: (MEASURE(net_revenue))
+    window:
+      - order: date_month
+        range: cumulative
+      - order: date_year
+        range: current
+    comment: "PBI: Net Revenue YTD · dax#ccbd2187 · to date: the running total of date_month from the start of each date_year. Group by date_month; grouped by a coarser period it is not the to-date value"
+    display_name: Net Revenue Ytd
+
+  - name: net_revenue_py
+    expr: MEASURE(net_revenue)
+    window:
+      - order: date_month
+        range: current
+        offset: -1 year
+        semiadditive: last
+    comment: "PBI: Net Revenue PY · dax#b625b949 · prior year: the value one year before each date_month. Group by date_month and by no other time dimension"
+    display_name: Net Revenue Py
+
+  - name: old_margin_pct
+    expr: (MEASURE(net_revenue) - MEASURE(gross_revenue)) / NULLIF(MEASURE(gross_revenue), 0)
+    comment: "PBI: Old Margin % · dax#d10d3a0e"
+    display_name: Old Margin Pct
+    format:
+      type: percentage
+      decimal_places:
+        type: exact
+        places: 2
+

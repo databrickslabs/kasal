@@ -31,7 +31,7 @@ const ToolApprovalListener: React.FC = () => {
       const jobId = detail.job_id;
       // Only open for a LIVE pending approval — an SSE reconnect replays old
       // hitl_request events, and popping an expired gate helps no one.
-      void HITLService.getExecutionHITLStatus(jobId)
+      void HITLService.getExecutionHITLStatus(jobId, undefined, { includeSnapshot: false })
         .then((status) => {
           if (useBuilderCanvasStore.getState().canvases.some(tab => tab.executionJobIds?.includes(jobId))) return;
           if (status.has_pending_approval && !status.pending_approval?.is_expired) {

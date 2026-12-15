@@ -241,6 +241,56 @@ class TestPollLoop:
 class TestPollForTraces:
     """Test cases for polling traces."""
 
+    def test_idle_poll_interval_defaults_to_three_seconds(self):
+        """Idle polls back off; the busy interval is unchanged."""
+        service = TraceBroadcastService()
+        assert service.idle_poll_interval == 3.0
+        assert service.poll_interval == 1.0
+
+    @pytest.mark.asyncio
+    async def test_poll_loop_sleeps_at_the_idle_interval_when_no_job_runs(self):
+        """A tick that finds no active job sleeps the idle interval, not the busy one."""
+        service = TraceBroadcastService(poll_interval=1.0, idle_poll_interval=3.0)
+        service._running = True
+        sleeps: list[float] = []
+
+        async def mock_poll():
+            service._busy = False
+
+        async def mock_sleep(seconds):
+            sleeps.append(seconds)
+            service._running = False
+
+        with (
+            patch.object(service, "_poll_for_traces", mock_poll),
+            patch("src.services.trace.broadcast.asyncio.sleep", mock_sleep),
+        ):
+            await service._poll_loop()
+
+        assert sleeps == [3.0]
+
+    @pytest.mark.asyncio
+    async def test_poll_loop_uses_busy_interval_while_a_job_is_active(self):
+        """A tick that tracks an active job returns to the 1 s cadence."""
+        service = TraceBroadcastService(poll_interval=1.0, idle_poll_interval=3.0)
+        service._running = True
+        sleeps: list[float] = []
+
+        async def mock_poll():
+            service._busy = True
+
+        async def mock_sleep(seconds):
+            sleeps.append(seconds)
+            service._running = False
+
+        with (
+            patch.object(service, "_poll_for_traces", mock_poll),
+            patch("src.services.trace.broadcast.asyncio.sleep", mock_sleep),
+        ):
+            await service._poll_loop()
+
+        assert sleeps == [1.0]
+
     @pytest.mark.asyncio
     async def test_poll_no_active_jobs_returns_early(self):
         """Test that poll returns early when no active jobs and no global listeners."""

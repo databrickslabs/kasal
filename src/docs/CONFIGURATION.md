@@ -19,6 +19,7 @@ The environment variables that Kasal's backend, launch scripts and frontend read
 - [Logging](#logging)
 - [Observability, MLflow and OpenTelemetry](#observability-mlflow-and-opentelemetry)
 - [Frontend](#frontend)
+- [Headless runs](#headless-runs)
 - [Testing and CI](#testing-and-ci)
 - [Internal variables](#internal-variables)
 - [Recommended: a backend env example file](#recommended-a-backend-env-example-file)
@@ -287,6 +288,21 @@ The frontend reads these at build or dev-server time from the environment or fro
 
 The Vite dev server runs on port 3000 and proxies `/api` to `http://localhost:<port>`, where the port is `VITE_KASAL_PORT`, else `KASAL_PORT`, else `8000`.
 
+## Headless runs
+
+The headless commands of the pip package (`kasal validate`, `kasal run`) and `kasal.sdk` read these. For how they are used, see the [headless reference](./headless-reference.md#environment-variables).
+
+| Variable | Default | What it does | Read in |
+|---|---|---|---|
+| `KASAL_SERVER_URL` | Unset | Replaces `server.url` of `kasal.yml`: the deployed Kasal to run on. Empty runs Kasal in-process. A host that is not on this machine must be confirmed on the command line with `--allow-host`, because the run and its credentials are sent there | `packaging/kasal/sdk/settings.py` |
+| `KASAL_SECRET_SCOPE` | Unset | Replaces `secrets.scope` of `kasal.yml`: the Databricks secret scope credentials are read from | `packaging/kasal/sdk/settings.py` |
+| `KASAL_SECRET_<NAME>` | Unset | Supplies the value of `${secret:NAME}` without reading the secret scope. `<NAME>` is the name upper-cased, with every character that is not a letter or digit replaced by `_` | `packaging/kasal/sdk/secrets.py` |
+| `DATABRICKS_CONFIG_PROFILE` | Unset | Replaces `databricks.profile` of `kasal.yml`: the Databricks CLI profile that signs in, reads the secret scope and authenticates to a remote server. Not read with `databricks.auth: env` | `packaging/kasal/sdk/settings.py` |
+
+Four switches of `kasal run` have no variable and no `kasal.yml` key on purpose: `--allow-host`, `--trust`, `--replace` and `--enable-tools` exist only on the command line, so a settings file or an environment someone else prepared cannot switch them on.
+
+An in-process run sets `DATABASE_TYPE=sqlite`, `SQLITE_DB_PATH`, `LOG_DIR` and `LOCAL_DEV_AUTH=true` for the app it starts, whatever your environment says, and restores them when the run ends; the development identity is withdrawn from the app at the same time. With `databricks.auth: profile` it also sets `DATABRICKS_HOST` and `DATABRICKS_TOKEN` from the CLI profile for the same period. With `databricks.auth: env` it sets neither, and the secret scope, the remote sign-in and the in-process app all use the Databricks credentials already in the environment, for example `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` (`packaging/kasal/sdk/transport.py`, `packaging/kasal/sdk/secrets.py`).
+
 ## Testing and CI
 
 These only matter for tests and CI:
@@ -295,6 +311,7 @@ These only matter for tests and CI:
 |---|---|---|---|
 | `VITEST_COVERAGE_REPORT_ONLY` | Unset | Drops the Vitest coverage thresholds so coverage is reported without failing the run; the CI coverage job sets it | `src/frontend/vitest.config.ts` |
 | `PYTEST_CURRENT_TEST` | Set by pytest | Lets the database layer detect a test run | `src/backend/src/db/session.py` |
+| `KASAL_SDK_LOCAL_APP_TEST` | Unset | `1` runs the test that boots the real backend in-process through the pip package (about 30 seconds). The normal suite skips it; a separate step of the `backend-tests` CI job sets it | `src/backend/tests/unit/packaging/test_sdk_local_app.py` |
 | `SEED_DEBUG` | Forced to `True` by `main.py` | Verbose seeder output when running seeders standalone | `src/backend/src/seeds/seed_runner.py` |
 
 ## Internal variables

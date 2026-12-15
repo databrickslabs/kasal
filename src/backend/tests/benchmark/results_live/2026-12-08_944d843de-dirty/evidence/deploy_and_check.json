@@ -1,0 +1,78 @@
+{
+  "check": {
+    "Fact_Sales": {
+      "failing": 0,
+      "measures": 9,
+      "per_measure": {
+        "avg_order_value": {
+          "status": "ok"
+        },
+        "discount_pct": {
+          "status": "ok"
+        },
+        "gross_revenue": {
+          "status": "ok"
+        },
+        "net_revenue": {
+          "status": "ok"
+        },
+        "net_revenue_py": {
+          "grouped_by": "date_month",
+          "groups": 80,
+          "status": "ok"
+        },
+        "net_revenue_ytd": {
+          "grouped_by": "date_month",
+          "groups": 80,
+          "status": "ok"
+        },
+        "old_margin_pct": {
+          "status": "ok"
+        },
+        "order_count": {
+          "status": "ok"
+        },
+        "quantity": {
+          "status": "ok"
+        }
+      },
+      "status": "ok"
+    },
+    "Sales_Targets": {
+      "failing": 0,
+      "measures": 1,
+      "per_measure": {
+        "target_revenue": {
+          "status": "ok"
+        }
+      },
+      "status": "ok"
+    }
+  },
+  "deploy": {
+    "Fact_Sales": {
+      "declared_dimensions": 2,
+      "declared_measures": 9,
+      "definition_differences": [
+        "measure net_revenue_ytd (window)"
+      ],
+      "definition_verified": false,
+      "deployed_dimensions": 2,
+      "deployed_measures": 9,
+      "schema_verified": true,
+      "status": "deployed",
+      "view_name": "main.kasal_bench_live2.fact_sales"
+    },
+    "Sales_Targets": {
+      "declared_dimensions": 0,
+      "declared_measures": 1,
+      "definition_differences": [],
+      "definition_verified": true,
+      "deployed_dimensions": 0,
+      "deployed_measures": 1,
+      "schema_verified": true,
+      "status": "deployed",
+      "view_name": "main.kasal_bench_live2.sales_targets"
+    }
+  }
+}

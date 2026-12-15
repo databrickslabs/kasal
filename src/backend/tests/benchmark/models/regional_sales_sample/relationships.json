@@ -1,0 +1,11 @@
+[
+  {
+    "from_table": "Opportunities",
+    "from_column": "SystemUserSeq",
+    "to_table": "Owners",
+    "to_column": "SystemUserSeq",
+    "from_cardinality": "Many",
+    "to_cardinality": "One",
+    "is_active": true
+  }
+]

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.0.0/schema.json",
+  "name": "year_slicer",
+  "position": {"x": 1000, "y": 20, "z": 3, "height": 120, "width": 260, "tabOrder": 3},
+  "visual": {
+    "visualType": "slicer",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {"Column": {"Expression": {"SourceRef": {"Entity": "Dim_Calendar"}}, "Property": "year"}},
+              "queryRef": "Dim_Calendar.year",
+              "nativeQueryRef": "year",
+              "active": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

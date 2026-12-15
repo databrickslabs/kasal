@@ -462,8 +462,9 @@ class TriggerQueueConsumerService:
         """Message target → (CrewConfig, execution_type).
 
         A ``crew`` target is resolved from its SAVED id via the catalog domain's
-        ``build_crew_execution_config_by_id`` — it projects the crew into the
-        agents_yaml/tasks_yaml the engine takes (the same shape the canvas posts).
+        ``saved_crew_run_config`` — the crew as it is saved: its agents and tasks
+        in the shape the canvas posts, and the settings saved on it (process,
+        manager model, reasoning). The event's inputs fill placeholders only.
         A ``flow`` runs from its id directly; ``inline`` carries a full config.
         """
         kind = (target or {}).get("kind")
@@ -488,31 +489,31 @@ class TriggerQueueConsumerService:
             crew_id = target.get("id")
             if not crew_id:
                 raise ValueError("crew target requires an 'id'")
-            from src.services.catalog.crew_config import (
-                build_crew_execution_config_by_id,
+            from src.services.catalog.crew_run_config import (
+                EngineInputsRefused,
+                SavedCrewNotFound,
+                SavedCrewNotRunnable,
+                saved_crew_run_config,
             )
 
-            resolved = await build_crew_execution_config_by_id(
-                session, crew_id, group_context
-            )
-            # None: not in this workspace. An empty side: none of its agents or
-            # tasks are. Either way there is nothing of the caller's to run.
-            if not resolved or not resolved[0] or not resolved[1]:
+            # ValueError is this consumer's permanent failure: the row goes
+            # straight to the dead letter with the reason, not through five
+            # retries that cannot mend a crew or a payload.
+            try:
+                config = await saved_crew_run_config(
+                    session, crew_id, group_context, inputs
+                )
+            except SavedCrewNotFound as gone:
                 raise ValueError(
                     f"crew {crew_id!r} not found or unreadable in this workspace"
-                )
-            agents_yaml, tasks_yaml = resolved
-            return (
-                CrewConfig(
-                    execution_type="crew",
-                    agents_yaml=agents_yaml,
-                    tasks_yaml=tasks_yaml,
-                    inputs=inputs,
-                    harness=harness,
-                    crew_id=str(crew_id),
-                ),
-                "crew",
-            )
+                ) from gone
+            except (SavedCrewNotRunnable, EngineInputsRefused) as refused:
+                # A crew that lost a row; or an event whose inputs name an
+                # engine setting. Whoever may enqueue an event or map its
+                # inputs may not thereby change how the crew runs.
+                raise ValueError(refused.detail) from refused
+            config.harness = harness
+            return config, "crew"
 
         if kind == "inline":
             cfg = dict(target.get("config") or {})

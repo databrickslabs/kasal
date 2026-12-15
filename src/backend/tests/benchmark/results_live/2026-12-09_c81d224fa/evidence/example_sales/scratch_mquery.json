@@ -1,0 +1,22 @@
+[
+  {
+    "table_name": "Fact_Sales",
+    "transpiled_sql": "SELECT order_key, customer_key, order_date, order_status, region, SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(net_revenue) AS net_revenue FROM main.kasal_bench_pbi.src_fact_sales GROUP BY order_key, customer_key, order_date, order_status, region",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Dim_Customer",
+    "transpiled_sql": "SELECT customer_key, customer_name, market_segment, nation, region FROM main.kasal_bench_pbi.src_dim_customer",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Dim_Calendar",
+    "transpiled_sql": "SELECT date, year, month, year_month, period_label FROM main.kasal_bench_pbi.src_dim_calendar",
+    "validation_passed": "Yes"
+  },
+  {
+    "table_name": "Sales_Targets",
+    "transpiled_sql": "SELECT region, year, SUM(target_revenue) AS target_revenue FROM main.kasal_bench_pbi.src_sales_targets GROUP BY region, year",
+    "validation_passed": "Yes"
+  }
+]

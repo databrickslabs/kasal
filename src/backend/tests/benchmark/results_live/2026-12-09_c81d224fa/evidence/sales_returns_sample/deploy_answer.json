@@ -1,0 +1,43 @@
+{
+ "deployment_results": {
+  "Sales": {
+   "grants": {
+    "after": 0,
+    "before": 0,
+    "failures": [],
+    "preserved": true
+   },
+   "message": "live definition differs from the YAML in 3 place(s); see schema_check.definition",
+   "schema_check": {
+    "declared_dimensions": 7,
+    "declared_measures": 36,
+    "definition": {
+     "difference_count": 3,
+     "differences": [
+      "measure wif_sales (window)",
+      "measure returns_all (window)",
+      "measure amount_all (window)"
+     ],
+     "measures_without_format": 10,
+     "verified": false
+    },
+    "deployed_dimensions": 7,
+    "deployed_measures": 36,
+    "schema_verified": true
+   },
+   "status": "deployed",
+   "view_name": "main.kasal_bench_ms.sales"
+  }
+ },
+ "summary": {
+  "deployed": 1,
+  "deployed_grants_incomplete": 0,
+  "deployed_incomplete": 0,
+  "dry_run": false,
+  "errors": 0,
+  "needs_decision": 0,
+  "skipped": 0,
+  "total": 1,
+  "validated": 0
+ }
+}

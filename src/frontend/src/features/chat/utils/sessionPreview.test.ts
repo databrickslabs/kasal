@@ -1,10 +1,18 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { deriveSessionPreviews } from './sessionPreview';
+import { deriveSessionPreviews, resolvePendingPreview } from './sessionPreview';
 import { getExecution } from '../api/executions';
 import type { ChatMessage } from '../types/chat';
 
 vi.mock('../api/executions', () => ({ getExecution: vi.fn() }));
 const mockedGet = vi.mocked(getExecution);
+const mockedFull = vi.fn();
+const mockedHydrate = vi.fn();
+vi.mock('../persistence/sessionApi', () => ({
+  getFullSessionMessage: (id: string) => mockedFull(id),
+}));
+vi.mock('../../../app/sessions/sessionStore', () => ({
+  useSessionStore: { getState: () => ({ hydrateMessage: mockedHydrate }) },
+}));
 
 // Minimal valid A2UI surface (the new shared shape).
 const doc = {
@@ -20,6 +28,12 @@ const msg = (id: string, executionId?: string): ChatMessage => ({
   content: '',
   timestamp: new Date('2020-01-01'),
   ...(executionId ? { executionId } : {}),
+});
+
+// An A2UI card for a run whose surface is not on the message (a list stub).
+const card = (id: string, executionId: string): ChatMessage => ({
+  ...msg(id, executionId),
+  resultType: 'a2ui',
 });
 
 beforeEach(() => {
@@ -47,6 +61,18 @@ describe('deriveSessionPreviews', () => {
     expect(mockedGet).toHaveBeenCalledTimes(1);
   });
 
+  it('does not cache a failed fetch — the next derivation asks again', async () => {
+    mockedGet.mockRejectedValueOnce(new Error('offline'));
+    mockedGet.mockResolvedValueOnce({ id: 'job-retry', result: doc } as never);
+
+    const first = await deriveSessionPreviews([msg('m1', 'job-retry')]);
+    const second = await deriveSessionPreviews([msg('m1', 'job-retry')]);
+
+    expect(first.history).toHaveLength(0);
+    expect(second.history).toHaveLength(1);
+    expect(mockedGet).toHaveBeenCalledTimes(2);
+  });
+
   it('skips runs whose result has no A2UI surface', async () => {
     mockedGet.mockResolvedValue({ id: 'job-plain', result: { output: 'just text' } } as never);
     const { history, current } = await deriveSessionPreviews([msg('m1', 'job-plain')]);
@@ -72,13 +98,16 @@ describe('deriveSessionPreviews', () => {
     );
 
     const { history, current } = await deriveSessionPreviews([
-      msg('m1', 'j1'),
-      msg('m2', 'j2'),
+      card('m1', 'j1'),
+      card('m2', 'j2'),
     ]);
 
     expect(history).toHaveLength(2);
     expect(current).toEqual(history[1]);
     expect(JSON.parse(current!.data)).toEqual(doc2);
+    // The older run is a lazy reference, not downloaded.
+    expect(history[0].pending).toEqual({ executionId: 'j1', messageId: 'm1' });
+    expect(mockedGet).toHaveBeenCalledTimes(1);
   });
 
   it('tolerates a fetch failure (no preview, no throw)', async () => {
@@ -147,31 +176,99 @@ describe('deriveSessionPreviews', () => {
   });
 });
 
-describe('deriveSessionPreviews — parallel result prefetch (perf W4.2)', () => {
-  it('fetches all runs concurrently instead of one serial round-trip per run', async () => {
-    // Regression: the derivation loop awaited each run's full-result GET one at
-    // a time, so a 5-run session paid 5 sequential round-trips on every switch.
-    const resolvers: Array<(v: unknown) => void> = [];
-    mockedGet.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolvers.push(resolve as (v: unknown) => void);
-        }) as never,
-    );
+describe('deriveSessionPreviews — only the latest surface loads on restore', () => {
+  it('restores 4 runs with 1 full GET; the 3 older runs are lazy entries', async () => {
+    mockedGet.mockImplementation(async (id: string) => ({ id, result: doc } as never));
 
-    const derivation = deriveSessionPreviews([
-      msg('m1', 'job-parallel-1'),
-      msg('m2', 'job-parallel-2'),
-      msg('m3', 'job-parallel-3'),
+    const { history, current } = await deriveSessionPreviews([
+      card('a1', 'lazy-1'),
+      card('a2', 'lazy-2'),
+      card('a3', 'lazy-3'),
+      card('a4', 'lazy-4'),
     ]);
 
-    // All three fetches must be IN FLIGHT before any of them resolves.
-    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    expect(mockedGet).toHaveBeenCalledTimes(1);
+    expect(mockedGet).toHaveBeenCalledWith('lazy-4');
+    expect(history).toHaveLength(4);
+    expect(history.slice(0, 3).every((h) => h.pending && h.data === '')).toBe(true);
+    expect(history.slice(0, 3).map((h) => h.sourceMessageId)).toEqual(['a1', 'a2', 'a3']);
+    expect(current).toBe(history[3]);
+    expect(current!.pending).toBeUndefined();
+  });
 
-    resolvers.forEach((resolve, i) =>
-      resolve({ id: `job-parallel-${i + 1}`, result: doc }),
+  it('resolves a lazy entry to its surface on demand', async () => {
+    mockedGet.mockResolvedValue({ id: 'lazy-r', result: { text: 'x', a2ui: doc } } as never);
+    const loaded = await resolvePendingPreview({
+      type: 'ui',
+      data: '',
+      sourceMessageId: 'm1',
+      pending: { executionId: 'lazy-r', messageId: 'm1' },
+    });
+    expect(JSON.parse(loaded!.data)).toEqual(doc);
+    expect(loaded!.pending).toBeUndefined();
+    expect(loaded!.sourceMessageId).toBe('m1');
+  });
+
+  it('walks back past a newest run that has no surface', async () => {
+    mockedGet.mockImplementation(
+      async (id: string) => ({ id, result: id === 'wb-2' ? { output: 'text' } : doc } as never),
     );
-    const { history } = await derivation;
-    expect(history).toHaveLength(3);
+    const { history, current } = await deriveSessionPreviews([card('m1', 'wb-1'), msg('m2', 'wb-2')]);
+    expect(history).toHaveLength(1);
+    expect(current!.sourceMessageId).toBe('m1');
+    expect(mockedGet).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves out an older run that has no A2UI card, without fetching it', async () => {
+    mockedGet.mockImplementation(async (id: string) => ({ id, result: doc } as never));
+    const { history } = await deriveSessionPreviews([msg('m1', 'nc-1'), card('m2', 'nc-2')]);
+    expect(history).toHaveLength(1);
+    expect(mockedGet).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('deriveSessionPreviews — cards stubbed by the session list', () => {
+  const stubCard = (id: string, executionId: string): ChatMessage => ({
+    ...card(id, executionId),
+    resultTruncated: true,
+    resultLength: 1_200_000,
+  });
+
+  beforeEach(() => {
+    mockedFull.mockReset();
+    mockedHydrate.mockReset();
+  });
+
+  it('reads the latest stubbed card in full (keeping its theme) and hydrates the chat', async () => {
+    const themed = { ...doc, theme: { accent: '#00ff00' } };
+    const full = { ...stubCard('s2', 'st-2'), resultTruncated: undefined, resultData: themed };
+    mockedFull.mockResolvedValue(full);
+
+    const { history, current } = await deriveSessionPreviews([stubCard('s1', 'st-1'), stubCard('s2', 'st-2')]);
+
+    expect(mockedFull).toHaveBeenCalledTimes(1);
+    expect(mockedFull).toHaveBeenCalledWith('s2');
+    expect(mockedGet).not.toHaveBeenCalled();
+    expect(mockedHydrate).toHaveBeenCalledWith(full);
+    expect(JSON.parse(current!.data).theme).toEqual({ accent: '#00ff00' });
+    expect(history[0].pending).toEqual({ executionId: 'st-1', messageId: 's1', fromMessage: true });
+  });
+
+  it('a lazy stubbed entry loads from its message on demand', async () => {
+    mockedFull.mockResolvedValue({ ...stubCard('s1', 'st-1'), resultData: doc });
+    const loaded = await resolvePendingPreview({
+      type: 'ui',
+      data: '',
+      pending: { executionId: 'st-1', messageId: 's1', fromMessage: true },
+    });
+    expect(JSON.parse(loaded!.data)).toEqual(doc);
+    expect(mockedGet).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the execution result when the full read fails', async () => {
+    mockedFull.mockRejectedValue(new Error('gone'));
+    mockedGet.mockResolvedValue({ id: 'st-f', result: doc } as never);
+    const { current } = await deriveSessionPreviews([stubCard('s1', 'st-f')]);
+    expect(JSON.parse(current!.data)).toEqual(doc);
   });
 });

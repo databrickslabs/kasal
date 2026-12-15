@@ -80,6 +80,7 @@ describe('SkillService', () => {
       client.post.mockResolvedValue({ data: { job_id: 'job-9' } });
       client.get
         .mockResolvedValueOnce({ data: { status: 'RUNNING' } })
+        .mockResolvedValueOnce({ data: { status: 'COMPLETED', result: null } })
         .mockResolvedValueOnce({
           data: { status: 'COMPLETED', result: { skill_draft: { name: 'n', valid: true } } },
         });
@@ -92,7 +93,8 @@ describe('SkillService', () => {
         { request: 'a skill', transcript: null, model: 'm' },
         { signal: undefined },
       );
-      expect(client.get).toHaveBeenCalledWith('/executions/job-9', { signal: undefined });
+      // Status polls are lean; the full row is read once on COMPLETED.
+      expect(client.get).toHaveBeenCalledWith('/executions/job-9', { params: { include_result: false } });
       await vi.advanceTimersByTimeAsync(1000);
       await expect(pending).resolves.toEqual({ name: 'n', valid: true, job_id: 'job-9' });
     } finally {

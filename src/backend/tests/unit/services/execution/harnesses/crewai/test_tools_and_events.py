@@ -68,6 +68,19 @@ class TestToolAdapter:
         """It holds sessions, credentials and a group context."""
         assert "_kasal_tool" not in adapt_tool(_Search()).model_dump()
 
+    def test_result_as_answer_is_carried_onto_the_adapter(self):
+        """CrewAI's own executor reads THIS object's result_as_answer to decide
+        whether to short-circuit the agent loop and use the tool's raw output
+        as the Final Answer. If it stays at the adapter's default (False), the
+        LLM paraphrases the tool output in prose instead of relaying it — the
+        adapter must carry the flag, not just the wrapped tool."""
+        inner = _Search()
+        inner.result_as_answer = True
+        assert adapt_tool(inner).result_as_answer is True
+
+    def test_result_as_answer_defaults_false(self):
+        assert adapt_tool(_Search()).result_as_answer is False
+
     def test_an_uncallable_tool_is_dropped_with_a_warning_not_raised(self):
         """One malformed tool must not fail a run that has twelve others.
 
@@ -84,6 +97,115 @@ class TestToolAdapter:
 # ---------------------------------------------------------------------------
 # Events
 # ---------------------------------------------------------------------------
+
+
+class _FakeLLM:
+    """Counts requests; the first asks for ``tool_name``, the rest answer in text."""
+
+    def __init__(self, tool_name: str, react: bool = False):
+        from crewai.llms.base_llm import BaseLLM
+
+        class _Model(BaseLLM):
+            calls: int = 0
+
+            def supports_function_calling(self) -> bool:
+                return not react
+
+            def supports_stop_words(self) -> bool:
+                return False
+
+            def get_context_window_size(self) -> int:
+                return 200_000
+
+            def call(
+                self,
+                messages,
+                tools=None,
+                callbacks=None,
+                available_functions=None,
+                from_task=None,
+                from_agent=None,
+                response_model=None,
+            ):
+                self.calls += 1
+                if self.calls > 1:
+                    return "a text answer"
+                if react:
+                    return f"Thought: use the tool\nAction: {tool_name}\nAction Input: {{}}"
+                return [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": tool_name, "arguments": "{}"},
+                    }
+                ]
+
+        self.model = _Model(model="test/fake-model")
+
+
+class _Answer(KasalBaseTool):
+    name: str = "Answer Tool"
+    description: str = "Produces the deliverable"
+    result_as_answer: bool = True
+    output: str = ""
+
+    def _run(self, *args, **kwargs):
+        return self.output
+
+
+class _Lookup(KasalBaseTool):
+    name: str = "Lookup Tool"
+    description: str = "Looks something up"
+    output: str = ""
+
+    def _run(self, *args, **kwargs):
+        return self.output
+
+
+def _run_crew_with(tool, llm_fake):
+    from crewai import Agent, Crew, Task
+
+    agent = Agent(
+        role="r",
+        goal="g",
+        backstory="b",
+        llm=llm_fake.model,
+        tools=[tool],
+        verbose=False,
+        max_iter=5,
+    )
+    task = Task(description="do the thing", expected_output="x", agent=agent)
+    return Crew(agents=[agent], tasks=[task], verbose=False).kickoff()
+
+
+class TestAgentLoopOnTheCrewAIHarness:
+    """What the CrewAI executor does with a tool's output, end to end."""
+
+    @pytest.mark.parametrize("react", [False, True], ids=["native", "react"])
+    def test_a_result_as_answer_tool_ends_the_task_after_one_llm_call(self, react):
+        from src.core.llm.transport.tool_rounds import MAX_TOOL_OBSERVATION_CHARS
+
+        deliverable = "DELIVERABLE:" + "d" * (MAX_TOOL_OBSERVATION_CHARS * 2)
+        tool = adapt_tool(_Answer(output=deliverable))
+        fake = _FakeLLM("Answer_Tool", react=react)
+
+        out = _run_crew_with(tool, fake)
+
+        assert fake.model.calls == 1
+        assert out.raw == deliverable
+
+    def test_an_oversized_observation_is_capped_before_the_model_sees_it(self):
+        from src.core.llm.transport.tool_rounds import MAX_TOOL_OBSERVATION_CHARS
+
+        tool = adapt_tool(_Lookup(output="q" * (MAX_TOOL_OBSERVATION_CHARS * 2)))
+        fake = _FakeLLM("Lookup_Tool")
+
+        _run_crew_with(tool, fake)
+
+        assert fake.model.calls == 2  # the observation is fed back, then answered
+        observed = tool._run()
+        assert "Truncated" in observed
+        assert len(observed) < MAX_TOOL_OBSERVATION_CHARS + 500
 
 
 class TestEventBridge:

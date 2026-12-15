@@ -3,6 +3,7 @@
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.services.tools.dashboard_creator_utils.visual_matching import check_answer
 from src.services.tools.pbi_visual_ucmv_mapper_tool import (
     PBIVisualUCMVMapperSchema,
     PBIVisualUCMVMapperTool,
@@ -344,7 +345,7 @@ class TestLLMIntegration:
         """Mock LLMManager, verify it's called with visual + UCMV summaries."""
         from unittest.mock import AsyncMock
 
-        tool = PBIVisualUCMVMapperTool()
+        tool = PBIVisualUCMVMapperTool(model_matching=True)
         auth = _mock_auth()
 
         mock_completion = AsyncMock(return_value=SAMPLE_LLM_RESPONSE)
@@ -368,7 +369,7 @@ class TestLLMIntegration:
         """Mock LLM returns JSON array → visual_mappings populated."""
         from unittest.mock import AsyncMock
 
-        tool = PBIVisualUCMVMapperTool()
+        tool = PBIVisualUCMVMapperTool(model_matching=True)
         auth = _mock_auth()
 
         with (
@@ -391,7 +392,7 @@ class TestLLMIntegration:
 
     def test_fallback_mapping_when_llm_fails(self):
         """LLMManager.completion raises → fallback_mapping used."""
-        tool = PBIVisualUCMVMapperTool()
+        tool = PBIVisualUCMVMapperTool(model_matching=True)
         auth = _mock_auth()
 
         with (
@@ -415,7 +416,7 @@ class TestLLMIntegration:
 
     def test_auth_failure_uses_fallback(self):
         """Authentication fails → fallback_mapping used, no crash."""
-        tool = PBIVisualUCMVMapperTool()
+        tool = PBIVisualUCMVMapperTool(model_matching=True)
 
         with patch.object(
             tool, "_authenticate", side_effect=RuntimeError("Auth failed")
@@ -517,43 +518,110 @@ class TestFallbackMapping:
         mappings = tool._fallback_mapping(visuals, ucmv_summaries)
         assert len(mappings) == 2
 
-    def test_fallback_card_visual_generates_no_group_by(self):
-        """card type → SQL without GROUP BY."""
+    def test_fallback_maps_no_visual_onto_some_view(self):
+        """Without a match nothing is mapped: no blanket first-view mapping."""
         tool = PBIVisualUCMVMapperTool()
         visuals = [
-            {
-                "visual_id": "v1",
-                "page_name": "P1",
-                "visual_type": "card",
-                "measures": [],
-                "tables": [],
-            },
+            {"visual_id": "v1", "page_name": "P1", "visual_type": "card"},
+            {"visual_id": "v2", "page_name": "P1", "visual_type": "barChart"},
         ]
         ucmv_data = tool._parse_ucmv_output(SAMPLE_UCMV_OUTPUT)
-        ucmv_summaries = tool._build_ucmv_summaries(ucmv_data, "main", "metrics")
-        mappings = tool._fallback_mapping(visuals, ucmv_summaries)
-        if mappings[0].get("sql"):
-            assert "GROUP BY" not in mappings[0]["sql"]
+        summaries = tool._build_ucmv_summaries(ucmv_data, "main", "metrics")
+        for m in tool._fallback_mapping(visuals, summaries, "why"):
+            assert m["ucmv_view"] is None and m["sql"] is None
+            assert m["unmapped_reason"] == "why"
 
-    def test_fallback_bar_chart_generates_sql_with_group_by(self):
-        """barChart → SQL with GROUP BY when dims available."""
+
+class TestMatchByName:
+    def _run(self, llm=None, auth_ok=True, model=True):
+        tool = PBIVisualUCMVMapperTool(model_matching=model)
+        call = MagicMock(return_value=llm or "[]")
+        auth = patch.object(
+            tool,
+            "_authenticate",
+            **(
+                {"return_value": _mock_auth()}
+                if auth_ok
+                else {"side_effect": RuntimeError("no")}
+            ),
+        )
+        with auth, patch.object(tool, "_call_llm", call):
+            out = tool._run(
+                report_references_json=SAMPLE_REPORT_REFERENCES,
+                ucmv_output=SAMPLE_UCMV_OUTPUT,
+                catalog="main",
+                schema_name="metrics",
+            )
+        return json.loads(out), call
+
+    def test_a_measure_found_by_name_needs_no_model(self):
+        data, call = self._run()
+        by_id = {m["visual_id"]: m for m in data["visual_mappings"]}
+        assert by_id["v003"]["ucmv_view"] == "main.metrics.fact_sales"
+        assert by_id["v003"]["measures"] == ["total_revenue"]
+        assert by_id["v003"]["matched_by"] == "name"
+        # the model is asked only about the two visuals whose measures were not found
+        prompt = call.call_args.args[0]
+        assert "v001" in prompt and "v002" in prompt and "v003" not in prompt
+
+    def test_what_the_model_does_not_settle_keeps_its_reason(self):
+        data, _ = self._run()
+        by_id = {m["visual_id"]: m for m in data["visual_mappings"]}
+        assert by_id["v001"]["ucmv_view"] is None
+        assert "Revenue, Cost" in by_id["v001"]["unmapped_reason"]
+        assert data["summary"]["mapped"] == 1
+
+    def test_a_model_answer_is_checked_and_marked(self):
+        reply = json.dumps(
+            [
+                {
+                    "visual_id": "v001",
+                    "ucmv_view": "main.metrics.fact_sales",
+                    "measures": ["total_revenue", "made_up"],
+                    "dimensions": [],
+                },
+                {
+                    "visual_id": "v002",
+                    "ucmv_view": "main.metrics.other",
+                    "measures": ["total_revenue"],
+                    "dimensions": [],
+                },
+            ]
+        )
+        data, _ = self._run(reply)
+        by_id = {m["visual_id"]: m for m in data["visual_mappings"]}
+        assert by_id["v001"]["measures"] == ["total_revenue"]
+        assert by_id["v001"]["matched_by"] == "model"
+        assert any("by the model" in n for n in by_id["v001"]["match_notes"])
+        assert by_id["v002"]["ucmv_view"] is None
+        assert "no deployed metric view" in by_id["v002"]["unmapped_reason"]
+
+    def test_the_model_is_off_by_default(self):
+        data, call = self._run(model=False)
+        call.assert_not_called()
+        by_id = {m["visual_id"]: m for m in data["visual_mappings"]}
+        assert by_id["v003"]["matched_by"] == "name"
+        assert "Revenue, Cost" in by_id["v001"]["unmapped_reason"]
+
+    def test_a_measure_that_translates_another_pbi_measure_is_refused(self):
         tool = PBIVisualUCMVMapperTool()
-        visuals = [
-            {
-                "visual_id": "v1",
-                "page_name": "P1",
-                "visual_type": "barChart",
-                "measures": [],
-                "tables": [],
-            },
-        ]
-        ucmv_data = tool._parse_ucmv_output(SAMPLE_UCMV_OUTPUT)
-        ucmv_summaries = tool._build_ucmv_summaries(ucmv_data, "main", "metrics")
-        # If there are dimensions, GROUP BY should be present
-        if ucmv_summaries and ucmv_summaries[0].get("dimensions"):
-            mappings = tool._fallback_mapping(visuals, ucmv_summaries)
-            if mappings[0].get("sql"):
-                assert "GROUP BY" in mappings[0]["sql"]
+        yaml_text = (
+            "measures:\n  - name: dpmo_bp\n    expr: SUM(x)\n"
+            "    comment: 'PBI: DPMO_BP · dax#1'\n"
+        )
+        catalog = tool._catalog(
+            {"yaml": {"k": yaml_text}}, [{"key": "k", "view_name": "c.s.k"}]
+        )
+        visual = {"visual_id": "v", "visual_type": "card", "measures": ["DPMO_Actual"]}
+        answer = {"ucmv_view": "c.s.k", "measures": ["dpmo_bp"]}
+        match, why = check_answer(answer, visual, catalog)
+        assert match is None and "translates DPMO_BP" in why
+
+    def test_without_the_model_the_rest_stays_unmapped(self):
+        data, _ = self._run(auth_ok=False)
+        by_id = {m["visual_id"]: m for m in data["visual_mappings"]}
+        assert by_id["v003"]["ucmv_view"] == "main.metrics.fact_sales"
+        assert "model not available" in by_id["v001"]["unmapped_reason"]
 
 
 # ---------------------------------------------------------------------------

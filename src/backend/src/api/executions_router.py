@@ -85,6 +85,14 @@ async def create_execution(
     Returns:
         Dict with execution_id, status, and run_name
     """
+    # Admins, editors and operators: every role may run (core/permissions.py),
+    # whatever the execution_type (a chat turn, a crew, a flow). What this
+    # refuses is a caller with NO resolved role, for whom the resolver failed
+    # closed (utils/user_context._least_privileged_role). Runs started inside
+    # the server (schedules, triggers, chat generation) call the service.
+    if not check_role_in_context(group_context, ["admin", "editor", "operator"]):
+        raise ForbiddenError("Only admins, editors and operators can start a run")
+
     # Get appropriate logger based on config type (flow vs crew)
     exec_logger = get_execution_logger(
         config.model_dump() if hasattr(config, "model_dump") else {}
@@ -196,7 +204,13 @@ async def debug_context(group_context: GroupContextDep) -> Dict[str, Any]:
 
 @router.get("/{execution_id}", response_model=ExecutionResponse)
 async def get_execution_status(
-    execution_id: str, group_context: GroupContextDep, db: SessionDep
+    execution_id: str,
+    group_context: GroupContextDep,
+    db: SessionDep,
+    # Opt-out for callers that need only status/metadata (session previews,
+    # status polls). A run's result is its full deliverable and can be MBs;
+    # the default stays True so existing callers are unchanged.
+    include_result: Annotated[bool, Query()] = True,
 ) -> ExecutionResponse:
     """
     Get the status of a specific execution with group filtering.
@@ -204,6 +218,7 @@ async def get_execution_status(
     Args:
         execution_id: ID of the execution to get status for
         group_context: Group context for filtering
+        include_result: When False, the ``result`` field is omitted (null).
 
     Returns:
         ExecutionResponse with execution details
@@ -216,6 +231,10 @@ async def get_execution_status(
 
     if not execution_data:
         raise NotFoundError("Execution not found")
+
+    if not include_result:
+        execution_data["result"] = None
+        return ExecutionResponse(**execution_data)
 
     # Process result field if needed
     if execution_data.get("result") and isinstance(execution_data["result"], str):

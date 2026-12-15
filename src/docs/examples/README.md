@@ -41,12 +41,6 @@ Ready-to-import JSON definitions for the Power BI → Unity Catalog Metric View 
 | `crew_pbi_visual_ucmv_mapper.json` | 94 | Map PBI visuals to UC Metric View metric views |
 | `crew_databricks_dashboard_creator.json` | 95 | Create Databricks AI/BI (Lakeview) dashboard |
 
-### Analysis
-
-| File | Tool | Purpose |
-|------|------|---------|
-| `crew_pbi_analyst_qa.json` | 72 | Natural language queries against Power BI datasets |
-
 ### Combined pipelines (single import)
 
 | File | Crews | Purpose |
@@ -55,11 +49,24 @@ Ready-to-import JSON definitions for the Power BI → Unity Catalog Metric View 
 
 ### Flow definitions
 
-| File | Purpose |
-|------|---------|
-| `flow_ucmv_full_pipeline.json` | Config Generator → UCMV Generator → Validator |
-| `flow_ucmv_plus_validation.json` | UCMV pipeline with inline validation |
-| `flow_pbi_to_dashboard_pipeline.json` | References → Visual Mapper → Dashboard Creator |
+A flow file names its crews and their tasks by id. Each flow below uses the ids
+of the crew files listed beside it, so the crew files and the flow file belong
+together: import (or list) exactly those crews with the flow.
+
+| File | Purpose | Crew files it needs |
+|------|---------|---------------------|
+| `flow_ucmv_full_pipeline.json` | Config Generator → UCMV Generator → Validator → Genie Space. Stops for approval after the generator and after the validator. | `crew_ucmv_pipeline_config_generator.json`, `crew_uc_metric_view_generator.json`, `crew_ucmv_quality_validator.json`, `crew_genie_space_generator.json` |
+| `flow_ucmv_plus_validation.json` | Config Generator → UCMV Generator → Validator. Stops for approval before the generator and before the validator. | `crew_ucmv_pipeline_config_generator.json`, `crew_uc_metric_view_generator.json`, `crew_ucmv_quality_validator.json` |
+| `flow_pbi_to_dashboard_pipeline.json` | References → Visual Mapper → Dashboard Creator. Stops for approval after the references and after the mapping. | `crew_pbi_report_references.json`, `crew_pbi_visual_ucmv_mapper.json`, `crew_databricks_dashboard_creator.json` |
+
+> [!NOTE]
+> An imported crew gets new ids in the installation it is imported into.
+> `kasal run` re-points a flow at the crews it imported. The UI's flow import
+> saves the flow as it is in the file and does not re-point it.
+
+In a flow, the UCMV Generator receives the pipeline config from the Config
+Generator only when its own `config_json` is empty. `crew_uc_metric_view_generator.json`
+ships a sample `config_json`; clear it (`{}`) when the crew runs inside a flow.
 
 ### Reference data
 
@@ -77,18 +84,33 @@ Ready-to-import JSON definitions for the Power BI → Unity Catalog Metric View 
 | `<YOUR_AZURE_TENANT_ID>` | Azure Portal → Azure Active Directory → Overview |
 | `<YOUR_SP_CLIENT_ID>` | Azure Portal → App registrations → your app |
 | `<YOUR_SP_CLIENT_SECRET>` | Azure Portal → App registrations → Certificates & secrets |
-| `<YOUR_DATABRICKS_PAT>` | Databricks → User settings → Developer → Access tokens |
-| `<YOUR_DATABRICKS_WORKSPACE>` | Your Databricks workspace URL |
+| `<YOUR_ADMIN_SP_CLIENT_ID>` | The app registration allowed to call the Power BI admin scanner |
+| `<YOUR_ADMIN_SP_CLIENT_SECRET>` | That app registration's secret |
+
+No Databricks token goes into a crew file: the tools and the translation model
+use the Databricks sign-in of the run.
+
+Every agent in these files uses the model `databricks-claude-sonnet-4-5`. To use
+another one, change the agent's `llm` to a model of your installation's catalogue.
 
 > [!IMPORTANT]
 > Store credentials in Kasal **Settings → API Keys** — never hardcode them in crew configs.
 
 ---
 
-## Local utility scripts
+## Running these files without the UI
 
-For running the UCMV pipeline locally without the Kasal UI, use the
-`examples/uc_metric_view_migration/` directory in the repository.
+The `kasal` pip package runs these crews and flows from the command line, with
+one settings file (`kasal.yml`) for the identifiers, targets and the names of the
+secrets:
+
+```bash
+kasal init my-project      # writes kasal.yml and copies these files into crews/ and flows/
+kasal validate -f my-project/kasal.yml
+kasal run -f my-project/kasal.yml config generate
+```
+
+See [Installing Kasal with pip](../PIP_PACKAGE.md).
 
 ## Related
 

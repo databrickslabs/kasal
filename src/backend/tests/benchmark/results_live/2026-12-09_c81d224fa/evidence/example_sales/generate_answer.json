@@ -1,0 +1,500 @@
+{
+  "_diagnostics": {
+    "db_fallback_extraction_id": null,
+    "db_fallback_fired_for": [],
+    "preinject_config_json_chars": 3,
+    "preinject_implicit_column_measures_chars": null,
+    "preinject_measures_json_chars": 1742,
+    "preinject_mquery_json_chars": 1053,
+    "preinject_visual_usage_index_chars": null,
+    "trace_context_seen": null
+  },
+  "best_effort_report": null,
+  "fallback_extract": [
+    {
+      "has_mquery": true,
+      "measure_count": 8,
+      "measures": [
+        {
+          "dax_expression": "COUNTROWS(Fact_Sales)",
+          "measure_name": "order_count"
+        },
+        {
+          "dax_expression": "SUM(Fact_Sales[gross_revenue])",
+          "measure_name": "gross_revenue"
+        },
+        {
+          "dax_expression": "SUM(Fact_Sales[net_revenue])",
+          "measure_name": "net_revenue"
+        },
+        {
+          "dax_expression": "DIVIDE([Net Revenue], [Order Count])",
+          "measure_name": "avg_order_value"
+        },
+        {
+          "dax_expression": "1 - DIVIDE([Net Revenue], [Gross Revenue])",
+          "measure_name": "discount_pct"
+        },
+        {
+          "dax_expression": "TOTALYTD([Net Revenue], Dim_Calendar[date])",
+          "measure_name": "net_revenue_ytd"
+        },
+        {
+          "dax_expression": "CALCULATE([Net Revenue], SAMEPERIODLASTYEAR(Dim_Calendar[date]))",
+          "measure_name": "net_revenue_py"
+        },
+        {
+          "dax_expression": "DIVIDE([Net Revenue] - [Gross Revenue], [Gross Revenue])",
+          "measure_name": "old_margin_pct"
+        }
+      ],
+      "mquery": "SELECT order_key, customer_key, order_date, order_status, region, SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(net_revenue) AS net_revenue FROM main.kasal_bench_pbi.src_fact_sales GROUP BY order_key, customer_key, order_date, order_status, region",
+      "table_name": "Fact_Sales"
+    },
+    {
+      "has_mquery": false,
+      "measure_count": 1,
+      "measures": [
+        {
+          "dax_expression": "DIVIDE([Net Revenue], SUM(Sales_Targets[target_revenue]))",
+          "measure_name": "revenue_vs_target_pct"
+        }
+      ],
+      "mquery": "",
+      "table_name": "__unassigned__"
+    },
+    {
+      "has_mquery": true,
+      "measure_count": 0,
+      "measures": [],
+      "mquery": "SELECT date, year, month, year_month, period_label FROM main.kasal_bench_pbi.src_dim_calendar",
+      "table_name": "Dim_Calendar"
+    },
+    {
+      "has_mquery": true,
+      "measure_count": 0,
+      "measures": [],
+      "mquery": "SELECT customer_key, customer_name, market_segment, nation, region FROM main.kasal_bench_pbi.src_dim_customer",
+      "table_name": "Dim_Customer"
+    },
+    {
+      "has_mquery": true,
+      "measure_count": 0,
+      "measures": [],
+      "mquery": "SELECT region, year, SUM(target_revenue) AS target_revenue FROM main.kasal_bench_pbi.src_sales_targets GROUP BY region, year",
+      "table_name": "Sales_Targets"
+    }
+  ],
+  "indirect_visual_usage_count": 0,
+  "limitations": {
+    "measure_allocation": {
+      "ambiguous": [],
+      "broken": [],
+      "cross_fact": [
+        {
+          "facts": [
+            "Fact_Sales",
+            "Sales_Targets"
+          ],
+          "measure": "Revenue vs Target %",
+          "shared_grain": [
+            "region"
+          ]
+        }
+      ],
+      "rehomed": [],
+      "rescued": []
+    },
+    "prior_year_windows": {
+      "Fact_Sales": [
+        "net_revenue_ytd",
+        "net_revenue_py"
+      ]
+    }
+  },
+  "live_connections": {},
+  "llm_translation_warning": null,
+  "measures_pruned_non_visual": 0,
+  "measures_with_dax": [
+    {
+      "dax_expression": "COUNTROWS(Fact_Sales)",
+      "measure_name": "order_count",
+      "original_name": "Order Count",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "dax_expression": "SUM(Fact_Sales[gross_revenue])",
+      "measure_name": "gross_revenue",
+      "original_name": "Gross Revenue",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "dax_expression": "SUM(Fact_Sales[net_revenue])",
+      "measure_name": "net_revenue",
+      "original_name": "Net Revenue",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "dax_expression": "DIVIDE([Net Revenue], [Order Count])",
+      "measure_name": "avg_order_value",
+      "original_name": "Avg Order Value",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "dax_expression": "1 - DIVIDE([Net Revenue], [Gross Revenue])",
+      "measure_name": "discount_pct",
+      "original_name": "Discount %",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "dax_expression": "TOTALYTD([Net Revenue], Dim_Calendar[date])",
+      "measure_name": "net_revenue_ytd",
+      "original_name": "Net Revenue YTD",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "dax_expression": "CALCULATE([Net Revenue], SAMEPERIODLASTYEAR(Dim_Calendar[date]))",
+      "measure_name": "net_revenue_py",
+      "original_name": "Net Revenue PY",
+      "proposed_allocation": "Fact_Sales"
+    },
+    {
+      "_allocation_cross_fact": {
+        "facts": [
+          "Fact_Sales",
+          "Sales_Targets"
+        ],
+        "reason": "cross-fact: columns span ['Fact_Sales', 'Sales_Targets']; shared grain ['region'] \u2014 home on a shared-grain view/column",
+        "shared_grain": [
+          "region"
+        ]
+      },
+      "all_allocations": [],
+      "dax_expression": "DIVIDE([Net Revenue], SUM(Sales_Targets[target_revenue]))",
+      "measure_name": "revenue_vs_target_pct",
+      "original_name": "Revenue vs Target %",
+      "proposed_allocation": "__unassigned__"
+    },
+    {
+      "dax_expression": "DIVIDE([Net Revenue] - [Gross Revenue], [Gross Revenue])",
+      "measure_name": "old_margin_pct",
+      "original_name": "Old Margin %",
+      "proposed_allocation": "Fact_Sales"
+    }
+  ],
+  "migration_report": "# UC Metric View Migration Report\n\nGenerated: 2026-12-09 14:47\n\n# UC Metric View Migration Report\n\nGenerated: 2026-12-09 14:47\n\n## Executive Summary\n\n| Metric | Value |\n|--------|-------|\n| Metric views generated | 2 |\n| Total measures in scope | 10 |\n| PBI UI artifacts (excluded) | 0 |\n| Real business measures | 10 |\n| **Successfully translated** | **10** |\n| **Business coverage** | **100%** |\n| Gaps remaining | 0 |\n\n## Per-Table Results\n\n| Table | Translated | Artifacts | Gaps | Scope | Coverage | Source |\n|-------|-----------|-----------|------|-------|----------|--------|\n| Dim_Calendar | \u2014 | \u2014 | 0 | \u2014 | \u2014 | unrecognized M source shape |\n| Dim_Customer | \u2014 | \u2014 | 0 | \u2014 | \u2014 | unrecognized M source shape |\n| Fact_Sales | 9 (3b+6d+0s) | 0 | 0 | 9 | 100% | MQuery |\n| Sales_Targets | 1 (1b+0d+0s) | 0 | 0 | 1 | 100% | MQuery |\n| __unassigned__ | \u2014 | \u2014 | 1 | 1 | \u2014 | Unassigned |\n\n## Tables not emitted\n\n2 table(s) produced no metric view. Grouped by cause; the original Power Query M is shown so the source can be supplied or the skip confirmed.\n\n### Unrecognized M source shape\n\n- **Dim_Calendar** \u2014 unrecognized M source shape\n  ```m\n  SELECT date, year, month, year_month, period_label FROM main.kasal_bench_pbi.src_dim_calendar\n  ```\n- **Dim_Customer** \u2014 unrecognized M source shape\n  ```m\n  SELECT customer_key, customer_name, market_segment, nation, region FROM main.kasal_bench_pbi.src_dim_customer\n  ```\n\n## Join Map\n\n| Fact Table | Join | Source | ON |\n|-----------|------|--------|-----|\n| Fact_Sales | dim_customer | `main.kasal_bench_pbi.src_dim_customer` | `source.customer_key = dim_customer.customer_key` |\n| Fact_Sales | dim_calendar | `main.kasal_bench_pbi.src_dim_calendar` | `source.order_date = dim_calendar.date` |\n\n## Untranslatable Measures\n\n| Table | Measure | Class | Reason | Proposed approach |\n|-------|---------|-------|--------|-------------------|\n\n## PBI Native Features \u2014 Migration Status\n\n| Feature | Status | Count | Details |\n|---------|--------|-------|---------|\n| USERELATIONSHIP | N/A | 0 | Alternate join aliases generated |\n| M:N Relationships | N/A | 0 | Requires bridge table |\n| Row-Level Security | N/A | 0 | Configure Databricks row filters |\n| Aggregation Tables | N/A | 0 | Verify source grain |\n| Incremental Refresh | N/A | 0 | Add date filter for performance |\n| Default Summarization | N/A | 0 | SummarizeBy=None columns |\n| Calculation Groups | N/A | 0 | Measures auto-generated |\n| Perspectives | N/A | 0 | Not migrated |\n| Field Parameters | N/A | 0 | Not migrated |\n| Conditional Formatting | Improved | \u2014 | Business logic now detected |\n\n## Recommendations\n\n1. **Unassigned measures**: Review table allocation manually\n2. **Cross-table measures**: Create pre-joined SQL views combining required fact tables\n3. **SELECTEDVALUE+SWITCH**: Already decomposed into individual measures via pipeline config\n4. **FORMAT/Color/ISBLANK**: PBI display artifacts \u2014 no SQL equivalent needed\n",
+  "mquery_raw": [
+    {
+      "table_name": "Fact_Sales",
+      "transpiled_sql": "SELECT order_key, customer_key, order_date, order_status, region, SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(net_revenue) AS net_revenue FROM main.kasal_bench_pbi.src_fact_sales GROUP BY order_key, customer_key, order_date, order_status, region",
+      "validation_passed": "Yes"
+    },
+    {
+      "table_name": "Dim_Customer",
+      "transpiled_sql": "SELECT customer_key, customer_name, market_segment, nation, region FROM main.kasal_bench_pbi.src_dim_customer",
+      "validation_passed": "Yes"
+    },
+    {
+      "table_name": "Dim_Calendar",
+      "transpiled_sql": "SELECT date, year, month, year_month, period_label FROM main.kasal_bench_pbi.src_dim_calendar",
+      "validation_passed": "Yes"
+    },
+    {
+      "table_name": "Sales_Targets",
+      "transpiled_sql": "SELECT region, year, SUM(target_revenue) AS target_revenue FROM main.kasal_bench_pbi.src_sales_targets GROUP BY region, year",
+      "validation_passed": "Yes"
+    }
+  ],
+  "pbi_only_ingestion_tasks": [],
+  "pbi_ucmv_mapping": {
+    "mv_sales": "# mv_sales.mapping_candidates.yml \u2014 DRAFT, deterministic first pass. Review before use.\n# binding: fields are not derivable from extraction alone \u2014 same as dqa/kpi_reconciliation's own mapping_candidates.py, fill in from a live PBI-model investigation before running reconciliation.\nbinding:\n  ucmv: mv_sales\n  pbi_fact_table: TODO\n  default_dimension: TODO\n\nmeasures:\n  - ucmv_measure: avg_order_value\n    pbi_kind: direct\n    pbi_measure: Avg Order Value\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: discount_pct\n    pbi_kind: direct\n    pbi_measure: \"Discount %\"\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: gross_revenue\n    pbi_kind: direct\n    pbi_measure: gross_revenue\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: net_revenue\n    pbi_kind: direct\n    pbi_measure: net_revenue\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: net_revenue_py\n    pbi_kind: direct\n    pbi_measure: Net Revenue PY\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: net_revenue_ytd\n    pbi_kind: direct\n    pbi_measure: Net Revenue YTD\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: old_margin_pct\n    pbi_kind: direct\n    pbi_measure: \"Old Margin %\"\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: order_count\n    pbi_kind: direct\n    pbi_measure: Order Count\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n\n  - ucmv_measure: quantity\n    pbi_kind: direct\n    pbi_measure: quantity\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n",
+    "mv_sales_targets": "# mv_sales_targets.mapping_candidates.yml \u2014 DRAFT, deterministic first pass. Review before use.\n# binding: fields are not derivable from extraction alone \u2014 same as dqa/kpi_reconciliation's own mapping_candidates.py, fill in from a live PBI-model investigation before running reconciliation.\nbinding:\n  ucmv: mv_sales_targets\n  pbi_fact_table: TODO\n  default_dimension: TODO\n\nmeasures:\n  - ucmv_measure: target_revenue\n    pbi_kind: direct\n    pbi_measure: target_revenue\n    value_format: raw_number\n    tolerance:\n      kind: absolute\n      value: 0.001\n"
+  },
+  "pbi_validation": {
+    "candidate_views": [
+      "Fact_Sales",
+      "Sales_Targets",
+      "none_allocated_measures"
+    ],
+    "reason": "no live PBI EVALUATE callback configured \u2014 provide a service-account executeQueries callback to verify views/measures against Power BI per period/country",
+    "status": "skipped"
+  },
+  "reconciliation_skipped": null,
+  "report_scope": null,
+  "resolved_measures_by_table": {
+    "Fact_Sales": [
+      {
+        "dax_expression": "",
+        "helper_of": null,
+        "measure_name": "quantity",
+        "original_name": "quantity",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "SUM(COALESCE(source.quantity, 0))",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      },
+      {
+        "dax_expression": "",
+        "helper_of": null,
+        "measure_name": "gross_revenue",
+        "original_name": "gross_revenue",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "SUM(COALESCE(source.gross_revenue, 0))",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      },
+      {
+        "dax_expression": "",
+        "helper_of": null,
+        "measure_name": "net_revenue",
+        "original_name": "net_revenue",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "SUM(COALESCE(source.net_revenue, 0))",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      },
+      {
+        "dax_expression": "COUNTROWS(Fact_Sales)",
+        "helper_of": null,
+        "measure_name": "order_count",
+        "original_name": "Order Count",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "COUNT(*)",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      },
+      {
+        "dax_expression": "DIVIDE([Net Revenue], [Order Count])",
+        "helper_of": null,
+        "measure_name": "avg_order_value",
+        "original_name": "Avg Order Value",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "MEASURE(net_revenue) / NULLIF(MEASURE(order_count), 0)",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      },
+      {
+        "dax_expression": "1 - DIVIDE([Net Revenue], [Gross Revenue])",
+        "helper_of": null,
+        "measure_name": "discount_pct",
+        "original_name": "Discount %",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "1 - MEASURE(net_revenue) / NULLIF(MEASURE(gross_revenue), 0)",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      },
+      {
+        "dax_expression": "TOTALYTD([Net Revenue], Dim_Calendar[date])",
+        "helper_of": null,
+        "measure_name": "net_revenue_ytd",
+        "original_name": "Net Revenue YTD",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "(MEASURE(net_revenue))",
+        "stated_difference": "to-date total: correct only when grouped by date_month; grouped by a coarser period it is not the to-date value",
+        "table_name": "Fact_Sales",
+        "window": [
+          {
+            "order": "date_month",
+            "range": "cumulative"
+          },
+          {
+            "order": "date_year",
+            "range": "current"
+          }
+        ]
+      },
+      {
+        "dax_expression": "CALCULATE([Net Revenue], SAMEPERIODLASTYEAR(Dim_Calendar[date]))",
+        "helper_of": null,
+        "measure_name": "net_revenue_py",
+        "original_name": "Net Revenue PY",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "MEASURE(net_revenue)",
+        "stated_difference": "prior year: correct only when grouped by date_month and by no other time dimension",
+        "table_name": "Fact_Sales",
+        "window": {
+          "offset": "-1 year",
+          "order": "date_month",
+          "range": "current",
+          "semiadditive": "last"
+        }
+      },
+      {
+        "dax_expression": "DIVIDE([Net Revenue] - [Gross Revenue], [Gross Revenue])",
+        "helper_of": null,
+        "measure_name": "old_margin_pct",
+        "original_name": "Old Margin %",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Fact_Sales",
+        "source": "rule",
+        "sql_expr": "(CASE WHEN COALESCE(MEASURE(net_revenue), MEASURE(gross_revenue)) IS NOT NULL THEN (COALESCE(MEASURE(net_revenue), 0) - COALESCE(MEASURE(gross_revenue), 0)) END) / NULLIF(MEASURE(gross_revenue), 0)",
+        "stated_difference": "",
+        "table_name": "Fact_Sales",
+        "window": null
+      }
+    ],
+    "Sales_Targets": [
+      {
+        "dax_expression": "",
+        "helper_of": null,
+        "measure_name": "target_revenue",
+        "original_name": "target_revenue",
+        "pbi_kind": null,
+        "pbi_sources": [],
+        "proposed_allocation": "Sales_Targets",
+        "source": "rule",
+        "sql_expr": "SUM(COALESCE(source.target_revenue, 0))",
+        "stated_difference": "",
+        "table_name": "Sales_Targets",
+        "window": null
+      }
+    ]
+  },
+  "source_layer_ddl": {
+    "Fact_Sales": {
+      "ddl": "",
+      "error": "target view would overwrite the table it reads; use source_layer_naming 'src_prefix' or another schema",
+      "todo_steps": []
+    },
+    "Sales_Targets": {
+      "ddl": "",
+      "error": "target view would overwrite the table it reads; use source_layer_naming 'src_prefix' or another schema",
+      "todo_steps": []
+    }
+  },
+  "source_mquery": {
+    "Dim_Calendar": "SELECT date, year, month, year_month, period_label FROM main.kasal_bench_pbi.src_dim_calendar",
+    "Dim_Customer": "SELECT customer_key, customer_name, market_segment, nation, region FROM main.kasal_bench_pbi.src_dim_customer",
+    "Fact_Sales": "SELECT order_key, customer_key, order_date, order_status, region, SUM(quantity) AS quantity, SUM(gross_revenue) AS gross_revenue, SUM(net_revenue) AS net_revenue FROM main.kasal_bench_pbi.src_fact_sales GROUP BY order_key, customer_key, order_date, order_status, region",
+    "Sales_Targets": "SELECT region, year, SUM(target_revenue) AS target_revenue FROM main.kasal_bench_pbi.src_sales_targets GROUP BY region, year"
+  },
+  "source_transform_todos": {},
+  "specs_summary": {
+    "Fact_Sales": {
+      "measures": 9,
+      "untranslatable": 0,
+      "view_name": "mv_sales"
+    },
+    "Sales_Targets": {
+      "measures": 1,
+      "untranslatable": 0,
+      "view_name": "mv_sales_targets"
+    }
+  },
+  "sql": {
+    "Fact_Sales": "-- UC Metric View: mv_sales\n-- Fact table: Fact_Sales\n-- Source: main.kasal_bench_pbi.src_fact_sales\n-- Measures: 9 translated, 0 skipped\n-- Base: 3, DAX: 6, SWITCH: 0\n--\n-- Deploy via Databricks CLI:\n--   databricks metric-views create main.kasal_bench_pbi.mv_sales --yaml-file mv_sales.yml\n--\n-- Or via REST API:\n--   POST /api/2.0/unity-catalog/metric-views\n--   Body: {\"name\": \"main.kasal_bench_pbi.mv_sales\", \"yaml_body\": \"<contents of mv_sales.yml>\"}\n",
+    "Sales_Targets": "-- UC Metric View: mv_sales_targets\n-- Fact table: Sales_Targets\n-- Source: main.kasal_bench_pbi.src_sales_targets\n-- Measures: 1 translated, 0 skipped\n-- Base: 1, DAX: 0, SWITCH: 0\n--\n-- Deploy via Databricks CLI:\n--   databricks metric-views create main.kasal_bench_pbi.mv_sales_targets --yaml-file mv_sales_targets.yml\n--\n-- Or via REST API:\n--   POST /api/2.0/unity-catalog/metric-views\n--   Body: {\"name\": \"main.kasal_bench_pbi.mv_sales_targets\", \"yaml_body\": \"<contents of mv_sales_targets.yml>\"}\n"
+  },
+  "stats": {
+    "Dim_Calendar": {
+      "base": 0,
+      "cross_table": 0,
+      "dax": 0,
+      "original_mquery": "SELECT date, year, month, year_month, period_label FROM main.kasal_bench_pbi.src_dim_calendar",
+      "skip_category": "unknown",
+      "skip_reason": "unrecognized M source shape",
+      "skipped": true,
+      "total": 0,
+      "translated": 0,
+      "untranslatable": 0
+    },
+    "Dim_Customer": {
+      "base": 0,
+      "cross_table": 0,
+      "dax": 0,
+      "original_mquery": "SELECT customer_key, customer_name, market_segment, nation, region FROM main.kasal_bench_pbi.src_dim_customer",
+      "skip_category": "unknown",
+      "skip_reason": "unrecognized M source shape",
+      "skipped": true,
+      "total": 0,
+      "translated": 0,
+      "untranslatable": 0
+    },
+    "Fact_Sales": {
+      "artifacts": 0,
+      "base": 3,
+      "cross_table": 0,
+      "dax": 6,
+      "implicit_column": 0,
+      "manual_override": 0,
+      "skipped": false,
+      "switch": 0,
+      "total": 9,
+      "translated": 9,
+      "untranslatable": 0
+    },
+    "Sales_Targets": {
+      "artifacts": 0,
+      "base": 1,
+      "cross_table": 0,
+      "dax": 0,
+      "implicit_column": 0,
+      "manual_override": 0,
+      "skipped": false,
+      "switch": 0,
+      "total": 1,
+      "translated": 1,
+      "untranslatable": 0
+    },
+    "__unassigned__": {
+      "base": 0,
+      "cross_table": 1,
+      "dax": 0,
+      "skip_reason": "Unassigned (multi-table or no fact table refs)",
+      "skipped": true,
+      "total": 1,
+      "translated": 0,
+      "untranslatable": 1
+    }
+  },
+  "untranslatable_items": [],
+  "validation": {
+    "Fact_Sales": {
+      "evaluated": 9,
+      "valid": 6
+    },
+    "Sales_Targets": {
+      "evaluated": 1,
+      "valid": 1
+    }
+  },
+  "views_generated": 2,
+  "visual_usage_annotated_count": 0,
+  "yaml": {
+    "Fact_Sales": "version: '1.1'\n\nsource: main.kasal_bench_pbi.src_fact_sales\n\ncomment: |-\n  SALES \u2014 UC Metric View (Fact_Sales)\n  Auto-generated from MQuery Conversion Report + DAX translation.\n  \n  Source: src_fact_sales\n  Target catalog/schema: main.kasal_bench_pbi\n  \n  3 base measures (from MQuery SUM columns)\n  6 DAX-translated measures\n  0 untranslatable DAX measures (documented below)\n\n# \u2500\u2500\u2500 Joins \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\njoins:\n  - name: dim_customer\n    source: main.kasal_bench_pbi.src_dim_customer\n    \"on\": source.customer_key = dim_customer.customer_key\n  - name: dim_calendar\n    source: main.kasal_bench_pbi.src_dim_calendar\n    \"on\": source.order_date = dim_calendar.date\n\n# \u2500\u2500\u2500 Dimensions \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\ndimensions:\n  - name: date_month\n    expr: \"DATE_TRUNC('MONTH', TRY_CAST(dim_calendar.date AS DATE))\"\n    comment: \"Month of the calendar date. Prior-year and previous-period measures are read by it: group by it, and by no other time dimension.\"\n    display_name: Date Month\n  - name: date_year\n    expr: \"DATE_TRUNC('YEAR', TRY_CAST(dim_calendar.date AS DATE))\"\n    comment: \"Period of the calendar date, for to-date measures (year, quarter or month to date): they reset in it. Group by the month (or the day, for a month to date), and by no coarser time dimension.\"\n    display_name: Date Year\n\n# \u2500\u2500\u2500 Base Measures (3) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nmeasures:\n  - name: quantity\n    expr: SUM(COALESCE(source.quantity, 0))\n    comment: Quantity\n    display_name: Quantity\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  - name: gross_revenue\n    expr: SUM(COALESCE(source.gross_revenue, 0))\n    comment: Gross revenue\n    display_name: Gross Revenue\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  - name: net_revenue\n    expr: SUM(COALESCE(source.net_revenue, 0))\n    comment: Net revenue\n    display_name: Net Revenue\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  # \u2500\u2500\u2500 DAX-Translated Measures (6) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\n  - name: order_count\n    expr: COUNT(*)\n    comment: \"PBI: Order Count \u00b7 dax#f7fe550e \u2014 referenced by 1 measure\"\n    display_name: Order Count\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  - name: avg_order_value\n    expr: MEASURE(net_revenue) / NULLIF(MEASURE(order_count), 0)\n    comment: \"PBI: Avg Order Value \u00b7 dax#26296e78\"\n    display_name: Avg Order Value\n\n  - name: discount_pct\n    expr: 1 - MEASURE(net_revenue) / NULLIF(MEASURE(gross_revenue), 0)\n    comment: \"PBI: Discount % \u00b7 dax#848f1dcc\"\n    display_name: Discount Pct\n    format:\n      type: percentage\n      decimal_places:\n        type: exact\n        places: 2\n\n  - name: net_revenue_ytd\n    expr: (MEASURE(net_revenue))\n    window:\n      - order: date_month\n        range: cumulative\n      - order: date_year\n        range: current\n    comment: \"PBI: Net Revenue YTD \u00b7 dax#ccbd2187 \u00b7 to date: the running total of date_month from the start of each date_year. Group by date_month; grouped by a coarser period it is not the to-date value\"\n    display_name: Net Revenue Ytd\n\n  - name: net_revenue_py\n    expr: MEASURE(net_revenue)\n    window:\n      - order: date_month\n        range: current\n        offset: -1 year\n        semiadditive: last\n    comment: \"PBI: Net Revenue PY \u00b7 dax#b625b949 \u00b7 prior year: the value one year before each date_month. Group by date_month and by no other time dimension\"\n    display_name: Net Revenue Py\n\n  - name: old_margin_pct\n    expr: (CASE WHEN COALESCE(MEASURE(net_revenue), MEASURE(gross_revenue)) IS NOT NULL THEN (COALESCE(MEASURE(net_revenue), 0) - COALESCE(MEASURE(gross_revenue), 0)) END) / NULLIF(MEASURE(gross_revenue), 0)\n    comment: \"PBI: Old Margin % \u00b7 dax#d10d3a0e\"\n    display_name: Old Margin Pct\n    format:\n      type: percentage\n      decimal_places:\n        type: exact\n        places: 2\n\n",
+    "Sales_Targets": "version: '1.1'\n\nsource: main.kasal_bench_pbi.src_sales_targets\n\ncomment: |-\n  SALES_TARGETS \u2014 UC Metric View (Sales_Targets)\n  Auto-generated from MQuery Conversion Report + DAX translation.\n  \n  Source: src_sales_targets\n  Target catalog/schema: main.kasal_bench_pbi\n  \n  1 base measures (from MQuery SUM columns)\n  0 DAX-translated measures\n  0 untranslatable DAX measures (documented below)\n\n# \u2500\u2500\u2500 Base Measures (1) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nmeasures:\n  - name: target_revenue\n    expr: SUM(COALESCE(source.target_revenue, 0))\n    comment: Target revenue\n    display_name: Target Revenue\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n",
+    "none_allocated_measures": "version: '1.1'\n\nsource: TODO.none_allocated.measures_span_multiple_facts\n\ncomment: |-\n  NONE-ALLOCATED MEASURES (none_allocated_measures) \u2014 catch-all so nothing is dropped.\n  PBI measures that did not land on any fact view are gathered here: the ones we could translate are emitted as measures below (best-effort); the rest are documented as comments with their DAX + reason. Visual / formatting / slicer measures are listed with that reason \u2014 they have no metric-view or Genie form.\n  These reference columns across multiple facts, so `source:` is a placeholder \u2014 treat this file as a reconciliation worklist, not a deployable view.\n  0 best-effort translated \u00b7 1 documented.\n\n# \u2500\u2500\u2500 Base Measures (1) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n\nmeasures:\n  - name: _documented_only_placeholder\n    expr: COUNT(1)\n    comment: Documented only placeholder\n    display_name: Documented Only Placeholder\n    format:\n      type: number\n      decimal_places:\n        type: max\n        places: 2\n\n  # \u2500\u2500\u2500 Not emitted as measures (1) \u2014 grouped by reason \u2500\u2500\u2500\n  #\n  # [complex DAX \u2014 needs manual translation] (1) \u2014 DIVIDE sub-expression not translatable \u00b7 cross-fact: columns span ['Fact_Sales', 'Sales_Targets']; shared grain ['region'] \u2014 home on a shared-grain view/column\n  #   - Revenue vs Target %\n  #       DAX:\n  #         DIVIDE([Net Revenue], SUM(Sales_Targets[target_revenue]))\n"
+  },
+  "zero_view_diagnosis": null
+}
