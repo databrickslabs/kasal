@@ -7,7 +7,8 @@ This service manages execution status operations:
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,9 +22,12 @@ if TYPE_CHECKING:
     from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
-async def _on_private_connection(operation: Any) -> Any:
+async def _on_private_connection(
+    operation: Callable[[AsyncSession], Awaitable[_T]],
+) -> _T:
     """Run ``operation`` on a session whose connection no other session shares.
 
     The deferred run name is written by a background task, after an LLM call, while the run

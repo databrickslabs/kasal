@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from typing import TypedDict
 
 import yaml
 
@@ -79,11 +80,16 @@ def _refused(name: str) -> bool:
     return bool(re.search(r"[ ,;{}()\n\t=]", name))
 
 
+def _items(value: object) -> list[object]:
+    """``value`` when it is a list, else ``[]``."""
+    return list(value) if isinstance(value, list) else []
+
+
 def _texts(spec: Mapping[str, object]) -> list[tuple[str, str]]:
     """``(what, SQL text)`` of every expression of a metric-view YAML."""
     out: list[tuple[str, str]] = []
     for kind in ("dimensions", "measures"):
-        for item in spec.get(kind) or []:
+        for item in _items(spec.get(kind)):
             if isinstance(item, Mapping):
                 out.append(
                     (f"{kind[:-1]} {item.get('name')}", str(item.get("expr") or ""))
@@ -96,12 +102,12 @@ def _texts(spec: Mapping[str, object]) -> list[tuple[str, str]]:
 def _joins(spec: Mapping[str, object]) -> list[Mapping[str, object]]:
     """Every join of the YAML, nested ones (a join of a join) included."""
     out: list[Mapping[str, object]] = []
-    pending = list(spec.get("joins") or [])
+    pending = _items(spec.get("joins"))
     while pending:
         join = pending.pop(0)
         if isinstance(join, Mapping):
             out.append(join)
-            pending.extend(join.get("joins") or [])
+            pending.extend(_items(join.get("joins")))
     return out
 
 
@@ -171,9 +177,18 @@ def check_view(
     return problems, sorted(set(unchecked))
 
 
+class SourceColumnCheck(TypedDict):
+    """The report of ``check_source_layer_references``."""
+
+    views_checked: int
+    problems: dict[str, list[str]]
+    source_layer: list[str]
+    unchecked_sources: list[str]
+
+
 def check_source_layer_references(
     yaml_by_view: Mapping[str, object], ddl_map: Mapping[str, object]
-) -> dict[str, object]:
+) -> SourceColumnCheck:
     """The read-mode consistency report: ``{views_checked, problems: {view: [...]},
     source_layer: [...], unchecked_sources: [...]}``. ``problems`` is empty when every
     reference resolves (as far as the DDL shows the columns)."""

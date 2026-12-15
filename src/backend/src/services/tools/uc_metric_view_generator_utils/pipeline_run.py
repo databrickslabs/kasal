@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, TypedDict
 
 from .model_inputs import ParsedModelInputs
 from .previous_run_pins import (
@@ -77,9 +77,16 @@ def _without_pins(config: dict, dropped: set) -> dict:
     return {**config, "manual_overrides": kept}
 
 
+class SourceColumnInputs(TypedDict):
+    """``run_pipeline``'s source-column keyword arguments."""
+
+    source_columns_json: object
+    declare_source_columns: bool
+
+
 def source_column_inputs(
     source_columns_json: object, kwargs: Mapping[str, object]
-) -> dict[str, object]:
+) -> SourceColumnInputs:
     """``run_pipeline``'s source-column arguments for one generator call.
 
     The reconciliation loop reads the deployed views' columns itself and passes them in; its

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from typing import Optional
 
 _HEADER_END = re.compile(r"\nAS\n")
 _IDENT = r"(?:`(?:[^`]|``)+`|[A-Za-z_]\w*)"
@@ -202,7 +203,7 @@ _JOIN_CONDITION = re.compile(r"\b(?:ON|USING)\b", re.IGNORECASE)
 _SOURCE_ALIAS = re.compile(rf"(?:\bAS\s+|\s)(?P<alias>{_IDENT})\s*$", re.IGNORECASE)
 
 #: A FROM item: its alias (lower case, "" for none) and its columns (None when unknown).
-Source = tuple[str, "list[str] | None"]
+Source = tuple[str, Optional[list[str]]]
 
 
 def _one_source(text: str, ctes: dict[str, str], depth: int) -> Source:
@@ -210,10 +211,10 @@ def _one_source(text: str, ctes: dict[str, str], depth: int) -> Source:
     text = text.strip()
     mask = _mask(text)
     if re.match(r"(?i)VALUES\b", text):
-        alias = _VALUES_ALIAS.search(text)
-        if alias is None:
+        values = _VALUES_ALIAS.search(text)
+        if values is None:
             return "", None
-        return "", _column_list(alias.group("cols") or alias.group("bare") or "")
+        return "", _column_list(values.group("cols") or values.group("bare") or "")
     if text.startswith("("):
         close = mask.find(")")
         rest = text[close + 1 :]

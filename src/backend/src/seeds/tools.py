@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.session import async_session_factory
 from src.models.group_tool import GroupTool
@@ -590,7 +591,7 @@ def _refresh_global_tool(
     tool.updated_at = datetime.now().replace(tzinfo=None)
 
 
-def _seed_session() -> Any:
+def _seed_session() -> AsyncSession:
     """A session of the factory as it is now, on a connection of its own on local SQLite.
 
     The seeders run in the background while the server (or the in-process SDK) serves. On

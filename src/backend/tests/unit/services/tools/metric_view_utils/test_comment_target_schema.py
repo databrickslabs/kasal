@@ -1,9 +1,8 @@
 """A metric view's comment names the catalog and schema it is written to.
 
-The line was built from the fact's SOURCE table: a live run's views (written to
-``david_test_metrics.kasal_e2e_20261215``) said ``Target catalog/schema:
-david_test_metrics.udm_datamart_fm``, the schema of a table the model reads. It is now the
-target of the emit."""
+The line was built from the fact's SOURCE table: a live run's views, written to the run's
+scratch schema, named the schema of a warehouse table the model reads. It is now the target
+of the emit."""
 
 import yaml
 

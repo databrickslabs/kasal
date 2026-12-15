@@ -840,9 +840,7 @@ class UCMetricViewGeneratorTool(BaseTool):
         )
         retargeted = retarget_config(config, catalog, schema)  # made for another target
         # The whole M per table, before the M → SQL recovery; row limits: source_approximation.
-        mquery_entries = restore_full_mquery(
-            apply_source_option(mquery_entries, config), config
-        )
+        mquery_entries = restore_full_mquery(apply_source_option(mquery_entries, config), config)
         raw_source_by_name = capture_raw_sources(mquery_entries)
         m_recovery = recover_raw_m_sources(
             mquery_entries,

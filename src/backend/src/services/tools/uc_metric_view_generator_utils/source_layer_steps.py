@@ -9,6 +9,7 @@ fail-open step so an error here never costs the views themselves.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,9 @@ from src.services.tools.metric_view_utils.source_layer_binding import (
 if TYPE_CHECKING:
     from src.services.tools.metric_view_utils.data_classes import TableInfo
     from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
+    from src.services.tools.metric_view_utils.source_layer_check import (
+        SourceColumnCheck,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +39,7 @@ class SourceLayerOutputs:
     read_mode: bool = False
     # Read mode: every metric-view reference checked against the columns the layer's DDL
     # declares (``source_layer_check``); {} otherwise.
-    source_column_check: dict = field(default_factory=dict)
+    source_column_check: Mapping[str, object] = field(default_factory=dict)
 
     def answer(self) -> dict:
         """The generator's answer keys this step builds."""
@@ -48,7 +52,7 @@ class SourceLayerOutputs:
         }
 
 
-def checked_references(yaml_output: dict, ddl: dict) -> dict:
+def checked_references(yaml_output: dict, ddl: dict) -> SourceColumnCheck:
     """``check_source_layer_references`` of the emitted views, logged per view with a problem."""
     from src.services.tools.metric_view_utils.source_layer_check import (
         check_source_layer_references,
