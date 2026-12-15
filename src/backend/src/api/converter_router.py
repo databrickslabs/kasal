@@ -131,6 +131,12 @@ async def get_latest_history_with_output(
     output_fields: Optional[str] = Query(
         None, description="Comma-separated output_data keys to return; omit for all"
     ),
+    include_input_data: bool = Query(
+        True, description="False omits input_data from the row"
+    ),
+    input_fields: Optional[str] = Query(
+        None, description="Comma-separated input_data keys to return; omit for all"
+    ),
 ) -> Optional[ConversionHistoryResponse]:
     """Read one row's output in a single call instead of scanning the list."""
     return await service.get_latest_history_with_output(
@@ -138,6 +144,8 @@ async def get_latest_history_with_output(
         target_format=target_format,
         has_output=_parse_output_keys(has_output, "has_output"),
         output_fields=_parse_output_keys(output_fields, "output_fields"),
+        include_input_data=include_input_data,
+        input_fields=_parse_output_keys(input_fields, "input_fields"),
     )
 
 

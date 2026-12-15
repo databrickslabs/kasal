@@ -170,24 +170,67 @@ async def test_without_tenant_returns_null_without_querying(repo):
 async def test_projection_cuts_payload_bytes_against_full_row(service, repo):
     """
     Before: a caller that needed only the YAML read the whole row by id
-    (yaml + sql + stats). After: one call returns only the YAML.
+    (output_data and input_data). After: one call returns only the YAML.
     """
+    input_payload = {"measures": [{"dax": "SUM(t[a])"}], "other": "z" * 300000}
     full_row = _row(
-        output_data={"yaml": YAML_PAYLOAD, "sql": SQL_PAYLOAD, "stats": {"n": 1}}
+        output_data={"yaml": YAML_PAYLOAD, "sql": SQL_PAYLOAD, "stats": {"n": 1}},
     )
+    full_row.input_data = input_payload
     repo.find_newest_with_output.return_value = full_row
 
     before_bytes = len(
         ConversionHistoryResponse.model_validate(full_row).model_dump_json().encode()
     )
     projected = await service.get_latest_history_with_output(
-        "run-1", target_format="uc_metrics", has_output=["yaml"], output_fields=["yaml"]
+        "run-1",
+        target_format="uc_metrics",
+        has_output=["yaml"],
+        output_fields=["yaml"],
+        include_input_data=False,
     )
     after_bytes = len(projected.model_dump_json().encode())
 
     yaml_bytes = len(json.dumps(YAML_PAYLOAD).encode())
     sql_bytes = len(json.dumps(SQL_PAYLOAD).encode())
+    input_bytes = len(json.dumps(input_payload).encode())
     assert set(projected.output_data) == {"yaml"}
+    assert projected.input_data is None
     assert after_bytes < before_bytes
     assert after_bytes <= yaml_bytes + 1024  # the row envelope is small
-    assert before_bytes - after_bytes >= sql_bytes - 1024
+    assert before_bytes - after_bytes >= sql_bytes + input_bytes - 1024
+
+
+@pytest.mark.asyncio
+async def test_input_fields_keeps_only_the_named_input_keys(service, repo):
+    full_row = _row(output_data={"yaml": {"a": 1}})
+    full_row.input_data = {"measures": [{"dax": "x"}], "other": "z" * 1000}
+    repo.find_newest_with_output.return_value = full_row
+
+    projected = await service.get_latest_history_with_output(
+        "run-1", input_fields=["measures"]
+    )
+
+    assert projected.input_data == {"measures": [{"dax": "x"}]}
+
+
+def test_router_passes_input_options_through(client, repo):
+    repo.find_newest_with_output.return_value = _row(output_data={"yaml": {"a": 1}})
+
+    response = client.get(
+        URL,
+        params={
+            "execution_id": "run-1",
+            "include_input_data": "false",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["input_data"] is None
+
+
+def test_router_rejects_invalid_input_fields(client, repo):
+    response = client.get(URL, params={"execution_id": "run-1", "input_fields": "a b"})
+
+    assert response.status_code == 400
+    repo.find_newest_with_output.assert_not_called()

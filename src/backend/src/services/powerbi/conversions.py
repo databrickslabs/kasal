@@ -265,6 +265,8 @@ class ConverterService:
         target_format: Optional[str] = None,
         has_output: Optional[List[str]] = None,
         output_fields: Optional[List[str]] = None,
+        include_input_data: bool = True,
+        input_fields: Optional[List[str]] = None,
     ) -> Optional[ConversionHistoryResponse]:
         """
         Newest history row of a run that carries output, in one call.
@@ -275,9 +277,11 @@ class ConverterService:
             has_output: Top-level output keys; the newest row where any is
                 non-empty is returned. Omit to return the newest row.
             output_fields: Top-level output keys to return. Omit for all.
+            include_input_data: False drops input_data from the row.
+            input_fields: Top-level input_data keys to return. Omit for all.
 
         Returns:
-            The row (output_data projected to ``output_fields``), or None
+            The row with output_data and input_data projected, or None
         """
         group_id = self._primary_group_id()
         if not group_id:
@@ -299,6 +303,15 @@ class ConverterService:
                 key: value
                 for key, value in response.output_data.items()
                 if key in wanted
+            }
+        if not include_input_data:
+            response.input_data = None
+        elif input_fields is not None and isinstance(response.input_data, dict):
+            wanted_inputs = set(input_fields)
+            response.input_data = {
+                key: value
+                for key, value in response.input_data.items()
+                if key in wanted_inputs
             }
         return response
 
