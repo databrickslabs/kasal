@@ -220,7 +220,8 @@ lakebase:
 - `shared: true` (the default) sets up the shared owner role, see
   [Several apps, one schema](#several-apps-one-schema). With `false` the deploy
   leaves the role alone; the app still uses `kasal_shared` unless
-  `KASAL_DB_OWNER_ROLE` is empty.
+  `KASAL_DB_OWNER_ROLE` is empty. It does not switch an app back to its earlier
+  schema; see [Database schema](#database-schema).
 
 Every step is idempotent and runs on every deploy; `--dry-run` reports the plan
 without changing anything.
@@ -247,6 +248,15 @@ own service principal. Apps therefore share the schema by acting as one
 - **A fixed name:** set `KASAL_DB_SCHEMA` (a lower-case identifier) to choose
   the schema. Startup refuses, with the fix in the message, a schema owned by a
   role this app cannot act as, and a database where it may not create schemas.
+- **Back to the schema used before sharing:** set `KASAL_DB_SCHEMA` to that
+  schema's name (usually `kasal`) and keep `KASAL_DB_OWNER_ROLE` as it is. The
+  switch to sharing handed that schema to `kasal_owner` too, so the app still
+  acts as that role and serves the earlier data; `kasal_shared` stays as it was.
+  Neither `lakebase.shared: false` (it only stops the deploy from setting up the
+  role) nor an empty `KASAL_DB_OWNER_ROLE` (that builds a new, empty
+  `kasal_<16 hex characters>`) goes back. `src/deploy.py` does not pass
+  environment variables, so set the variable in `app.yaml`. Checked on a
+  deployed app on 2026-12-15: no rows lost in either schema.
 - **Outside Databricks Apps** the schema is `kasal`, as before.
 
 ### Several apps, one schema
