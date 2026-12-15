@@ -191,3 +191,17 @@ def add_notes(
     if warning:  # a headless run lists it under tool_warnings
         found = output.get("warnings")
         output["warnings"] = [*(found if isinstance(found, list) else []), warning]
+
+
+_TARGET_LINE = re.compile(r"(?m)^Target catalog/schema: .*$")
+
+
+def with_target_line(comment: str, catalog: str, schema: str) -> str:
+    """``comment`` with its ``Target catalog/schema:`` line naming ``catalog.schema``.
+
+    The line was written from the fact's source table when the view was planned, so a view
+    written to another schema named the schema of a table it reads. The emit knows the target.
+    """
+    return _TARGET_LINE.sub(
+        lambda _m: f"Target catalog/schema: {catalog}.{schema}", comment or ""
+    )

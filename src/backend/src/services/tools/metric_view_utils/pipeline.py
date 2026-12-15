@@ -37,6 +37,7 @@ from .artifact_cascade import (
     group_by_table,
 )
 from .calc_column_views import translated_calc_names
+from .config_target import with_target_line
 from .data_classes import MetricViewSpec, ScanTableInfo, TableInfo, TranslationResult
 from .dax_translator import DaxTranslator
 from .dax_var_chain import extract_divide_args, resolve_var_chain
@@ -1434,8 +1435,10 @@ class MetricViewPipeline:
             meas_meta = self._measure_metadata.get(table_key, {})
             dim_order = self.metadata_gen.get_dimension_order(table_key)
             findings: list[tuple[str, ReplacingFilter]] = []
+            emitted = emit_specs.get(table_key, spec)
+            emitted.comment = with_target_line(emitted.comment, catalog, schema)
             result[table_key] = emit_yaml(
-                emit_specs.get(table_key, spec),
+                emitted,
                 findings=findings,
                 measure_metadata=meas_meta,
                 dimension_metadata=dim_meta,
