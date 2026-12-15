@@ -56,7 +56,6 @@ if __package__:
     from .calculation_groups import derive_calculation_groups
     from .custom_function_resolution import derive_fx_otckpi_resolutions
     from .fabric_definition import (
-        ModelDefinition,
         fetch_model_tmdl,
         fetch_report_parts,
     )
@@ -116,7 +115,6 @@ else:
     send_with_throttle_retry = _http_retry_mod.send_with_throttle_retry
     fetch_report_parts = _fabric_mod.fetch_report_parts
     fetch_model_tmdl = _fabric_mod.fetch_model_tmdl
-    ModelDefinition = _fabric_mod.ModelDefinition
     derive_switch_decompositions = _switch_mod.derive_switch_decompositions
     derive_geo_switch_decompositions = _switch_mod.derive_geo_switch_decompositions
     _resolve_referenced_measure_dax = _switch_mod._resolve_referenced_measure_dax
@@ -173,15 +171,10 @@ def get_token(tenant_id: str, client_id: str, client_secret: str) -> str:
 def fetch_tmdl(fabric_token: str, workspace_id: str, dataset_id: str) -> Any:
     """The semantic model's TMDL definition (``fabric_definition.ModelDefinition``): its
     ``{path, payload}`` parts, or why there are none and whether that may pass. A transient
-    failure is asked again (``fetch_model_tmdl``) before it is given up."""
-    try:
-        return fetch_model_tmdl(
-            fabric_token, _pbi_id(workspace_id), _pbi_id(dataset_id)
-        )
-    except (
-        Exception
-    ) as error:  # noqa: BLE001 — reported, never raised: the TMDL is optional
-        return ModelDefinition(None, f"TMDL getDefinition: {type(error).__name__}")
+    failure is asked again (``fetch_model_tmdl``) before it is given up. Never raises; an
+    id that is not one path segment is refused before any request (``post_definition``).
+    """
+    return fetch_model_tmdl(fabric_token, workspace_id, dataset_id)
 
 
 def fetch_tmdl_parts(

@@ -237,10 +237,12 @@ def fetch_model_tmdl(token: str, workspace_id: str, dataset_id: str) -> ModelDef
                 return ModelDefinition(None, reason)
         except requests.RequestException as error:
             reason = f"{label}: {type(error).__name__}"
-        except (
-            ValueError
-        ) as error:  # a URL that is not one item's, an answer that is no JSON
+        except ValueError as error:
+            # A URL that is not one item's getDefinition, or an answer that is no JSON.
             return ModelDefinition(None, f"{label}: {error}"[:_ERROR_TEXT_CHARS])
+        except Exception as error:  # noqa: BLE001 — reported, never raised
+            logger.debug("%s failed", label, exc_info=True)
+            return ModelDefinition(None, f"{label}: {type(error).__name__}")
         if attempt < MODEL_DEFINITION_ATTEMPTS:
             wait = _MODEL_RETRY_WAIT_S * attempt
             logger.warning(

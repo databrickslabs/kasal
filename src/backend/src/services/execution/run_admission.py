@@ -493,7 +493,9 @@ def relaunches_same_execution(
     ``resume_from_execution_id`` to it; a checkpoint resume creates a NEW
     execution, so its id differs and it takes no one's slot.
     """
-    return bool(config) and config.get("resume_from_execution_id") == execution_id
+    if not config:
+        return False
+    return config.get("resume_from_execution_id") == execution_id
 
 
 def stopped_while_queued(execution_id: str) -> Dict[str, Any]:
