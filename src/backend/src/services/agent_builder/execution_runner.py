@@ -7,6 +7,7 @@ the execution lifecycle.
 
 import asyncio
 import logging
+import traceback
 from typing import Any, Dict, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -118,8 +119,6 @@ async def run_crew_in_process(
         # Write to file directly as fallback
         with open(f"/tmp/run_crew_error_{execution_id[:8]}.log", "w") as f:
             f.write(f"Error at start of run_crew_in_process: {e}\n")
-            import traceback
-
             f.write(traceback.format_exc())
 
     # Ensure status is RUNNING. API-created records are born RUNNING, so this
