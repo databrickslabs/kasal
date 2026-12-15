@@ -265,3 +265,73 @@ class TestEveryEntryIsSourced:
         capability = model_capability("databricks-gpt-5")
         assert capability is not None
         assert capability.returns_text is False
+
+
+class TestDecember2026Models:
+    """Measured 2026-12-15 against the live endpoints, on the route Kasal uses
+    (Responses API for GPT-6.1, Unity Gateway for the system.ai.* models)."""
+
+    @pytest.mark.parametrize(
+        "model,expected",
+        [
+            # Databricks documents low/medium/high; xhigh/max are not offered.
+            ("databricks-claude-haiku-5-5", ("low", "medium", "high")),
+            ("databricks-claude-sonnet-5-5", ("low", "medium", "high", "xhigh", "max")),
+            ("system.ai.claude-fable-5-2", ("low", "medium", "high", "xhigh", "max")),
+            # Responses API: Sol rejects "none", Terra accepts it.
+            ("databricks-gpt-6-1-sol", ("low", "medium", "high", "xhigh", "max")),
+            (
+                "databricks-gpt-6-1-terra",
+                ("none", "low", "medium", "high", "xhigh", "max"),
+            ),
+            ("databricks-grok-4-7", ("low", "medium", "high", "xhigh")),
+            ("system.ai.glm-5-4", ("low", "high", "max")),
+            ("system.ai.kimi-k3-1-pro", ("none", "low", "high", "max")),
+            (
+                "system.ai.deepseek-v4-1-flash-1017",
+                ("none", "low", "high", "xhigh", "max"),
+            ),
+            # The gateway 400s on reasoning_effort at any value, as on Argon.
+            ("system.ai.gemini-4-neon", ()),
+            ("system.ai.gemini-4-carbon", ()),
+            ("system.ai.gemini-4-hydrogen", ()),
+        ],
+    )
+    def test_scale(self, model, expected):
+        assert allowed_efforts(model) == expected
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "databricks-claude-haiku-5-5",
+            "databricks-claude-sonnet-5-5",
+            "system.ai.claude-fable-5-2",
+            "databricks-gpt-6-1-sol",
+            "databricks-gpt-6-1-terra",
+            "system.ai.gemini-4-neon",
+            "system.ai.gemini-4-carbon",
+            "system.ai.gemini-4-hydrogen",
+        ],
+    )
+    def test_temperature_is_never_sent_where_it_400s(self, model):
+        from src.utils.model_config import model_rejects_temperature
+
+        assert "temperature" in refused_params(model)
+        assert model_rejects_temperature(model)
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "databricks-grok-4-7",
+            "system.ai.glm-5-4",
+            "system.ai.kimi-k3-1-pro",
+            "system.ai.deepseek-v4-1-flash-1017",
+        ],
+    )
+    def test_temperature_is_kept_where_it_is_accepted(self, model):
+        assert "temperature" not in refused_params(model)
+
+    def test_haiku_5_5_takes_adaptive_thinking(self):
+        assert reasoning_style("databricks-claude-haiku-5-5") is (
+            ReasoningStyle.ADAPTIVE_EFFORT
+        )

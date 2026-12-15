@@ -13,7 +13,7 @@ import { isRedactedReasoning, reasoningText, REASONING_VISIBLE_MODELS } from '..
  * them and there is one component to change.
  *
  * Renders NOTHING when there is no reasoning text. Three cases produce content:
- *  - unprompted: the gemini-3.x family (with `reasoning_effort`), inkling, kimi
+ *  - unprompted: the gemini-3.x family (with `reasoning_effort`)
  *  - opt-in: any Claude with Extended Thinking enabled on the model, which makes
  *    the transport send `thinking` + `display: "summarized"`
  *  - the REDACTED sentinel, when a reasoning block arrived carrying only an

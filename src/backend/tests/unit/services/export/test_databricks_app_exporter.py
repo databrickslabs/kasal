@@ -467,6 +467,8 @@ class TestDatabricksAppExporter:
         uses_responses = namespace["_uses_responses_api"]
 
         supported = {
+            "databricks-gpt-6-1-sol",
+            "databricks-gpt-6-1-terra",
             "databricks-gpt-6-astra",
             "databricks-gpt-5-6-sol",
             "databricks-gpt-5-6-terra",
@@ -479,13 +481,11 @@ class TestDatabricksAppExporter:
             "databricks-gpt-5-3-codex",
             "databricks-gpt-5-2",
             "databricks-gpt-5-1",
-            "databricks-gpt-5",
-            "databricks-gpt-5-mini",
-            "databricks-gpt-5-nano",
         }
         assert all(uses_responses(model) for model in supported)
         assert uses_responses("databricks/databricks-gpt-6-astra")
         assert not uses_responses("databricks-gpt-oss-120b")
+        assert not uses_responses("databricks-gpt-5")  # retired 2026-12-11
         assert not uses_responses("custom-gpt-5-endpoint")
         assert 'api="responses"' in agent
 

@@ -612,8 +612,6 @@ class TestAuditedDatabricksModels:
     CURRENT_ADDED = (
         "databricks-claude-fable-5-1",
         "databricks-claude-opus-5-5",
-        "databricks-deepseek-v4-flash-0731",
-        "databricks-deepseek-v4-pro-0813",
         "databricks-gemini-3-7-flash",
         "databricks-gemini-3-8-flash",
         "databricks-gemini-4-argon",
@@ -826,3 +824,70 @@ class TestEveryModelDeclaresAnOutputCeiling:
         }
 
         assert over == {}, f"max_output_tokens exceeds context_window for: {over}"
+
+
+class TestDecember2026DatabricksModels:
+    """The 2026-12-15 audit: Databricks' retired-models policy and supported-models
+    page, with every new model probed through the path Kasal calls it on."""
+
+    RETIRED = (
+        "databricks-gpt-5",
+        "databricks-gpt-5-mini",
+        "databricks-gpt-5-nano",
+        "databricks-gemini-3-6-flash",
+        "databricks-deepseek-v4-flash-0731",
+        "databricks-deepseek-v4-pro-0813",
+        "databricks-inkling",
+        "databricks-kimi-k2-7-code",
+    )
+    #: Served on /serving-endpoints: the endpoint name is the served name.
+    SERVING_ENDPOINTS = {
+        "databricks-claude-haiku-5-5": (1000000, 128000),
+        "databricks-claude-sonnet-5-5": (1000000, 128000),
+        "databricks-gpt-6-1-sol": (1050000, 128000),
+        "databricks-gpt-6-1-terra": (1050000, 128000),
+        "databricks-grok-4-7": (500000, 128000),
+    }
+    #: "Available only via Unity Gateway": served by model service name.
+    GATEWAY_ONLY = {
+        "databricks-claude-fable-5-2": (1000000, 128000),
+        "databricks-deepseek-v4-1-flash-1017": (1048576, 384000),
+        "databricks-gemini-4-carbon": (1048576, 65536),
+        "databricks-gemini-4-hydrogen": (1048576, 65536),
+        "databricks-gemini-4-neon": (1048576, 65536),
+        "databricks-glm-5-4": (1048576, 262144),
+        "databricks-kimi-k3-1-pro": (1048576, 131072),
+    }
+
+    def test_retired_models_leave_the_catalogue_and_seeded_databases(self):
+        for key in self.RETIRED:
+            assert key not in DEFAULT_MODELS
+            assert key in REMOVED_MODEL_KEYS
+
+    def test_new_serving_endpoint_models_are_seeded_by_endpoint_name(self):
+        for key, (context, output) in self.SERVING_ENDPOINTS.items():
+            config = DEFAULT_MODELS[key]
+            assert config["name"] == key
+            assert config["provider"] == "databricks"
+            assert (config["context_window"], config["max_output_tokens"]) == (
+                context,
+                output,
+            )
+            assert key not in REMOVED_MODEL_KEYS
+
+    def test_gateway_only_models_are_seeded_by_model_service_name(self):
+        for key, (context, output) in self.GATEWAY_ONLY.items():
+            config = DEFAULT_MODELS[key]
+            assert config["name"] == "system.ai." + key.removeprefix("databricks-")
+            assert config["provider"] == "databricks"
+            assert (config["context_window"], config["max_output_tokens"]) == (
+                context,
+                output,
+            )
+            assert key not in REMOVED_MODEL_KEYS
+
+    def test_deepseek_output_stays_under_the_gateway_cap(self):
+        """The gateway refuses DeepSeek's published 384K (393,216): 384,000 is
+        the largest max_tokens it accepts."""
+        config = DEFAULT_MODELS["databricks-deepseek-v4-1-flash-1017"]
+        assert config["max_output_tokens"] == 384000

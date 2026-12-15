@@ -618,6 +618,8 @@ class TestConfigureCrewaiLlm:
     @pytest.mark.parametrize(
         "model_name",
         [
+            "databricks-gpt-6-1-sol",
+            "databricks-gpt-6-1-terra",
             "databricks-gpt-6-astra",
             "databricks-gpt-5-6-sol",
             "databricks-gpt-5-6-terra",
@@ -630,9 +632,6 @@ class TestConfigureCrewaiLlm:
             "databricks-gpt-5-3-codex",
             "databricks-gpt-5-2",
             "databricks-gpt-5-1",
-            "databricks-gpt-5",
-            "databricks-gpt-5-mini",
-            "databricks-gpt-5-nano",
         ],
     )
     async def test_databricks_responses_api_models(self, model_name):
