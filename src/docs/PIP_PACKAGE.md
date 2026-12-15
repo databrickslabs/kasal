@@ -197,6 +197,7 @@ An upgrade replaces the package and leaves your data alone:
 - **The server's data directory** (`~/.kasal`, or `--data-dir`) keeps its SQLite database. The app does not run migrations at startup; it creates missing tables and then runs the schema self-heal steps (`src/backend/src/db/self_heal/`), which add what a newer version needs to an existing database.
 - **A headless project's data directory** (`.kasal` next to `kasal.yml`) is treated the same way. It holds nothing you cannot recreate: every run imports its crew or flow file again, updating what is there in place. Deleting it gives the next run a fresh database.
 - **Your project files** (`kasal.yml`, `crews/`, `flows/`) are never touched by an upgrade. `kasal init` refuses to overwrite them unless you pass `--force`.
+  So a changed default of the scaffold reaches new projects only. For example the scaffold's `deploy` and `benchmark_deploy` runs now have `timeout_minutes: 120` (was 30, too short to create a source layer of dozens of materialized views); raise it in a `kasal.yml` made before.
 
 ## Uninstall
 
