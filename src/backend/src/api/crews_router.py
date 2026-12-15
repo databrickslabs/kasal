@@ -99,6 +99,8 @@ def _crew_to_response(crew: Crew, secrets_visible: bool = True) -> CrewResponse:
         memory=getattr(crew, "memory", True),
         verbose=getattr(crew, "verbose", True),
         max_rpm=getattr(crew, "max_rpm", None),
+        group_id=getattr(crew, "group_id", None),
+        created_by_email=getattr(crew, "created_by_email", None),
     )
 
 
