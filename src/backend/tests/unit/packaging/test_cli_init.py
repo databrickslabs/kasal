@@ -27,6 +27,18 @@ def scaffold(tmp_path: Path) -> Path:
     return tmp_path / "project"
 
 
+def fill_warehouse(project: Path) -> None:
+    """A real deploy (benchmark_deploy: dry_run: false) is valid only with a warehouse.
+
+    The fresh scaffold leaves warehouse_id empty, so validation names the block;
+    these tests check the rest of the scaffold, so they fill it in first.
+    """
+    path = project / "kasal.yml"
+    text = path.read_text()
+    assert text.count('warehouse_id: ""') == 1
+    path.write_text(text.replace('warehouse_id: ""', 'warehouse_id: "wh-test"'))
+
+
 def test_examples_come_from_the_checkout_when_no_wheel_carries_them() -> None:
     examples = cli.examples_dir()
 
@@ -183,6 +195,7 @@ def test_the_template_names_only_files_that_init_writes(scaffold: Path) -> None:
         "dashboard_mapping",
         "dashboard_publish",
         "benchmark",
+        "benchmark_deploy",
         "benchmark_check",
         "pipeline",
         "dashboard",
@@ -292,6 +305,7 @@ def test_the_fresh_scaffold_can_run_and_says_what_is_still_an_example(
     """Fresh from `init` nothing blocks: secrets are named under `secrets.keys`
     and each file a run reads is written by the run before it. What is left is
     advice, and it names what the user has not made theirs yet."""
+    fill_warehouse(scaffold)
     settings = load_settings(scaffold / "kasal.yml", env={})
 
     problems = validation.validate(settings)
@@ -355,11 +369,12 @@ def test_a_run_on_its_own_needs_the_file_of_the_run_before_it(scaffold: Path) ->
 def test_the_cli_accepts_the_scaffold(
     scaffold: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    fill_warehouse(scaffold)
     assert code_of(["validate", "-f", str(scaffold / "kasal.yml")]) == 0
     captured = capsys.readouterr()
     assert (
         "OK: config, generate, deploy, dashboard_report, dashboard_mapping, "
-        "dashboard_publish, benchmark, benchmark_check, pipeline, dashboard"
+        "dashboard_publish, benchmark, benchmark_deploy, benchmark_check, pipeline, dashboard"
         in captured.out
     )
     assert "warning: " in captured.err
@@ -372,6 +387,7 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
         .replace("    client_secret: client-secret\n", "")
     )
     (scaffold / "kasal.yml").write_text(text)
+    fill_warehouse(scaffold)
     settings = load_settings(scaffold / "kasal.yml", env={})
 
     problems = [p for p in validation.validate(settings) if p.blocking]
@@ -385,3 +401,30 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
         "pipeline",
         "dashboard",
     }
+
+
+def test_a_fresh_scaffold_blocks_only_the_real_benchmark_deploy(scaffold: Path) -> None:
+    """benchmark_deploy creates views (dry_run: false), so with no warehouse it blocks."""
+    settings = load_settings(scaffold / "kasal.yml", env={})
+
+    blocking = [p for p in validation.validate(settings) if p.blocking]
+
+    assert [p.run for p in blocking] == ["benchmark_deploy"]
+    assert "warehouse_id is empty" in blocking[0].message
+
+
+def test_benchmark_deploy_creates_the_generated_views_in_the_scratch_schema(
+    scaffold: Path,
+) -> None:
+    """compare-reference reads out/benchmark_deploy, so the run must really deploy
+    the views the benchmark generated, not the pipeline's."""
+    text = yaml.safe_load((scaffold / "kasal.yml").read_text())
+    run = text["runs"]["benchmark_deploy"]
+
+    assert run["definition"] == "crews/crew_metric_view_deployer.json"
+    options = run["tool_configs"]["Metric View Deployer"]
+    assert options["yaml_specs_json"] == "${output:benchmark/metric_views.json}"
+    assert options["dry_run"] is False
+    assert options["catalog"] == "${var:catalog}"
+    assert options["schema_name"] == "${var:schema_name}"
+    assert options["warehouse_id"] == "${var:warehouse_id}"

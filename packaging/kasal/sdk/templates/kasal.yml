@@ -11,7 +11,7 @@
 #   kasal run pipeline          config -> generate -> validate -> Genie space as ONE flow run
 #   kasal run config generate --models models.csv
 #                               the same runs once per Power BI model of a list (see `models` below)
-#   kasal run config benchmark benchmark_check --results results --var benchmark_model=NAME
+#   kasal run config benchmark benchmark_deploy benchmark_check --results results --var benchmark_model=NAME
 #                               measure what is translated and how much agrees with Power BI
 #                               (see the `benchmark` run below)
 #
@@ -279,9 +279,10 @@ runs:
   # Benchmark: how many measures of a model are translated, and how many agree with Power BI.
   # `benchmark` is `generate` with the comparison switched on: the generator creates the views
   # in the schema below (use a scratch schema), compares every measure with Power BI and
-  # reports the cells that agree. `benchmark_check` then reads each measure of the created
-  # views once. Both need warehouse_id. Run them with the flags that record the result:
-  #     kasal run config benchmark benchmark_check --results results \
+  # reports the cells that agree. `benchmark_deploy` creates those views for real, and
+  # `benchmark_check` then reads each measure of the created views once. All three need
+  # warehouse_id. Run them with the flags that record the result:
+  #     kasal run config benchmark benchmark_deploy benchmark_check --results results \
   #         --var benchmark_model=NAME [--compare-to results/<date>_<commit>] [--margin 2]
   # --results writes results/<date>_<commit>/<model>.json and summary.md; --compare-to fails
   # the command (exit 1) when the result is worse than that earlier one. With a model list
@@ -319,6 +320,23 @@ runs:
         client_secret: ${secret:client_secret}
         admin_client_id: ${secret:admin_client_id}
         admin_client_secret: ${secret:admin_client_secret}
+
+  # The views the benchmark generated are created for real in the scratch schema, so that
+  # benchmark_check can read them and `python -m kasal.sdk.benchmark compare-reference`
+  # can compare them with the model's reference SQL (its --deploy-dir is out/benchmark_deploy).
+  # Use a scratch schema: this run replaces the views of the same names in it. Needs
+  # warehouse_id, like benchmark. Run it between benchmark and benchmark_check:
+  #     kasal run config benchmark benchmark_deploy benchmark_check --results results ...
+  benchmark_deploy:
+    definition: crews/crew_metric_view_deployer.json
+    timeout_minutes: 30
+    tool_configs:
+      Metric View Deployer:
+        yaml_specs_json: ${output:benchmark/metric_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        dry_run: false
 
   benchmark_check:
     definition: crews/crew_metric_view_deployer.json
