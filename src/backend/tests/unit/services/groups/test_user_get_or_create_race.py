@@ -74,8 +74,14 @@ class _SharedTransaction:
 
 
 def _service(txn, *, delay=0.0):
-    """A UserService wired to the shared transaction above."""
-    service = UserService(session=MagicMock())
+    """A UserService wired to the shared transaction above.
+
+    The race is a local SQLite one (one shared StaticPool connection), so the
+    session is bound to SQLite, where the development identity may be created.
+    """
+    session = MagicMock()
+    session.bind.dialect.name = "sqlite"
+    service = UserService(session=session)
 
     async def get_by_email(email):
         if delay:
