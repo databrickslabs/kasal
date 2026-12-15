@@ -233,11 +233,13 @@ async def _boot(
     monkeypatch.setattr(lakebase_session, "LakebaseSessionFactory", _FakeFactory)
     monkeypatch.setattr(lakebase_session, "_lakebase_factory", None)
     _boot.choose = AsyncMock(return_value=chosen)
+    _boot.hand_over = AsyncMock()
     with (
         patch(
             "src.db.installation_schema.choose_owner_role",
             AsyncMock(return_value=role),
         ),
+        patch("src.db.installation_schema.hand_over_to", _boot.hand_over),
         patch("src.db.installation_schema.choose_installation_schema", _boot.choose),
         patch(
             "src.db.installation_schema.ensure_pgvector",
@@ -262,23 +264,34 @@ async def test_startup_keeps_an_installation_in_the_kasal_schema_it_owns(monkeyp
 
 
 async def test_startup_pins_the_installation_schema_for_children(monkeypatch):
-    own = databricks_app.default_database_schema(_APP)
+    default = databricks_app.default_database_schema(_APP)
 
-    tables = await _boot(monkeypatch, chosen=own)
+    tables = await _boot(monkeypatch, chosen=default)
 
-    assert _FakeFactory.built_for == [(own, "public")]  # no rebuild needed
-    assert tables.await_args.args[1] == own
-    assert databricks_app.child_environment()["KASAL_DB_SCHEMA"] == own
+    assert default == "kasal_shared"
+    assert _FakeFactory.built_for == [(default, "public")]  # no rebuild needed
+    assert tables.await_args.args[1] == default
+    assert databricks_app.child_environment()["KASAL_DB_SCHEMA"] == default
+
+
+async def test_startup_offers_the_schema_an_installation_already_owns(monkeypatch):
+    """An installation from the schema-per-app release keeps its data."""
+    await _boot(monkeypatch, chosen="kasal_shared")
+
+    kwargs = _boot.choose.await_args.kwargs
+    assert kwargs["default"] == "kasal_shared"
+    assert kwargs["own"] == databricks_app.own_database_schema(_APP)
 
 
 async def test_without_a_shared_role_startup_acts_as_its_own_role(monkeypatch):
-    own = databricks_app.default_database_schema(_APP)
+    default = databricks_app.default_database_schema(_APP)
 
-    await _boot(monkeypatch, chosen=own)
+    await _boot(monkeypatch, chosen=default)
 
     assert databricks_app.database_role() is None
     assert "KASAL_DB_ROLE" not in databricks_app.child_environment()
     assert _boot.choose.await_args.kwargs["shared"] is False
+    _boot.hand_over.assert_not_awaited()
 
 
 async def test_with_a_shared_role_startup_pins_it_for_engines_and_children(monkeypatch):
@@ -290,17 +303,19 @@ async def test_with_a_shared_role_startup_pins_it_for_engines_and_children(monke
     assert databricks_app.child_environment()["KASAL_DB_ROLE"] == "kasal_owner"
     assert databricks_app.database_schema() == "kasal_shared"
     assert _boot.choose.await_args.kwargs["shared"] is True
+    # What the app built as itself before the role existed goes to the role.
+    assert _boot.hand_over.await_args.args[1] == "kasal_owner"
     # Built once to probe, once more so every connection acts as the role.
     assert len(_FakeFactory.built_for) == 2
 
 
 async def test_startup_rebuilds_its_engine_when_pgvector_lives_elsewhere(monkeypatch):
-    own = databricks_app.default_database_schema(_APP)
+    default = databricks_app.default_database_schema(_APP)
 
-    await _boot(monkeypatch, chosen=own, pgvector="kasal")
+    await _boot(monkeypatch, chosen=default, pgvector="kasal")
 
     assert databricks_app.pgvector_schema() == "kasal"
-    assert _FakeFactory.built_for == [(own, "public"), (own, "kasal")]
+    assert _FakeFactory.built_for == [(default, "public"), (default, "kasal")]
     assert databricks_app.child_environment()["KASAL_DB_PGVECTOR_SCHEMA"] == "kasal"
 
 

@@ -18,11 +18,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 import src.db.all_models  # noqa: F401 — register every table on Base.metadata
+from src.core.databricks_app import SHARED_DATABASE_SCHEMA
 from src.db.installation_schema import (
     InstallationSchemaError,
     act_as,
+    choose_installation_schema,
     choose_owner_role,
     ensure_pgvector,
+    hand_over_to,
     initialize_installation_tables,
     prepare_installation_schema,
     search_path_setting,
@@ -33,6 +36,7 @@ from tests.unit.db.test_installation_schema_on_postgres import (
     _Database,
     _fresh_database,
     _fresh_heal_reports,  # noqa: F401 — autouse: keep heal reports per test
+    _start,
 )
 
 
@@ -117,7 +121,9 @@ async def test_two_apps_share_one_schema_and_both_start(db, monkeypatch):
     role = await _owner_role(db, first, second, schema=schema)
 
     first_gaps, first_memory = await _start_shared(db, first, schema, role, monkeypatch)
-    second_gaps, second_memory = await _start_shared(db, second, schema, role, monkeypatch)
+    second_gaps, second_memory = await _start_shared(
+        db, second, schema, role, monkeypatch
+    )
 
     assert first_gaps == () and second_gaps == ()
     assert first_memory["success"], first_memory["message"]
@@ -167,7 +173,9 @@ async def test_a_table_created_at_runtime_by_one_app_is_altered_by_another(db):
     async with _engine(db, second, schema, role) as engine:
         async with engine.begin() as conn:
             await conn.execute(text("ALTER TABLE runtime_made ADD COLUMN note text"))
-            await conn.execute(text("CREATE INDEX ix_runtime_made ON runtime_made (id)"))
+            await conn.execute(
+                text("CREATE INDEX ix_runtime_made ON runtime_made (id)")
+            )
 
     assert await db.owners(schema) == {role}
 
@@ -250,9 +258,7 @@ async def test_a_missing_shared_schema_names_who_must_create_it(db, monkeypatch)
     assert f"CREATE SCHEMA {schema} AUTHORIZATION {role}" in str(err.value)
 
 
-async def test_with_create_on_the_database_the_role_creates_the_schema(
-    db, monkeypatch
-):
+async def test_with_create_on_the_database_the_role_creates_the_schema(db, monkeypatch):
     login = await db.role("a")
     schema = f"kasal_shared_{db.tag}"
     role = await _owner_role(db, login, create_db=True)
@@ -265,7 +271,113 @@ async def test_with_create_on_the_database_the_role_creates_the_schema(
     assert await db.owners(schema) <= {role}
     async with db.inspect.connect() as conn:
         owner = await conn.scalar(
-            text("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = :s"),
+            text(
+                "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = :s"
+            ),
             {"s": schema},
         )
     assert owner == role
+
+
+# --- the default before the owner role exists ----------------------------------
+
+
+async def _schema_owner(db: _Database, schema: str) -> str:
+    async with db.inspect.connect() as conn:
+        owner: str = await conn.scalar(
+            text(
+                "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = :s"
+            ),
+            {"s": schema},
+        )
+    return owner
+
+
+async def test_an_app_that_built_alone_hands_its_schema_to_the_role_and_keeps_its_data(
+    db, monkeypatch
+):
+    """Deployed without the role (the Apps UI, say), the app builds the shared
+    schema as itself. Once the role exists and both apps are members, it hands
+    over what it owns at its next start, and the second app shares its data."""
+    first, second = await db.role("a"), await db.role("b")
+    schema = f"kasal_shared_{db.tag}"
+    gaps, _ = await _start(db, first, schema, monkeypatch)  # as itself
+    assert gaps == ()
+    async with db.engine_as(first, schema) as engine:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE history (note text)"))
+            await conn.execute(text("INSERT INTO history VALUES ('kept')"))
+    role = await _owner_role(db, first, second)
+
+    async with db.engine_as(first, schema) as engine:
+        async with engine.begin() as conn:
+            await hand_over_to(conn, role)
+            await hand_over_to(conn, role)  # nothing left: does nothing
+
+    assert await db.owners(schema) == {role}
+    assert await _schema_owner(db, schema) == role
+    first_gaps, _ = await _start_shared(db, first, schema, role, monkeypatch)
+    second_gaps, _ = await _start_shared(db, second, schema, role, monkeypatch)
+    assert first_gaps == () and second_gaps == ()
+    async with _engine(db, second, schema, role) as engine:
+        async with engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE history ADD COLUMN at timestamptz"))
+            assert await conn.scalar(text("SELECT note FROM history")) == "kept"
+
+
+async def test_a_member_without_inherit_is_told_who_can_hand_over(db, monkeypatch):
+    login = await db.role("a")
+    schema = f"kasal_shared_{db.tag}"
+    await _start(db, login, schema, monkeypatch)
+    role = f"kasal_owner_{db.tag}"
+    async with db.admin.connect() as conn:
+        await conn.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+        await conn.exec_driver_sql(
+            f"GRANT {role} TO {login} WITH INHERIT FALSE, SET TRUE"
+        )
+    db.roles.append(role)
+
+    async with db.engine_as(login, schema) as engine:
+        async with engine.begin() as conn:
+            with pytest.raises(InstallationSchemaError) as err:
+                await hand_over_to(conn, role)
+    assert f'REASSIGN OWNED BY "{login}" TO "{role}"' in str(err.value)
+
+
+async def test_without_the_role_a_second_app_is_told_how_to_share(db, monkeypatch):
+    first, second = await db.role("a"), await db.role("b")
+    monkeypatch.delenv("KASAL_DB_ROLE", raising=False)
+    await _start(db, first, SHARED_DATABASE_SCHEMA, monkeypatch)
+
+    async with db.engine_as(second, SHARED_DATABASE_SCHEMA) as engine:
+        async with engine.begin() as conn:
+            with pytest.raises(InstallationSchemaError) as err:
+                await prepare_installation_schema(conn, SHARED_DATABASE_SCHEMA)
+    message = str(err.value)
+    assert first in message and "src/deploy.py" in message
+    assert "KASAL_DB_OWNER_ROLE" in message
+
+
+async def test_an_installation_keeps_the_schema_of_its_own_it_already_has(
+    db, monkeypatch
+):
+    """From the schema-per-app release: its data stays where it is, until it
+    acts as the shared role."""
+    first, second = await db.role("a"), await db.role("b")
+    own = f"kasal_{db.tag}"
+    await _start(db, first, own, monkeypatch)
+
+    async def chosen(login: str, mine: str, shared: bool = False) -> str:
+        async with db.engine_as(login, SHARED_DATABASE_SCHEMA) as engine:
+            async with engine.connect() as conn:
+                return await choose_installation_schema(
+                    conn,
+                    configured=None,
+                    default=SHARED_DATABASE_SCHEMA,
+                    shared=shared,
+                    own=mine,
+                )
+
+    assert await chosen(first, own) == own
+    assert await chosen(second, f"kasal_other_{db.tag}") == SHARED_DATABASE_SCHEMA
+    assert await chosen(first, own, shared=True) == SHARED_DATABASE_SCHEMA

@@ -80,6 +80,40 @@ def ensure_owner_role(
     logger.info(f"Created role {OWNER_ROLE}")
 
 
+def _create_shared_schema(conn) -> None:
+    """Create the shared schema, owned by the role.
+
+    The deployer needs to be able to SET ROLE to the owner. A deployer with
+    CREATE on the database creates it ``AUTHORIZATION`` the role. A Lakebase
+    database owner usually has no CREATE of its own (the platform strips it from
+    the owner's ACL entry) but, as owner, may still GRANT it: the role gets it
+    and creates the schema itself.
+    """
+    from pg8000.native import identifier
+
+    owner, schema = identifier(OWNER_ROLE), identifier(SHARED_SCHEMA)
+    if not _has(conn, "pg_has_role", OWNER_ROLE, "SET"):
+        conn.run(f"GRANT {owner} TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
+    database = _one(conn, "SELECT current_database()")
+    if _has(conn, "has_database_privilege", database, "CREATE"):
+        conn.run(f"CREATE SCHEMA {schema} AUTHORIZATION {owner}")
+    else:
+        if not _has(conn, "has_database_privilege", OWNER_ROLE, database, "CREATE"):
+            _grant(
+                conn,
+                f"GRANT CREATE ON DATABASE {identifier(database)} TO {owner}",
+                "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = :d",
+                d=database,
+            )
+            logger.info(f"Granted CREATE on database {database} to {OWNER_ROLE}")
+        conn.run(f"SET ROLE {owner}")
+        try:
+            conn.run(f"CREATE SCHEMA {schema}")
+        finally:
+            conn.run("RESET ROLE")
+    logger.info(f"Created schema {SHARED_SCHEMA}, owned by {OWNER_ROLE}")
+
+
 def share_with_app(conn, app_role: str) -> None:
     """Shared schema, pgvector and the app's membership, as the role's administrator."""
     from pg8000.native import identifier
@@ -96,18 +130,21 @@ def share_with_app(conn, app_role: str) -> None:
             f"GRANT {OWNER_ROLE} TO CURRENT_USER WITH ADMIN OPTION; (as you), or "
             f'GRANT {OWNER_ROLE} TO "{app_role}" WITH INHERIT TRUE, SET TRUE;'
         )
-    if _one(conn, "SELECT 1 FROM pg_namespace WHERE nspname = :s", s=SHARED_SCHEMA) is None:
-        # CREATE SCHEMA ... AUTHORIZATION needs the invoker to be able to SET ROLE
-        # to the owner, and CREATE on the database.
-        if not _has(conn, "pg_has_role", OWNER_ROLE, "SET"):
-            conn.run(f"GRANT {owner} TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
-        _grant(
-            conn,
-            f"CREATE SCHEMA {identifier(SHARED_SCHEMA)} AUTHORIZATION {owner}",
-            "SELECT pg_get_userbyid(datdba) FROM pg_database "
-            "WHERE datname = current_database()",
+    schema_owner = _one(
+        conn,
+        "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = :s",
+        s=SHARED_SCHEMA,
+    )
+    if schema_owner is None:
+        _create_shared_schema(conn)
+    elif schema_owner != OWNER_ROLE:
+        logger.warning(
+            f"Schema {SHARED_SCHEMA} belongs to role {schema_owner}, not {OWNER_ROLE}: "
+            f"an app created it before {OWNER_ROLE} existed. That app hands it to "
+            f"{OWNER_ROLE} when it next starts as a member; until then the other apps "
+            f"cannot change its tables. If its app was deleted, have the project "
+            f"owner reassign that role's objects to {OWNER_ROLE}."
         )
-        logger.info(f"Created schema {SHARED_SCHEMA}, owned by {OWNER_ROLE}")
     home = _one(
         conn,
         "SELECT extnamespace::regnamespace::text FROM pg_extension WHERE extname = 'vector'",

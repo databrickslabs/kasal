@@ -1,11 +1,12 @@
 """Which PostgreSQL schema holds an installation's tables.
 
-Every Databricks App connects as its own service principal, and PostgreSQL lets
-only an object's OWNER alter it. When two installations shared the ``kasal``
-schema, the second one could not add a column to (or index) a table the first
-one created, so its startup failed with ``must be owner of table``. Each
-installation therefore gets a schema of its own, named after the identity that
-creates and owns it, so that conflict cannot arise.
+By default the apps on a database share ``kasal_shared`` (acting as one owner
+role, ``db/installation_schema.py``), so a scaled-out or re-created app finds
+the same data. With sharing switched off each installation gets a schema of its
+own, named after the identity that creates and owns it: every Databricks App
+connects as its own service principal, and PostgreSQL lets only an object's
+OWNER alter it, so two apps building as themselves in one schema fail with
+``must be owner of table``.
 """
 
 import hashlib
@@ -28,11 +29,15 @@ def _expected(workspace_id: str, client_id: str) -> str:
     return f"kasal_{digest[:16]}"
 
 
+#: The app's environment with sharing switched off.
+_ALONE = {**_APP, "KASAL_DB_OWNER_ROLE": ""}
+
+
 @pytest.fixture(autouse=True)
 def _no_pinned_schema(monkeypatch):
     """A schema pinned by another test (or the shell) must not leak in, and one
     pinned here must not leak out: setenv first so teardown restores "unset"."""
-    for name in ("KASAL_DB_SCHEMA", "KASAL_DB_PGVECTOR_SCHEMA"):
+    for name in ("KASAL_DB_SCHEMA", "KASAL_DB_PGVECTOR_SCHEMA", "KASAL_DB_OWNER_ROLE"):
         monkeypatch.setenv(name, "unused")
         monkeypatch.delenv(name)
 
@@ -42,32 +47,50 @@ def test_outside_databricks_apps_it_is_the_kasal_schema():
     assert app.LEGACY_DATABASE_SCHEMA == "kasal"
 
 
-def test_each_installation_gets_a_schema_named_after_its_identity():
-    assert app.database_schema(_APP) == _expected("123", _APP["DATABRICKS_CLIENT_ID"])
-
-
-def test_the_name_is_stable_for_one_installation_and_differs_between_them():
+def test_by_default_the_apps_on_a_database_share_one_schema():
     other_app = {**_APP, "DATABRICKS_CLIENT_ID": "99999999-0000-0000-0000-000000000000"}
-    other_workspace = {**_APP, "DATABRICKS_WORKSPACE_ID": "456"}
 
-    assert app.database_schema(_APP) == app.database_schema(dict(_APP))
-    assert (
-        len({app.database_schema(e) for e in (_APP, other_app, other_workspace)}) == 3
+    assert app.database_schema(_APP) == app.database_schema(other_app)
+    assert app.database_schema(_APP) == app.SHARED_DATABASE_SCHEMA == "kasal_shared"
+
+
+def test_a_different_owner_role_still_shares_the_schema():
+    assert app.database_schema({**_APP, "KASAL_DB_OWNER_ROLE": "team_owner"}) == (
+        "kasal_shared"
     )
 
 
-def test_the_name_is_a_plain_postgres_identifier():
-    name = app.database_schema(_APP)
+def test_without_sharing_each_installation_gets_a_schema_named_after_its_identity():
+    expected = _expected("123", _APP["DATABRICKS_CLIENT_ID"])
+
+    assert app.database_schema(_ALONE) == expected
+    assert app.own_database_schema(_APP) == expected  # whether or not it shares
+
+
+def test_the_own_name_is_stable_for_one_installation_and_differs_between_them():
+    other_app = {**_APP, "DATABRICKS_CLIENT_ID": "99999999-0000-0000-0000-000000000000"}
+    other_workspace = {**_APP, "DATABRICKS_WORKSPACE_ID": "456"}
+
+    assert app.own_database_schema(_APP) == app.own_database_schema(dict(_APP))
+    assert (
+        len({app.own_database_schema(e) for e in (_APP, other_app, other_workspace)})
+        == 3
+    )
+
+
+def test_the_own_name_is_a_plain_postgres_identifier():
+    name = app.own_database_schema(_APP)
 
     assert len(name) <= 63
     assert name == name.lower() and name.replace("_", "").isalnum()
 
 
-def test_without_an_app_identity_it_falls_back_to_the_kasal_schema():
-    assert app.database_schema({**_APP, "DATABRICKS_CLIENT_ID": ""}) == "kasal"
+@pytest.mark.parametrize("env", [_APP, _ALONE])
+def test_without_an_app_identity_it_falls_back_to_the_kasal_schema(env):
+    assert app.database_schema({**env, "DATABRICKS_CLIENT_ID": ""}) == "kasal"
 
 
-@pytest.mark.parametrize("env", [{}, _APP])
+@pytest.mark.parametrize("env", [{}, _APP, _ALONE])
 def test_kasal_db_schema_overrides_the_default(env):
     assert app.database_schema({**env, "KASAL_DB_SCHEMA": "team_kasal"}) == "team_kasal"
 

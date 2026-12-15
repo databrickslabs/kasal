@@ -53,7 +53,7 @@ On an existing app only declared fields that differ are updated. `deploy:` holds
 the database preparation done as the deployer: `create_database` (default false)
 creates the `postgres` resource's database if missing; `grant_app_access` (default
 true) gives the app's service principal its Postgres role, CONNECT + CREATE and
-usable pgvector; `shared` (default false) makes the app share schema `kasal_shared`
+usable pgvector; `shared` (default true) makes the app share schema `kasal_shared`
 with the other apps on the database, acting as role `kasal_owner`.
 
 ## Troubleshooting

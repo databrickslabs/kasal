@@ -225,13 +225,18 @@ def lakebase_instance_from_config(config: Optional[Mapping[str, object]]) -> str
 # ---------------------------------------------------------------------------
 # Which PostgreSQL schema holds this installation's tables.
 #
+# By default the apps on one database SHARE one schema, ``kasal_shared`` (see
+# "Several apps, one schema" below), so a horizontally scaled Kasal, or an app
+# that is re-created, finds the same data.
+#
 # Every Databricks App connects as its own service principal, and PostgreSQL
-# lets only an object's OWNER alter or index it; no GRANT confers that. When
-# installations shared one ``kasal`` schema, the second could not add a column
-# to a table the first had created ("must be owner of table") and its startup
-# failed. So each installation gets a schema of its own, named after the
-# identity that creates (and therefore owns) it — the same identity its
-# encryption material is scoped to (``utils/databricks_app_keys.py``).
+# lets only an object's OWNER alter or index it; no GRANT confers that. So apps
+# share a schema by acting as one owner role. Without that role an app still
+# uses ``kasal_shared``, as its own role (the replicas of one app share its
+# principal); others join once the role exists. With sharing switched off
+# (``KASAL_DB_OWNER_ROLE=""``) each installation gets a schema of its own, named
+# after the identity that creates (and therefore owns) it — the same identity
+# its encryption material is scoped to (``utils/databricks_app_keys.py``).
 #
 # Startup decides the schema once (``db/installation_schema.py``) and pins it in
 # ``KASAL_DB_SCHEMA``; engines, children (``KASAL_*`` is inherited) and every
@@ -269,11 +274,12 @@ def configured_database_schema(
     return _checked_schema(configured) if configured else None
 
 
-def default_database_schema(env: Optional[Mapping[str, str]] = None) -> str:
+def own_database_schema(env: Optional[Mapping[str, str]] = None) -> str:
     """``kasal_<16 hex>`` for a Databricks App identity, else ``kasal``.
 
-    Derived from the workspace and the app's service principal, so it is stable
-    for the life of an installation and differs between installations.
+    The schema of an installation that does not share: derived from the
+    workspace and the app's service principal, so it is stable for the life of
+    an installation and differs between installations.
     """
     env = os.environ if env is None else env
     installation = DatabricksAppInstallation.from_env(env)
@@ -284,6 +290,20 @@ def default_database_schema(env: Optional[Mapping[str, str]] = None) -> str:
         f"{installation.workspace_id}:{client_id}".encode()
     ).hexdigest()
     return f"{LEGACY_DATABASE_SCHEMA}_{digest[:16]}"
+
+
+def default_database_schema(env: Optional[Mapping[str, str]] = None) -> str:
+    """``kasal_shared`` for a Databricks App, unless sharing is switched off.
+
+    Outside Apps (or without an app identity) ``kasal``; with
+    ``KASAL_DB_OWNER_ROLE=""`` the installation's own schema
+    (:func:`own_database_schema`).
+    """
+    env = os.environ if env is None else env
+    own = own_database_schema(env)
+    if own == LEGACY_DATABASE_SCHEMA or configured_owner_role(env) is None:
+        return own
+    return SHARED_DATABASE_SCHEMA
 
 
 def database_schema(env: Optional[Mapping[str, str]] = None) -> str:
@@ -314,17 +334,16 @@ def pin_pgvector_schema(name: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Several apps, one schema.
+# Several apps, one schema (the default).
 #
-# A schema per installation keeps apps apart; apps that should SHARE data (a
-# horizontally scaled Kasal, or several apps over one database) need the
-# opposite. They share a schema owned by one NOLOGIN role that each app's
-# service principal may SET ROLE to: every connection acts as that role, so
-# every object (including tables created at runtime) has ONE owner that all of
-# them can alter, and no app's principal owns anything that outlives it.
+# Apps that share data (a horizontally scaled Kasal, or several apps over one
+# database) share a schema owned by one NOLOGIN role that each app's service
+# principal may SET ROLE to: every connection acts as that role, so every
+# object (including tables created at runtime) has ONE owner that all of them
+# can alter, and no app's principal owns anything that outlives it.
 #
-# Startup turns this on only when the role EXISTS on the database (an
-# administrator creates it once; ``src/deploy.py`` can) and pins the role in
+# Startup acts as the role when it EXISTS on the database (``src/deploy.py``
+# creates it and makes each app a member; an administrator can) and pins it in
 # ``KASAL_DB_ROLE`` for every engine and child process.
 # ---------------------------------------------------------------------------
 

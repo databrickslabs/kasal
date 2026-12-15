@@ -180,11 +180,12 @@ async def _created_engine(factory: "LakebaseSessionFactory") -> "AsyncEngine":
 async def initialize_resource_database() -> None:
     """Initialize only the assigned database, before any seeding or requests.
 
-    The installation's tables go in its own schema (``db/installation_schema.py``),
-    or in the shared schema when its apps share an owner role. On a first
-    connection Kasal chooses the role and the schema and makes pgvector usable,
-    acting as that role; all three are pinned for every later engine and child
-    process, and the engine is rebuilt when they change what it was built with.
+    The installation's tables go in the shared schema (``db/installation_schema.py``),
+    as the apps' owner role when it exists, or in a schema of its own when
+    sharing is off. On a first connection Kasal chooses the role and the schema,
+    hands the role what this app still owns, and makes pgvector usable, acting as
+    that role; all three are pinned for every later engine and child process,
+    and the engine is rebuilt when they change what it was built with.
     """
     from sqlalchemy import text
 
@@ -192,6 +193,7 @@ async def initialize_resource_database() -> None:
         configured_database_schema,
         configured_owner_role,
         default_database_schema,
+        own_database_schema,
         pin_database_role,
         pin_database_schema,
         pin_pgvector_schema,
@@ -200,6 +202,7 @@ async def initialize_resource_database() -> None:
         choose_installation_schema,
         choose_owner_role,
         ensure_pgvector,
+        hand_over_to,
         initialize_installation_tables,
         installation_search_path,
         set_role_statement,
@@ -218,6 +221,7 @@ async def initialize_resource_database() -> None:
         async with engine.begin() as probe:
             role = await choose_owner_role(probe, configured_owner_role())
             if role:
+                await hand_over_to(probe, role)
                 # This transaction only (SET in a transaction ends with it); the
                 # rebuilt engine below acts as the role on every connection.
                 await probe.execute(text(set_role_statement(role)))
@@ -226,6 +230,7 @@ async def initialize_resource_database() -> None:
                 configured=configured_database_schema(),
                 default=default_database_schema(),
                 shared=role is not None,
+                own=own_database_schema(),
             )
             pgvector = await ensure_pgvector(probe)
             if role:

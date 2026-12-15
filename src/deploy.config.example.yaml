@@ -65,8 +65,10 @@ lakebase:
   app_superuser: false              # true: add the app's role to databricks_superuser (read/write on ALL
                                     # data in the branch). Only for databases no SQL grant can fix, e.g.
                                     # owned by a deleted principal.
-  shared: false                     # true: this app shares schema kasal_shared with the other apps on
-                                    # the database, acting as role kasal_owner (created if missing)
+  shared: true                      # this app shares schema kasal_shared with the other apps on the
+                                    # database, acting as role kasal_owner (created if missing).
+                                    # false: leave the role alone (the app still uses kasal_shared;
+                                    # set KASAL_DB_OWNER_ROLE="" in app.yaml for a schema of its own)
 
 deploy:
   source_code_path: src             # the app root inside the repository

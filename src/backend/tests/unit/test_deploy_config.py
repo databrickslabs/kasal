@@ -172,7 +172,7 @@ def test_example_config_loads_and_binds_the_app_yaml_keys(tmp_path, fake_git):
         "create_database": False,
         "grant_app_access": True,
         "app_superuser": False,
-        "shared": False,
+        "shared": True,
     }
 
     env = yaml.safe_load((SRC / "app.yaml").read_text())["env"]
@@ -331,7 +331,7 @@ def test_lakebase_section_is_optional_and_overridable(tmp_path, fake_git):
         "create_database": False,
         "grant_app_access": True,
         "app_superuser": False,
-        "shared": False,
+        "shared": True,
     }
     body = {"app": {"name": "k"}, "lakebase": {"create_database": True}}
     assert _load(tmp_path, body).lakebase["create_database"] is True

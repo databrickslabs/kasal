@@ -137,6 +137,56 @@ async def test_the_deploy_prepares_a_database_two_apps_then_share(monkeypatch):
         assert await db.owners(schema) == {owner}
 
 
+async def test_a_database_owner_without_create_of_its_own_still_sets_it_up(
+    monkeypatch,
+):
+    """Lakebase: the deployer OWNS the database, but the platform stripped CREATE
+    from the owner's ACL entry. As owner it may still GRANT CREATE to the role,
+    which then creates the schema itself."""
+    async with _fresh_database(pgvector=True) as db:
+        owner, schema = f"kasal_owner_{db.tag}", f"kasal_shared_{db.tag}"
+        monkeypatch.setattr(shared, "OWNER_ROLE", owner)
+        monkeypatch.setattr(shared, "SHARED_SCHEMA", schema)
+        app_role = await db.role("a")
+        deployer = f"deployer_{db.tag}"
+        async with db.admin.connect() as conn:
+            await conn.exec_driver_sql(
+                f"CREATE ROLE {deployer} LOGIN CREATEROLE PASSWORD '{_PASSWORD}'"
+            )
+            await conn.exec_driver_sql(
+                f'ALTER DATABASE "{db.url.database}" OWNER TO {deployer}'
+            )
+        db.roles.extend([owner, deployer])
+
+        def connect(*_args):
+            return _pg8000(db.url, deployer, _PASSWORD)
+
+        conn = connect()
+        try:
+            conn.run(f'REVOKE CREATE ON DATABASE "{db.url.database}" FROM {deployer}')
+            assert not conn.run("SELECT has_database_privilege(current_database(), 'CREATE')")[0][0]
+        finally:
+            conn.close()
+
+        shared.ensure_owner_role(
+            MagicMock(), SimpleNamespace(user_name=deployer, deployer=None),
+            db.url.database, connect,
+        )
+        conn = connect()
+        try:
+            shared.share_with_app(conn, app_role)
+            schema_owner = conn.run(
+                "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = :s",
+                s=schema,
+            )[0][0]
+        finally:
+            conn.close()
+
+        assert schema_owner == owner
+        gaps, _ = await _start_shared(db, app_role, schema, owner, monkeypatch)
+        assert gaps == ()
+
+
 async def test_without_admin_on_the_role_the_deploy_says_who_must_grant(monkeypatch):
     async with _fresh_database(pgvector=True) as db:
         owner = f"kasal_owner_{db.tag}"

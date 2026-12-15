@@ -70,13 +70,23 @@ def _plan(client, settings=None, app=None):
 # --- settings ---------------------------------------------------------------
 
 
-def test_settings_default_to_grant_without_creating_or_superuser():
+def test_settings_default_to_a_shared_grant_without_creating_or_superuser():
     assert lb.lakebase_settings(None) == {
         "create_database": False,
         "grant_app_access": True,
         "app_superuser": False,
-        "shared": False,
+        "shared": True,
     }
+
+
+def test_without_grants_there_is_nothing_to_share():
+    settings = lb.lakebase_settings({"grant_app_access": False})
+    assert settings["shared"] is False
+
+
+def test_sharing_explicitly_without_grants_is_refused():
+    with pytest.raises(ValueError, match="grant_app_access: true"):
+        lb.lakebase_settings({"grant_app_access": False, "shared": True})
 
 
 @pytest.mark.parametrize(
@@ -161,12 +171,16 @@ def test_existing_database_is_not_recreated():
 # --- app role + grants ------------------------------------------------------
 
 
+#: The grants alone, without the shared owner role.
+ALONE = {"shared": False}
+
+
 def test_missing_app_role_is_created_then_granted():
     client = _client()
     conn = MagicMock()
     connect = MagicMock(return_value=conn)
     with patch.object(lb, "grant_sql") as grant:
-        lb.grant_app_access(client, _plan(client), SP, connect_fn=connect)
+        lb.grant_app_access(client, _plan(client, ALONE), SP, connect_fn=connect)
 
     kwargs = client.postgres.create_role.call_args.kwargs
     assert kwargs["role_id"] == SP
@@ -179,7 +193,7 @@ def test_missing_app_role_is_created_then_granted():
 def test_existing_app_role_is_left_alone():
     client = _client(roles=(ME, SP))
     with patch.object(lb, "grant_sql"):
-        lb.grant_app_access(client, _plan(client), SP, connect_fn=MagicMock())
+        lb.grant_app_access(client, _plan(client, ALONE), SP, connect_fn=MagicMock())
     client.postgres.create_role.assert_not_called()
 
 
@@ -187,7 +201,25 @@ def test_role_created_concurrently_by_the_platform_is_fine():
     client = _client()
     client.postgres.create_role.return_value.wait.side_effect = AlreadyExists("exists")
     with patch.object(lb, "grant_sql"):
-        lb.grant_app_access(client, _plan(client), SP, connect_fn=MagicMock())
+        lb.grant_app_access(client, _plan(client, ALONE), SP, connect_fn=MagicMock())
+
+
+def test_by_default_the_app_joins_the_shared_owner_role():
+    import deploy_shared_owner
+
+    client, conn = _client(), MagicMock()
+    with (
+        patch.object(lb, "grant_sql") as grant,
+        patch.object(deploy_shared_owner, "ensure_owner_role") as owner,
+        patch.object(deploy_shared_owner, "share_with_app") as share,
+    ):
+        lb.grant_app_access(
+            client, _plan(client), SP, connect_fn=MagicMock(return_value=conn)
+        )
+
+    owner.assert_called_once_with(client, ANY, "kasal", ANY)
+    grant.assert_called_once_with(conn, "kasal", SP)
+    share.assert_called_once_with(conn, SP)
 
 
 def test_grant_disabled_does_nothing():

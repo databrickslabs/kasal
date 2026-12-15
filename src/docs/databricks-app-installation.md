@@ -132,7 +132,7 @@ Complete these once with an administrator, before starting Kasal. A CLI deploy
    That is the only database preparation. The app needs **Can connect and
    create** on the database and nothing more: no `databricks_superuser`, no
    `CREATEDB`, `CREATEROLE` or `BYPASSRLS`, and no privileges on `public`. See
-   [Database schema per installation](#database-schema-per-installation).
+   [Database schema](#database-schema).
 
 2. Use a volume in a private Unity Catalog schema. Kasal derives the trace
    namespace from its path: `/Volumes/catalog/schema/volume` supplies `catalog`
@@ -201,7 +201,7 @@ branch). The config's `lakebase:` section controls it:
 lakebase:
   create_database: false   # true: create the resource's database if the branch lacks it
   grant_app_access: true   # app role, CONNECT + CREATE, pgvector
-  shared: false            # true: share schema kasal_shared with the other apps
+  shared: true             # share schema kasal_shared with the other apps, as role kasal_owner
 ```
 
 - `create_database: true` creates the database named by the resource
@@ -217,36 +217,41 @@ lakebase:
   on the schema pgvector lives in. That is what Kasal's startup checks for and
   nothing more: no `databricks_superuser`. If you may not install pgvector, the
   deploy warns with the statement a superuser must run.
+- `shared: true` (the default) sets up the shared owner role, see
+  [Several apps, one schema](#several-apps-one-schema). With `false` the deploy
+  leaves the role alone; the app still uses `kasal_shared` unless
+  `KASAL_DB_OWNER_ROLE` is empty.
 
 Every step is idempotent and runs on every deploy; `--dry-run` reports the plan
 without changing anything.
 
-## Database schema per installation
+## Database schema
 
-Each installation keeps its tables in a PostgreSQL schema of its own, named
-`kasal_<16 hex characters>` after its workspace and the app's service
-principal, and labelled with the app's name (`COMMENT ON SCHEMA`). The app
-creates that schema at startup and owns everything in it, so several Kasal
-installations can share one Lakebase database without touching each other's
-tables. PostgreSQL lets only an object's owner alter it, so before this, a
-second installation on the same database failed at startup with `must be owner
-of table`.
+By default every Kasal app on a Lakebase database uses **one** schema,
+`kasal_shared`, so several apps (or one app scaled out, or an app deleted and
+re-created) see the same chat history, crews and settings.
 
-- **Upgrading:** an installation that already owns the `kasal` schema keeps
-  using it, with its data. If `kasal` belongs to another identity, the
-  installation starts in its own schema, leaves `kasal` untouched and logs who
+PostgreSQL lets only an object's owner alter it, and each app connects as its
+own service principal. Apps therefore share the schema by acting as one
+`NOLOGIN` role, `kasal_owner`; see [Several apps, one schema](#several-apps-one-schema).
+
+- **Upgrading:** an installation that already owns the `kasal` schema, or the
+  `kasal_<16 hex characters>` schema an earlier release gave each installation,
+  keeps using it, with its data, until it acts as `kasal_owner`. If `kasal`
+  belongs to another identity, the installation leaves it untouched and logs who
   owns it.
+- **A schema of its own:** set `KASAL_DB_OWNER_ROLE` to an empty value. The app
+  then builds in `kasal_<16 hex characters>`, named after its workspace and its
+  service principal, and owns everything in it. That needs no setup, but a
+  re-created app (a new service principal) starts on a new, empty schema.
 - **A fixed name:** set `KASAL_DB_SCHEMA` (a lower-case identifier) to choose
   the schema. Startup refuses, with the fix in the message, a schema owned by a
   role this app cannot act as, and a database where it may not create schemas.
-- **Sharing data between apps:** see [Several apps, one schema](#several-apps-one-schema).
 - **Outside Databricks Apps** the schema is `kasal`, as before.
 
 ### Several apps, one schema
 
-Apps that must see the same data, for example several Kasal apps over one
-Lakebase database, share the schema `kasal_shared` instead. Each app connects as
-its own service principal and then acts as one `NOLOGIN` role, `kasal_owner`
+Each app connects as its own service principal and then acts as `kasal_owner`
 (`SET ROLE` on every connection, including crew and flow subprocesses). Every
 table, including those created at runtime, is then owned by that role, so any
 of the apps can add a column during an upgrade, and none of them owns data that
@@ -254,17 +259,26 @@ would be stranded if the app were deleted.
 
 Startup chooses the mode by itself:
 
-- No `kasal_owner` role on the database: the app uses a schema of its own, as
-  above. A single installation needs no setup.
-- The role exists and the app's role may act as it: the app uses `kasal_shared`.
+- The role exists and the app's role may act as it: the app uses `kasal_shared`
+  as `kasal_owner`. Anything the app still owns in the database (for example
+  `kasal_shared`, built before the role existed) is first handed to the role
+  (`REASSIGN OWNED`), so the app keeps its data and the others can alter it.
+- No `kasal_owner` role on the database (an app deployed from the Databricks
+  UI, say): the app builds `kasal_shared` as its own role. Its replicas share it;
+  another app on the database stops at startup and says how to share. A single
+  installation needs no setup.
 - The role exists but the app's role is not a member: startup stops and logs
-  the `GRANT` that fixes it, rather than starting on an empty schema of its own.
+  the `GRANT` that fixes it, rather than starting on a schema the others cannot
+  alter.
 
-Set it up once per database, as an administrator with `CREATEROLE` (the
-Lakebase project owner can enable it on their role), then once per app:
+`src/deploy.py` sets all of this up (`lakebase.shared`, the default), including
+turning `CREATEROLE` on for your role for the one statement and off again. By
+hand, as an administrator with `CREATEROLE` (the Lakebase project owner can
+enable it on their role), once per database and then once per app:
 
 ```sql
 CREATE ROLE kasal_owner NOLOGIN;
+-- if no app created kasal_shared yet:
 CREATE SCHEMA kasal_shared AUTHORIZATION kasal_owner;
 -- only if pgvector is not in public:
 GRANT USAGE ON SCHEMA <pgvector schema> TO kasal_owner;
@@ -272,12 +286,10 @@ GRANT USAGE ON SCHEMA <pgvector schema> TO kasal_owner;
 GRANT kasal_owner TO "<app client id>" WITH INHERIT TRUE, SET TRUE;
 ```
 
-`src/deploy.py` does all of this with `lakebase.shared: true`, including turning
-`CREATEROLE` on for your role for the one statement and off again.
-`KASAL_DB_OWNER_ROLE` names another role (empty: never share), and
-`KASAL_DB_SCHEMA` another schema. **Not shared yet:** each app still encrypts
-stored secrets (API keys, tool credentials) with its own key, so a secret saved
-in one app does not decrypt in another.
+`KASAL_DB_OWNER_ROLE` names another role, and `KASAL_DB_SCHEMA` another schema.
+**Not shared yet:** each app still encrypts stored secrets (API keys, tool
+credentials) with its own key, so a secret saved in one app does not decrypt in
+another.
 
 ## Defaults and isolation
 

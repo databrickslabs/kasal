@@ -42,7 +42,7 @@ SETTINGS = {
     "create_database": False,
     "grant_app_access": True,
     "app_superuser": False,
-    "shared": False,  # share one schema with the other apps (deploy_shared_owner)
+    "shared": True,  # share one schema with the other apps (deploy_shared_owner)
 }
 SUPERUSER = RoleMembershipRole.DATABRICKS_SUPERUSER
 PGVECTOR_SCHEMA = "public"
@@ -76,8 +76,10 @@ def lakebase_settings(raw: Optional[dict]) -> dict:
         if not isinstance(value, bool):
             raise ValueError(f"lakebase.{key} must be true or false")
     settings = {**SETTINGS, **raw}
-    if settings["shared"] and not settings["grant_app_access"]:
-        raise ValueError("lakebase.shared needs lakebase.grant_app_access: true")
+    if not settings["grant_app_access"]:
+        if raw.get("shared"):
+            raise ValueError("lakebase.shared needs lakebase.grant_app_access: true")
+        settings["shared"] = False  # the default; nothing is granted to share
     return settings
 
 

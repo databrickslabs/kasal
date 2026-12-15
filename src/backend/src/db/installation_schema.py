@@ -1,23 +1,24 @@
-"""Each installation in a PostgreSQL schema of its own, owned by its own role.
+"""Which PostgreSQL schema an installation builds in, and as which role.
 
 Every Databricks App connects to Lakebase as its own service principal, and
 PostgreSQL lets only an object's OWNER alter or index it: no GRANT (and no
-Lakebase system role) confers that. With several installations in one shared
-``kasal`` schema, the second could not add a column to a table the first had
+Lakebase system role) confers that. With several apps building in one schema as
+themselves, the second could not add a column to a table the first had
 created, its schema repair failed with ``must be owner of table`` and startup
-exited. An installation therefore builds in its own schema
+exited.
+
+By default the apps on a database share the schema ``kasal_shared`` by acting
+as one NOLOGIN owner role (:func:`choose_owner_role`, ``core/databricks_app.py``):
+every connection runs ``SET ROLE`` to it (:func:`act_as`), so all of them own,
+and can alter, the same objects. That needs the role to exist and each app's
+role to be a member WITH SET; ``src/deploy.py`` (or an administrator) sets that
+up. Until the role exists an app builds in ``kasal_shared`` as itself, which
+needs only what every PostgreSQL grants an app role that "can connect and
+create": CREATE on the database. When it later becomes a member it hands what
+it owns to the role (:func:`hand_over_to`), so it keeps its data.
+
+With sharing switched off an installation builds in a schema of its own
 (``core/databricks_app.py`` names it), where it owns everything it creates.
-
-That needs only what every PostgreSQL grants an app role that "can connect and
-create": CREATE on the database, to create a schema. It needs no superuser, no
-``SET ROLE``, and no CREATE on ``public``, so it behaves the same on Lakebase
-Provisioned, Lakebase Autoscaling and any other PostgreSQL.
-
-Apps that should SHARE data instead act as one NOLOGIN owner role
-(:func:`choose_owner_role`, ``core/databricks_app.py``): every connection runs
-``SET ROLE`` to it (:func:`act_as`), so all of them own, and can alter, the
-same schema. That needs the role to exist and each app's role to be a member
-WITH SET; an administrator (or ``src/deploy.py``) sets that up once.
 """
 
 from __future__ import annotations
@@ -30,10 +31,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from src.core.databricks_app import (
+    DEFAULT_OWNER_ROLE,
     LEGACY_DATABASE_SCHEMA,
     PGVECTOR_HOME,
     SHARED_DATABASE_SCHEMA,
     DatabricksAppInstallation,
+    configured_owner_role,
     database_role,
     database_schema,
     pgvector_schema,
@@ -245,12 +248,12 @@ async def _owner(conn: AsyncConnection, schema: str) -> tuple[str, bool, bool] |
 
 
 async def choose_owner_role(conn: AsyncConnection, candidate: str | None) -> str | None:
-    """The shared owner role this installation acts as, or None for a schema of its own.
+    """The shared owner role this installation acts as, or None to act as itself.
 
-    None when no role is configured or it does not exist on this database: one
-    app, nothing to set up. Once the role exists the apps on this database share
-    its schema, so an app that may not act as it stops with the GRANT that fixes
-    it, rather than quietly starting on an empty schema of its own.
+    None when sharing is off or the role does not exist on this database yet:
+    the app then builds as its own role. Once the role exists the apps on this
+    database act as it, so an app that may not stops with the GRANT that fixes
+    it, rather than quietly starting on a schema the others cannot alter.
     """
     if not candidate:
         return None
@@ -259,7 +262,10 @@ async def choose_owner_role(conn: AsyncConnection, candidate: str | None) -> str
     )
     if not exists:
         logger.info(
-            "No role %s on this database; this installation uses a schema of its own",
+            "No role %s on this database: this app builds as its own role, and "
+            "other apps can share its schema once %s exists and they and this "
+            "app are members (src/deploy.py sets that up)",
+            candidate,
             candidate,
         )
         return None
@@ -282,13 +288,15 @@ async def choose_installation_schema(
     configured: str | None,
     default: str,
     shared: bool = False,
+    own: str | None = None,
 ) -> str:
     """The schema this installation uses.
 
-    ``KASAL_DB_SCHEMA`` when set. Apps sharing an owner role use the shared
-    schema. Otherwise the installation's own schema, except when this role
-    already owns the ``kasal`` schema: an installation from before schemas were
-    per installation keeps its data where it is.
+    ``KASAL_DB_SCHEMA`` when set. Apps acting as a shared owner role use the
+    shared schema. Otherwise ``default`` (the shared schema too, unless sharing
+    is off), except when this role already owns the schema an earlier release
+    put it in: ``kasal``, or its ``own`` schema. Such an installation keeps its
+    data where it is until it acts as the shared role.
     """
     if configured:
         return configured
@@ -297,33 +305,76 @@ async def choose_installation_schema(
     if default == LEGACY_DATABASE_SCHEMA:
         return default
     legacy = await _owner(conn, LEGACY_DATABASE_SCHEMA)
-    if legacy is None:
-        return default
-    owner, mine, _ = legacy
-    if mine:
+    if legacy is not None and legacy[1]:
         logger.info(
             "This installation owns the %s schema from an earlier release; "
             "it keeps using it",
             LEGACY_DATABASE_SCHEMA,
         )
         return LEGACY_DATABASE_SCHEMA
-    _, role = await _who(conn)
-    logger.warning(
-        "Schema %s belongs to role %s, not to this installation (role %s), which "
-        "uses its own schema %s instead; the data in %s is left as it is. If %s "
-        "holds this installation's data from an earlier release (for example the "
-        "app was re-created), have its owner give the schema and its tables to "
-        "role %s and restart: Kasal then keeps using %s.",
-        LEGACY_DATABASE_SCHEMA,
-        owner,
-        role,
-        default,
-        LEGACY_DATABASE_SCHEMA,
-        LEGACY_DATABASE_SCHEMA,
-        role,
-        LEGACY_DATABASE_SCHEMA,
-    )
+    if own and own != default:
+        kept = await _owner(conn, own)
+        if kept is not None and kept[1]:
+            logger.info(
+                "This installation owns its schema %s from an earlier release; "
+                "it keeps using it until it shares %s as an owner role",
+                own,
+                SHARED_DATABASE_SCHEMA,
+            )
+            return own
+    if legacy is not None:
+        _, role = await _who(conn)
+        logger.warning(
+            "Schema %s belongs to role %s, not to this installation (role %s), "
+            "which uses schema %s instead; the data in %s is left as it is. If %s "
+            "holds this installation's data from an earlier release (for example "
+            "the app was re-created), have its owner give the schema and its "
+            "tables to role %s and restart: Kasal then keeps using %s.",
+            LEGACY_DATABASE_SCHEMA,
+            legacy[0],
+            role,
+            default,
+            LEGACY_DATABASE_SCHEMA,
+            LEGACY_DATABASE_SCHEMA,
+            role,
+            LEGACY_DATABASE_SCHEMA,
+        )
     return default
+
+
+async def hand_over_to(conn: AsyncConnection, role: str) -> None:
+    """Give ``role`` everything this app's own role owns in this database.
+
+    An app that built in the shared schema before the owner role existed owns
+    it and its tables, which the apps acting as the role could not alter; a
+    connection that missed ``SET ROLE`` leaves an object behind the same way.
+    ``REASSIGN OWNED`` needs the privileges of both roles, which a member WITH
+    INHERIT has. Run as the app's own role, before ``SET ROLE``.
+    """
+    owned = await conn.scalar(
+        text(
+            "SELECT count(*) FROM pg_shdepend d "
+            "JOIN pg_database db ON db.oid = d.dbid "
+            "JOIN pg_roles r ON r.oid = d.refobjid "
+            "WHERE db.datname = current_database() AND d.deptype = 'o' "
+            "AND r.rolname = session_user"
+        )
+    )
+    if not owned:
+        return
+    statement = f'REASSIGN OWNED BY SESSION_USER TO "{role}"'
+    try:
+        async with conn.begin_nested():
+            await conn.execute(text(statement))
+    except DBAPIError as error:
+        database, me = await _who(conn)
+        raise InstallationSchemaError(
+            f"Role {me} owns {owned} objects in database {database}, which the "
+            f"apps acting as role {role} cannot alter, and could not hand them "
+            f"over ({error.orig}). Have a role with the privileges of both run: "
+            f'REASSIGN OWNED BY "{me}" TO "{role}";'
+        ) from error
+    logger.info("Handed this app's %s objects to role %s", owned, role)
 
 
 def _sqlstate(error: DBAPIError) -> str | None:
@@ -399,11 +450,22 @@ async def prepare_installation_schema(conn: AsyncConnection, schema: str) -> Non
         owner = await _owner(conn, schema)
     if owner is not None and not owner[2]:
         _, role = await _who(conn)
+        if schema == SHARED_DATABASE_SCHEMA and not database_role():
+            sharer = configured_owner_role() or DEFAULT_OWNER_ROLE
+            raise InstallationSchemaError(
+                f"Schema {schema} belongs to role {owner[0]}, another app's, so "
+                f"role {role} cannot change its tables. Apps share it by acting as "
+                f"one owner role: deploy them with src/deploy.py (lakebase.shared, "
+                f"the default), which creates role {sharer} and makes "
+                f"each app a member; the app that owns {schema} hands it to the "
+                f"role when it next starts. Or set KASAL_DB_OWNER_ROLE to an empty "
+                f"value for a schema of this app's own."
+            )
         raise InstallationSchemaError(
             f"Schema {schema} belongs to role {owner[0]}, so role {role} cannot "
             f"change its tables (PostgreSQL lets only an object's owner alter it). "
-            f"Leave KASAL_DB_SCHEMA unset so this installation uses a schema of "
-            f"its own, or have an administrator make {role} the owner of {schema} "
+            f"Leave KASAL_DB_SCHEMA unset so this installation uses its default "
+            f"schema, or have an administrator make {role} the owner of {schema} "
             f"and everything in it."
         )
     await _comment(conn, schema)

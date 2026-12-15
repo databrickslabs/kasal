@@ -41,11 +41,11 @@ itself on the first start.
   `postgres`. To make the resource mandatory, uncomment
   `KASAL_REQUIRE_LAKEBASE_RESOURCE` in `src/app.yaml`: the app then stops at
   startup with `Attach a Lakebase database resource before deploying Kasal`.
-- **Each installation has its own schema.** An upgraded app keeps using the
+- **The apps on a database share one schema.** An upgraded app keeps using the
   `kasal` schema when its service principal owns it. If another principal owns
-  `kasal`, the app starts in a new, empty schema of its own and logs
+  `kasal`, the app starts in the shared schema `kasal_shared` and logs
   `Schema kasal belongs to role …`; see [What to check after the upgrade](#what-to-check-after-the-upgrade).
-  Details: [Database schema per installation](./databricks-app-installation.md#database-schema-per-installation).
+  Details: [Database schema](./databricks-app-installation.md#database-schema).
 - **The installation owns the database.** Kasal reads the connection from the
   resource. The Lakebase connection form in **Configuration → Database
   Management** is hidden, saving a manual Lakebase configuration returns 400, and
@@ -156,8 +156,8 @@ In the app's logs, from the first start:
   resource is missing.
 
 When the app was deleted and re-created, a different principal owns the
-`kasal` schema and its tables, so the new app starts in an empty schema of its
-own and logs `Schema kasal belongs to role …`. Ask the instance owner to give
+`kasal` schema and its tables, so the new app starts in the empty shared schema
+`kasal_shared` and logs `Schema kasal belongs to role …`. Ask the instance owner to give
 the schema and its tables to the app's service principal, then restart the app:
 it then keeps using `kasal` with your data.
 
