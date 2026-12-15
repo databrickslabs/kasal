@@ -78,9 +78,13 @@ async def open_child_database() -> bool:
     from the database the server uses. Returns whether Lakebase is active.
     """
     from src.db.database_router import activate_lakebase_in_subprocess
+    from src.db.sqlite_loop_ownership import register_db_owner_loop
     from src.services.settings import engine_settings_loader
     from src.utils.run_credential import prime_run_credential
 
+    # This child's run loop owns the shared SQLite connection; crew threads and
+    # telemetry writers that open their own loops get private connections.
+    register_db_owner_loop()
     lakebase_active = await activate_lakebase_in_subprocess()
     await engine_settings_loader.load()
     # The run's credential is resolved here, on this loop, once; tools and LLM

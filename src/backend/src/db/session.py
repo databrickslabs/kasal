@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import (
 
 from src.config.settings import settings
 from src.core.logger import LoggerManager
+from src.db import sqlite_loop_ownership
 from src.db.self_heal import (  # re-exported: main.py + Lakebase import it from here
     run_schema_self_heal,
 )
@@ -151,6 +152,10 @@ def set_main_event_loop() -> None:
         logger.info(f"Main event loop captured: {id(main_event_loop)}")
     except RuntimeError:
         logger.warning("Failed to capture main event loop")
+        return
+    # The server's loop owns the shared SQLite connection (see
+    # sqlite_loop_ownership). Registered here, not at import: no loop exists then.
+    sqlite_loop_ownership.register_db_owner_loop(main_event_loop)
 
 
 # Try to detect early if we're in an async context
@@ -380,7 +385,14 @@ class _SwappableSessionFactory:
     # --- async_sessionmaker-compatible interface ---
 
     def __call__(self) -> AsyncSession:
-        """Return a new AsyncSession (same as async_sessionmaker.__call__)."""
+        """Return a new AsyncSession (same as async_sessionmaker.__call__).
+
+        On file SQLite, a session opened from a loop other than the owner takes a
+        private connection (see ``foreign_loop_session_factory``)."""
+        if not self._is_lakebase:
+            private = foreign_loop_session_factory()
+            if private is not None:
+                return private()
         return self._factory()
 
     # --- swap-invalidation hooks ---
@@ -677,6 +689,21 @@ def _get_isolated_sqlite_session_factory() -> async_sessionmaker[AsyncSession]:
             autocommit=False,
         )
     return _isolated_sqlite_session_factory
+
+
+def foreign_loop_session_factory() -> Optional[async_sessionmaker[AsyncSession]]:
+    """The private-connection factory when the CURRENT loop must not use the
+    shared SQLite connection; otherwise None (use the shared engine).
+
+    Call it from the loop that is about to await the session. It is the single
+    decision point for "shared or private" on SQLite, used by
+    ``_SwappableSessionFactory``, ``get_local_db`` and
+    ``execute_db_operation_with_fresh_engine``. Postgres and ``:memory:`` always
+    get None, so their behaviour is unchanged.
+    """
+    if sqlite_loop_ownership.needs_private_connection(str(settings.DATABASE_URI)):
+        return _get_isolated_sqlite_session_factory()
+    return None
 
 
 @asynccontextmanager
@@ -999,7 +1026,9 @@ async def get_local_db() -> AsyncGenerator[AsyncSession, None]:
 
     Routes take it through ``LocalSessionDep``, which commits before the
     response is sent; this request-scoped teardown runs after it."""
-    async with _local_session_factory() as session:
+    private = foreign_loop_session_factory()
+    factory = private if private is not None else _local_session_factory
+    async with factory() as session:
         tokens = _enter_request_session(session)
         try:
             yield session

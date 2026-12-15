@@ -61,15 +61,18 @@ async def execute_db_operation_with_fresh_engine(
     # Import the global nullpool_engine from session.py
     # For SQLite: nullpool_engine = engine (same StaticPool)
     # For PostgreSQL: nullpool_engine = separate NullPool for background tasks
-    from src.db.session import nullpool_engine
+    from src.db.session import foreign_loop_session_factory, nullpool_engine
 
-    # Create session factory using the EXISTING global engine
-    # No engine creation, no disposal - engine lifecycle managed by session.py
-    session_factory = async_sessionmaker(
-        nullpool_engine,  # Reuse existing engine
-        expire_on_commit=False,
-        autoflush=False,
-    )
+    # Off the owner loop on SQLite, take a private connection instead of the
+    # shared one (see src/db/sqlite_loop_ownership.py). Otherwise reuse the
+    # EXISTING global engine: no engine creation, no disposal.
+    session_factory = foreign_loop_session_factory()
+    if session_factory is None:
+        session_factory = async_sessionmaker(
+            nullpool_engine,  # Reuse existing engine
+            expire_on_commit=False,
+            autoflush=False,
+        )
 
     try:
         # Create a session and execute the operation
