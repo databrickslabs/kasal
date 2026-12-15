@@ -68,6 +68,10 @@ TOOL_CAPABILITIES: Dict[str, ToolCapability] = {
     "scrape_website": _U | _E,  # runtime name
     # Image generation (external API, no sensitive read)
     "Image Generation Tool": _E,
+    # Code Sandbox: agent-written code, run as the user. It can read what the
+    # user can, fetch anything, reach the network, and write files: all four.
+    "Code Sandbox": _S | _U | _E | _D,
+    "code_sandbox": _S | _U | _E | _D,  # runtime name
     # MCP (may ingest untrusted content from MCP servers)
     "MCPTool": _U | _E,
     # Power BI tools (read internal analytics data)

@@ -199,6 +199,12 @@ tools_data = [
         "Finishes generated UC metric views to 100 % reconciled with Power BI, step by step. Holds the UC Metric View Generator output (flow-injected ucmv_output, or this run's / the latest from the database) as a working copy and gives an agent small, safe actions: overview; gaps (untranslated measures with DAX, reason and proposal, and measures below 100 % in the last reconciliation); show; set_measure (one measure: name, SQL expression, the Power BI measure it reproduces); remove_measure; deploy (to the sandbox catalog/schema of the task form) and check (every measure executes) through the Metric View Deployer; reconcile (per-measure alignment against the live Power BI model through the UCMV Reconciliation tool, statistics only by default); classify (data_drift | pbi_defect | structural | out_of_scope, with a note) for a gap that is not a translation error; report; export (final YAML and mappings for the Metric View Deployer). Credentials, sandbox and warehouse come from the task form, the agent only passes view / measure / expression arguments. Outputs carry shares, counts, names and definitions, never data values.",
         "database",
     ),
+    (
+        102,
+        "Code Sandbox",
+        "Runs Python written by the agent in an isolated Databricks Sandbox (Beta), as the requesting user, so Unity Catalog permissions apply and nothing runs in Kasal itself. Use it for exact numbers instead of estimates (sums, growth, shares, statistics, forecasts over query results), for charts, and for real files such as Excel workbooks, PowerPoint decks, PDFs and CSVs, saved to a Unity Catalog volume. Never runs as the app's service principal. Seeded unpublished and with approval required: a person sees the code and approves the tool once per run.",
+        "development",
+    ),
 ]
 
 
@@ -285,6 +291,128 @@ _PBI_MIGRATION_TOOL_CONFIGS: Dict[str, Dict[str, object]] = {
         "statistics_only": True,
         "confidential_values": False,
     },  # UCMV Workbench
+}
+
+
+#: Tools a system admin publishes deliberately: seeded with ``enabled=False``
+#: (afterwards ``enabled`` is the admin's choice and is never reset).
+UNPUBLISHED_BY_DEFAULT = frozenset({102})
+
+
+#: UC metric view, Genie and dashboard output tools of the Power BI migration.
+_UCMV_OUTPUT_TOOL_CONFIGS: Dict[str, Dict[str, object]] = {
+    "86": {
+        "result_as_answer": True,
+        "catalog": "main",
+        "schema_name": "default",
+        "config_json": "{}",
+        "inner_dim_joins": False,
+        "unflatten_tables": False,
+        "use_llm_fallback": False,
+        "llm_model": "databricks-claude-sonnet-4-5",
+        "llm_workspace_url": "",
+        "llm_token": "",
+        # PBI API extraction (alternative to providing pre-extracted JSON)
+        "workspace_id": "",
+        "dataset_id": "",
+        "tenant_id": "",
+        "client_id": "",
+        "client_secret": "",
+        "username": "",
+        "password": "",
+        "auth_method": None,
+        "access_token": "",
+        "pbi_api_base_url": "",
+    },  # UC Metric View Generator
+    "88": {
+        "result_as_answer": True,
+        "ucmv_output": None,
+        "dry_run": False,
+        "catalog": "main",
+        "schema_name": "default",
+        "databricks_host": "",
+        "warehouse_id": "",
+        "catalog_remap": None,
+    },  # Metric View Deployer
+    "90": {
+        "result_as_answer": True,
+        "workspace_id": "",
+        "dataset_id": "",
+        "report_id": "",
+        "tenant_id": "",
+        "client_id": "",
+        "client_secret": "",
+        "admin_client_id": "",
+        "admin_client_secret": "",
+        "catalog": "main",
+        "schema_name": "default",
+    },  # Pipeline Config Generator
+    "91": {
+        "result_as_answer": True,
+        "yaml_content": None,
+        "measures_json": None,
+    },  # Metric View Validator
+    "92": {
+        "result_as_answer": True,
+        "space_title": "",
+        "catalog": "",
+        "schema_name": "",
+        "warehouse_id": "",
+        "databricks_host": "",  # optional — overrides workspace URL from Kasal Settings
+        "additional_tables": "",
+        "text_instructions": "",
+        "join_specs_json": "",
+        "sample_questions": "",
+        "sql_expressions_json": "",
+        "sql_measures_json": "",
+        "sql_filters_json": "",
+        "example_sqls_json": "",
+    },  # Genie Space Generator
+    "93": {
+        "result_as_answer": True,
+        "ucmv_output": None,
+        "genie_config_override": None,
+        "space_title": "",
+        "catalog": "",
+        "schema_name": "",
+        "warehouse_id": "",
+        "databricks_host": "",
+        "llm_model": "databricks-claude-sonnet-4-5",
+    },  # UCMV Genie Space Config Generator
+    "94": {
+        "result_as_answer": True,
+        "report_references_json": None,
+        "ucmv_output": None,
+        "measures_json": None,
+        "catalog": "",
+        "schema_name": "",
+        "dashboard_title": "",
+        "databricks_host": "",
+        "llm_model": "databricks-claude-sonnet-4-5",
+    },  # PBI Visual-UCMV Mapper
+    "95": {
+        "result_as_answer": True,
+        "visual_mappings_json": None,
+        "dashboard_title": "",
+        "catalog": "",
+        "schema_name": "",
+        "warehouse_id": "",
+        "databricks_host": "",
+        "parent_path": "/Workspace/Shared",
+        "publish_dashboard": True,
+    },  # Databricks Dashboard Creator
+}
+
+#: Configs of the tools in UNPUBLISHED_BY_DEFAULT.
+_PUBLISH_FIRST_TOOL_CONFIGS: Dict[str, Dict[str, object]] = {
+    "102": {
+        "timeout_seconds": 120,
+        "inactivity_timeout_seconds": 900,
+        "max_output_chars": 20000,
+        "output_volume": "",  # empty: the installation's output volume
+        "requires_approval": True,  # a person approves the code once per run
+        "result_as_answer": False,
+    },  # Code Sandbox
 }
 
 
@@ -468,107 +596,9 @@ def get_tool_configs() -> Dict[str, Dict[str, Any]]:
             "output_format": "markdown",
             "max_rows": 1000,
         },  # Power BI DAX Executor
-        "86": {
-            "result_as_answer": True,
-            "catalog": "main",
-            "schema_name": "default",
-            "config_json": "{}",
-            "inner_dim_joins": False,
-            "unflatten_tables": False,
-            "use_llm_fallback": False,
-            "llm_model": "databricks-claude-sonnet-4-5",
-            "llm_workspace_url": "",
-            "llm_token": "",
-            # PBI API extraction (alternative to providing pre-extracted JSON)
-            "workspace_id": "",
-            "dataset_id": "",
-            "tenant_id": "",
-            "client_id": "",
-            "client_secret": "",
-            "username": "",
-            "password": "",
-            "auth_method": None,
-            "access_token": "",
-            "pbi_api_base_url": "",
-        },  # UC Metric View Generator
-        "88": {
-            "result_as_answer": True,
-            "ucmv_output": None,
-            "dry_run": False,
-            "catalog": "main",
-            "schema_name": "default",
-            "databricks_host": "",
-            "warehouse_id": "",
-            "catalog_remap": None,
-        },  # Metric View Deployer
-        "90": {
-            "result_as_answer": True,
-            "workspace_id": "",
-            "dataset_id": "",
-            "report_id": "",
-            "tenant_id": "",
-            "client_id": "",
-            "client_secret": "",
-            "admin_client_id": "",
-            "admin_client_secret": "",
-            "catalog": "main",
-            "schema_name": "default",
-        },  # Pipeline Config Generator
-        "91": {
-            "result_as_answer": True,
-            "yaml_content": None,
-            "measures_json": None,
-        },  # Metric View Validator
-        "92": {
-            "result_as_answer": True,
-            "space_title": "",
-            "catalog": "",
-            "schema_name": "",
-            "warehouse_id": "",
-            "databricks_host": "",  # optional — overrides workspace URL from Kasal Settings
-            "additional_tables": "",
-            "text_instructions": "",
-            "join_specs_json": "",
-            "sample_questions": "",
-            "sql_expressions_json": "",
-            "sql_measures_json": "",
-            "sql_filters_json": "",
-            "example_sqls_json": "",
-        },  # Genie Space Generator
-        "93": {
-            "result_as_answer": True,
-            "ucmv_output": None,
-            "genie_config_override": None,
-            "space_title": "",
-            "catalog": "",
-            "schema_name": "",
-            "warehouse_id": "",
-            "databricks_host": "",
-            "llm_model": "databricks-claude-sonnet-4-5",
-        },  # UCMV Genie Space Config Generator
-        "94": {
-            "result_as_answer": True,
-            "report_references_json": None,
-            "ucmv_output": None,
-            "measures_json": None,
-            "catalog": "",
-            "schema_name": "",
-            "dashboard_title": "",
-            "databricks_host": "",
-            "llm_model": "databricks-claude-sonnet-4-5",
-        },  # PBI Visual-UCMV Mapper
-        "95": {
-            "result_as_answer": True,
-            "visual_mappings_json": None,
-            "dashboard_title": "",
-            "catalog": "",
-            "schema_name": "",
-            "warehouse_id": "",
-            "databricks_host": "",
-            "parent_path": "/Workspace/Shared",
-            "publish_dashboard": True,
-        },  # Databricks Dashboard Creator
+        **_UCMV_OUTPUT_TOOL_CONFIGS,
         **_PBI_MIGRATION_TOOL_CONFIGS,
+        **_PUBLISH_FIRST_TOOL_CONFIGS,
     }
 
 
@@ -615,7 +645,8 @@ async def seed_async() -> None:
                         description=description,
                         icon=icon,
                         config=get_tool_configs().get(str(tool_id), {}),
-                        enabled=True,  # All tools in this curated list are enabled
+                        # Enabled, except the few an admin must publish.
+                        enabled=tool_id not in UNPUBLISHED_BY_DEFAULT,
                         group_id=None,  # Global tools available to all groups
                         created_at=datetime.now().replace(tzinfo=None),
                         updated_at=datetime.now().replace(tzinfo=None),

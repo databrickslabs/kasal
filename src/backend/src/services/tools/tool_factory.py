@@ -12,6 +12,7 @@ from src.services.tools.image_generation import ImageGenerationTool
 # Optional tool classes (None when their module failed to import) — see optional_tools.
 from src.services.tools.optional_tools import (  # tests patch these names here
     AgentBricksTool,
+    CodeSandboxTool,
     DatabricksDashboardCreatorTool,
     DatabricksJobsTool,
     DatabricksKnowledgeSearchTool,
@@ -40,6 +41,7 @@ from src.services.tools.optional_tools import (  # tests patch these names here
 )
 from src.services.tools.scrape_website import ScrapeWebsiteTool
 from src.services.tools.serper_search import SerperDevTool
+from src.services.tools.tool_user_token import resolve_user_token
 from src.services.tools.tool_policies import (
     merge_tool_config_override,
     stamp_tool_policies,
@@ -143,6 +145,7 @@ class ToolFactory:
             ("UCMV Genie Space Config Generator", UCMVGenieConfigGeneratorTool),
             ("PBI Visual-UCMV Mapper", PBIVisualUCMVMapperTool),
             ("Databricks Dashboard Creator", DatabricksDashboardCreatorTool),
+            ("Code Sandbox", CodeSandboxTool),
         )
         for title, tool_class in optional:
             if tool_class is not None:
@@ -1366,8 +1369,10 @@ class ToolFactory:
                 # Create a copy of the config
                 agentbricks_tool_config = {**tool_config}
 
-                # Try to get user token from multiple sources for OAuth/OBO authentication
-                user_token = tool_config.get("user_token") or self.user_token
+                # The user's token for OBO, from the config, factory or request
+                user_token = resolve_user_token(
+                    tool_config, self.user_token, "AgentBricksTool"
+                )
 
                 # CRITICAL: Extract group_id from config for PAT authentication fallback
                 # This is essential for tools running in CrewAI threads where UserContext is unavailable
@@ -1382,31 +1387,6 @@ class ToolFactory:
                         logger.warning(
                             "No group_id in factory config - PAT authentication may fail"
                         )
-
-                # If no user token in config or factory, try to get from context
-                if not user_token:
-                    try:
-                        from src.utils.user_context import UserContext
-
-                        user_token = UserContext.get_user_token()
-                        if user_token:
-                            logger.info("Extracted user token for AgentBricksTool OBO")
-                        else:
-                            logger.warning(
-                                "No user token found in context for AgentBricksTool"
-                            )
-                            # Also check if group context has a token
-                            group_context = UserContext.get_group_context()
-                            if group_context and group_context.access_token:
-                                user_token = group_context.access_token
-                                logger.info("Found user token in group context")
-                            else:
-                                logger.warning("No user token in group context either")
-                    except Exception as e:
-                        logger.error(f"Could not extract user token from context: {e}")
-                        import traceback
-
-                        logger.error(traceback.format_exc())
 
                 # Check for endpointName in tool_config_override first (task/agent specific), then in base tool_config
                 if tool_config_override and "endpointName" in tool_config_override:
@@ -1741,6 +1721,18 @@ class ToolFactory:
                     logger.error(f"[ToolFactory] Traceback: {traceback.format_exc()}")
                     raise
 
+            elif tool_name == "Code Sandbox":
+                # Runs as the requesting user; see code_sandbox_tool for why.
+                from src.services.tools.code_sandbox_tool import sandbox_settings
+
+                group = self.config if isinstance(self.config, dict) else {}
+                return tool_class(
+                    **sandbox_settings(tool_config, result_as_answer),
+                    user_token=resolve_user_token(
+                        tool_config, self.user_token, tool_name
+                    ),
+                    group_id=group.get("group_id"),
+                )
             # For all other tools (ScrapeWebsiteTool, ImageGenerationTool, etc.)
             else:
                 # A tool that needs a provider key gets THIS workspace's key,

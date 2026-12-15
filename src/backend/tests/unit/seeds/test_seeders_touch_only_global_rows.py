@@ -262,3 +262,30 @@ async def test_template_reseed_keeps_a_workspace_customisation(factory):
     assert globals_[first["name"]].template == first["template"]  # re-created
     assert globals_[second["name"]].template == second["template"]  # refreshed
     assert globals_[second["name"]].is_active is False  # left as it was set
+
+
+# ── Tools a system admin publishes deliberately ──────────────────────────────
+
+
+async def test_code_sandbox_is_seeded_unpublished_with_approval_required(factory):
+    await tool_seed.seed_async()
+
+    (sandbox,) = await _all(factory, Tool, Tool.id == 102)
+    assert sandbox.title == "Code Sandbox"
+    assert sandbox.enabled is False
+    assert sandbox.config["requires_approval"] is True
+    published = await _all(factory, Tool, Tool.enabled.is_(True))
+    assert published and all(tool.id != 102 for tool in published)
+
+
+async def test_publishing_the_code_sandbox_survives_a_restart(factory):
+    await tool_seed.seed_async()
+    async with factory() as s:
+        (sandbox,) = (await s.execute(select(Tool).where(Tool.id == 102))).scalars()
+        sandbox.enabled = True
+        await s.commit()
+
+    await tool_seed.seed_async()
+
+    (sandbox,) = await _all(factory, Tool, Tool.id == 102)
+    assert sandbox.enabled is True

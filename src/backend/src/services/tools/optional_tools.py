@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from .agentbricks_tool import AgentBricksTool as _AgentBricksTool
+    from .code_sandbox_tool import CodeSandboxTool as _CodeSandboxTool
     from .databricks_dashboard_creator_tool import (
         DatabricksDashboardCreatorTool as _DatabricksDashboardCreatorTool,
     )
@@ -267,3 +268,11 @@ try:
 except ImportError as e:
     UCMVWorkbenchTool = None
     logging.warning("Could not import %s: %s", "UCMVWorkbenchTool", e)
+
+# Code Sandbox (agent-written Python in a Databricks Sandbox, as the user)
+CodeSandboxTool: Optional[type[_CodeSandboxTool]]
+try:
+    from .code_sandbox_tool import CodeSandboxTool
+except ImportError as e:
+    CodeSandboxTool = None
+    logging.warning("Could not import %s: %s", "CodeSandboxTool", e)

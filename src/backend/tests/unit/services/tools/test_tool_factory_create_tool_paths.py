@@ -924,3 +924,44 @@ class TestCreateToolStampsPolicies:
 
         assert replay_policy(tool) is None
         assert not hasattr(tool, "_approval_policy")
+
+
+# ============================================================================
+# Code Sandbox: built as the requesting user, with the teamspace's policy
+# ============================================================================
+
+
+class TestCodeSandboxConstruction:
+    def test_the_factory_builds_it_as_the_user_and_keeps_the_approval_gate(self):
+        from src.services.tools.code_sandbox_tool import CodeSandboxTool
+
+        f = _make_factory(config={"group_id": "grp-9"}, user_token="user-tok")
+        info = _make_tool_info(
+            "Code Sandbox",
+            102,
+            config={"timeout_seconds": 45, "requires_approval": True},
+        )
+        f._available_tools["Code Sandbox"] = info
+        f._tool_implementations["Code Sandbox"] = CodeSandboxTool
+
+        tool = f.create_tool("Code Sandbox")
+
+        assert isinstance(tool, CodeSandboxTool)
+        assert (tool.user_token, tool.group_id, tool.timeout_seconds) == (
+            "user-tok",
+            "grp-9",
+            45,
+        )
+        # {} = approval on, with the gate's defaults (absent would mean off).
+        assert getattr(tool, "_approval_policy", None) == {}
+
+    def test_without_requires_approval_there_is_no_gate(self):
+        from src.services.tools.code_sandbox_tool import CodeSandboxTool
+
+        f = _make_factory(config={"group_id": "grp-9"}, user_token="user-tok")
+        f._available_tools["Code Sandbox"] = _make_tool_info("Code Sandbox", 102)
+        f._tool_implementations["Code Sandbox"] = CodeSandboxTool
+
+        tool = f.create_tool("Code Sandbox")
+
+        assert getattr(tool, "_approval_policy", None) is None

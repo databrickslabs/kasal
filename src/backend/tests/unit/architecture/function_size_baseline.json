@@ -3,7 +3,6 @@
   "src/backend/src/db/session.py::init_db": 243,
   "src/backend/src/main.py::lifespan": 557,
   "src/backend/src/repositories/database_backup_repository.py::DatabaseBackupRepository.restore_sqlite_backup": 257,
-  "src/backend/src/seeds/tools.py::get_tool_configs": 282,
   "src/backend/src/services/a2ui/runner.py::compose_surface": 356,
   "src/backend/src/services/agent_builder/crew_preparation.py::CrewPreparation._create_crew": 302,
   "src/backend/src/services/agent_builder/crew_preparation.py::CrewPreparation._create_tasks": 404,
@@ -94,6 +93,6 @@
   "src/backend/src/services/tools/powerbi_field_parameters_calculation_groups_tool.py::PowerBIFieldParametersCalculationGroupsTool._format_sql_output": 548,
   "src/backend/src/services/tools/powerbi_field_parameters_calculation_groups_tool.py::PowerBIFieldParametersCalculationGroupsTool._run": 226,
   "src/backend/src/services/tools/powerbi_report_references_tool.py::PowerBIReportReferencesTool._format_markdown_output_multi": 222,
-  "src/backend/src/services/tools/tool_factory.py::ToolFactory._create_tool_impl": 1203,
+  "src/backend/src/services/tools/tool_factory.py::ToolFactory._create_tool_impl": 1192,
   "src/backend/src/services/tools/uc_metric_view_generator_tool.py::UCMetricViewGeneratorTool._run": 342
 }

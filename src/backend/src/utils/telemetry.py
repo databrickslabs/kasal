@@ -64,6 +64,9 @@ class KasalProduct:
     #: The decision model (Jev) on the Databricks AI Gateway.
     DECISIONS = "decisions"
 
+    # Code execution (Databricks Sandbox)
+    SANDBOX = "sandbox"
+
     # Storage
     VOLUME = "volume"
     DASHBOARD = "dashboard"

@@ -69,7 +69,7 @@ The icon field in `tools.py` groups tools into the categories below. Names are e
 | Category | Tools |
 |----------|-------|
 | ai | Dall-E Tool |
-| development | SerperDevTool |
+| development | SerperDevTool, Code Sandbox |
 | web | ScrapeWebsiteTool |
 | search | PerplexityTool, DatabricksKnowledgeSearchTool |
 | database | GenieTool, DatabricksJobsTool, Power BI DAX Executor, Genie Space Generator, Databricks Dashboard Creator |
@@ -99,6 +99,19 @@ The tool is configured automatically with `group_id`, `execution_id`, and a user
 ## Agent Bricks
 
 `AgentBricksTool` calls a Databricks Agent Bricks (Mosaic AI Agent Bricks) serving endpoint. Agent Bricks is Databricks' no-code agent builder, so this tool lets a Kasal agent delegate a subtask to a pre-built, domain-specific Databricks agent and use its answer. It supports OBO, PAT, and Service Principal authentication, returns the endpoint response as the agent's answer (`result_as_answer` is true by default), and has a configurable `timeout`. Use it to compose Kasal's orchestration with specialized agents already running in your Databricks workspace.
+
+## Code Sandbox
+
+`Code Sandbox` runs Python that the agent writes in an isolated [Databricks Sandbox](https://docs.databricks.com/aws/en/compute/serverless/sandbox) (Beta), never in Kasal itself. Use it when an answer needs exact numbers instead of the model's estimate (sums, growth rates, shares, statistics, forecasts over query results), to draw charts, or to produce real files: Excel workbooks, PowerPoint decks, PDFs and CSVs.
+
+- **It runs as the requesting user.** The sandbox is started with the user's on-behalf-of token, or with the PAT configured for the teamspace, so it can read and write exactly what that identity can and Unity Catalog permissions apply. It never runs as the app's service principal, which every teamspace shares; without a user identity the tool says so and runs nothing.
+- **Off until a system admin publishes it.** It is seeded unpublished. Its seeded configuration has `requires_approval: true`, so a person sees the code and approves the tool once per run before it executes.
+- **One sandbox per run.** It starts on the first call and serves the rest of the run: installed packages and files under `/tmp` persist between calls, Python variables do not (each call is a new process). It is deleted when the run ends or the process exits; `inactivity_timeout_seconds` stops one that is left behind.
+- **Files.** The code saves into the directory named by `KASAL_OUTPUT_DIR`. That is `<output volume>/sandbox/<date>-<id>`, where the output volume is `output_volume` from the tool configuration or, if empty, the installation's output volume under the teamspace's folder. The result lists every file saved there. The user's identity needs `WRITE VOLUME` on that volume.
+- **Configuration:** `timeout_seconds` (per call, default 120), `inactivity_timeout_seconds` (default 900), `max_output_chars` (how much of stdout and stderr the agent sees, default 20000) and `output_volume`.
+- **Requirements:** Databricks Sandbox (Beta) enabled in the workspace, and the `sandbox` user API scope on the app (`src/manifest.yaml`). Outbound network access from a sandbox is not restricted in every region, so treat code as able to reach the internet.
+
+The security preflight classifies it as reading sensitive data, ingesting untrusted content, communicating externally and performing actions. It is a separate capability from the Databricks Jobs tool, which still cannot create or submit jobs.
 
 ## Web search
 

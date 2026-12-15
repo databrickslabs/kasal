@@ -44,6 +44,10 @@ const TOOL_CAPABILITIES: Record<string, number> = {
   // Image generation
   'Image Generation Tool':                                                 _E,
 
+  // Code Sandbox: agent-written code run as the user (all four capabilities)
+  'Code Sandbox':                                           _S | _U | _E | _D,
+  'code_sandbox':                                           _S | _U | _E | _D,
+
   // MCP
   'MCPTool':                                                _U | _E,
 
