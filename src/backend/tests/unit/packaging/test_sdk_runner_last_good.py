@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from kasal.sdk.secrets import ResolutionError
+from kasal.sdk.validation import validate
 
 from .test_sdk_runner import FakeClient, config_row, execute, resolver_for, two_runs
 from .test_sdk_runner_models import BulkClient, project, rows_of
@@ -133,3 +134,70 @@ def test_a_failed_model_keeps_its_own_outputs_and_resume_runs_only_it(
     assert rows_of(settings, "config")["a"]["status"] == "COMPLETED"
     assert not (a_folder / ".failed").exists()
     assert not (a_folder / ".staging").exists()
+
+
+# ------------------------------------------------ warning about older outputs
+
+MSOLAP = "DatasetExecuteQueriesError: Failed to open the MSOLAP connection"
+
+
+def _failing_config() -> FakeClient:
+    broken = FakeClient({"Config crew": "FAILED"})
+    broken.record_error = MSOLAP
+    broken.history_rows["exec-1"] = [config_row({"from": "today"})]
+    return broken
+
+
+def test_a_run_reading_outputs_older_than_a_failed_run_is_warned(two_runs: Any) -> None:
+    _yesterday(two_runs)
+    execute(two_runs, ["config"], _failing_config())
+
+    outcomes, events = execute(two_runs, ["generate"], FakeClient())
+
+    assert outcomes[0].ok
+    notes = [event for event in events if "the last run failed" in event]
+    assert len(notes) == 1
+    assert notes[0].startswith("warning: config: the last run failed at ")
+    assert f"({MSOLAP})" in notes[0]
+    assert "using the outputs of " in notes[0]
+
+
+def test_validate_shows_the_warning_without_blocking(two_runs: Any) -> None:
+    _yesterday(two_runs)
+    execute(two_runs, ["config"], _failing_config())
+
+    problems = validate(two_runs, ["generate"])
+
+    notes = [p for p in problems if "the last run failed" in str(p)]
+    assert len(notes) == 1
+    assert not notes[0].blocking
+    assert [p for p in problems if p.blocking] == []
+
+
+def test_a_later_success_removes_the_warning(two_runs: Any) -> None:
+    _yesterday(two_runs)
+    execute(two_runs, ["config"], _failing_config())
+    healed = FakeClient()
+    healed.history_rows["exec-1"] = [config_row({"from": "fixed"})]
+    execute(two_runs, ["config"], healed)
+
+    outcomes, events = execute(two_runs, ["generate"], FakeClient())
+
+    assert outcomes[0].ok
+    assert not [event for event in events if "the last run failed" in event]
+    assert not (two_runs.output_dir / "config" / ".failed").exists()
+
+
+def test_a_model_list_warns_for_the_model_whose_run_failed(tmp_path: Path) -> None:
+    settings = project(tmp_path, ["a", "b"])
+    execute(settings, ["config", "generate"], BulkClient())
+    failing = BulkClient({"Config crew [a]": "FAILED"})
+    failing.record_error = MSOLAP
+    execute(settings, ["config"], failing)
+
+    outcomes, events = execute(settings, ["generate"], BulkClient())
+
+    assert all(o.ok for o in outcomes)
+    notes = [event for event in events if "the last run failed" in event]
+    assert len(notes) == 1
+    assert notes[0].startswith("warning: config [a]: the last run failed at ")

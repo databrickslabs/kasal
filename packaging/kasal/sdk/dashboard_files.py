@@ -205,7 +205,7 @@ def _path(dashboard: Mapping[str, Any]) -> str:
 def _count(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
-    return value
+    return int(value)
 
 
 def dashboard_info(

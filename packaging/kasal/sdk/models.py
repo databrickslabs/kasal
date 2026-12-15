@@ -317,6 +317,8 @@ class ModelResolver(Resolver):
         )
         self._secrets = base._secrets
         self._sensitive = base._sensitive
+        self._stale_seen = base._stale_seen
+        self._stale_pending = base._stale_pending
         self._model = model
 
     def output_path(self, reference: Reference) -> Path:

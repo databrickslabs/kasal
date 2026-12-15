@@ -382,6 +382,9 @@ async def _attempt(context: _Context, spec: RunSpec) -> RunOutcome:
         )
         for note in _short_notes(context.resolver, overlays, inputs):
             emit(f"warning: {name}: {note}")
+        # Outputs read here that are older than a failed run of their folder: told, not blocked.
+        for note in context.resolver.take_stale_notes():
+            emit(f"warning: {note}")
         secrets = own
         crews = [with_tool_configs(crew, overlays) for crew in crews]
         async with context.preparing:

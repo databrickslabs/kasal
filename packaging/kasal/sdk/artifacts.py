@@ -283,7 +283,7 @@ def _rows(
     return [dict(row["output_data"]) for row in rows]
 
 
-_EMPTY = (None, "", {}, [])
+_EMPTY: tuple[object, ...] = (None, "", {}, [])
 
 
 def _final_views(answer: Mapping[str, Any]) -> set[str] | None:

@@ -173,6 +173,8 @@ def validate(
             ) + _deploy_problems(spec, targets, reads)
 
         problems.extend(_per_model(settings, resolver, models, of_model))
+        # Outputs this run reads that are older than a failed run of their folder.
+        problems.extend(warn(spec.name, note) for note in resolver.take_stale_notes())
         problems.extend(trust_problems(spec, targets, resolver, trust=trust))
         prefix = f"runs.{spec.name}."
         for where in typed_in:
@@ -493,6 +495,7 @@ def _reference_problems(
     # that seven files of one run are one finding and not seven.
     kept: dict[str, list[Reference]] = {}
     for reference, run_name, file_name in handed_over:
+        resolver.note_output(reference)
         if (
             run_name in settings.runs
             and run_name not in earlier

@@ -7,8 +7,8 @@ Everything a run sends goes to ``server.url``, so the address is checked here
 from typing import Sequence
 from urllib.parse import urlsplit
 
-from kasal.sdk.problems import SETTINGS, Problem, block, warn
-from kasal.sdk.settings import RunSpec, Settings
+from kasal.sdk.problems import SETTINGS, Problem, block
+from kasal.sdk.settings import Settings
 from kasal.sdk.transport import TransportError, server_address
 
 # Hosts on this machine: a server there needs no --allow-host.

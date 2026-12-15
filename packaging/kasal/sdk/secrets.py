@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
+from kasal.sdk.redaction import scrub
+from kasal.sdk.run_folders import stale_note
 from kasal.sdk.settings import (
     MIN_SECRET_LENGTH,
     RUN_NAME,
@@ -282,6 +284,10 @@ class Resolver:
         self._labels: dict[str, str] = (
             {}
         )  # value -> where it came from (no value shown)
+        # Warnings about outputs older than a failed run, told once per folder
+        # for the whole command (a model's resolver shares them with this one).
+        self._stale_seen: set[Path] = set()
+        self._stale_pending: list[str] = []
 
     def __repr__(self) -> str:
         return f"Resolver({str(self._settings.path)!r})"
@@ -343,6 +349,28 @@ class Resolver:
         """The file an ``${output:RUN/FILE}`` reference reads; nothing is read."""
         run, file = output_target(reference)
         return self._output_dir / run / file
+
+    def note_output(self, reference: Reference) -> None:
+        """Note, once per command, that the outputs a reference reads are older
+        than a failed run of the same folder. Only a warning: nothing is blocked.
+        """
+        folder = self.output_path(reference).parent
+        if folder in self._stale_seen:
+            return
+        run, _ = output_target(reference)
+        label = run if folder == self._output_dir / run else f"{run} [{folder.name}]"
+        note = stale_note(folder, label)
+        if note is None:
+            return
+        self._stale_seen.add(folder)
+        self._stale_pending.append(str(scrub(note, sorted(self.sensitive_values()))))
+
+    def take_stale_notes(self) -> list[str]:
+        """The notes found since the last call, each returned once."""
+        notes = list(self._stale_pending)
+        # Cleared in place: a model's resolver shares this list.
+        self._stale_pending.clear()
+        return notes
 
     @staticmethod
     def _read(reference: Reference, path: Path, why: str = "") -> str:
@@ -439,6 +467,7 @@ class Resolver:
         if reference.kind == "file":
             return self._read(reference, self._file_path(reference.name))
         if reference.kind == "output":
+            self.note_output(reference)
             path = self.output_path(reference)
             return self._read(reference, path, withheld_note(path))
         return self._secret(reference.name)
