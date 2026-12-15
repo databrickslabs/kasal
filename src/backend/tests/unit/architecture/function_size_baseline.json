@@ -36,7 +36,7 @@
   "src/backend/src/services/export/templates/databricks_app/scripts/quickstart.py::main": 329,
   "src/backend/src/services/flow_builder/backend_flow.py::BackendFlow.kickoff": 295,
   "src/backend/src/services/flow_builder/backend_flow.py::BackendFlow.kickoff_async": 303,
-  "src/backend/src/services/flow_builder/flow_execution_runner.py::run_flow_in_process": 316,
+  "src/backend/src/services/flow_builder/flow_execution_runner.py::run_flow_in_process": 310,
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService._run_dynamic_flow": 303,
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService._run_flow_execution": 367,
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService.run_flow": 255,

@@ -423,6 +423,30 @@ class TestRunFlowInProcess:
                 assert execution_id not in running_jobs
 
     @pytest.mark.asyncio
+    async def test_a_paused_run_leaves_its_resumes_running_job_entry(self, mock_config):
+        """A HITL approval relaunches the same id while the paused run is still
+        finishing; the relaunch has already registered its own task. The paused
+        run must not remove that entry, or the resumed run cannot be stopped."""
+        execution_id = "exec-123"
+        resumed = asyncio.create_task(asyncio.sleep(10))
+        running_jobs = {execution_id: {"task": resumed}}
+        try:
+            with patch(
+                "src.services.flow_builder.flow_execution_runner.process_flow_executor"
+            ) as mock_executor:
+                mock_executor.run_flow_isolated = AsyncMock(
+                    return_value={"status": "WAITING_FOR_APPROVAL"}
+                )
+                await run_flow_in_process(
+                    execution_id=execution_id,
+                    config=mock_config,
+                    running_jobs=running_jobs,
+                )
+            assert running_jobs[execution_id]["task"] is resumed
+        finally:
+            resumed.cancel()
+
+    @pytest.mark.asyncio
     async def test_run_flow_in_process_cancelled_error(
         self, mock_config, mock_running_jobs
     ):

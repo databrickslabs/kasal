@@ -454,6 +454,72 @@ class TestDuplicateExecutionId:
             assert gate.active_count == 1
 
 
+class TestHitlResumeHandover:
+    """An approved HITL gate relaunches the SAME execution id while the paused
+    run is still releasing its slot (it drains logs first). The resume waits
+    for that slot instead of being refused with DuplicateRunError — which is
+    what failed the headless ``pipeline`` flow twice at its first gate."""
+
+    @pytest.mark.asyncio
+    async def test_a_takeover_waits_for_the_paused_run_and_then_holds_the_slot(
+        self,
+    ):
+        gate = _gate(2)
+        await gate.acquire("a", "flow")  # the paused run, still tidying up
+        entered = asyncio.Event()
+
+        async def resume():
+            async with gate.slot("a", "flow", takes_over=True):
+                entered.set()
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(resume())
+        await asyncio.sleep(0.02)
+        assert not entered.is_set()  # still the paused run's slot
+        gate.release("a")
+        await asyncio.wait_for(task, 1.0)
+        assert entered.is_set()
+        assert gate.active_count == 0
+
+    @pytest.mark.asyncio
+    async def test_a_takeover_with_no_holder_is_admitted_at_once(self):
+        gate = _gate(1)
+        async with gate.slot("a", "flow", takes_over=True):
+            assert gate.snapshot()["active"] == {"a": "flow"}
+
+    @pytest.mark.asyncio
+    async def test_a_holder_that_never_releases_still_refuses_the_takeover(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(module, "TAKEOVER_WAIT_SECONDS", 0.05)
+        gate = _gate(2)
+        await gate.acquire("a", "flow")
+        with pytest.raises(DuplicateRunError):
+            async with gate.slot("a", "flow", takes_over=True):
+                pass
+        assert gate.snapshot()["active"] == {"a": "flow"}
+
+    @pytest.mark.asyncio
+    async def test_without_takeover_a_duplicate_is_still_refused(self):
+        gate = _gate(2)
+        await gate.acquire("a", "flow")
+        with pytest.raises(DuplicateRunError):
+            async with gate.slot("a", "flow"):
+                pass
+
+    @pytest.mark.parametrize(
+        "config, expected",
+        [
+            ({"resume_from_execution_id": "a"}, True),  # HITL approve / retry
+            ({"resume_from_execution_id": "other"}, False),  # checkpoint resume
+            ({}, False),
+            (None, False),
+        ],
+    )
+    def test_only_a_relaunch_of_the_same_execution_takes_over(self, config, expected):
+        assert module.relaunches_same_execution(config, "a") is expected
+
+
 class TestStopBetweenAdmissionAndStart:
     @pytest.mark.asyncio
     async def test_a_stop_before_the_start_claim_is_honoured(self):

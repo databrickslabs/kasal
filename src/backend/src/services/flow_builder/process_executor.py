@@ -91,6 +91,7 @@ from src.services.execution.process_tree import (
 from src.services.execution.run_admission import (
     RunCancelledWhileQueued,
     queue_status_callbacks,
+    relaunches_same_execution,
     run_admission,
     stopped_while_queued,
 )
@@ -1367,7 +1368,8 @@ class ProcessFlowExecutor:
 
         Waits for a run slot first (``run_admission``). While queued the run
         is PENDING and holds no thread; a stop request removes it from the
-        queue. ``timeout`` counts from when the subprocess starts.
+        queue. ``timeout`` counts from when the subprocess starts. A HITL
+        relaunch of this id takes over the slot its paused run still releases.
 
         Args:
             execution_id: Unique identifier for the execution
@@ -1379,14 +1381,16 @@ class ProcessFlowExecutor:
         Returns:
             Dictionary with execution results
         """
-        logger.info(
-            f"[ProcessFlowExecutor] run_flow_isolated called for {execution_id}"
-        )
+        logger.info(f"[ProcessFlowExecutor] run_flow_isolated for {execution_id}")
         # The teardown waits for this run's own log write before the database closes.
         track_current_task()
+        takes_over = relaunches_same_execution(flow_config, execution_id)
         try:
             async with run_admission.slot(
-                execution_id, "flow", **queue_status_callbacks(execution_id)
+                execution_id,
+                "flow",
+                takes_over=takes_over,
+                **queue_status_callbacks(execution_id),
             ):
                 return await self._run_admitted(
                     execution_id, flow_config, group_context, inputs, timeout
@@ -1437,19 +1441,9 @@ class ProcessFlowExecutor:
                         "[ProcessFlowExecutor] Added user_token to flow_config for OBO authentication"
                     )
 
-                # Add execution_id for memory session scoping
-                # This is CRITICAL for short-term memory to only return results from the current run
-                flow_config["execution_id"] = execution_id
-                logger.info(
-                    f"[ProcessFlowExecutor] Added execution_id to flow_config: {execution_id}"
-                )
-
-        # Also add execution_id outside of group_context block to ensure it's always available
-        if isinstance(flow_config, dict) and "execution_id" not in flow_config:
+        # execution_id scopes short-term memory to this run: CRITICAL, always set.
+        if isinstance(flow_config, dict):
             flow_config["execution_id"] = execution_id
-            logger.info(
-                f"[ProcessFlowExecutor] Added execution_id to flow_config (fallback): {execution_id}"
-            )
 
         # CRITICAL: Set KASAL_EXECUTION_ID in parent BEFORE spawning
         # This ensures the child process inherits it and psutil can see it
