@@ -17,6 +17,7 @@ import logging
 import re
 
 from .data_classes import MetricViewSpec, TranslationResult
+from .join_alias_collisions import unshadow_join_aliases
 from .join_columns import missing_join_columns
 from .metadata_generator import MetadataGenerator
 from .placeholder_sql import placeholder_reason
@@ -286,6 +287,16 @@ def _drop_unusable_joins(spec: MetricViewSpec, known_missing: set) -> None:
         ]
 
 
+def _settle_joins(
+    spec: MetricViewSpec, known_missing: set, fact_join_map: dict
+) -> dict:
+    """The joins that deploy (``_drop_unusable_joins``), none of them named like a dimension
+    (``join_alias_collisions``). Returns the fact-join map under the joins' final names.
+    """
+    _drop_unusable_joins(spec, known_missing)
+    return unshadow_join_aliases(spec, fact_join_map)
+
+
 def _drop_unknown_filter_columns(
     spec: MetricViewSpec,
     measure_lists: tuple[list[TranslationResult], ...],
@@ -424,7 +435,7 @@ def emit_yaml(
         )
         spec.source_sql = ""
 
-    _drop_unusable_joins(spec, _KNOWN_MISSING_TABLES)
+    _FACT_JOIN_MAP = _settle_joins(spec, _KNOWN_MISSING_TABLES, _FACT_JOIN_MAP)
 
     lines: list[str] = []
     lines.append("version: '1.1'")

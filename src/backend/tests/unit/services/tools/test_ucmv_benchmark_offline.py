@@ -12,6 +12,7 @@ import json
 from collections import Counter
 
 import pytest
+import yaml
 
 from src.services.tools.uc_metric_view_generator_tool import UCMetricViewGeneratorTool
 from tests.benchmark import offline
@@ -50,6 +51,26 @@ def _scannable_text(path, folder):
     if path.relative_to(folder).parts[0] != "report":
         return text
     return json.dumps(_without_schema_urls(json.loads(text)))
+
+
+def _dimensions_named_like_a_join(yaml_by_view):
+    """``{view: [dimension]}`` of the dimensions that have the name of one of the view's
+    joins. Databricks reads ``<join>.<column>`` in such a view as a field of the dimension
+    and refuses it (INVALID_EXTRACT_BASE_FIELD_TYPE)."""
+    out = {}
+    for view, text in yaml_by_view.items():
+        spec = yaml.safe_load(text) if text else None
+        if not isinstance(spec, dict):
+            continue
+        joins = {str(j.get("name")).lower() for j in spec.get("joins") or []}
+        named = [
+            d["name"]
+            for d in spec.get("dimensions") or []
+            if d["name"].lower() in joins
+        ]
+        if named:
+            out[view] = named
+    return out
 
 
 @pytest.fixture(scope="module")
@@ -116,6 +137,7 @@ class TestOfflineRun:
         assert run.answer["yaml"], "no metric view was generated"
         assert run.answer["zero_view_diagnosis"] is None
         assert run.answer["llm_translation_warning"] is None
+        assert _dimensions_named_like_a_join(run.answer["yaml"]) == {}
 
     def test_nothing_is_stored_in_the_conversion_history(self, model, monkeypatch):
         calls = []
@@ -155,6 +177,21 @@ class TestOfflineRun:
     def test_the_run_is_deterministic(self, model, records):
         again = offline.offline_record(model, date="2026-12-07", kasal_commit="test")
         assert again.measures == records[model].measures
+
+
+def test_the_sales_view_of_sales_returns_with_the_live_options_deploys_its_joins():
+    """The live run's options (README of the model): its Sales view joins Product, which
+    has a column Product, and exposes the column as the dimension ``product``."""
+    run = offline._generate(
+        "sales_returns_sample",
+        use_llm_fallback=False,
+        enable_reconciliation=False,
+        what_if_values='{"% Return Rate": 25}',
+        static_ranks=True,
+    )
+    sales = yaml.safe_load(run.answer["yaml"]["Sales"])
+    assert "product" in {d["name"] for d in sales["dimensions"]}
+    assert _dimensions_named_like_a_join(run.answer["yaml"]) == {}
 
 
 def test_the_record_does_not_take_the_generators_own_totals(records):
