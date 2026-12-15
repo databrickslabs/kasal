@@ -87,7 +87,8 @@ async def test_accepts_normal_email(service):
 
 @pytest.mark.asyncio
 async def test_accepts_localhost_email(service):
-    """Email with @localhost is allowed (dev environment)."""
+    """Email with @localhost is allowed in a local SQLite database (dev environment)."""
+    service.session.bind.dialect.name = "sqlite"
     mock_user = MagicMock()
     mock_user.personal_group_id = "user_0123456789abcdef0123456789abcdef"
     mock_user.id = "456"

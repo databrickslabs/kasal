@@ -4,6 +4,7 @@ Covers missing lines: get_user (25), get_user_complete (68), update_user_permiss
 assign_role (122), get_or_create_user_by_email branches, _handle_first_user_admin_setup, delete_user
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -206,8 +207,9 @@ async def test_get_or_create_invalid_email():
 
 @pytest.mark.asyncio
 async def test_get_or_create_at_localhost_allowed():
-    """Test that @localhost email is allowed."""
+    """Test that @localhost email is allowed in a local SQLite database."""
     svc = make_service()
+    svc.session.bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
     user = make_user(email="admin@localhost")
     svc.user_repo.get_by_email = AsyncMock(return_value=user)
     with patch.object(svc, "_handle_first_user_admin_setup", new_callable=AsyncMock):
@@ -426,7 +428,6 @@ async def test_delete_user_with_groups():
 # Additional coverage: get_users search merging, update_user uniqueness
 # checks, and more get_or_create_user_by_email / assign_role branches
 # ==========================================================================
-from types import SimpleNamespace  # noqa: E402 - import follows module initialization
 
 
 @pytest.mark.asyncio
