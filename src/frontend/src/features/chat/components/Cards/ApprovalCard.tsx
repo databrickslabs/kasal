@@ -73,17 +73,19 @@ const ApprovalCard: React.FC<ApprovalCardProps> = ({ data, messageId, onDecision
     if (!data.job_id) return;
     setLoadingCfg(true);
     try {
-      const resp = await ConverterService.listHistory({
-        execution_id: data.job_id,
-        target_format: 'pipeline_config',
-        limit: 5,
-        include_output_data: false,
-      });
-      // The config payload is read per row, only for the row that carries it.
-      const rows = resp.history || [];
+      // The newest config row that carries a proposed config, read in one call.
       const rec =
-        (await ConverterService.firstHistoryWithOutput(rows, (output) => Boolean(output.proposed_config))) ??
-        (rows[0] ? await ConverterService.getHistory(rows[0].id) : undefined);
+        (await ConverterService.getLatestHistoryWithOutput({
+          execution_id: data.job_id,
+          target_format: 'pipeline_config',
+          has_output: ['proposed_config'],
+          output_fields: ['proposed_config'],
+        })) ??
+        // None carries one: the newest config row, whole, is the config.
+        (await ConverterService.getLatestHistoryWithOutput({
+          execution_id: data.job_id,
+          target_format: 'pipeline_config',
+        }));
       const config = rec?.output_data?.proposed_config ?? rec?.output_data ?? {};
       navigate('/config-editor', {
         state: {

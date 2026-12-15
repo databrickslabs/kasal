@@ -22,6 +22,22 @@ interface BIArtifactsViewProps {
   jobId: string;
 }
 
+/** The UCMV output keys UCMVResultViewer and the mapping download read. */
+const UCMV_OUTPUT_FIELDS = [
+  'yaml',
+  'sql',
+  'stats',
+  'untranslatable_items',
+  'pbi_ucmv_mapping',
+  'live_connections',
+  'source_layer_ddl',
+  'pbi_only_ingestion_tasks',
+  'pbi_validation',
+];
+
+/** The pipeline-config output keys ConfigGenResultView reads. */
+const CONFIG_OUTPUT_FIELDS = ['proposed_config', 'measures_json', 'mquery_json', 'relationships_json'];
+
 const BIArtifactsView: React.FC<BIArtifactsViewProps> = ({ jobId }) => {
   const [ucmv, setUcmv] = useState<UCMVResult | null>(null);
   const [config, setConfig] = useState<Record<string, unknown> | null>(null);
@@ -31,25 +47,22 @@ const BIArtifactsView: React.FC<BIArtifactsViewProps> = ({ jobId }) => {
     let cancelled = false;
     (async () => {
       try {
-        // Lean list (no payloads); each record's output is read by id below.
-        const resp = await ConverterService.listHistory({
-          execution_id: jobId,
-          limit: 20,
-          include_output_data: false,
-        });
-        const rows = resp.history || [];
-        const newestFirst = (a: { created_at: string }, b: { created_at: string }) =>
-          (a.created_at < b.created_at ? 1 : -1);
-        // Newest UC Metric View record that actually carries YAML.
-        const ucmvRec = await ConverterService.firstHistoryWithOutput(
-          rows.filter((r) => r.target_format === 'uc_metrics').sort(newestFirst),
-          (output) => Boolean(output.yaml),
-        );
-        // Newest Pipeline Config record.
-        const cfgCandidate = rows
-          .filter((r) => r.target_format === 'pipeline_config')
-          .sort(newestFirst)[0];
-        const cfgRec = cfgCandidate ? await ConverterService.getHistory(cfgCandidate.id) : undefined;
+        // Each lookup returns one row with only the output the viewers read.
+        // Newest UC Metric View record that actually carries YAML, and the newest
+        // Pipeline Config record.
+        const [ucmvRec, cfgRec] = await Promise.all([
+          ConverterService.getLatestHistoryWithOutput({
+            execution_id: jobId,
+            target_format: 'uc_metrics',
+            has_output: ['yaml'],
+            output_fields: UCMV_OUTPUT_FIELDS,
+          }),
+          ConverterService.getLatestHistoryWithOutput({
+            execution_id: jobId,
+            target_format: 'pipeline_config',
+            output_fields: CONFIG_OUTPUT_FIELDS,
+          }),
+        ]);
         if (cancelled) return;
         if (ucmvRec?.output_data?.yaml) {
           setUcmv({

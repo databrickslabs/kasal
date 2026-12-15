@@ -4,11 +4,13 @@
  */
 
 import { apiClient } from '../../shared/api/client';
+import { readShared } from '../../shared/api/sharedReads';
 import type {
   ConversionHistory,
   ConversionHistoryCreate,
   ConversionHistoryUpdate,
   ConversionHistoryFilter,
+  ConversionHistoryLatestWithOutputFilter,
   ConversionHistoryListResponse,
   ConversionStatistics,
   ConversionJob,
@@ -54,21 +56,22 @@ export class ConverterService {
   }
 
   /**
-   * The first row, in the given order, whose full output passes `accept`.
+   * The newest row of a run in one request, optionally the newest one whose
+   * output carries one of `has_output`, with output_data cut to `output_fields`.
    *
-   * Lean lists omit output_data, so a caller that needs a payload picks the
-   * row from the list and reads that one row's output by id. Rows are read one
-   * at a time, newest first, and only until one passes.
+   * Replaces listing rows and reading each one by id until one passes: that
+   * downloaded several multi-MB outputs per page load.
    */
-  static async firstHistoryWithOutput(
-    rows: ConversionHistory[],
-    accept: (output: Record<string, any>) => boolean,
+  static async getLatestHistoryWithOutput(
+    filter: ConversionHistoryLatestWithOutputFilter,
   ): Promise<ConversionHistory | undefined> {
-    for (const row of rows) {
-      const full = await this.getHistory(row.id);
-      if (full.output_data && accept(full.output_data)) return full;
-    }
-    return undefined;
+    const params = new URLSearchParams({ execution_id: filter.execution_id });
+    if (filter.target_format) params.append('target_format', filter.target_format);
+    if (filter.has_output?.length) params.append('has_output', filter.has_output.join(','));
+    if (filter.output_fields?.length) params.append('output_fields', filter.output_fields.join(','));
+    const url = `${this.BASE_PATH}/history/latest-with-output?${params.toString()}`;
+    const row = await readShared(url, () => apiClient.get<ConversionHistory | null>(url));
+    return row ?? undefined;
   }
 
   /**
@@ -100,13 +103,12 @@ export class ConverterService {
       if (filters.execution_id) params.append('execution_id', filters.execution_id);
       if (filters.limit) params.append('limit', filters.limit.toString());
       if (filters.offset) params.append('offset', filters.offset.toString());
-      if (filters.include_output_data === false) params.append('include_output_data', 'false');
     }
+    // Lean unless a caller asks for payloads: a list row's output is MBs of YAML/SQL.
+    if (filters?.include_output_data !== true) params.append('include_output_data', 'false');
 
-    const response = await apiClient.get<ConversionHistoryListResponse>(
-      `${this.BASE_PATH}/history?${params.toString()}`
-    );
-    return response.data;
+    const url = `${this.BASE_PATH}/history?${params.toString()}`;
+    return readShared(url, () => apiClient.get<ConversionHistoryListResponse>(url));
   }
 
   /**
