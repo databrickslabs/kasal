@@ -6,7 +6,8 @@ The generator emits their DDL as ``source_layer_ddl`` but deploys nothing, so a 
 joins ``<target>.c_dim_calendar`` fails with "Invalid source" until those views exist.
 
 This module runs that DDL through the deployer's own session (auth, host check, telemetry), in
-dependency order (``ucmv_source_layer_utils.deploy_order``), and reports every view that could not
+dependency order (``ucmv_source_layer_utils.deploy_order``; the views of one dependency level
+side by side), and reports every view that could not
 be created. A view that fails does not stop the others; the metric views that read it fail on
 deploy and say which source is missing.
 
@@ -23,6 +24,7 @@ import hashlib
 import logging
 import re
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -35,7 +37,7 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     string_literal,
 )
 from src.services.tools.metric_view_utils.raw_fields import RawMap, as_list, as_map
-from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_order
+from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_levels
 
 logger = logging.getLogger(__name__)
 
@@ -236,17 +238,59 @@ def existing_layer_kinds(
     }
 
 
+#: How many source-layer views are created at once, within one dependency level. Each
+#: CREATE of a materialized view takes the warehouse 30-40 s, so 49 views one by one took
+#: 30 minutes; the views of one level read none of each other. ``source_layer_concurrency``
+#: of the deploy settings overrides it (1: one by one, as before).
+DEFAULT_CONCURRENCY = 4
+_MAX_CONCURRENCY = 8
+
+
+def layer_concurrency(deploy_base: Mapping[str, object]) -> int:
+    """``source_layer_concurrency`` of the deploy settings, 1..8; the default otherwise."""
+    raw = deploy_base.get("source_layer_concurrency")
+    try:
+        value = int(str(raw)) if raw not in (None, "") else DEFAULT_CONCURRENCY
+    except ValueError:
+        return DEFAULT_CONCURRENCY
+    return max(1, min(value, _MAX_CONCURRENCY))
+
+
+def _create_view(
+    runner: SqlRunner, fqn: str, ddl: str, existing: str | None
+) -> tuple[bool, str, str]:
+    """``(created, reason, kind dropped first)`` of one view's CREATE."""
+    dropped = ""
+    if existing and existing != _kind_of(ddl):
+        # CREATE OR REPLACE does not change a view's kind: drop the old one by its own name.
+        drop = runner(drop_statement(existing, fqn))
+        if not drop.get("success"):
+            reason = (
+                f"could not drop the existing {existing.lower()}: {error_text(drop)}"
+            )
+            return False, reason[:_MAX_REASON], ""
+        dropped = existing
+    outcome = runner(ddl)
+    if outcome.get("success"):
+        return True, "", dropped
+    return False, error_text(outcome)[:_MAX_REASON], dropped
+
+
 def deploy_source_layer(
     deployer: object, ddl_map: Mapping[str, object], deploy_base: Mapping[str, object]
 ) -> RawMap:
-    """Create the source-layer views. Returns ``{deployed: [...], failures: {table: reason}}``."""
+    """Create the source-layer views. Returns ``{deployed: [...], failures: {table: reason}}``.
+
+    The views are created level by level (``deploy_levels``): every view a view reads exists
+    before it is created, and the views of one level are created side by side
+    (``layer_concurrency``). The report lists them in dependency order either way."""
     from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
 
     views, failures = planned_views(ddl_map)
     if not views:
         return {"deployed": [], "failures": failures}
     try:
-        order = deploy_order(views)
+        levels = deploy_levels(views)
     except ValueError as error:
         return {"deployed": [], "failures": {**failures, "_order": str(error)}}
     if not isinstance(deployer, MetricViewDeployerTool):
@@ -266,25 +310,35 @@ def deploy_source_layer(
     kinds = existing_layer_kinds(runner, catalog, schema)
     deployed: list[str] = []
     dropped: dict[str, str] = {}
-    for number, table in enumerate(order, 1):
-        logger.info("[UCMV] source layer %d/%d: %s", number, len(order), table)
+    total = sum(len(level) for level in levels)
+    workers = layer_concurrency(deploy_base)
+    done = 0
+
+    def create(table: str) -> tuple[bool, str, str]:
         fqn, ddl = views[table]
-        existing = kinds.get(_leaf(fqn))
-        if existing and existing != _kind_of(ddl):
-            # CREATE OR REPLACE does not change a view's kind: drop the old one by its own name.
-            drop = runner(drop_statement(existing, fqn))
-            if not drop.get("success"):
-                failures[table] = (
-                    f"could not drop the existing {existing.lower()}: "
-                    f"{error_text(drop)}"
-                )[:_MAX_REASON]
-                continue
-            dropped[table] = existing
-        outcome = runner(ddl)
-        if outcome.get("success"):
-            deployed.append(table)
+        return _create_view(runner, fqn, ddl, kinds.get(_leaf(fqn)))
+
+    for level in levels:
+        if workers > 1 and len(level) > 1:
+            with ThreadPoolExecutor(max_workers=min(workers, len(level))) as pool:
+                outcomes = list(pool.map(create, level))
         else:
-            failures[table] = error_text(outcome)[:_MAX_REASON]
+            outcomes = [create(table) for table in level]
+        for table, (created, reason, kind) in zip(level, outcomes):
+            done += 1
+            logger.info(
+                "[UCMV] source layer %d/%d: %s %s",
+                done,
+                total,
+                table,
+                "created" if created else "not created",
+            )
+            if kind:
+                dropped[table] = kind
+            if created:
+                deployed.append(table)
+            else:
+                failures[table] = reason
     logger.info(
         "[UCMV] source layer: %d view(s) created, %d not", len(deployed), len(failures)
     )

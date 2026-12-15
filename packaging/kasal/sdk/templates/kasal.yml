@@ -209,7 +209,9 @@ runs:
   #    are written to out/deploy/deployed_views.json, which the dashboard steps read.
   deploy:
     definition: crews/crew_metric_view_deployer.json
-    timeout_minutes: 30
+    # In read mode the source layer is created first: a materialized view takes the
+    # warehouse 30-40 s, four are created at once, and a model has dozens.
+    timeout_minutes: 120
     # After a real deploy, the same command builds the AI/BI dashboard of the report: the
     # runs dashboard_report, dashboard_mapping and dashboard_publish below follow this one,
     # as the product's Import BI does in one action. A dry run builds none (and says so).
@@ -329,7 +331,7 @@ runs:
   #     kasal run config benchmark benchmark_deploy benchmark_check --results results ...
   benchmark_deploy:
     definition: crews/crew_metric_view_deployer.json
-    timeout_minutes: 30
+    timeout_minutes: 120       # the source layer first, as for deploy
     tool_configs:
       Metric View Deployer:
         yaml_specs_json: ${output:benchmark/metric_views.json}
