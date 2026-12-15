@@ -12,6 +12,15 @@ export interface ChatMessage {
   generation_result?: unknown;
   group_id?: string;
   group_email?: string;
+  /** Set on a list read with preview_chars: the content was cut. */
+  content_truncated?: boolean;
+  content_length?: number | null;
+}
+
+/** Bounds for a session list read; the full row is at GET /chat-history/messages/{id}. */
+export interface MessagePreviewParams {
+  preview_chars?: number;
+  result_preview_chars?: number;
 }
 
 export interface SaveMessageRequest {

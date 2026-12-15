@@ -4,7 +4,8 @@ import {
   ChatMessage,
   SaveMessageRequest,
   ChatHistoryListResponse,
-  ChatSessionListResponse
+  ChatSessionListResponse,
+  MessagePreviewParams,
 } from './ChatHistoryService';
 
 // Use the centralized apiClient so Authorization and group_id headers are injected
@@ -81,16 +82,17 @@ export class ChatHistoryServiceEnhanced {
    * Get messages for a specific chat session with retry logic
    */
   static async getSessionMessages(
-    sessionId: string, 
-    page = 0, 
-    perPage = 50
+    sessionId: string,
+    page = 0,
+    perPage = 50,
+    preview: MessagePreviewParams = {},
   ): Promise<ChatHistoryListResponse> {
     return withRetry(
       async () => {
         const response = await chatHistoryClient.get<ChatHistoryListResponse>(
           `/chat-history/sessions/${sessionId}/messages`,
           {
-            params: { page, per_page: perPage },
+            params: { page, per_page: perPage, ...preview },
             timeout: 30000
           }
         );
@@ -98,6 +100,15 @@ export class ChatHistoryServiceEnhanced {
       },
       'getSessionMessages'
     );
+  }
+
+  /** One message in full (never previewed), group-checked. */
+  static async getMessage(messageId: string): Promise<ChatMessage> {
+    return withRetry(async () => {
+      const response = await chatHistoryClient.get<ChatMessage>(
+        `/chat-history/messages/${encodeURIComponent(messageId)}`, { timeout: 30000 });
+      return response.data;
+    }, 'getMessage');
   }
 
   /**

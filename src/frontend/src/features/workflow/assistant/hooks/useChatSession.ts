@@ -6,6 +6,7 @@ import { ChatHistoryServiceEnhanced as ChatHistoryService } from '../../../../ap
 import { ChatMessage } from '../types/index';
 import { v4 as uuidv4 } from 'uuid';
 import { useChatMessagesStore, deduplicateMessages } from '../store/chatMessagesStore';
+import { BUILDER_PREVIEW_CHARS } from '../utils/fullMessageContent';
 
 /** The backend caps per_page at 100 and pages oldest-first with OFFSET/LIMIT. */
 const HISTORY_PAGE_SIZE = 100;
@@ -20,7 +21,12 @@ const HISTORY_PAGE_SIZE = 100;
 async function loadAllMessages(sessionId: string): Promise<BackendChatMessage[]> {
   const all: BackendChatMessage[] = [];
   for (let page = 0; ; page += 1) {
-    const response = await ChatHistoryService.getSessionMessages(sessionId, page, HISTORY_PAGE_SIZE);
+    // Bodies come as previews (a run result can hold megabytes of answer text);
+    // the full row is read by id when the reader or an edit needs it. The
+    // generation_result stays whole: here it is the run's small metadata
+    // (jobId, agent, task), which the transcript reads on every row.
+    const response = await ChatHistoryService.getSessionMessages(
+      sessionId, page, HISTORY_PAGE_SIZE, { preview_chars: BUILDER_PREVIEW_CHARS });
     const batch = response?.messages || [];
     all.push(...batch);
     const total = response?.total_messages;
@@ -75,6 +81,9 @@ export const useChatSession = (providedChatSessionId?: string) => {
       intent: msg.intent,
       confidence: msg.confidence ? parseFloat(msg.confidence) : undefined,
       result: msg.generation_result,
+      ...(msg.content_truncated
+        ? { contentTruncated: true, ...(msg.content_length ? { contentLength: msg.content_length } : {}) }
+        : {}),
     };
 
     // For execution and trace messages, restore additional fields from generation_result

@@ -22,6 +22,37 @@ _ENVELOPE_KEY = "__chatmode"
 _KEEP_VALUE_CHARS = 4096
 
 
+# The answer fields of a result envelope stored as content (a builder run's
+# final ``{"text": ..., "a2ui": ...}``); the client reads the answer from these.
+_ANSWER_KEYS = ("text", "value", "result", "output")
+
+
+def _preview_envelope(content: str, preview_chars: int) -> Optional[str]:
+    """A cut copy of a JSON-object ``content`` that still parses, or None.
+
+    A builder result is stored as a JSON envelope whose ``text`` can run to
+    megabytes. A prefix cut would leave invalid JSON, so the client could read
+    neither the answer nor the surface beside it. This cuts each answer string
+    to ``preview_chars`` instead, keeps the other values (the A2UI surface) up
+    to that size, and drops larger ones.
+    """
+    if not content.lstrip().startswith("{"):
+        return None
+    try:
+        envelope = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    cut: dict = {}
+    for key, value in envelope.items():
+        if key in _ANSWER_KEYS and isinstance(value, str):
+            cut[key] = value[:preview_chars]
+        elif _json_chars(value) <= preview_chars:
+            cut[key] = value
+    return json.dumps(cut, ensure_ascii=False)
+
+
 def preview_message(
     message: ChatHistoryResponse, preview_chars: int
 ) -> ChatHistoryResponse:
@@ -29,13 +60,18 @@ def preview_message(
 
     ``preview_chars`` of 0 (the default) returns the message unchanged. A
     truncated copy carries ``content_truncated=True`` and the full
-    ``content_length`` so the client can offer "show full".
+    ``content_length`` so the client can offer "show full". Content that is a
+    JSON object (a builder result envelope) is cut inside its answer fields so
+    the preview still parses; other content is cut as a prefix.
     """
     if preview_chars <= 0 or len(message.content) <= preview_chars:
         return message
+    preview = _preview_envelope(message.content, preview_chars)
     return message.model_copy(
         update={
-            "content": message.content[:preview_chars],
+            "content": (
+                preview if preview is not None else message.content[:preview_chars]
+            ),
             "content_truncated": True,
             "content_length": len(message.content),
         }

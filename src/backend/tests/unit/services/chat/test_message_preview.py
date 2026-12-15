@@ -145,3 +145,40 @@ def test_bytes_shrink_for_a_surface_card():
     stub_bytes = len(preview_generation_result(msg, 200_000).model_dump_json())
     assert full_bytes > 1_000_000
     assert stub_bytes < 1_000
+
+
+# --- result envelopes stored as content (builder runs) ----------------------
+
+
+def test_result_envelope_preview_still_parses_and_keeps_the_surface():
+    """A builder result row: {text (2 MB), a2ui (9 KB)} as content (measured
+    on kasal-test2: the 2.7 MB session read was two such rows)."""
+    import json
+
+    surface = {"root": "r", "components": [{"id": "r", "text": "x" * 8000}]}
+    content = json.dumps({"text": "line\n" * 400_000, "a2ui": surface})
+    msg = _message(content)
+    out = preview_message(msg, 20_000)
+    assert out.content_truncated is True
+    assert out.content_length == len(content)
+    parsed = json.loads(out.content)
+    assert parsed["text"] == ("line\n" * 400_000)[:20_000]
+    assert parsed["a2ui"] == surface
+    assert len(out.model_dump_json()) < 40_000
+    assert len(msg.model_dump_json()) > 2_000_000
+
+
+def test_envelope_value_larger_than_the_preview_is_left_out():
+    import json
+
+    content = json.dumps({"text": "t" * 50, "blob": ["b" * 5000]})
+    out = preview_message(_message(content), 1000)
+    assert json.loads(out.content) == {"text": "t" * 50}
+    assert out.content_truncated is True
+
+
+def test_content_that_only_looks_like_json_is_cut_as_a_prefix():
+    content = "{not json " + "z" * 5000
+    out = preview_message(_message(content), 100)
+    assert out.content == content[:100]
+    assert out.content_truncated is True

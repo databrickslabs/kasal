@@ -48,6 +48,10 @@ export interface ChatMessage {
   eventType?: string;
   jobId?: string;
   metadata?: Record<string, unknown>;
+  /** Loaded as a preview: `content` is cut (see loadFullMessageContent). Not persisted. */
+  contentTruncated?: boolean;
+  /** Full content length in characters, when `contentTruncated`. */
+  contentLength?: number;
 }
 
 export interface ModelConfig {
