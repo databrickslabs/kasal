@@ -55,9 +55,13 @@ def client():
         yield workspace_client
 
 
-def _ran(stdout="done", files=(), status="completed", exit_code=0, truncated=False):
+def _ran(
+    stdout="done", files=(), status="completed", exit_code=0, truncated=False, **report
+):
     result = CommandResult(status, exit_code, stdout, "", truncated)
-    return PythonRun(result=result, stdout=stdout, files=list(files), listed=True)
+    return PythonRun(
+        result=result, stdout=stdout, files=list(files), listed=True, **report
+    )
 
 
 def test_it_runs_as_the_user_with_a_timeout_the_http_call_outlasts(auth, client):
@@ -170,6 +174,47 @@ def test_without_a_volume_it_uses_the_installation_s_output_folder(monkeypatch):
     assert root and root.startswith("/Volumes/c/s/out/kasal/")
 
 
+def test_each_call_is_a_numbered_step_and_its_script_is_named(auth, client):
+    tool = _tool()
+    with patch.object(module, "run_python", return_value=_ran()) as run:
+        first = json.loads(tool._run(code="print(1)"))
+        second = json.loads(tool._run(code="print(2)"))
+
+    assert [c.kwargs["step"] for c in run.call_args_list] == [1, 2]
+    assert (first["code_file"], second["code_file"]) == (
+        "code/step-01.py",
+        "code/step-02.py",
+    )
+
+
+def test_a_volume_the_sandbox_cannot_write_is_explained(auth, client):
+    """Seen live: the /Volumes mount refused with [Errno 126]."""
+    ran = _ran(
+        output_dir="/tmp/kasal-output",
+        volume_error="OSError: [Errno 126] Required key not available",
+        copied=False,
+        copy_error="Error: permission denied",
+    )
+    with patch.object(module, "run_python", return_value=ran):
+        report = json.loads(_tool()._run(code="print(1)"))
+
+    assert report["output_dir"] == "/tmp/kasal-output"
+    assert "Errno 126" in report["note"] and "WRITE VOLUME" in report["note"]
+
+
+def test_a_volume_reached_through_the_files_api_needs_no_note(auth, client):
+    ran = _ran(
+        output_dir="/Volumes/main/team/files/sandbox/r",
+        volume_error="OSError: [Errno 126] Required key not available",
+        copied=True,
+    )
+    with patch.object(module, "run_python", return_value=ran):
+        report = json.loads(_tool()._run(code="print(1)"))
+
+    assert "note" not in report
+    assert report["output_dir"] == "/Volumes/main/team/files/sandbox/r"
+
+
 def test_outside_apps_and_unconfigured_there_is_nowhere_to_keep_files(
     auth, client, monkeypatch
 ):
@@ -178,7 +223,7 @@ def test_outside_apps_and_unconfigured_there_is_nowhere_to_keep_files(
     with patch.object(module, "run_python", return_value=_ran()) as run:
         report = json.loads(tool._run(code="print(1)"))
     assert run.call_args.kwargs["output_dir"] is None
-    assert "files were not kept" in report["note"]
+    assert "files stay in the sandbox" in report["note"]
 
 
 def test_policy_and_unknown_config_keys_never_reach_the_tool():

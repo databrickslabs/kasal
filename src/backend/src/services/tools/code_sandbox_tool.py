@@ -70,7 +70,8 @@ DESCRIPTION = (
     "process: print everything the answer needs, and put data the code needs "
     "in the code itself. Save files into the directory named by the "
     "KASAL_OUTPUT_DIR environment variable (os.environ['KASAL_OUTPUT_DIR']); "
-    "the result lists every file saved there. Files under /tmp and installed "
+    "the result lists every file saved there, and each script that ran is "
+    "kept there too, as code/step-NN.py. Files under /tmp and installed "
     "packages stay available to later calls in the same run. Install a missing "
     "package with subprocess.run(['pip', 'install', 'package']). The code can "
     "read Unity Catalog volumes under /Volumes and call Databricks with the "
@@ -159,6 +160,8 @@ class CodeSandboxTool(BaseTool):
     group_id: Optional[str] = None
 
     _session: Optional[SandboxSession] = PrivateAttr(default=None)
+    #: Calls made in this run; names the saved scripts (code/step-NN.py).
+    _step: int = PrivateAttr(default=0)
     _run_folder: str = PrivateAttr(
         default_factory=lambda: (
             f"{datetime.now(timezone.utc):%Y-%m-%d}-{uuid.uuid4().hex[:8]}"
@@ -200,8 +203,13 @@ class CodeSandboxTool(BaseTool):
             return session
         timeout = _clamp(self.timeout_seconds, 5, 3600)
         try:
+            self._step += 1
             run = run_python(
-                session, code, output_dir=output_dir, timeout_seconds=timeout
+                session,
+                code,
+                output_dir=output_dir,
+                timeout_seconds=timeout,
+                step=self._step,
             )
         except SandboxError as error:
             logger.warning("Code Sandbox could not run: %s", error)
@@ -270,13 +278,23 @@ class CodeSandboxTool(BaseTool):
             "stdout": self._clip(run.stdout),
             "stderr": self._clip(result.stderr),
             "files": [{"path": f.path, "bytes": f.bytes} for f in run.files],
+            "output_dir": run.output_dir or output_dir,
+            "code_file": f"code/step-{self._step:02d}.py",
         }
-        if output_dir:
-            report["output_dir"] = output_dir
-        else:
+        kept = bool(output_dir) and (run.volume_error is None or run.copied is True)
+        if not output_dir:
             report["note"] = (
-                "No output volume is configured, so files were not kept. Set "
-                "output_volume on the Code Sandbox tool to save them."
+                "No output volume is configured: files stay in the sandbox for "
+                "this run only. Set output_volume on the Code Sandbox tool to "
+                "keep them."
+            )
+        elif not kept:
+            report["note"] = (
+                f"The volume {output_dir} could not be written from the sandbox "
+                f"({run.volume_error}); copying through the Files API also "
+                f"failed ({run.copy_error}). The files stay in the sandbox for "
+                "this run only. The user needs WRITE VOLUME on it, or set "
+                "output_volume to a volume they can write."
             )
         if result.truncated or not run.listed:
             report["truncated"] = True
