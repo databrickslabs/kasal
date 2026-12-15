@@ -54,16 +54,21 @@ import requests
 if __package__:
     from .calculation_groups import derive_calculation_groups
     from .custom_function_resolution import derive_fx_otckpi_resolutions
-    from .mapping_only_tables import derive_mapping_only_tables
     from .fabric_definition import fetch_report_parts, follow_operation
     from .http_retry import send_with_throttle_retry
+    from .mapping_only_tables import derive_mapping_only_tables
     from .report_discovery import discover_report_id
     from .switch_decomposition import (
         _resolve_referenced_measure_dax,
         derive_geo_switch_decompositions,
         derive_switch_decompositions,
     )
-    from .tmdl_text import indent_width, read_expression, shared_expressions, unquote_name
+    from .tmdl_text import (
+        indent_width,
+        read_expression,
+        shared_expressions,
+        unquote_name,
+    )
 else:
     import importlib.util as _ilu
     from pathlib import Path as _Path
@@ -254,7 +259,9 @@ def _tmdl_measures(content: str) -> list[dict[str, str]]:
             expr, i = read_expression(
                 lines, i, match.group(3), indent_width(match.group(1))
             )
-            found.append({"name": unquote_name(match.group(2)), "expression": expr.strip()})
+            found.append(
+                {"name": unquote_name(match.group(2)), "expression": expr.strip()}
+            )
     return found
 
 
@@ -330,7 +337,9 @@ def _fabric_operation_result(
     untrusted Location or timeout, with the reason printed."""
     try:
         return follow_operation(resp, headers, poll_timeout, label)
-    except RuntimeError as error:  # FabricDefinitionError: failed, untrusted Location or timed out
+    except (
+        RuntimeError
+    ) as error:  # FabricDefinitionError: failed, untrusted Location or timed out
         print(f"  {error}")
         return None
 
@@ -467,14 +476,21 @@ def derive_join_key_map(
 
 
 def _get_dim_columns(table_name: str, admin_tables: dict[str, dict]) -> list[str]:
-    """Get non-hidden column names from admin scan for a dim table."""
+    """Get non-hidden column names from admin scan for a dim table.
+
+    A leading underscore is part of the column's name (Auto Loader's ``_rescued_data``) and is
+    kept: ``rescued_data`` is a column no table has."""
     tbl = admin_tables.get(table_name, {})
     columns = tbl.get("columns", [])
     result = []
     for col in columns:
         if col.get("isHidden", False):
             continue
-        name = to_snake_case(col.get("name", ""))
+        raw = str(col.get("name", "") or "")
+        name = to_snake_case(raw)
+        lead = len(raw) - len(raw.lstrip("_"))
+        if name and lead:
+            name = "_" * lead + name
         if name:
             result.append(name)
     return result
