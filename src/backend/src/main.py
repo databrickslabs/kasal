@@ -149,6 +149,36 @@ async def _heal_activated_lakebase(
         system_logger.info("Lakebase schema self-heal complete")
 
 
+async def _stop_runs(system_logger: logging.Logger) -> None:
+    """Stop the crew and flow runs in flight, in the order their writes need.
+
+    1. ``begin_shutdown``: a run's log write that fails from now on is debug, not error.
+    2. The per-execution process executors terminate their children, and release
+       their multiprocessing queue semaphores so the resource_tracker does not
+       report leaked semaphore objects at interpreter shutdown.
+    3. ``drain_runs`` lets each run finish its own log write and final status
+       while the database is still open; those still running are cancelled.
+    """
+    from src.services.execution.run_shutdown import begin_shutdown, drain_runs
+
+    begin_shutdown()
+    try:
+        from src.services.agent_builder.process_executor import process_crew_executor
+        from src.services.flow_builder.process_executor import process_flow_executor
+
+        process_crew_executor.shutdown(wait=True)
+        process_flow_executor.shutdown(wait=True)
+        system_logger.info("Process executors shut down successfully.")
+    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the executors do
+        system_logger.warning("Error during process executor shutdown: %s", e)
+    try:
+        cancelled = await drain_runs()
+        if cancelled:
+            system_logger.info("Cancelled %d run(s) at shutdown", cancelled)
+    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the runs do
+        system_logger.warning("Error draining runs at shutdown: %s", e)
+
+
 async def _release_shared_resources(system_logger: logging.Logger) -> None:
     """Dispose the database engines, then close the shared aiohttp sessions (embeddings,
     Vector Search), both on the loop that opened them. Left open, the sessions are reported
@@ -700,21 +730,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as e:
                 system_logger.error(f"Error during scheduler shutdown: {e}")
 
-        # Shut down the per-execution process executors. This terminates any
-        # lingering crew/flow subprocesses and releases their multiprocessing
-        # queue semaphores so the resource_tracker does not report leaked
-        # semaphore objects at interpreter shutdown.
-        try:
-            from src.services.agent_builder.process_executor import (
-                process_crew_executor,
-            )
-            from src.services.flow_builder.process_executor import process_flow_executor
-
-            process_crew_executor.shutdown(wait=True)
-            process_flow_executor.shutdown(wait=True)
-            system_logger.info("Process executors shut down successfully.")
-        except Exception as e:
-            system_logger.warning(f"Error during process executor shutdown: {e}")
+        # Stop the runs: children first, then their own writes, before the database closes.
+        await _stop_runs(system_logger)
 
         # Shutdown OTel App Telemetry provider (flush pending logs)
         try:
