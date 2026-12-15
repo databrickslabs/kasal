@@ -121,12 +121,26 @@ def count_line(record: BenchmarkRecord) -> str:
     )
 
 
+_VERSION_LABEL = re.compile(r"v(\d[\w.+-]*)")
+
+
+def commit_label(kasal_commit: str | None) -> str:
+    """``commit aa142b0b1``, or ``version 2.0.0`` when the wheel carried no commit."""
+    if not kasal_commit:
+        return "unknown"
+    version = _VERSION_LABEL.fullmatch(kasal_commit)
+    if version:
+        return f"version {version.group(1)}"
+    return f"commit {kasal_commit}"
+
+
 def _header(ordered: list[BenchmarkRecord]) -> list[str]:
     return [
         "# Benchmark results",
         "",
         f"- Date: {_distinct((r.date for r in ordered), _UNKNOWN)}",
-        f"- Kasal commit: {_distinct((r.kasal_commit for r in ordered), 'unknown')}",
+        "- Kasal build: "
+        + _distinct((commit_label(r.kasal_commit) for r in ordered), "unknown"),
         "- LLM endpoint: "
         + _distinct(
             (r.llm_endpoint for r in ordered), "none (deterministic translation)"

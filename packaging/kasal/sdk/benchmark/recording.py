@@ -29,7 +29,9 @@ from kasal.sdk.benchmark.sources import (
 
 __all__ = [
     "BenchmarkRun",
+    "build_commit",
     "current_commit",
+    "running_commit",
     "load_answer",
     "load_inventory",
     "record_from_folders",
@@ -74,6 +76,40 @@ def current_commit(repository: Path | None = None) -> str | None:
         return None
     changed = _git(["status", "--porcelain", "--untracked-files=no"], repository)
     return f"{commit}-dirty" if changed else commit
+
+
+def build_commit() -> str | None:
+    """The commit the installed wheel was built from (``kasal/_build_info.py``).
+
+    None when the module is absent, as in a source checkout.
+    """
+    try:
+        from kasal._build_info import GIT_COMMIT
+    except ImportError:
+        return None
+    return GIT_COMMIT or None
+
+
+def running_commit() -> str | None:
+    """What identifies the Kasal that ran, for a result folder and its summary.
+
+    The commit the wheel was built from; else the commit of the source checkout
+    this package sits in; else the installed version as ``v<version>``. The
+    summary tells a version from a commit by that ``v`` prefix. None when
+    nothing is known.
+    """
+    import kasal
+
+    built = build_commit()
+    if built:
+        return built
+    package = Path(kasal.__file__).resolve().parent
+    if (package.parents[1] / "src" / "backend").is_dir():
+        commit = current_commit(package)
+        if commit:
+            return commit
+    version = getattr(kasal, "__version__", "")
+    return f"v{version}" if version else None
 
 
 def load_inventory(path: Path | None) -> Mapping[str, Any] | None:

@@ -27,10 +27,10 @@ from typing import Any, Callable, Mapping, Sequence
 from kasal.sdk.benchmark.gate import DEFAULT_MARGIN_POINTS, GateResult, compare_runs
 from kasal.sdk.benchmark.record import BenchmarkRecord, RecordError
 from kasal.sdk.benchmark.recording import (
-    current_commit,
     load_inventory,
     record_runs,
     run_folder,
+    running_commit,
     today,
 )
 from kasal.sdk.benchmark.report import SUMMARY_FILE, load_run
@@ -284,14 +284,8 @@ def translation_endpoint(settings: Settings, model: str = "") -> str | None:
 
 
 def _commit() -> str | None:
-    """The commit of a source checkout, else the installed version."""
-    import kasal
-
-    package = Path(kasal.__file__).resolve().parent
-    if (package.parents[1] / "src" / "backend").is_dir():
-        return current_commit(package)
-    version = getattr(kasal, "__version__", "")
-    return f"v{version}" if version else None
+    """The Kasal that ran, for the result folder (see recording.running_commit)."""
+    return running_commit()
 
 
 def _succeeded(outcomes: Sequence[Any], run: str, model: str) -> bool:

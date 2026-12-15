@@ -42,11 +42,11 @@ from kasal.sdk.benchmark.powerbi_report import publish_report, read_published
 from kasal.sdk.benchmark.powerbi_workspace import resolve_workspace
 from kasal.sdk.benchmark.record import DEFAULT_BAR_PCT, RecordError
 from kasal.sdk.benchmark.recording import (
-    current_commit,
     load_answer,
     load_inventory,
     record_from_folders,
     run_folder,
+    running_commit,
     write_run_record,
 )
 from kasal.sdk.benchmark.reference import SqlError, load_reference
@@ -373,7 +373,7 @@ def _record(args: argparse.Namespace) -> int:
         ),
         inventory=load_inventory(args.inventory),
         date=args.date,
-        kasal_commit=args.commit or current_commit(),
+        kasal_commit=args.commit or running_commit(),
         llm_endpoint=args.llm_endpoint,
         bar_pct=args.bar,
     )
