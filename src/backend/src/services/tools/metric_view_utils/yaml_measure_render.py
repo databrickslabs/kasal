@@ -14,6 +14,7 @@ import re
 from . import approximations, measure_value_type, stated_differences, window_specs
 from .data_classes import MetricViewSpec, TranslationResult
 from .drift.fingerprint import dax_fingerprint
+from .measure_order import dependency_runs
 from .metadata_generator import MetadataGenerator
 from .replacing_filters import ReplacingFilter, caveat_text, replacing_filter
 from .utils import col_to_readable
@@ -221,17 +222,21 @@ def render_dax_measures(
     percentage_multiplier_patterns: list[str] | None,
     spec: MetricViewSpec | None = None,
     findings: list[tuple[str, ReplacingFilter]] | None = None,
+    peers: list[TranslationResult] | None = None,
 ) -> None:
     """Append the DAX-translated measure entries (one section header + measures). ``spec`` is
     the view the measures belong to: a measure whose CALCULATE filter replaces a dimension of
     it is caveated (``replacing_filters``), and ``findings`` receives each such measure.
+    ``peers``: all of the view's DAX-translated measures, when ``dax_measures`` is one run of
+    them (``measure_order``); names and display names are decided against all of them.
     """
     lines.append(
         f"  # \u2500\u2500\u2500 DAX-Translated Measures ({len(dax_measures)}) "
         + "\u2500" * (50 - len(str(len(dax_measures))))
     )
     lines.append("")
-    text_names = text_measure_names(dax_measures)
+    all_dax = peers or dax_measures
+    text_names = text_measure_names(all_dax)
     for m in dax_measures:
         if not m.sql_expr:
             continue  # safety: skip measures with no SQL
@@ -320,7 +325,7 @@ def render_dax_measures(
                     dax_display += " (Budget)"
                 elif any(
                     m.measure_name.replace(budget_suffix, "") == m2.measure_name
-                    for m2 in dax_measures
+                    for m2 in all_dax
                     if m2.measure_name.endswith(budget_suffix)
                 ):
                     dax_display += " (Actual)"
@@ -401,6 +406,50 @@ def render_implicit_measures(
         )
         _format_block(lines, fmt)
         lines.append("")
+
+
+def render_measure_sections(
+    lines: list[str],
+    spec: MetricViewSpec,
+    sections: tuple[
+        list[TranslationResult],
+        list[TranslationResult],
+        list[TranslationResult],
+        list[TranslationResult],
+    ],
+    measure_overrides: dict,
+    meta_gen: MetadataGenerator,
+    budget_suffix: str,
+    percentage_multiplier_patterns: list[str] | None,
+    findings: list[tuple[str, ReplacingFilter]] | None = None,
+) -> None:
+    """Append the ``measures:`` block: base measures, then the DAX-translated,
+    SWITCH-decomposed and aggregated-column ones in dependency order (``measure_order``):
+    Unity Catalog resolves ``MEASURE(x)`` only against the measures above it, so a section
+    is split where a later one must come first."""
+    base, dax, switch, implicit = sections
+    if base:
+        render_base_measures(lines, base, measure_overrides, meta_gen)
+    else:
+        lines.append("measures:")
+    runs = dependency_runs([("dax", dax), ("switch", switch), ("implicit", implicit)])
+    for kind, run in runs:
+        if kind == "dax":
+            render_dax_measures(
+                lines,
+                run,
+                measure_overrides,
+                meta_gen,
+                budget_suffix,
+                percentage_multiplier_patterns,
+                spec,
+                findings,
+                peers=dax,
+            )
+        elif kind == "switch":
+            render_switch_measures(lines, run, meta_gen)
+        else:
+            render_implicit_measures(lines, run, meta_gen)
 
 
 def _review_draft_lines(lines: list[str], m: TranslationResult) -> None:
