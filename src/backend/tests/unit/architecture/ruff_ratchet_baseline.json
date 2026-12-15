@@ -481,7 +481,7 @@
   "src/services/flow_builder/modules/task_adapter.py::G004": 31,
   "src/services/flow_builder/modules/task_adapter.py::TRY400": 1,
   "src/services/flow_builder/process_executor.py::BLE001": 45,
-  "src/services/flow_builder/process_executor.py::G004": 87,
+  "src/services/flow_builder/process_executor.py::G004": 85,
   "src/services/flow_builder/process_executor.py::S110": 17,
   "src/services/flow_builder/process_executor.py::TRY400": 11,
   "src/services/flow_builder/runtime/flow.py::BLE001": 1,

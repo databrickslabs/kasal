@@ -374,7 +374,7 @@ class RunAdmission:
         try:
             await asyncio.wait_for(released.wait(), TAKEOVER_WAIT_SECONDS)
         except asyncio.TimeoutError:
-            logger.error(
+            logger.warning(
                 "[run_admission] previous run of %s kept its slot for %.0fs",
                 execution_id,
                 TAKEOVER_WAIT_SECONDS,
@@ -485,7 +485,7 @@ def queue_status_callbacks(execution_id: str) -> Dict[str, Any]:
 
 
 def relaunches_same_execution(
-    config: Optional[Dict[str, Any]], execution_id: str
+    config: Optional[Dict[str, object]], execution_id: str
 ) -> bool:
     """True when ``config`` relaunches ``execution_id`` itself (a slot takeover).
 

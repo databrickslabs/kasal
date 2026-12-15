@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any, TypeVar
+from typing import TypeVar
 
 _MEASURE_REF = re.compile(r"\bMEASURE\(\s*`?(\w+)`?\s*\)", re.IGNORECASE)
 
@@ -60,7 +60,7 @@ def order_by_dependencies(measures: list) -> None:
 M = TypeVar("M")
 
 
-def _reads(measure: Any) -> set[str]:
+def _reads(measure: object) -> set[str]:
     sql = str(getattr(measure, "sql_expr", "") or "")
     return {ref.lower() for ref in _MEASURE_REF.findall(sql)}
 
