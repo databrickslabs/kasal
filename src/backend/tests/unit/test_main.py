@@ -209,3 +209,38 @@ class TestLifespanContextManager:
         ctx = lifespan(test_app)
         assert hasattr(ctx, "__aenter__")
         assert hasattr(ctx, "__aexit__")
+
+
+class TestStopRuns:
+    async def test_children_stop_then_runs_drain_before_the_engines_close(
+        self, monkeypatch
+    ) -> None:
+        """The run log writes need the database, so the drain comes before the engines close."""
+        import logging
+
+        from src import main
+        from src.services.agent_builder import process_executor as crew_module
+        from src.services.execution import run_shutdown
+        from src.services.flow_builder import process_executor as flow_module
+
+        order: list[str] = []
+
+        class FakeExecutor:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def shutdown(self, wait: bool = True) -> None:
+                order.append(f"stop {self.name}")
+
+        async def drain() -> int:
+            order.append("drain")
+            return 0
+
+        monkeypatch.setattr(run_shutdown, "begin_shutdown", lambda: order.append("begin"))
+        monkeypatch.setattr(run_shutdown, "drain_runs", drain)
+        monkeypatch.setattr(crew_module, "process_crew_executor", FakeExecutor("crew"))
+        monkeypatch.setattr(flow_module, "process_flow_executor", FakeExecutor("flow"))
+
+        await main._stop_runs(logging.getLogger("test.stop_runs"))
+
+        assert order == ["begin", "stop crew", "stop flow", "drain"]

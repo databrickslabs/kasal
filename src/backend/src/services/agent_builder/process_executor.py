@@ -94,6 +94,7 @@ from src.services.execution.run_admission import (
     run_admission,
     stopped_while_queued,
 )
+from src.services.execution.run_shutdown import track_current_task
 from src.services.execution.run_wait import collect_result, run_deadline
 
 logger = logging.getLogger(__name__)
@@ -1892,6 +1893,8 @@ class ProcessCrewExecutor:
         Returns:
             Dictionary with execution results
         """
+        # The teardown waits for this run's own log write before the database closes.
+        track_current_task()
         try:
             async with run_admission.slot(
                 execution_id, "crew", **queue_status_callbacks(execution_id)
@@ -2239,34 +2242,19 @@ class ProcessCrewExecutor:
             f"[ProcessCrewExecutor] Processing logs from crew.log for {execution_id}"
         )
 
-        try:
-            from pathlib import Path
+        from pathlib import Path
 
-            from src.services.execution.logs.file_ingestion import ingest_execution_log
+        from src.services.execution.run_shutdown import ingest_run_logs
 
-            await ingest_execution_log(
-                execution_id,
-                filename="crew.log",
-                default_log_dir=Path(__file__).parent.parent.parent / "logs",
-                group_context=group_context,
-                logger=logger,
-                executor_name="ProcessCrewExecutor",
-            )
-
-        except Exception as e:
-
-            logger.error(
-                f"[ProcessCrewExecutor] [DEBUG] Error processing logs from crew.log: {e}"
-            )
-            logger.error(
-                f"[ProcessCrewExecutor] [DEBUG] Error type: {type(e).__name__}"
-            )
-            logger.error(
-                f"[ProcessCrewExecutor] [DEBUG] Full traceback:\n{traceback.format_exc()}"
-            )
-            logger.error(
-                f"[ProcessCrewExecutor] Error processing logs from crew.log: {e}"
-            )
+        await ingest_run_logs(
+            execution_id,
+            filename="crew.log",
+            default_log_dir=Path(__file__).parent.parent.parent / "logs",
+            group_context=group_context,
+            logger_for_run=logger,
+            executor_name="ProcessCrewExecutor",
+            failure_level=logging.ERROR,
+        )
 
     async def terminate_execution(self, execution_id: str) -> bool:
         """

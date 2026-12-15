@@ -94,6 +94,7 @@ from src.services.execution.run_admission import (
     run_admission,
     stopped_while_queued,
 )
+from src.services.execution.run_shutdown import track_current_task
 from src.services.execution.run_wait import (
     collect_result,
     flush_queues_before_exit,
@@ -1381,6 +1382,8 @@ class ProcessFlowExecutor:
         logger.info(
             f"[ProcessFlowExecutor] run_flow_isolated called for {execution_id}"
         )
+        # The teardown waits for this run's own log write before the database closes.
+        track_current_task()
         try:
             async with run_admission.slot(
                 execution_id, "flow", **queue_status_callbacks(execution_id)
@@ -1715,28 +1718,19 @@ class ProcessFlowExecutor:
             f"[ProcessFlowExecutor] Processing logs from flow.log for {execution_id}"
         )
 
-        try:
-            from pathlib import Path
+        from pathlib import Path
 
-            from src.services.execution.logs.file_ingestion import ingest_execution_log
+        from src.services.execution.run_shutdown import ingest_run_logs
 
-            await ingest_execution_log(
-                execution_id,
-                filename="flow.log",
-                default_log_dir=Path(__file__).parent.parent.parent / "logs",
-                group_context=group_context,
-                logger=logger,
-                executor_name="ProcessFlowExecutor",
-            )
-
-        except Exception as e:
-            # Log the error but don't fail the execution - this is a non-critical operation
-            logger.warning(
-                f"[ProcessFlowExecutor] Failed to write logs to database (non-critical): {e}"
-            )
-            logger.info(
-                "[ProcessFlowExecutor] Logs are still available in flow.log file"
-            )
+        await ingest_run_logs(
+            execution_id,
+            filename="flow.log",
+            default_log_dir=Path(__file__).parent.parent.parent / "logs",
+            group_context=group_context,
+            logger_for_run=logger,
+            executor_name="ProcessFlowExecutor",
+            failure_level=logging.WARNING,
+        )
 
     def get_metrics(self) -> Dict[str, int]:
         """Get executor metrics."""
