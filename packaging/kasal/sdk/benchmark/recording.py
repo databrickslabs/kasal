@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess  # nosec B404 - runs `git rev-parse` with fixed arguments
 from dataclasses import dataclass
@@ -84,10 +85,10 @@ def build_commit() -> str | None:
     None when the module is absent, as in a source checkout.
     """
     try:
-        from kasal._build_info import GIT_COMMIT
+        module = importlib.import_module("kasal._build_info")
     except ImportError:
         return None
-    return GIT_COMMIT or None
+    return getattr(module, "GIT_COMMIT", None) or None
 
 
 def running_commit() -> str | None:
