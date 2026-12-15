@@ -22,6 +22,12 @@ Three outcomes, by what depends on the input:
   documented fallbacks for one another and stay as they are; only when all of
   them come back empty is the model incomplete (the metric view generator would
   build views only for the tables that hold measures).
+  ``model_definition``: the model's TMDL definition (Fabric getDefinition) kept
+  failing in a way that may pass (throttled, a server error, an operation that
+  failed or timed out) after it was asked again. The config is then missing the
+  calculated columns, fiscal calendars and measure descriptions only the TMDL
+  carries; a definition that is not available at all (a workspace that is not
+  Fabric-enabled, no permission) is a warning, as it will not change on a rerun.
 - **warning**: everything else. A failed tier next to a successful one, measures
   taken from the scan instead of the query API, a report definition that is not
   available, an optional enrichment that did not apply.
@@ -32,6 +38,7 @@ from collections.abc import Mapping, Sequence
 RELATIONSHIPS = "relationships"
 MEASURES = "measures"
 TABLE_SOURCES = "table_sources"
+MODEL_DEFINITION = "model_definition"
 _DETAIL_CHARS = 300
 
 
@@ -68,6 +75,25 @@ def extraction_error(
     return None
 
 
-def degraded_inputs(admin_tables: object) -> list[str]:
-    """The inputs that are missing from an answer that is returned all the same."""
-    return [] if admin_tables else [TABLE_SOURCES]
+def degraded_inputs(
+    admin_tables: object, model_definition_failure: str = ""
+) -> list[str]:
+    """The inputs that are missing from an answer that is returned all the same.
+    ``model_definition_failure``: why the TMDL could not be read, when that may pass."""
+    missing = [] if admin_tables else [TABLE_SOURCES]
+    return missing + ([MODEL_DEFINITION] if model_definition_failure else [])
+
+
+def model_definition_warning(reason: str, transient: bool) -> str:
+    """The warning for a model definition (TMDL) that could not be read."""
+    what = (
+        "kept failing after it was asked again"
+        if transient
+        else "is not available to this credential (is the workspace Fabric-enabled?)"
+    )
+    return (
+        f"The model's definition (TMDL) {what}: the config has no calculated columns, "
+        "fiscal calendars or measure descriptions from it"
+        + (" — run it again" if transient else "")
+        + f". Detail: {' '.join(reason.split())[:_DETAIL_CHARS]}"
+    )

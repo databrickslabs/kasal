@@ -29,6 +29,7 @@ from src.services.tools.pipeline_config_generator_utils.dax_enrichment import (
 from src.services.tools.pipeline_config_generator_utils.extraction_outcome import (
     degraded_inputs,
     extraction_error,
+    model_definition_warning,
 )
 from src.services.tools.pipeline_config_generator_utils.inputs import (
     ConfigGenInputs,
@@ -93,6 +94,9 @@ class _ConfigGenRun:
     admin_tables_source: Optional[str] = None
     expressions_source: Optional[str] = None
     tmdl_parts: list[dict] = field(default_factory=list)
+    # Why the TMDL could not be read, when that may pass on a rerun ("" otherwise).
+    tmdl_failure: str = ""
+    tmdl_tried: bool = False
     scan_result: Optional[dict] = None
     sp_data_token_cache: dict[str, Optional[str]] = field(default_factory=dict)
     with_real_dax: int = 0
@@ -507,6 +511,33 @@ class PipelineConfigGeneratorTool(BaseTool):
             logger.warning("[PipelineConfigGen] %s", msg, exc_info=True)
             run.warnings.append(msg)
 
+    def _fetch_model_tmdl(self, run: _ConfigGenRun) -> list[dict] | None:
+        """The model's TMDL parts (Fabric getDefinition; a transient failure is asked again).
+
+        Asked once per run. A failure is never silent: it is a warning, and when it may pass
+        on a rerun also ``run.tmdl_failure``, which makes the answer ``degraded``.
+        """
+        inputs = run.inputs
+        run.tmdl_tried = True
+        token = run.gen.get_fabric_token(
+            inputs.tenant_id,
+            inputs.client_id,
+            inputs.client_secret,
+            username=inputs.username,
+            password=inputs.password,
+        )
+        fetched = run.gen.fetch_tmdl(token, run.workspace_id, run.dataset_id)
+        if fetched.parts:
+            return list(fetched.parts)
+        msg = model_definition_warning(
+            fetched.reason or "no definition parts", fetched.transient
+        )
+        logger.warning("[PipelineConfigGen] %s", msg)
+        run.warnings.append(msg)
+        if fetched.transient:
+            run.tmdl_failure = fetched.reason
+        return None
+
     def _fallback_fabric_tmdl(self, run: _ConfigGenRun) -> None:
         """Fabric TMDL fills whichever of tables or expressions is still missing.
 
@@ -515,28 +546,12 @@ class PipelineConfigGeneratorTool(BaseTool):
         """
         if run.admin_tables and run.expressions:
             return
-        inputs = run.inputs
         logger.info(
             "[PipelineConfigGen] Admin scan tables/expressions incomplete — trying Fabric TMDL fallback..."
         )
         try:
-            fabric_token = run.gen.get_fabric_token(
-                inputs.tenant_id,
-                inputs.client_id,
-                inputs.client_secret,
-                username=inputs.username,
-                password=inputs.password,
-            )
-            tmdl_parts = run.gen.fetch_tmdl_parts(
-                fabric_token, run.workspace_id, run.dataset_id
-            )
+            tmdl_parts = self._fetch_model_tmdl(run)
             if not tmdl_parts:
-                logger.warning(
-                    "[PipelineConfigGen] Fabric TMDL returned no parts (workspace may not be Fabric-enabled)"
-                )
-                run.warnings.append(
-                    "Fabric TMDL fallback returned no data (workspace may not be Fabric-enabled)."
-                )
                 return
             run.tmdl_parts = tmdl_parts
             if not run.admin_tables:
@@ -858,27 +873,13 @@ class PipelineConfigGeneratorTool(BaseTool):
         Fail-open. When only the Admin Scanner ran, a Fabric TMDL fetch is attempted
         just for the signals it uniquely carries.
         """
-        inputs = run.inputs
-        if not run.tmdl_parts and run.admin_tables:
+        if not run.tmdl_parts and run.admin_tables and not run.tmdl_tried:
             try:
-                enrich_token = run.gen.get_fabric_token(
-                    inputs.tenant_id,
-                    inputs.client_id,
-                    inputs.client_secret,
-                    username=inputs.username,
-                    password=inputs.password,
-                )
-                enrich_parts = run.gen.fetch_tmdl_parts(
-                    enrich_token, run.workspace_id, run.dataset_id
-                )
-                if enrich_parts:
-                    run.tmdl_parts = enrich_parts
+                run.tmdl_parts = self._fetch_model_tmdl(run) or []
             except Exception as e:
-                logger.debug(
-                    "[PipelineConfigGen] TMDL enrichment-only fetch skipped: %s",
-                    e,
-                    exc_info=True,
-                )
+                msg = model_definition_warning(f"{type(e).__name__}: {e}", False)
+                logger.warning("[PipelineConfigGen] %s", msg, exc_info=True)
+                run.warnings.append(msg)
         if run.tmdl_parts:
             try:
                 from src.services.tools.metric_view_utils.tmdl_enrichment import (
@@ -1070,7 +1071,7 @@ class PipelineConfigGeneratorTool(BaseTool):
             "warnings": run.warnings,
             # Inputs missing from this answer although the model has them (see
             # ``extraction_outcome``). Empty: the extraction is complete.
-            "degraded": degraded_inputs(run.admin_tables),
+            "degraded": degraded_inputs(run.admin_tables, run.tmdl_failure),
             # Additive-enrichment audit trail: what was auto-filled and what still
             # needs review. Surfaced in the Config Editor.
             "enrichment_log": enrichment_log,

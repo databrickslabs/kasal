@@ -21,6 +21,7 @@ __all__ = [
     "trigger_admin_scan",
     "parse_admin_tables",
     "extract_report_definition",
+    "fetch_tmdl",
     "fetch_tmdl_parts",
     "parse_tmdl_to_admin_tables",
     "build_config",
@@ -54,7 +55,11 @@ import requests
 if __package__:
     from .calculation_groups import derive_calculation_groups
     from .custom_function_resolution import derive_fx_otckpi_resolutions
-    from .fabric_definition import fetch_report_parts, follow_operation
+    from .fabric_definition import (
+        ModelDefinition,
+        fetch_model_tmdl,
+        fetch_report_parts,
+    )
     from .http_retry import send_with_throttle_retry
     from .mapping_only_tables import derive_mapping_only_tables
     from .relationship_config import (
@@ -110,7 +115,8 @@ else:
     _fabric_mod = _load_sibling("kasal_fabric_definition_cli", "fabric_definition.py")
     send_with_throttle_retry = _http_retry_mod.send_with_throttle_retry
     fetch_report_parts = _fabric_mod.fetch_report_parts
-    follow_operation = _fabric_mod.follow_operation
+    fetch_model_tmdl = _fabric_mod.fetch_model_tmdl
+    ModelDefinition = _fabric_mod.ModelDefinition
     derive_switch_decompositions = _switch_mod.derive_switch_decompositions
     derive_geo_switch_decompositions = _switch_mod.derive_geo_switch_decompositions
     _resolve_referenced_measure_dax = _switch_mod._resolve_referenced_measure_dax
@@ -164,40 +170,26 @@ def get_token(tenant_id: str, client_id: str, client_secret: str) -> str:
     return cast(str, resp.json()["access_token"])
 
 
-def _definition_parts(resp: Any) -> list[dict]:
-    return cast("list[dict]", resp.json().get("definition", {}).get("parts", []))
+def fetch_tmdl(fabric_token: str, workspace_id: str, dataset_id: str) -> Any:
+    """The semantic model's TMDL definition (``fabric_definition.ModelDefinition``): its
+    ``{path, payload}`` parts, or why there are none and whether that may pass. A transient
+    failure is asked again (``fetch_model_tmdl``) before it is given up."""
+    try:
+        return fetch_model_tmdl(
+            fabric_token, _pbi_id(workspace_id), _pbi_id(dataset_id)
+        )
+    except (
+        Exception
+    ) as error:  # noqa: BLE001 — reported, never raised: the TMDL is optional
+        return ModelDefinition(None, f"TMDL getDefinition: {type(error).__name__}")
 
 
 def fetch_tmdl_parts(
     fabric_token: str, workspace_id: str, dataset_id: str
 ) -> list[dict] | None:
-    """Fetch the semantic model's TMDL definition parts via the Fabric REST API.
-
-    Returns the ``{path, payload}`` parts, or ``None`` when the workspace is not
-    Fabric-enabled or the model is unavailable; polls the async 202 operation.
-    """
-    url = (
-        f"https://api.fabric.microsoft.com/v1/workspaces/{_pbi_id(workspace_id)}"
-        f"/semanticModels/{_pbi_id(dataset_id)}/getDefinition?format=TMDL"
-    )
-    headers = {
-        "Authorization": f"Bearer {fabric_token}",
-        "Content-Type": "application/json",
-    }
-    try:
-        resp = send_with_throttle_retry(
-            lambda: requests.post(url, headers=headers, timeout=180),  # fixed Fabric host, ids validated — nosemgrep: tmp.databricks.ssrf.requests-user-url  # fmt: skip
-            "TMDL getDefinition",
-        )
-        if resp.status_code == 200:
-            return _definition_parts(resp)
-        if resp.status_code == 202:
-            result = _fabric_operation_result(resp, headers, 60, "TMDL getDefinition")
-            return _definition_parts(result) if result is not None else None
-        # 401/403/404 etc. — Fabric not available for these creds/workspace
-        return None
-    except Exception:
-        return None
+    """The TMDL parts of :func:`fetch_tmdl`, or ``None`` when there are none."""
+    parts = fetch_tmdl(fabric_token, workspace_id, dataset_id).parts
+    return cast("list[dict] | None", parts)
 
 
 def parse_tmdl_to_admin_tables(
@@ -343,20 +335,6 @@ def _row_get(row: dict, col: str, default: str = "") -> str:
     if val is None:
         val = row.get(bare)
     return val if val is not None else default
-
-
-def _fabric_operation_result(
-    resp: requests.Response, headers: dict[str, str], poll_timeout: int, label: str
-) -> requests.Response | None:
-    """Follow a Fabric 202 operation to its ``/result`` (see ``fabric_definition``). ``None`` on failure,
-    untrusted Location or timeout, with the reason printed."""
-    try:
-        return follow_operation(resp, headers, poll_timeout, label)
-    except (
-        RuntimeError
-    ) as error:  # FabricDefinitionError: failed, untrusted Location or timed out
-        print(f"  {error}")
-        return None
 
 
 def _check_response(resp: Any, context: str = "") -> None:
