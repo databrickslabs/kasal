@@ -60,7 +60,8 @@ def _is_local_sqlite(session: AsyncSession) -> bool:
     """
     bind = getattr(session, "bind", None)
     dialect = getattr(bind, "dialect", None)
-    return isinstance(getattr(dialect, "name", None), str) and dialect.name == "sqlite"
+    name = getattr(dialect, "name", None)
+    return name == "sqlite"
 
 
 class UserService:
