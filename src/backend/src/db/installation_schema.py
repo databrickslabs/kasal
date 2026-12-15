@@ -36,6 +36,7 @@ from src.core.databricks_app import (
     PGVECTOR_HOME,
     SHARED_DATABASE_SCHEMA,
     DatabricksAppInstallation,
+    LakebaseAppResource,
     configured_owner_role,
     database_role,
     database_schema,
@@ -186,10 +187,15 @@ def act_as(engine: AsyncEngine, role: str) -> None:
     Committed straight away: a SET issued inside a transaction is undone by that
     transaction's ROLLBACK, and the pool rolls back every connection it takes
     back. Committed, it holds for the connection's whole life.
+
+    Only ``SET ROLE`` runs here, whoever the login is. The ``REASSIGN OWNED``
+    that moves a login's objects to the role is app-only (:func:`hand_over_to`).
+    A login that is not a member of the role gets the grant that fixes it.
     """
     from sqlalchemy import event
 
     statement = set_role_statement(role)
+    login = engine.url.username or "the connecting role"
 
     @event.listens_for(engine.sync_engine, "connect")
     def _set_role(
@@ -198,6 +204,13 @@ def act_as(engine: AsyncEngine, role: str) -> None:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute(statement)
+        except Exception as error:
+            raise InstallationSchemaError(
+                f"Role {login} may not act as role {role} ({error}). Every Kasal "
+                f"connection to this schema acts as {role}. Have an administrator "
+                f'of {role} run once: GRANT {role} TO "{login}" WITH INHERIT TRUE, '
+                f"SET TRUE;"
+            ) from error
         finally:
             cursor.close()
         dbapi_connection.commit()
@@ -350,7 +363,16 @@ async def hand_over_to(conn: AsyncConnection, role: str) -> None:
     connection that missed ``SET ROLE`` leaves an object behind the same way.
     ``REASSIGN OWNED`` needs the privileges of both roles, which a member WITH
     INHERIT has. Run as the app's own role, before ``SET ROLE``.
+
+    App-only. A developer's login owns objects it made for itself (a pgvector
+    extension, say), and reassigning them to a shared role is not something a
+    local run may do, so this refuses outside Databricks Apps.
     """
+    if LakebaseAppResource.from_env() is None:
+        raise InstallationSchemaError(
+            "hand_over_to runs only inside Databricks Apps: a developer's login "
+            "must not reassign the objects it owns to another role"
+        )
     owned = await conn.scalar(
         text(
             "SELECT count(*) FROM pg_shdepend d "

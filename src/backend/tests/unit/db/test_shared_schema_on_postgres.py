@@ -18,7 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 import src.db.all_models  # noqa: F401 — register every table on Base.metadata
-from src.core.databricks_app import SHARED_DATABASE_SCHEMA
+from src.core.databricks_app import SHARED_DATABASE_SCHEMA, LakebaseAppResource
 from src.db.installation_schema import (
     InstallationSchemaError,
     act_as,
@@ -66,6 +66,15 @@ async def _owner_role(
             await conn.exec_driver_sql(f"CREATE SCHEMA {schema} AUTHORIZATION {role}")
     db.roles.append(role)
     return role
+
+
+def _inside_databricks_apps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The steps that run only in an app (hand_over_to) are run as one."""
+    monkeypatch.setattr(
+        LakebaseAppResource,
+        "from_env",
+        classmethod(lambda cls: cls("host", "database", "user")),
+    )
 
 
 @asynccontextmanager
@@ -301,6 +310,7 @@ async def test_an_app_that_built_alone_hands_its_schema_to_the_role_and_keeps_it
     over what it owns at its next start, and the second app shares its data."""
     first, second = await db.role("a"), await db.role("b")
     schema = f"kasal_shared_{db.tag}"
+    _inside_databricks_apps(monkeypatch)
     gaps, _ = await _start(db, first, schema, monkeypatch)  # as itself
     assert gaps == ()
     async with db.engine_as(first, schema) as engine:
@@ -326,6 +336,7 @@ async def test_an_app_that_built_alone_hands_its_schema_to_the_role_and_keeps_it
 
 
 async def test_a_member_without_inherit_is_told_who_can_hand_over(db, monkeypatch):
+    _inside_databricks_apps(monkeypatch)
     login = await db.role("a")
     schema = f"kasal_shared_{db.tag}"
     await _start(db, login, schema, monkeypatch)

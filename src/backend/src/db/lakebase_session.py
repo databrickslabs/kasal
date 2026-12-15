@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import (
 
 from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
 from src.core.logger import LoggerManager
-from src.core.databricks_app import LakebaseAppResource, database_role
+from src.core.databricks_app import database_role
 from src.db.installation_schema import act_as, installation_search_path
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
 
@@ -515,8 +515,9 @@ class LakebaseSessionFactory:
                 **pool_kwargs,
             )
 
-            # Apps sharing a schema act as its owner role (installation_schema).
-            if (role := database_role()) and LakebaseAppResource.from_env():
+            # A shared schema is built and altered as its owner role, from the
+            # app and from a developer's machine alike (installation_schema).
+            if role := database_role():
                 act_as(self._engine, role)
 
             # Attach do_connect event listener to inject token from holder
