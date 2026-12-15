@@ -3,7 +3,8 @@
 An ``import traceback`` inside the function made ``traceback`` one of its local names. On every
 path that did not pass through that import (it sat in a fallback for a failed start log), the
 cleanup's ``traceback.format_exc()`` raised ``UnboundLocalError`` instead of logging the
-original error, and the cancelled run's own status write was skipped (seen in a live run)."""
+original error, and the cancelled run's own status write was skipped (seen in a live run).
+"""
 
 from src.services.agent_builder import execution_runner
 
