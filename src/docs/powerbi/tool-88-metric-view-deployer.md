@@ -257,6 +257,7 @@ With no DDL, or with `{}`, the deployer does what it did before: it creates the 
 
 - Each statement is checked first. It must be one `CREATE [OR REPLACE] [MATERIALIZED] VIEW` of a name, with no other statement, `DROP`, `DELETE`, `INSERT`, `UPDATE`, `MERGE`, `GRANT`, `REVOKE`, `ALTER` or similar in it. A statement that fails is not sent, and is reported as `not sent: ...`.
 - The schema is created once (`CREATE SCHEMA IF NOT EXISTS`), then the views run in dependency order through the same session, authentication and host check as the metric views. A view that fails does not stop the others.
+- The views are created level by level: a view waits for every view it reads, and the views of one level, which read none of each other, are created four at a time (`source_layer_concurrency` of the deploy settings, 1 to 8; 1 creates them one by one). A materialized view takes the warehouse 30 to 40 seconds, so 49 views one by one took about 30 minutes; the scaffold's `deploy` run has 120 minutes. The result lists the views in dependency order, and the log counts each one as it is created.
 - `catalog_remap` applies to the DDL as well as to the YAML, so the layer and the metric views name the same catalogs.
 - The layer is created only when at least one metric view is to be deployed (a view held back by the reconciliation gate does not cause it).
 

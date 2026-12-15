@@ -29,7 +29,7 @@ Set on the tool (its settings, or `kasal.yml`). The first group can also be pass
 | Option | Default | Meaning |
 |---|---|---|
 | `visual_mappings_json` | from the flow | Output of tool 94 |
-| `dashboard_title`, `catalog`, `schema_name`, `warehouse_id`, `parent_path`, `databricks_host` | | Where the dashboard goes |
+| `dashboard_title`, `catalog`, `schema_name`, `warehouse_id`, `parent_path`, `databricks_host` | | Where the dashboard goes. A `parent_path` folder that does not exist is created (workspace `mkdirs`) when the create answers that the path does not exist, and the create is sent again; a folder the caller may not create is named in the error |
 | `publish_dashboard` | `true` | Publish after creating |
 | `dataset_mode` | `metric_view` | `metric_view`: datasets are the metric views, filters work. `sql`: one grouped SQL dataset per visual, no filters |
 | `report_definition_json` | none | The report definition (PBIR parts), see below |
