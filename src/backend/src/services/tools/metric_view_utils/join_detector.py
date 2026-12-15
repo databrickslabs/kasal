@@ -152,6 +152,8 @@ class JoinDetector:
         # reported in the migration report (the view would otherwise just
         # lack them).
         self.dropped_dims: list[dict] = []
+        # {dimension table: configured dim_columns its known source-view columns lack}.
+        self.left_out_columns: dict[str, list[str]] = {}
 
     def _record_dropped(
         self, fact_table_key: str, dim_name: str, measures: list[dict] | None = None
@@ -677,6 +679,9 @@ class JoinDetector:
                             column = _real_column(col_spec, real) if real else col_spec
                             if column is None:
                                 left_out += 1
+                                gone = self.left_out_columns.setdefault(dim_name, [])
+                                if col_spec not in gone:
+                                    gone.append(col_spec)
                                 continue
                             dim_expr = f"{alias}.{column}"
                         dims.append(

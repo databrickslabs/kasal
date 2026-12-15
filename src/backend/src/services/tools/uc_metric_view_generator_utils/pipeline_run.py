@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Optional
 
 from .model_inputs import ParsedModelInputs
@@ -76,6 +77,69 @@ def _without_pins(config: dict, dropped: set) -> dict:
     return {**config, "manual_overrides": kept}
 
 
+def source_column_inputs(
+    source_columns_json: object, kwargs: Mapping[str, object]
+) -> dict[str, object]:
+    """``run_pipeline``'s source-column arguments for one generator call.
+
+    The reconciliation loop reads the deployed views' columns itself and passes them in; its
+    own generations (``_in_recon_loop``) never declare columns from the DDL, so the loop runs
+    as before. Any other call in read mode takes them from the DDL it emits
+    (``declared_layer_columns``) when none are given."""
+    return {
+        "source_columns_json": source_columns_json,
+        "declare_source_columns": not kwargs.get("_in_recon_loop"),
+    }
+
+
+def declared_layer_columns(
+    parsed: ParsedModelInputs, config: dict
+) -> dict[str, list[str]]:
+    """``{table: columns}`` of the source-layer views as their DDL declares them, in read mode
+    with ``use_source_columns`` on; ``{}`` otherwise.
+
+    Without the reconciliation loop nothing is deployed, so no view's columns can be read. The
+    generator writes the layer's DDL itself, so it builds that DDL once up front (it does not
+    depend on the measures) and reads the columns off it (``source_view_columns``). They are
+    then used as the loop uses the columns it reads: a metric view names a column the way its
+    view spells it, and a reference to one the view does not have is dropped with the reason.
+    A view whose columns the DDL does not show (``SELECT *`` of a table) is listed with ``[]``:
+    it exists, and nothing is checked against it."""
+    from src.services.tools.metric_view_utils.scan_data_parser import raw_m_by_table
+    from src.services.tools.metric_view_utils.source_artifacts import (
+        build_source_layer,
+    )
+    from src.services.tools.metric_view_utils.source_columns import (
+        source_columns_enabled,
+    )
+    from src.services.tools.metric_view_utils.source_layer_binding import (
+        read_from_source_layer,
+    )
+    from src.services.tools.metric_view_utils.source_view_columns import (
+        declared_source_columns,
+    )
+
+    if not (read_from_source_layer(config) and source_columns_enabled(config)):
+        return {}
+    # Fail-open by itself: a view it cannot build is left out (and then not checked).
+    ddl = build_source_layer(
+        {},
+        parsed.mquery_tables,
+        config,
+        "catalog",
+        "schema",
+        mquery_expressions=raw_m_by_table(None, parsed.scan_data, config),
+    )
+    declared = declared_source_columns(ddl)
+    logger.info(
+        "[UCMV] read mode without the loop: columns of %d of %d source view(s) read "
+        "off their DDL",
+        sum(1 for cols in declared.values() if cols),
+        len(declared),
+    )
+    return declared
+
+
 def run_pipeline(
     *,
     measures: list[dict],
@@ -86,11 +150,13 @@ def run_pipeline(
     llm_config: dict | None,
     pins: Optional[PinPlan] = None,
     source_columns_json: object = None,
+    declare_source_columns: bool = False,
 ) -> MetricViewPipeline:
     """Build the pipeline from the parsed inputs and run it.
 
     ``source_columns_json``: the source views' columns (``source_columns.parse_source_columns``),
-    with their types when given.
+    with their types when given. ``declare_source_columns``: when none are given, take them from
+    the source-layer DDL (``declared_layer_columns``).
 
     With ``pins`` (rerun pins from a previous run): a pin that no longer fits the view it
     landed in is dropped, and the pipeline runs once more without it. The returned pipeline
@@ -105,6 +171,8 @@ def run_pipeline(
 
     source_columns = parse_source_columns(source_columns_json)
     source_column_types = parse_source_column_types(source_columns_json)
+    if not source_columns and declare_source_columns:
+        source_columns = declared_layer_columns(parsed, config)
 
     def build(m: list[dict], p: ParsedModelInputs, c: dict) -> MetricViewPipeline:
         return _build_and_run(

@@ -36,37 +36,34 @@ from .artifact_cascade import (
     cross_table_artifact_cascade,
     group_by_table,
 )
-from .calc_column_views import plan_calc_columns, translated_calc_names
+from .calc_column_views import translated_calc_names
 from .data_classes import MetricViewSpec, ScanTableInfo, TableInfo, TranslationResult
-from .replacing_filters import ReplacingFilter
 from .dax_translator import DaxTranslator
-from .emitted_measures import report_unemitted, with_writer_reasons
-from .source_column_spelling import spellings
 from .dax_var_chain import extract_divide_args, resolve_var_chain
 from .dimension_tables import apply_dimension_tables
-from .sql_identifiers import refuse_unresolved_names
+from .emitted_measures import report_unemitted, with_writer_reasons
 from .join_detector import JoinDetector
 from .m_transform_folder import MTransformFolder
 from .metadata_generator import MetadataGenerator
 from .pbi_parameter_resolver import PbiParameterResolver
 from .pipeline_results import build_results
+from .replacing_filters import ReplacingFilter
 from .scan_columns import extract_columns_from_scan, extract_source_table_from_scan
 from .scan_data_parser import raw_m_by_table
+from .slicer_parameters import (
+    SlicerReport,
+    ViewSlicerPlan,
+    connected_tables,
+    plan_view,
+    rehome_candidates,
+    slicer_parameters_enabled,
+    unplaced_candidates,
+)
+from .slicer_reoffer import settle_selection
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
-from .sourceless_tables import (
-    demote_rooted,
-    refusals,
-    rooted_measures,
-    sourceless_tables,
-)
-from .unplaced_measures import collect_unplaced
-from .table_unflatten import UnflattenPolicy
-from .unresolvable_joins import (
-    drop_unresolvable_joins,
-    file_sourced_tables,
-    sourceless_leaves,
-)
+from .source_column_pass import guard_combined_views, note_calc_key_joins
+from .source_column_spelling import spellings
 from .source_columns import (
     QUALIFIER,
     known_name_fixes,
@@ -86,23 +83,27 @@ from .source_layer_binding import (
     read_from_source_layer,
     source_layer_naming,
 )
-from .slicer_reoffer import settle_selection
-from .slicer_parameters import (
-    SlicerReport,
-    ViewSlicerPlan,
-    connected_tables,
-    plan_view,
-    slicer_parameters_enabled,
-    rehome_candidates,
-    unplaced_candidates,
+from .sourceless_tables import (
+    demote_rooted,
+    refusals,
+    rooted_measures,
+    sourceless_tables,
 )
 from .sql_emitter import emit_deploy_sql
+from .sql_identifiers import refuse_unresolved_names
 from .sql_post_processor import SqlPostProcessor
 from .switch_measure_builder import build_switch_measure
 from .table_processor import (
     _ARTIFACT_SKIP_KEYWORDS,
     TableProcessorContext,
     process_table,
+)
+from .table_unflatten import UnflattenPolicy
+from .unplaced_measures import collect_unplaced
+from .unresolvable_joins import (
+    drop_unresolvable_joins,
+    file_sourced_tables,
+    sourceless_leaves,
 )
 from .utils import to_snake_case
 from .yaml_emitter import emit_yaml
@@ -193,19 +194,21 @@ class MetricViewPipeline:
         self.source_column_types: dict[str, dict[str, str]] = (
             dict(source_column_types or {}) if self.source_columns else {}
         )
-        # Columns exposed under another name (source_columns.py): the DDL and the YAML share it.
-        self.column_renames: dict[str, dict[str, str]] = view_column_renames(
-            self.source_columns, mquery_expressions
-        )
-        # Calculated columns translated into their source view (calc_column_views); computed
-        # once, because the fact columns, the view and the guard all read the same answer.
-        self._translated_calc: dict[str, list[str]] | None = None
         self.inner_dim_joins = inner_dim_joins
         self.scan_data = scan_data or {}
         # Raw Power Query M per table (physical-name resolution, Gaps 1-3).
         self._mquery_expressions: dict[str, str] = raw_m_by_table(
             mquery_expressions, self.scan_data, self.config
         )
+        # Columns exposed under another name (source_columns.py): the DDL and the YAML share it.
+        # Not from the config's M: the loop's first pass would rename, and its probe then read
+        # the new names; the columns read off the DDL rename instead (pipeline_run).
+        self.column_renames: dict[str, dict[str, str]] = view_column_renames(
+            self.source_columns, mquery_expressions
+        )
+        # Calculated columns translated into their source view (calc_column_views); computed
+        # once, because the fact columns, the view and the guard all read the same answer.
+        self._translated_calc: dict[str, list[str]] | None = None
         self.unflatten_tables = unflatten_tables
         self.unflatten_policy = UnflattenPolicy.from_inputs(
             unflatten_tables, self.config
@@ -843,7 +846,7 @@ class MetricViewPipeline:
         if demote_rooted(spec, self._rooted, refusals(self.mquery_tables)):
             self._limitations["sourceless_measures"] = dict(self._rooted)
         self._rename_fact_references(table_key, spec)
-        self._note_calc_key_joins(table_key, spec)
+        note_calc_key_joins(self, table_key, spec)
         from .join_columns import add_join_key_dimensions
 
         spec.fact_columns = self._fact_columns(table_key, table_info)
@@ -852,7 +855,13 @@ class MetricViewPipeline:
         spec.column_spellings = spellings(self._exposed_columns().get(table_key, []))
         if plan is not None:
             settle_selection(
-                plan, spec, self.translator, self._slicer, ctx, table_key, table_info,
+                plan,
+                spec,
+                self.translator,
+                self._slicer,
+                ctx,
+                table_key,
+                table_info,
                 resolve_var_chain_fn=MetricViewPipeline._resolve_var_chain,
                 extract_divide_args_fn=MetricViewPipeline._extract_divide_args_static,
             )
@@ -1156,6 +1165,12 @@ class MetricViewPipeline:
         dropped = [*self.join_detector.dropped_dims, *self._unresolvable_join_gaps]
         if dropped:
             self._limitations["dropped_dimension_joins"] = list(dropped)
+        if (
+            self.join_detector.left_out_columns
+        ):  # read mode: not in the known source view
+            self._limitations["dimension_columns_not_in_source_view"] = dict(
+                self.join_detector.left_out_columns
+            )
         kept = self.unflatten_policy.report()
         if kept:
             self._limitations["unflatten_kept"] = kept
@@ -1324,41 +1339,6 @@ class MetricViewPipeline:
             spec.measures, spec.untranslatable = new.measures, new.untranslatable
         return bound
 
-    def _note_calc_key_joins(self, table_key: str, spec: MetricViewSpec) -> None:
-        """Record each join keyed on a calculated column the source view does not define.
-
-        The join detector drops such a join without a message. The column's own reason
-        (why it was not translated) is recorded here, so the dropped join is explained.
-        """
-        if not self.source_columns:
-            return
-        untranslated = {
-            c.name: c.comment or "its formula is not translated"
-            for c in plan_calc_columns(
-                table_key, self.config, self.source_columns.get(table_key) or None
-            )
-            if c.translation_status != "translated"
-        }
-        if not untranslated:
-            return
-        present = {str(j.get("name")) for j in spec.joins}
-        for dim, jk in (self.config.get("join_key_map") or {}).items():
-            if not isinstance(jk, dict):
-                continue
-            alias = str(jk.get("alias") or "")
-            key = str(jk.get("join_key") or "")
-            if key in untranslated and alias and alias not in present:
-                notes = self._limitations.setdefault("calculated_column_joins", [])
-                notes.append(
-                    {
-                        "fact": table_key,
-                        "join": alias,
-                        "dimension": dim,
-                        "column": key,
-                        "reason": untranslated[key],
-                    }
-                )
-
     def _untranslated_calc_columns(self) -> dict[str, frozenset[str]]:
         """The calculated columns that stay a TODO: a reference to one of the others is untranslated.
         A translated one is a real column of its view and is not flagged."""
@@ -1391,7 +1371,7 @@ class MetricViewPipeline:
             gaps += [gap.to_dict() for gap in result.gaps]
             self._record_removed_measures(key, result.removed_measures)
         if gaps:
-            self._limitations["source_column_gaps"] = gaps
+            self._limitations.setdefault("source_column_gaps", []).extend(gaps)
         return guarded
 
     def _rename_join_references(
@@ -1447,6 +1427,7 @@ class MetricViewPipeline:
             emit_specs = self._bind_source_layer(catalog, schema)
             emit_specs = self._drop_unresolvable_joins(emit_specs, catalog, schema)
         emit_specs = multi_fact_views.reassemble(self, combined, emit_specs)
+        emit_specs = guard_combined_views(self, emit_specs, combined)
         self.replacing_rows = []
         for table_key, spec in self.all_specs.items():
             dim_meta = self._dimension_metadata.get(table_key, {})

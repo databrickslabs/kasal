@@ -67,6 +67,7 @@ from src.services.tools.uc_metric_view_generator_utils.pipeline_config_assembly 
 )
 from src.services.tools.uc_metric_view_generator_utils.pipeline_run import (
     run_pipeline,
+    source_column_inputs,
 )
 from src.services.tools.uc_metric_view_generator_utils.previous_run_pins import (
     pin_report,
@@ -839,7 +840,9 @@ class UCMetricViewGeneratorTool(BaseTool):
         )
         retargeted = retarget_config(config, catalog, schema)  # made for another target
         # The whole M per table, before the M → SQL recovery; row limits: source_approximation.
-        mquery_entries = restore_full_mquery(apply_source_option(mquery_entries, config), config)
+        mquery_entries = restore_full_mquery(
+            apply_source_option(mquery_entries, config), config
+        )
         raw_source_by_name = capture_raw_sources(mquery_entries)
         m_recovery = recover_raw_m_sources(
             mquery_entries,
@@ -864,7 +867,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             unflatten_tables=unflatten,
             llm_config=llm_config,
             pins=pin_plan,
-            source_columns_json=_get_json("source_columns_json"),
+            **source_column_inputs(_get_json("source_columns_json"), kwargs),
         )
 
         # Visual usage: tag measures (direct, indirect), optional triage, then the

@@ -33,15 +33,39 @@ class SourceLayerOutputs:
     # True when the metric views read the layer. The DDL is emitted in every run (the
     # reconciliation loop's probe uses it), but the deployer creates it only in read mode.
     read_mode: bool = False
+    # Read mode: every metric-view reference checked against the columns the layer's DDL
+    # declares (``source_layer_check``); {} otherwise.
+    source_column_check: dict = field(default_factory=dict)
 
     def answer(self) -> dict:
         """The generator's answer keys this step builds."""
         return {
             "source_layer_ddl": self.source_layer_ddl,
             "source_layer_read_mode": self.read_mode,
+            "source_column_check": self.source_column_check,
             "pbi_only_ingestion_tasks": self.pbi_only_ingestion_tasks,
             "pbi_validation": self.pbi_validation,
         }
+
+
+def checked_references(yaml_output: dict, ddl: dict) -> dict:
+    """``check_source_layer_references`` of the emitted views, logged per view with a problem."""
+    from src.services.tools.metric_view_utils.source_layer_check import (
+        check_source_layer_references,
+    )
+
+    report = check_source_layer_references(yaml_output or {}, ddl or {})
+    for view, problems in report["problems"].items():
+        logger.warning(
+            "[UCMVGenerator] %s reads %d column(s) its source views do not have "
+            "(it fails on deploy): %s",
+            view,
+            len(problems),
+            "; ".join(problems[:3]),
+        )
+    for problem in report["source_layer"]:
+        logger.warning("[UCMVGenerator] %s", problem)
+    return report
 
 
 def build_source_layer_outputs(
@@ -83,6 +107,10 @@ def build_source_layer_outputs(
                 mquery_expressions=mq_exprs,
             )
         )
+        if outputs.read_mode:
+            outputs.source_column_check = checked_references(
+                yaml_output, outputs.source_layer_ddl
+            )
         outputs.pbi_only_ingestion_tasks = detect_pbi_only_tables(
             mq_exprs, catalog, schema
         )
