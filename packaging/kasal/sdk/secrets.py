@@ -351,7 +351,7 @@ class Resolver:
         return self._output_dir / run / file
 
     def note_output(self, reference: Reference) -> None:
-        """Note, once per command, that the outputs a reference reads are older
+        """Note, once per run, that the outputs a reference reads are older
         than a failed run of the same folder. Only a warning: nothing is blocked.
         """
         folder = self.output_path(reference).parent
@@ -366,10 +366,14 @@ class Resolver:
         self._stale_pending.append(str(scrub(note, sorted(self.sensitive_values()))))
 
     def take_stale_notes(self) -> list[str]:
-        """The notes found since the last call, each returned once."""
+        """The notes found since the last call, each returned once.
+
+        Called once per run, so every run that reads a folder's stale outputs is told,
+        not only the first (``benchmark`` after ``generate`` read the same config)."""
         notes = list(self._stale_pending)
-        # Cleared in place: a model's resolver shares this list.
+        # Cleared in place: a model's resolver shares these.
         self._stale_pending.clear()
+        self._stale_seen.clear()
         return notes
 
     @staticmethod

@@ -730,6 +730,12 @@ def write_run_outputs(
     errors = shown(dict.fromkeys(found))
     warnings, degraded = shown(flags.warnings), shown(flags.degraded)
     record["tool_errors"] = errors
+    if errors and str(record.get("status") or "").upper() == "COMPLETED":
+        # ``status`` is the server's: it ran the crew to its end ("Crew execution completed").
+        # A tool failed, so the command's verdict is FAILED; said here too, with the reason,
+        # so the record alone does not read as a success.
+        record["outcome"] = "FAILED"
+        record["outcome_reason"] = f"a tool reported an error: {errors[0]}"
     record["tool_warnings"] = warnings
     record["degraded"] = degraded
     record["withheld"] = withheld

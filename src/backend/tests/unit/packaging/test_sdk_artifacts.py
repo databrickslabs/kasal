@@ -609,7 +609,18 @@ def test_a_completed_run_whose_tool_failed_reports_it(tmp_path):
     assert record["status"] == "COMPLETED" and record["tool_errors"] == list(
         files.tool_errors
     )
+    # The server's status stays; the command's verdict and its reason are beside it.
+    assert record["outcome"] == "FAILED"
+    assert record["outcome_reason"] == (
+        f"a tool reported an error: {files.tool_errors[0]}"
+    )
     assert SECRET not in (tmp_path / "result.json").read_text()
+
+
+def test_a_completed_run_without_tool_errors_has_no_outcome_key(tmp_path):
+    execution = {"execution_id": "run-1", "status": "COMPLETED", "result": "done"}
+    write_run_outputs(tmp_path, execution=execution, history=[], traces=[])
+    assert "outcome" not in _record(tmp_path)
 
 
 # ------------------------------------------------ a multi-line secret, rewritten
