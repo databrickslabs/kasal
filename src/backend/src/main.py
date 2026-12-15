@@ -168,6 +168,48 @@ async def _release_shared_resources(system_logger: logging.Logger) -> None:
         system_logger.warning("Error closing shared HTTP sessions: %s", e)
 
 
+async def _start_seeding(
+    app: FastAPI, *, installed_database: bool, system_logger: logging.Logger
+) -> None:
+    """Seed the database: awaited on a fresh Lakebase installation, else in background.
+
+    The seeders write through the session factory as it is when they run, so this
+    is called only once the Lakebase swap has happened (in the lifespan, after the
+    activation block). Started earlier, a background seeder wrote to SQLite and
+    then to Lakebase within one run.
+
+    Whether a seeding failure blocks startup is decided per path:
+    - a fresh Lakebase installation awaits seeding and REFUSES to start when an
+      essential seeder (models, tools, prompts) failed; it has nothing to fall
+      back on (seeds/installation.py);
+    - everywhere else seeding runs in the background and a failure is logged as
+      an ERROR naming the failed seeders while the server keeps serving: seeding
+      upserts shipped defaults, and a failed demo-crew seed must not take the dev
+      server or an existing install down (seeds/startup.py).
+    """
+    should_seed = settings.AUTO_SEED_DATABASE
+    system_logger.info(f"AUTO_SEED_DATABASE setting: {settings.AUTO_SEED_DATABASE}")
+
+    if should_seed and installed_database:
+        from src.seeds.installation import seed_installed_database
+
+        await seed_installed_database()
+    elif should_seed:
+        import asyncio
+
+        from src.seeds.startup import run_seeders_in_background
+
+        # KEEP A REFERENCE: the loop holds tasks weakly, and an
+        # unreferenced one can be garbage-collected before it finishes
+        # (issue #9).
+        app.state.seeder_task = asyncio.create_task(run_seeders_in_background())
+        system_logger.info(
+            "Seeders started in background, application startup continues..."
+        )
+    else:
+        system_logger.info("Database seeding skipped (AUTO_SEED_DATABASE is False)")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
@@ -466,43 +508,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except Exception as e:
             system_logger.warning(f"Lakebase activation skipped: {e}")
 
-    # Run database seeders after DB initialization and the Lakebase swap above.
-    #
-    # The seeders write through the session factory as it is when they run, so
-    # they start only once that factory is the one the server will use. Started
-    # earlier, a background seeder wrote to SQLite and then to Lakebase in the
-    # same run.
-    #
-    # Whether a seeding failure blocks startup is decided per path:
-    # - a fresh Lakebase installation awaits seeding and REFUSES to start when
-    #   an essential seeder (models, tools, prompts) failed — it has nothing to
-    #   fall back on (seeds/installation.py);
-    # - everywhere else seeding runs in the background and a failure is logged
-    #   as an ERROR naming the failed seeders while the server keeps serving:
-    #   seeding upserts shipped defaults, and a failed demo-crew seed must not
-    #   take the dev server or an existing install down (seeds/startup.py).
+    # Seeders run after DB initialization and the Lakebase swap above (see
+    # _start_seeding for why that order matters).
     if db_initialized:
-        should_seed = settings.AUTO_SEED_DATABASE
-        system_logger.info(f"AUTO_SEED_DATABASE setting: {settings.AUTO_SEED_DATABASE}")
-
-        if should_seed and installed_database:
-            from src.seeds.installation import seed_installed_database
-
-            await seed_installed_database()
-        elif should_seed:
-            import asyncio
-
-            from src.seeds.startup import run_seeders_in_background
-
-            # KEEP A REFERENCE: the loop holds tasks weakly, and an
-            # unreferenced one can be garbage-collected before it finishes
-            # (issue #9).
-            app.state.seeder_task = asyncio.create_task(run_seeders_in_background())
-            system_logger.info(
-                "Seeders started in background, application startup continues..."
-            )
-        else:
-            system_logger.info("Database seeding skipped (AUTO_SEED_DATABASE is False)")
+        await _start_seeding(
+            app,
+            installed_database=installed_database,
+            system_logger=system_logger,
+        )
     else:
         system_logger.warning("Skipping seeding as database is not initialized.")
 
