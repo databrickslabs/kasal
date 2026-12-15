@@ -28,6 +28,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 
+# The lock-derived requirement list lives with the wheel's build hook, outside
+# the package (packaging/lock_requirements.py).
+sys.path.insert(0, str(ROOT / "packaging"))
+import lock_requirements  # noqa: E402
+
 
 def _stale(index: Path) -> bool:
     """True when a UI source file changed after the last frontend build."""
@@ -82,6 +87,9 @@ REQUIRED_PREFIXES = ("kasal/_examples/", "kasal/sdk/templates/")
 # command that reads no secret and opens no server never needs it.)
 HEADLESS_DEPENDENCIES = ("pyyaml", "httpx")
 
+# The commit the wheel was built from (printed; empty when it was built outside git).
+BUILD_INFO_CHECK = "from kasal._build_info import GIT_COMMIT; print(GIT_COMMIT or '')"
+
 # Run inside the smoke environment. Imports EVERY module of kasal.sdk, so an
 # import added to any of them is exercised, not just what `import kasal.sdk`
 # happens to load.
@@ -105,6 +113,49 @@ if failed:
 assert importlib.util.find_spec("src") is None, "src is importable"
 assert "src" not in sys.modules, "kasal.sdk imported the backend"
 """
+
+
+def _metadata_lines(wheel: Path) -> list[str]:
+    with zipfile.ZipFile(wheel) as archive:
+        metadata = next(
+            name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
+        )
+        return archive.read(metadata).decode().splitlines()
+
+
+def _canonical_requirement(line: str) -> str:
+    """The requirement text with whitespace, quote style and parentheses removed.
+
+    The build backend re-spells markers (it drops redundant parentheses), so the
+    texts are compared with those removed. The check still catches a changed
+    name, version or marker condition, which is what a stale lock would change.
+    """
+    return "".join(line.split()).replace('"', "'").replace("(", "").replace(")", "")
+
+
+def check_wheel_pins(wheel: Path) -> None:
+    """The wheel's Requires-Dist must be exactly the lock's runtime closure.
+
+    The lock is read from src/backend/uv.lock, the same way the build hook reads
+    it, so a wheel built from a stale lock, or one whose hook was bypassed, is
+    refused here instead of installing newer packages.
+    """
+    expected = lock_requirements.runtime_requirements(
+        lock_requirements.load_lock(SRC / "backend" / "uv.lock")
+    )
+    declared = [
+        line.removeprefix("Requires-Dist: ")
+        for line in _metadata_lines(wheel)
+        if line.startswith("Requires-Dist: ")
+    ]
+    want = {_canonical_requirement(line) for line in expected}
+    have = {_canonical_requirement(line) for line in declared}
+    if want != have:
+        sys.exit(
+            "the wheel's Requires-Dist is not the lock's runtime closure: "
+            f"missing {sorted(want - have)[:5]}, unexpected {sorted(have - want)[:5]}"
+        )
+    print(f"Wheel requirements equal uv.lock ({len(expected)} pinned packages)")
 
 
 def check_wheel_layout(wheel: Path) -> None:
@@ -192,6 +243,20 @@ def _run(command: list[str], *, cwd: str, allowed: tuple[int, ...] = (0,)) -> st
     return output
 
 
+def _checkout_commit() -> str | None:
+    """The short commit of this checkout, None outside git."""
+    done = subprocess.run(
+        ["git", "rev-parse", "--short=9", "HEAD"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
 def smoke_test(wheel: Path, version: str) -> None:
     """Install the wheel into a clean environment and use it as a user would.
 
@@ -200,6 +265,7 @@ def smoke_test(wheel: Path, version: str) -> None:
     cannot make the test pass.
     """
     check_wheel_layout(wheel)
+    check_wheel_pins(wheel)
     with tempfile.TemporaryDirectory(prefix="kasal-smoke-") as tmp:
         env_dir = Path(tmp) / "venv"
         project = Path(tmp) / "project"
@@ -240,9 +306,22 @@ def smoke_test(wheel: Path, version: str) -> None:
             sys.exit(f"`kasal --version` does not report {version}")
         _run([kasal, "--help"], cwd=tmp)
         _run([python, "-c", SMOKE_IMPORT], cwd=tmp)
+        built = _run([python, "-c", BUILD_INFO_CHECK], cwd=tmp).strip()
+        expected = _checkout_commit()
+        if expected and not built.startswith(expected):
+            sys.exit(f"the wheel says commit {built!r}, the checkout is {expected!r}")
+        print(f"  ok: wheel built from commit {built or 'unknown'}")
         _run([kasal, "init", str(project)], cwd=tmp)
         if not (project / "kasal.yml").is_file():
             sys.exit("`kasal init` did not write kasal.yml")
+        # benchmark_deploy really deploys (dry_run: false), so validation wants a
+        # warehouse in the scaffold; the smoke test supplies one, and checks the rest.
+        settings_file = project / "kasal.yml"
+        settings_file.write_text(
+            settings_file.read_text().replace(
+                'warehouse_id: ""', 'warehouse_id: "smoke-warehouse"'
+            )
+        )
         # A new project is valid as written: its example ids and empty
         # warehouse are reported as warnings, which do not change the exit
         # code. Exit 2 here means the scaffold `kasal init` writes is broken.
