@@ -119,7 +119,8 @@ async def test_update_mlflow_trace_id_paths(monkeypatch):
         return await op(FakeSession())
 
     monkeypatch.setattr(module, "ExecutionRepository", FakeRepo, raising=True)
-    monkeypatch.setattr(module, "execute_db_operation_smart", fake_exec, raising=True)
+    # The run name is written on a private connection (test_shared_sqlite_connection_commit).
+    monkeypatch.setattr(module, "_on_private_connection", fake_exec, raising=True)
 
     # Invalid args
     assert await Svc.update_mlflow_trace_id(job_id=None, trace_id="t1") is False
@@ -162,7 +163,8 @@ async def test_update_run_name_paths(monkeypatch):
         return await op(FakeSession())
 
     monkeypatch.setattr(module, "ExecutionRepository", FakeRepo, raising=True)
-    monkeypatch.setattr(module, "execute_db_operation_smart", fake_exec, raising=True)
+    # The run name is written on a private connection (test_shared_sqlite_connection_commit).
+    monkeypatch.setattr(module, "_on_private_connection", fake_exec, raising=True)
 
     # Invalid args
     assert await Svc.update_run_name(job_id=None, run_name="X") is False

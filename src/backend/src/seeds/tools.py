@@ -590,6 +590,27 @@ def _refresh_global_tool(
     tool.updated_at = datetime.now().replace(tzinfo=None)
 
 
+def _seed_session() -> Any:
+    """A session of the factory as it is now, on a connection of its own on local SQLite.
+
+    The seeders run in the background while the server (or the in-process SDK) serves. On
+    local SQLite every session shares one connection (StaticPool); a write there runs with
+    RETURNING, and the adapter reads its rows in a step after executing it. This seeder's
+    commit landing between the two failed with "cannot commit transaction - SQL statements in
+    progress" (2 of 29 tools in a live run). A Lakebase-swapped factory hands out private connections already, and is used
+    as it is: the session still follows the factory as it stands when the row is written.
+    """
+    from src.config.settings import settings
+
+    factory = async_session_factory
+    local = getattr(factory, "is_lakebase", None) is False
+    if local and str(settings.DATABASE_URI).startswith("sqlite"):
+        from src.db.session import _get_isolated_sqlite_session_factory
+
+        return _get_isolated_sqlite_session_factory()()
+    return factory()
+
+
 async def seed_async() -> None:
     """Seed the global tools (``group_id IS NULL``); workspace rows are never touched."""
     logger.info("Seeding tools table (async)...")
@@ -606,7 +627,7 @@ async def seed_async() -> None:
             # pointed at then: at startup that can be SQLite, while the writes go
             # to Lakebase once it is swapped in, and every insert then collides
             # with the row already there.
-            async with async_session_factory() as session:
+            async with _seed_session() as session:
                 result = await session.execute(select(Tool).filter(Tool.id == tool_id))
                 existing_tool = result.scalars().first()
                 if existing_tool is None:
@@ -663,7 +684,7 @@ async def seed_async() -> None:
     # list, so without the group filter every one was deleted on each startup.
     # Nor are ids at or above TOOL_ID_FLOOR: those rows were made at runtime.
     seeded_ids = {row[0] for row in tools_data}
-    async with async_session_factory() as session:
+    async with _seed_session() as session:
         not_seeded = (Tool.id.notin_(seeded_ids), Tool.id < TOOL_ID_FLOOR)
         result = await session.execute(
             select(Tool).filter(*not_seeded, Tool.group_id.is_(None))
