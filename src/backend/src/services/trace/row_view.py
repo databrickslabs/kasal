@@ -35,8 +35,20 @@ from src.utils.sensitive_data_utils import mask_sensitive_fields
 DEFAULT_PREVIEW_CHARS = 2000
 
 #: Fields trimmed inside ``output`` and ``trace_metadata``. These carry
-#: transcripts; everything else on a row is small by nature.
-_TEXT_FIELDS = ("content", "prompt", "input", "output", "value", "memory_content")
+#: transcripts; everything else on a row is small by nature. ``result`` is a
+#: flow_completed row's whole deliverable, stored twice (metadata and
+#: extra_data): on kasal-test2 those two copies were 697 KB of an 810 KB
+#: preview list. ``inputs`` is a crew_started row's serialised inputs.
+_TEXT_FIELDS = (
+    "content",
+    "prompt",
+    "input",
+    "inputs",
+    "output",
+    "value",
+    "result",
+    "memory_content",
+)
 
 
 def mask_sensitive_data(trace: ExecutionTraceItem) -> ExecutionTraceItem:

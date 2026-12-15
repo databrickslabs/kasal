@@ -80,3 +80,25 @@ class TestPreview:
 
         assert previewed.output["content"] == {"nested": "object"}
         assert previewed.output["duration_ms"] == 12.5
+
+
+class TestPreviewDeliverables:
+    def test_a_flow_result_is_trimmed_in_metadata_and_extra_data(self):
+        """A flow_completed row stores its deliverable as metadata.result and
+        output.extra_data.result; untrimmed they were 697 KB of an 810 KB
+        list read (kasal-test2, one 31-row run)."""
+        deliverable = "r" * 348_575
+        item = _item(
+            event_type="flow_completed",
+            output={"content": deliverable, "extra_data": {"result": deliverable}},
+            trace_metadata={"result": deliverable, "inputs": "i" * 3719},
+        )
+
+        previewed = preview_trace(item, limit=2000)
+
+        assert len(previewed.trace_metadata["result"]) == 2000
+        assert len(previewed.output["extra_data"]["result"]) == 2000
+        assert len(previewed.trace_metadata["inputs"]) == 2000
+        assert previewed.trace_metadata["result_chars"] == 348_575
+        assert len(previewed.model_dump_json()) < 10_000
+        assert len(item.trace_metadata["result"]) == 348_575, "the row is untouched"
