@@ -277,6 +277,9 @@ class CrewResponse(BaseModel):
     memory: Optional[bool] = True
     verbose: Optional[bool] = True
     max_rpm: Optional[int] = None
+    # Ownership: the group the crew belongs to and who created it.
+    group_id: Optional[str] = None
+    created_by_email: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
