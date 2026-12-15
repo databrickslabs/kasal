@@ -1,4 +1,5 @@
 import { getClient } from './client';
+import { readShared } from '../../../shared/api/sharedReads';
 
 export interface Workspace {
   id: string;
@@ -24,7 +25,8 @@ export async function fetchWorkspaces(_email: string): Promise<Workspace[]> {
   const client = getClient();
   const [identity, groups] = await Promise.all([
     client.get<{ personal_group_id?: string | null }>('/users/me'),
-    client.get<GroupWithRoleResponse[]>('/groups/my-groups').catch(() => ({ data: [] })),
+    readShared<GroupWithRoleResponse[]>('/groups/my-groups', () => client.get('/groups/my-groups'))
+      .then(data => ({ data }), () => ({ data: [] as GroupWithRoleResponse[] })),
   ]);
   const personalId = identity.data.personal_group_id;
   if (!personalId) throw new Error('Personal workspace allocation is unavailable');

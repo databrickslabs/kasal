@@ -1,7 +1,14 @@
 // Vitest setup file
 // Adds custom matchers for asserting on DOM nodes.
 import '@testing-library/jest-dom/vitest';
-import { vi } from 'vitest';
+import { beforeEach, vi } from 'vitest';
+
+// Shared list reads (shared/api/sharedReads.ts) live for a few seconds; a test
+// must not be answered from a read an earlier test made. Imported in the hook
+// so it is the same module instance (and mocks) the test itself sees.
+beforeEach(async () => {
+  (await import('./shared/api/sharedReads')).clearSharedReads();
+});
 
 // Mock window.matchMedia
 Object.defineProperty(window, 'matchMedia', {

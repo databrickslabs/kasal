@@ -4,6 +4,7 @@ import axios, { AxiosError, AxiosResponse } from 'axios';
 import { models as defaultModels } from '../../config/models/models';
 import { getDefaultModel, setServerDefaultModel } from '../../config/defaultModel';
 import { logger } from '../../utils/logger';
+import { readShared } from '../../shared/api/sharedReads';
 
 interface ApiModelResponse {
   id: number;
@@ -512,8 +513,8 @@ export class ModelService {
       // First, ensure models are initialized
       await this.initializeModelsIfNeeded();
 
-      const response = await apiClient.get<ApiModelListResponse>('/models/enabled');
-      const modelsData = this.extractModelsFromResponse(response);
+      const data = await readShared<ApiModelListResponse>('/models/enabled', () => apiClient.get('/models/enabled'));
+      const modelsData = this.extractModelsFromResponse({ data } as AxiosResponse);
 
       if (modelsData.length === 0) {
         console.warn('No enabled models found in API response, falling back to filtration');

@@ -4,6 +4,7 @@ import { devBackendOrigin } from './backendOrigin';
 import {
   getTabGroupId, markTabGroupAccessLost, pinTabGroup, tabGroupAccessLost, TEAMSPACE_REQUIRED_MESSAGE,
 } from './tabGroup';
+import { forgetSharedReadsUnder } from './sharedReads';
 
 export const config = {
   apiUrl:
@@ -47,6 +48,9 @@ apiClient.interceptors.request.use(
       }
     }
 
+    // A write makes the shared list reads of its resource stale (sharedReads.ts).
+    if (!isRead(config.method)) forgetSharedReadsUnder(config.url);
+
     // For local development: simulate Databricks Apps auth header
     // In production, this header is set by the Databricks Apps gateway
     if (import.meta.env.DEV) {
@@ -63,8 +67,12 @@ apiClient.interceptors.request.use(
 
 // Add a response interceptor to handle errors
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (!isRead(response.config?.method)) forgetSharedReadsUnder(response.config?.url);
+    return response;
+  },
   async (error) => {
+    if (error.config && !isRead(error.config.method)) forgetSharedReadsUnder(error.config.url);
     // Recover read requests from a workspace the user can no longer access.
     // Writes must never be replayed silently in another workspace.
     const original = error.config;

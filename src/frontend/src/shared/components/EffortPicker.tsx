@@ -3,6 +3,7 @@ import { Box, Button, CircularProgress, TextField, Typography } from '@mui/mater
 import { Check } from '@mui/icons-material';
 import { apiClient } from '../api/client';
 import { EFFORT_LABELS, EffortProfile, EffortSettings, EffortTier } from '../../types/workflow/effort';
+import { readShared } from '../api/sharedReads';
 
 export interface EffortModel {
   name?: string;
@@ -39,8 +40,9 @@ export default function EffortPicker({ value, onChange, models, onPicked, inheri
   useEffect(() => {
     let live = true;
     setError(false);
-    apiClient.get<{ effort_profiles: Partial<Record<EffortTier, EffortProfile>> }>('/models/enabled')
-      .then(({ data }) => {
+    readShared<{ effort_profiles?: Partial<Record<EffortTier, EffortProfile>> }>(
+      '/models/enabled', () => apiClient.get('/models/enabled'))
+      .then((data) => {
         if (!data.effort_profiles) throw new Error('Missing effort profiles');
         if (live) setProfiles(data.effort_profiles);
       }).catch(() => { if (live) setError(true); });

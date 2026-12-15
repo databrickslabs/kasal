@@ -1,5 +1,6 @@
 import { getClient } from './client';
 import { GenerationCompleteData } from '../types/dispatcher';
+import { readShared } from '../../../shared/api/sharedReads';
 
 /**
  * Save a chat-generated crew "plan" (its agents + tasks) to the catalog.
@@ -370,8 +371,9 @@ export interface CatalogItem {
  * applied by the shared client interceptors, same as the rest of chat mode.
  */
 export async function listSavedCrews(): Promise<CatalogItem[]> {
-  const res = await getClient().get<Array<{ id?: string; name?: string }>>('/crews');
-  return (res.data || [])
+  const crews = await readShared<Array<{ id?: string; name?: string }>>(
+    '/crews', () => getClient().get('/crews'));
+  return (crews || [])
     .filter((c) => c && c.id && c.name)
     .map((c) => ({ id: String(c.id), name: String(c.name) }));
 }

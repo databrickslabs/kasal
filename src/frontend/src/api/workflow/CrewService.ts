@@ -3,6 +3,7 @@ import { apiClient as API } from '../../shared/api/client';
 
 import { CrewResponse, CrewCreate, Crew, CrewSaveData } from '../../types/workflow/crew';
 import { CrewTask } from '../../types/workflow/crewPlan';
+import { readShared } from '../../shared/api/sharedReads';
 
 interface TaskNode {
   id: string;
@@ -56,8 +57,8 @@ interface NodeConfig {
 export class CrewService {
   static async getCrews(): Promise<CrewResponse[]> {
     try {
-      const response = await API.get('/crews');
-      return response.data;
+      // Shared: several builder panels list the crews as the page opens.
+      return await readShared<CrewResponse[]>('/crews', () => API.get('/crews'));
     } catch (error) {
       console.error('Error fetching crews:', error);
       throw error;

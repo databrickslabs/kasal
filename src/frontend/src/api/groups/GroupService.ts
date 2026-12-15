@@ -1,4 +1,5 @@
 import { apiClient } from '../../shared/api/client';
+import { readShared } from '../../shared/api/sharedReads';
 const ApiService = apiClient;
 
 // Types for group management
@@ -84,8 +85,7 @@ export class GroupService {
    */
   async getMyGroups(): Promise<GroupWithRole[]> {
     try {
-      const response = await ApiService.get('/groups/my-groups');
-      return response.data;
+      return await readShared<GroupWithRole[]>('/groups/my-groups', () => ApiService.get('/groups/my-groups'));
     } catch (error) {
       console.error('Error fetching user groups:', error);
       throw new Error('Failed to fetch user groups');

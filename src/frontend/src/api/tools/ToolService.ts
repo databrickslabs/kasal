@@ -1,6 +1,7 @@
 import { AxiosError } from 'axios';
 import { ConfigValue } from '../../types/workflow/tool';
 import { apiClient } from '../../shared/api/client';
+import { readShared } from '../../shared/api/sharedReads';
 
 export interface Tool {
   id: number;
@@ -98,8 +99,8 @@ export class ToolService {
   // Returns only tools that are enabled for the current workspace (group)
   static async listEnabledTools(): Promise<Tool[]> {
     try {
-      const response = await apiClient.get<{ tools: Tool[]; count: number }>('/tools/enabled');
-      return response.data?.tools ?? [];
+      const data = await readShared<{ tools: Tool[]; count: number }>('/tools/enabled', () => apiClient.get('/tools/enabled'));
+      return data?.tools ?? [];
     } catch (error) {
       console.error('Error fetching enabled tools:', error);
       const axiosError = error as AxiosError<ErrorResponse>;
