@@ -66,13 +66,16 @@ class TraceBroadcastService:
         self._task = asyncio.create_task(self._poll_loop())
         logger.info("[TraceBroadcastService] Started trace broadcast polling")
 
-    def stop(self) -> None:
-        """Stop the background polling task."""
+    def stop(self) -> Optional[asyncio.Task]:
+        """Stop the background polling task. Returns the cancelled task (None when none
+        ran): the app's teardown awaits it, so its database connection is returned before
+        the engines close (``run_shutdown.settle_background``)."""
         self._running = False
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        task, self._task = self._task, None
+        if task:
+            task.cancel()
         logger.info("[TraceBroadcastService] Stopped trace broadcast polling")
+        return task
 
     def _has_global_stream_listeners(self) -> bool:
         """Check if any global stream (all_groups_*) has active listeners."""

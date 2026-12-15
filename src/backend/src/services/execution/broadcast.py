@@ -60,13 +60,16 @@ class ExecutionBroadcastService:
         self._task = asyncio.create_task(self._poll_loop())
         logger.info("[ExecutionBroadcastService] Started execution broadcast polling")
 
-    def stop(self) -> None:
-        """Stop the background polling task."""
+    def stop(self) -> Optional[asyncio.Task]:
+        """Stop the background polling task. Returns the cancelled task (None when none
+        ran): the app's teardown awaits it, so its database connection is returned before
+        the engines close (``run_shutdown.settle_background``)."""
         self._running = False
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        task, self._task = self._task, None
+        if task:
+            task.cancel()
         logger.info("[ExecutionBroadcastService] Stopped execution broadcast polling")
+        return task
 
     def _get_active_job_ids(self) -> Set[str]:
         """

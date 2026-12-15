@@ -236,11 +236,29 @@ class TestStopRuns:
             order.append("drain")
             return 0
 
-        monkeypatch.setattr(run_shutdown, "begin_shutdown", lambda: order.append("begin"))
+        async def stop_writer() -> None:
+            order.append("logs writer")
+
+        async def settle(tasks) -> None:
+            order.append(f"settle {len(list(tasks))}")
+
+        monkeypatch.setattr(
+            run_shutdown, "begin_shutdown", lambda: order.append("begin")
+        )
         monkeypatch.setattr(run_shutdown, "drain_runs", drain)
+        monkeypatch.setattr(run_shutdown, "stop_logs_writer", stop_writer)
+        monkeypatch.setattr(run_shutdown, "settle_background", settle)
         monkeypatch.setattr(crew_module, "process_crew_executor", FakeExecutor("crew"))
         monkeypatch.setattr(flow_module, "process_flow_executor", FakeExecutor("flow"))
 
-        await main._stop_runs(logging.getLogger("test.stop_runs"))
+        await main._stop_runs(logging.getLogger("test.stop_runs"), [None, None])
 
-        assert order == ["begin", "stop crew", "stop flow", "drain"]
+        # The writer and the pollers finish before the engines close (after this).
+        assert order == [
+            "begin",
+            "stop crew",
+            "stop flow",
+            "drain",
+            "logs writer",
+            "settle 2",
+        ]

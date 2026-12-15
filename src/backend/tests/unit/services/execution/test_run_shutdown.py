@@ -21,7 +21,9 @@ def _closed_database(monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def fail(*_args: object, **_kwargs: object) -> None:
         raise ProgrammingError(
-            "INSERT INTO execution_logs", {}, Exception("Cannot operate on a closed database.")
+            "INSERT INTO execution_logs",
+            {},
+            Exception("Cannot operate on a closed database."),
         )
 
     monkeypatch.setattr(file_ingestion, "ingest_execution_log", fail)
@@ -131,3 +133,64 @@ async def test_drain_does_not_wait_for_itself() -> None:
     run_shutdown.track_current_task()
 
     assert await run_shutdown.drain_runs(timeout=0.01) == 0
+
+
+# ── background tasks that use the database: done before the engines close ────────
+#
+# Live runs ended with "Exception closing connection ... CancelledError" and "Cannot operate on
+# a closed database": the broadcast pollers were cancelled without being awaited, and the logs
+# writer was never stopped by the app's teardown, so their connections were still in use when
+# the engines were disposed (or when the loop cancelled what was left).
+
+
+async def test_a_cancelled_poller_is_waited_for_until_it_has_unwound() -> None:
+    unwound: list[str] = []
+
+    async def poll() -> None:
+        try:
+            await asyncio.sleep(10)
+        finally:
+            await asyncio.sleep(
+                0
+            )  # returns its connection, which takes a turn of the loop
+            unwound.append("connection returned")
+
+    task = asyncio.create_task(poll())
+    await asyncio.sleep(0)
+    task.cancel()
+
+    await run_shutdown.settle_background([task, None], timeout=1.0)
+
+    assert unwound == ["connection returned"]
+
+
+async def test_the_logs_writer_is_stopped_and_a_failure_does_not_stop_the_teardown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.services.execution.logs.writer_task import LogWriterTask
+
+    calls: list[str] = []
+
+    async def stop() -> None:
+        calls.append("stop")
+        raise RuntimeError("queue already gone")
+
+    monkeypatch.setattr(LogWriterTask, "stop_writer", stop)
+
+    await run_shutdown.stop_logs_writer()
+
+    assert calls == ["stop"]
+
+
+async def test_the_broadcast_services_hand_back_the_task_they_cancel() -> None:
+    from src.services.execution.broadcast import ExecutionBroadcastService
+    from src.services.trace.broadcast import TraceBroadcastService
+
+    for service_class in (TraceBroadcastService, ExecutionBroadcastService):
+        service = service_class()
+        assert service.stop() is None  # never started
+        task = asyncio.create_task(asyncio.sleep(10))
+        service._task = task
+        assert service.stop() is task
+        await run_shutdown.settle_background([task], timeout=1.0)
+        assert task.cancelled()

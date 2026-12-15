@@ -7,7 +7,13 @@ app stops, so it can run after the engines are gone and fail with a closed
 database. That write was skipped on purpose; logging it as an error made a
 clean ``kasal run`` look broken.
 
-The lifespan teardown therefore does three things, in this order:
+Two background tasks used the database past that point too: the queued-logs
+writer, which nothing stopped, and the broadcast pollers, cancelled but never
+awaited. Their connections were still out when the engines closed, and the exit
+logged "Exception closing connection ... CancelledError" or "Cannot operate on a
+closed database".
+
+The lifespan teardown therefore does four things, in this order:
 
 1. ``begin_shutdown()`` first, so a log write that still fails is a debug
    line, not an error.
@@ -16,6 +22,8 @@ The lifespan teardown therefore does three things, in this order:
    final status while the database is still open. Runs still queued or still
    running after the timeout are cancelled, which also writes their status
    before the engines close.
+4. ``stop_logs_writer()`` and ``settle_background()``: the logs writer makes
+   its last write and the cancelled pollers give their connections back.
 
 ``track_current_task()`` is called at the start of each run. The set holds
 weak references, so a finished run is dropped without bookkeeping.
@@ -26,7 +34,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +91,35 @@ async def drain_runs(
         task.cancel()
     await asyncio.wait(still_running, timeout=cancel_timeout)
     return len(still_running)
+
+
+async def settle_background(
+    tasks: Iterable[Optional[asyncio.Task[object]]], timeout: float = CANCEL_SECONDS
+) -> None:
+    """Wait for background tasks the teardown cancelled (the broadcast pollers) to unwind.
+
+    Cancelling a task only asks it to stop; the query it was in still has to give its
+    connection back, which takes turns of the loop. Disposed under it, the pool logged
+    "Exception closing connection ... CancelledError" or "Cannot operate on a closed
+    database" at exit. Call before the engines are disposed.
+    """
+    pending = {task for task in tasks if task is not None and not task.done()}
+    if pending:
+        await asyncio.wait(pending, timeout=timeout)
+
+
+async def stop_logs_writer() -> None:
+    """Stop the queued-logs writer, so its last write lands before the engines close.
+
+    The run paths start it in this process (``LogWriterTask.ensure_writer_started``) and
+    nothing stopped it: the loop cancelled it at exit, mid-write when a run had just ended.
+    """
+    from src.services.execution.logs.writer_task import LogWriterTask
+
+    try:
+        await LogWriterTask.stop_writer()
+    except Exception:  # noqa: BLE001 — the teardown goes on whatever the writer does
+        logger.debug("logs writer not stopped cleanly at shutdown", exc_info=True)
 
 
 async def ingest_run_logs(

@@ -1,4 +1,6 @@
+import asyncio
 import os
+from collections.abc import Sequence
 from typing import AsyncIterator, Dict, Optional
 
 # CRITICAL: Set USE_NULLPOOL BEFORE any database imports to prevent asyncpg connection pool issues
@@ -149,7 +151,33 @@ async def _heal_activated_lakebase(
         system_logger.info("Lakebase schema self-heal complete")
 
 
-async def _stop_runs(system_logger: logging.Logger) -> None:
+def _stop_broadcast_pollers(
+    system_logger: logging.Logger, *, trace: bool, execution: bool
+) -> list[Optional[asyncio.Task]]:
+    """Cancel the trace and execution broadcast pollers that were started; returns their
+    tasks, which ``_stop_runs`` awaits before the engines close."""
+    from src.services.execution.broadcast import execution_broadcast_service
+    from src.services.trace import trace_broadcast_service
+
+    cancelled: list[Optional[asyncio.Task]] = []
+    for started, name, service in (
+        (trace, "trace", trace_broadcast_service),
+        (execution, "execution", execution_broadcast_service),
+    ):
+        if not started:
+            continue
+        try:
+            cancelled.append(service.stop())
+            system_logger.info("%s broadcast service stopped.", name.title())
+        except Exception as e:  # noqa: BLE001 — shutdown goes on whatever a poller does
+            system_logger.error("Error stopping %s broadcast service: %s", name, e)
+    return cancelled
+
+
+async def _stop_runs(
+    system_logger: logging.Logger,
+    cancelled_pollers: Sequence[Optional[asyncio.Task]] = (),
+) -> None:
     """Stop the crew and flow runs in flight, in the order their writes need.
 
     1. ``begin_shutdown``: a run's log write that fails from now on is debug, not error.
@@ -158,8 +186,15 @@ async def _stop_runs(system_logger: logging.Logger) -> None:
        report leaked semaphore objects at interpreter shutdown.
     3. ``drain_runs`` lets each run finish its own log write and final status
        while the database is still open; those still running are cancelled.
+    4. The queued-logs writer is stopped and the cancelled broadcast pollers are
+       awaited, so none of them still holds a connection when the engines close.
     """
-    from src.services.execution.run_shutdown import begin_shutdown, drain_runs
+    from src.services.execution.run_shutdown import (
+        begin_shutdown,
+        drain_runs,
+        settle_background,
+        stop_logs_writer,
+    )
 
     begin_shutdown()
     try:
@@ -177,6 +212,8 @@ async def _stop_runs(system_logger: logging.Logger) -> None:
             system_logger.info("Cancelled %d run(s) at shutdown", cancelled)
     except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the runs do
         system_logger.warning("Error draining runs at shutdown: %s", e)
+    await stop_logs_writer()
+    await settle_background(cancelled_pollers)
 
 
 async def _release_shared_resources(system_logger: logging.Logger) -> None:
@@ -691,29 +728,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as e:
                 system_logger.error(f"Error cleaning up jobs during shutdown: {e}")
 
-        # Stop trace broadcast service if it was started
-        if "trace_broadcast_started" in locals() and trace_broadcast_started:
-            system_logger.info("Stopping trace broadcast service...")
-            try:
-                from src.services.trace import trace_broadcast_service
-
-                trace_broadcast_service.stop()
-                system_logger.info("Trace broadcast service stopped successfully.")
-            except Exception as e:
-                system_logger.error(f"Error stopping trace broadcast service: {e}")
-
-        # Stop execution broadcast service if it was started
-        if "execution_broadcast_started" in locals() and execution_broadcast_started:
-            system_logger.info("Stopping execution broadcast service...")
-            try:
-                from src.services.execution.broadcast import (
-                    execution_broadcast_service,
-                )
-
-                execution_broadcast_service.stop()
-                system_logger.info("Execution broadcast service stopped successfully.")
-            except Exception as e:
-                system_logger.error(f"Error stopping execution broadcast service: {e}")
+        # The broadcast pollers, if started; awaited before the engines close (_stop_runs).
+        cancelled_pollers = _stop_broadcast_pollers(
+            system_logger,
+            trace="trace_broadcast_started" in locals() and trace_broadcast_started,
+            execution="execution_broadcast_started" in locals()
+            and execution_broadcast_started,
+        )
 
         # Stop HITL timeout service if it was started
         if "hitl_timeout_started" in locals() and hitl_timeout_started:
@@ -749,7 +770,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 system_logger.error(f"Error during scheduler shutdown: {e}")
 
         # Stop the runs: children first, then their own writes, before the database closes.
-        await _stop_runs(system_logger)
+        await _stop_runs(system_logger, cancelled_pollers)
 
         # Shutdown OTel App Telemetry provider (flush pending logs)
         try:
