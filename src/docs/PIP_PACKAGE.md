@@ -302,6 +302,7 @@ kasal/
   _examples/…                # the example crew and flow JSON files (src/docs/examples)
   _app/src/…                 # the backend, verbatim
   _app/frontend_static/…     # the built UI (vite output)
+  _build_info.py             # the git commit the wheel was built from
 ```
 
 Site-packages gains exactly one top-level name, `kasal`.
@@ -309,7 +310,18 @@ Site-packages gains exactly one top-level name, `kasal`.
 - **The server.** `kasal.cli` prepends `kasal/_app` to `sys.path`, imports `src.main:app`, mounts the UI as a `StaticFiles` fallback at `/` (real API routes win), and runs uvicorn. `import src` works only inside that process.
 - **Headless runs.** `kasal.sdk` imports without the backend: `import kasal.sdk`, `kasal init` and `kasal validate` load only `pyyaml` and `httpx` besides the standard library. Only an in-process run puts `kasal/_app` on the path and imports the backend, for the duration of the run.
 
-Dependencies are **not** duplicated: `hatch_build.py` (root) reads them from `src/backend/pyproject.toml` at build time.
+**Dependencies are pinned to the lock.** The root `pyproject.toml` declares no dependencies (`dynamic = ["dependencies"]`). When the wheel is built, `hatch_build.py` (root) writes `Requires-Dist` from `src/backend/uv.lock`: the backend's runtime dependency closure, each package as `name==version`, with the markers the lock records (for example `colorama==0.4.6; (os_name == 'nt') or (sys_platform == 'win32')`). The closure is computed by `packaging/lock_requirements.py` from the lock's dependency graph. It follows the backend's base dependencies and the extras it requests (`uvicorn[standard]`, `litellm[caching]`, `pydantic[email]`); dev and test groups are not read. A package reached through several conditional paths carries the markers of all of them, joined with `or`. A package from a git or path source stops the build, since `==` cannot name it.
+
+The choice is exact pins, not `<next-major` bounds, because the pins are what the repository tests. Without them a fresh `pip install kasal` resolved newer releases than the lock (for example pandas 2.3.3 became 3.x and SQLAlchemy 2.0.55 became 2.1.x). The consequences:
+
+- Upgrading Kasal means a new release with a new lock. `pip install --upgrade kasal` does not move the dependencies of an installed version.
+- A pinned dependency can conflict with another package in the same environment. Install Kasal into its own virtual environment, or with `pipx` or `uv tool`, as [Install](#install) says.
+- The lock is for Python 3.11, the only version the package supports.
+
+Build-time facts are read from the checkout and recorded in the wheel:
+
+- `kasal/_build_info.py` holds `GIT_COMMIT`, the short commit the wheel was built from (`-dirty` when a tracked file differed). An sdist build has no git and records `None`.
+- `kasal run --results` names its result folder `<date>_<commit>` from that value. With no commit recorded it uses the installed version, `<date>_v<version>`, and the summary labels it `Kasal build: version 2.0.0` rather than as a commit.
 
 ## How the package is tested
 
@@ -320,7 +332,7 @@ The package lives in `packaging/kasal`, outside `src/backend`, and is covered at
 | Unit tests | `src/backend/tests/unit/packaging/`, collected by the normal backend test run. A `conftest.py` there puts `packaging/` on `sys.path`, because the package is not installed in the backend's environment | `backend-tests` and `backend-coverage` CI jobs |
 | The real backend, in-process | `tests/unit/packaging/test_sdk_local_app.py` boots the app through `kasal.sdk`, enables tools, imports an example crew and an example flow, and starts each. It needs no credentials: the runs end `FAILED` at the first model call | A separate step of the `backend-tests` CI job |
 | Formatting, lint and types | `black`, `isort` and `ruff` on `packaging/` with the backend's configuration, and strict `mypy packaging/kasal` with no baseline | `backend-lint` CI job (`run_tests.py --lint-only`) |
-| The installed wheel | The wheel is built, its file layout is checked, and it is installed into a clean environment where `kasal --version`, `kasal --help`, an import of every `kasal.sdk` module, `kasal init` and `kasal validate` run | `pip-package` CI job, and every `python src/package_pip.py` |
+| The installed wheel | The wheel is built, its file layout is checked, its `Requires-Dist` is compared with `uv.lock`, and it is installed into a clean environment where its requirements resolve from the index, and `kasal --version`, `kasal --help`, an import of every `kasal.sdk` module, the build commit, `kasal init` and `kasal validate` run. The smoke test gives the scaffold a warehouse id, because `benchmark_deploy` is a real deploy | `pip-package` CI job, and every `python src/package_pip.py` |
 
 The in-process test boots the whole app twice and takes about 30 seconds, so the normal suite skips it unless `KASAL_SDK_LOCAL_APP_TEST=1` is set. Run it from `src/backend`:
 

@@ -37,6 +37,10 @@ build-backend = "hatchling.build"
 [tool.hatch.metadata.hooks.custom]
 path = "hatch_build.py"
 
+# The build hook writes kasal/_build_info.py (the git commit) into the wheel.
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["packaging/kasal"]
 
@@ -63,7 +67,9 @@ include = [
   "hatch_build.py",
   "README.md",
   "packaging/kasal/**",
+  "packaging/lock_requirements.py",
   "src/backend/pyproject.toml",
+  "src/backend/uv.lock",
   "src/backend/src/**",
   "src/docs/examples/**",
 ]
