@@ -218,6 +218,23 @@ _ADAPTIVE_OPUS_5_5 = ModelCapability(
     ),
 )
 
+#: Claude Haiku 5.5 — adaptive like Claude 5, but Databricks documents a
+#: narrower scale: low, medium (the default) and high, and thinking can be
+#: disabled. Measured 2026-12-15: temperature and top_p are refused; adaptive
+#: thinking with display "summarized" returns reasoning at high. The endpoint
+#: also accepted xhigh and max without error, but neither is documented for
+#: this model, so neither is offered.
+_ADAPTIVE_HAIKU_5_5 = ModelCapability(
+    style=ReasoningStyle.ADAPTIVE_EFFORT,
+    efforts=("low", "medium", "high"),
+    returns_text=True,
+    text_requires='display: "summarized"',
+    refuses=("temperature", "top_p", "frequency_penalty", "presence_penalty"),
+    evidence="measured",
+    source=f"{DATABRICKS_REASON_DOC} + live endpoint",
+    note="Databricks: low/medium/high, defaults to medium, thinking can be disabled.",
+)
+
 # ── OpenAI GPT-5 line ───────────────────────────────────────────────────────
 # FOUR different enums, all measured from the endpoints' own error messages
 # ("Supported values are: ..."). Docs give a single superset list; the served
@@ -369,6 +386,34 @@ _DATABRICKS_GPT6_SOL_LUNA = replace(
     ),
 )
 
+#: Databricks GPT-6.1 Sol, measured 2026-12-15 on the Responses API (the route
+#: Kasal sends it on: Chat Completions refuses function tools alongside
+#: reasoning). There it accepts low through max and rejects "none", which the
+#: reasoning doc lists; Chat Completions enumerated only low..xhigh.
+_DATABRICKS_GPT6_1_SOL = replace(
+    _GPT6_ASTRA,
+    efforts=("low", "medium", "high", "xhigh", "max"),
+    evidence="measured",
+    source=f"{DATABRICKS_REASON_DOC} + live endpoint (Responses API)",
+    note=(
+        "Databricks GPT-6.1 Sol: always reasons; reasoning.effort low..max on "
+        "the Responses API, none rejected; temperature and top_p refused."
+    ),
+)
+
+#: Databricks GPT-6.1 Terra, measured the same way: none through max all
+#: accepted with function tools on the Responses API, as documented.
+_DATABRICKS_GPT6_1_TERRA = replace(
+    _GPT6_ASTRA,
+    efforts=("none", "low", "medium", "high", "xhigh", "max"),
+    evidence="measured",
+    source=f"{DATABRICKS_REASON_DOC} + live endpoint (Responses API)",
+    note=(
+        "Databricks GPT-6.1 Terra: reasoning.effort none..max on the Responses "
+        "API; temperature and top_p refused."
+    ),
+)
+
 # ── Gemini 3.x on Databricks ────────────────────────────────────────────────
 
 #: Gemini 3.7 rejects "none", "minimal", "xhigh" and "max".
@@ -422,6 +467,20 @@ _GEMINI_4_ARGON = ModelCapability(
     ),
 )
 
+#: Gemini 4 Neon, Carbon and Hydrogen, served only through Unity Gateway.
+#: Probed there 2026-12-15, each answered like Argon: ``reasoning_effort`` 400s
+#: with ``Unknown name "reasoning_effort" at 'generation_config'`` and
+#: temperature with "does not support the temperature parameter". Function
+#: tools work. Only the endpoint's default reasoning is available.
+_GEMINI_4_GATEWAY = replace(
+    _GEMINI_4_ARGON,
+    source="live endpoint via Unity Gateway",
+    note=(
+        "Gemini 4 Neon/Carbon/Hydrogen always reason at the endpoint default; "
+        "the gateway rejects reasoning_effort and temperature."
+    ),
+)
+
 #: Earlier Gemini 3 endpoints now document minimal as their no-reasoning mode.
 _GEMINI_3 = ModelCapability(
     style=ReasoningStyle.REASONING_EFFORT,
@@ -443,6 +502,28 @@ _GROK = ModelCapability(
     evidence="documented",
     source=DATABRICKS_REASON_DOC,
     note="Grok 4.6 always reasons and exposes four effort levels.",
+)
+
+#: Grok 4.7, measured 2026-12-15: the same four efforts as 4.6 ("none" is
+#: rejected), and temperature and top_p are accepted.
+_GROK_4_7 = replace(
+    _GROK,
+    evidence="measured",
+    source=f"{DATABRICKS_REASON_DOC} + live endpoint",
+    note="Grok 4.7 always reasons: low, medium, high, xhigh; temperature accepted.",
+)
+
+#: DeepSeek V4.1 Flash (1017), served through Unity Gateway. Databricks: low,
+#: high, xhigh and max (the default); "none" disables reasoning, "minimal" maps
+#: to low and "medium" to high. Temperature accepted (probed 2026-12-15).
+_DEEPSEEK_V41_FLASH = ModelCapability(
+    style=ReasoningStyle.REASONING_EFFORT,
+    efforts=("none", "low", "high", "xhigh", "max"),
+    returns_text=False,
+    text_requires="reasoning-text availability is not documented",
+    evidence="documented",
+    source=DATABRICKS_REASON_DOC,
+    note="Defaults to max; none disables reasoning.",
 )
 
 _DEEPSEEK_DIRECT = ModelCapability(
@@ -530,7 +611,9 @@ _CAPABILITIES: tuple[tuple[str, ModelCapability], ...] = (
     # Before "claude-opus-5", which is a substring of it.
     ("claude-opus-5-5", _ADAPTIVE_OPUS_5_5),
     ("claude-opus-5", _ADAPTIVE),
+    # Sonnet 5.5 measured 2026-12-15 like Sonnet 5: low..max, all four refused.
     ("claude-sonnet-5", _ADAPTIVE),
+    ("claude-haiku-5-5", _ADAPTIVE_HAIKU_5_5),
     ("claude-fable-5", _ADAPTIVE),
     ("claude-mythos-5", _ADAPTIVE),
     # Anthropic manual.
@@ -543,6 +626,8 @@ _CAPABILITIES: tuple[tuple[str, ModelCapability], ...] = (
     # OpenAI reasoning models, longest fragment first.
     # Databricks keys before the bare names they contain ("gpt-6-sol" is a
     # substring of "databricks-gpt-6-sol").
+    ("databricks-gpt-6-1-sol", _DATABRICKS_GPT6_1_SOL),
+    ("databricks-gpt-6-1-terra", _DATABRICKS_GPT6_1_TERRA),
     ("databricks-gpt-6-sol", _DATABRICKS_GPT6_SOL_LUNA),
     ("databricks-gpt-6-luna", _DATABRICKS_GPT6_SOL_LUNA),
     ("gpt-6-astra", _GPT6_ASTRA),
@@ -566,6 +651,9 @@ _CAPABILITIES: tuple[tuple[str, ModelCapability], ...] = (
     # Gemini 4 Argon takes no effort at all; 3.7/3.8 reject minimal; earlier
     # Gemini 3 endpoints accept it.
     ("gemini-4-argon", _GEMINI_4_ARGON),
+    ("gemini-4-neon", _GEMINI_4_GATEWAY),
+    ("gemini-4-carbon", _GEMINI_4_GATEWAY),
+    ("gemini-4-hydrogen", _GEMINI_4_GATEWAY),
     ("gemini-3-8", _GEMINI_38),
     ("gemini-3.8", _GEMINI_38),
     ("gemini-3-7", _GEMINI_37),
@@ -573,16 +661,21 @@ _CAPABILITIES: tuple[tuple[str, ModelCapability], ...] = (
     # Other documented Databricks reasoning endpoints.
     ("deepseek-v4-pro-0813", _HYBRID_LOW_HIGH_MAX),
     ("deepseek-v4-flash-0731", _HYBRID_LOW_HIGH_MAX),
+    ("deepseek-v4-1-flash-1017", _DEEPSEEK_V41_FLASH),
     # Keep dated Databricks matches above these direct-API identifiers.
     ("deepseek-flash", _DEEPSEEK_DIRECT),
     ("deepseek-v4-flash", _DEEPSEEK_DIRECT),
     ("deepseek-v4-pro", _DEEPSEEK_DIRECT),
     ("deepseek-v3.1-non-thinking", _DEEPSEEK_DIRECT),
     ("deepseek-v3.1-thinking", _DEEPSEEK_DIRECT),
+    # Kimi K3.1 Pro is documented with the same scale as K3.
     ("kimi-k3", _HYBRID_LOW_HIGH_MAX),
+    # GLM 5.4: low/high/max, defaults to high, reasoning cannot be disabled.
+    ("glm-5-4", _ALWAYS_LOW_HIGH_MAX),
     ("glm-5-3-flash", _ALWAYS_LOW_HIGH_MAX),
     ("glm-5-3", _ALWAYS_LOW_HIGH_MAX),
     ("glm-5-2", _HYBRID_LOW_HIGH_MAX),
+    ("grok-4-7", _GROK_4_7),
     ("grok-4-6", _GROK),
     ("inkling", _INKLING),
     # Legacy unprompted model.

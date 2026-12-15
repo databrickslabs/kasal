@@ -367,12 +367,34 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         "context_window": 1000000,
         "max_output_tokens": 128000,
     },
+    "databricks-claude-fable-5-2": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Anthropic: 1M context, 128K output. Probed 2026-12-15 through the gateway:
+        # chat and tool calls work, temperature is refused.
+        "name": "system.ai.claude-fable-5-2",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
+    },
     "databricks-claude-haiku-4-5": {
         "name": "databricks-claude-haiku-4-5",
         "temperature": 0.7,
         "provider": "databricks",
         "context_window": 200000,
         "max_output_tokens": 64000,
+    },
+    "databricks-claude-haiku-5-5": {
+        # Anthropic: 1M context, 128K output (max_tokens=128000 accepted, probed
+        # 2026-12-15). Adaptive thinking; temperature and top_p are refused.
+        "name": "databricks-claude-haiku-5-5",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
     },
     "databricks-claude-opus-4-1": {
         "name": "databricks-claude-opus-4-1",
@@ -448,19 +470,29 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         "context_window": 1000000,
         "max_output_tokens": 64000,
     },
-    "databricks-deepseek-v4-flash-0731": {
-        "name": "databricks-deepseek-v4-flash-0731",
+    "databricks-claude-sonnet-5-5": {
+        # Anthropic: 1M context, 128K output (max_tokens=128000 accepted, probed
+        # 2026-12-15). Databricks' recommended replacement for Sonnet 4.5, which
+        # retires 2027-03-15. Temperature and top_p are refused.
+        "name": "databricks-claude-sonnet-5-5",
         "temperature": 0.7,
         "provider": "databricks",
-        "context_window": 1048576,
-        "max_output_tokens": 393216,
+        "context_window": 1000000,
+        "max_output_tokens": 128000,
     },
-    "databricks-deepseek-v4-pro-0813": {
-        "name": "databricks-deepseek-v4-pro-0813",
+    "databricks-deepseek-v4-1-flash-1017": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Replaces the retired DeepSeek V4 Flash (0731) and V4 Pro (0813). DeepSeek
+        # gives V4.1 Flash a 1M context; the gateway caps max_tokens at 384,000
+        # (bisected 2026-12-15; 393,216 is refused).
+        "name": "system.ai.deepseek-v4-1-flash-1017",
         "temperature": 0.7,
         "provider": "databricks",
         "context_window": 1048576,
-        "max_output_tokens": 393216,
+        "max_output_tokens": 384000,
     },
     "databricks-gemini-3-1-flash-lite": {
         "name": "databricks-gemini-3-1-flash-lite",
@@ -490,13 +522,6 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         "context_window": 1000000,
         "max_output_tokens": 65536,
     },
-    "databricks-gemini-3-6-flash": {
-        "name": "databricks-gemini-3-6-flash",
-        "temperature": 0.7,
-        "provider": "databricks",
-        "context_window": 1048576,
-        "max_output_tokens": 65536,
-    },
     "databricks-gemini-3-7-flash": {
         "name": "databricks-gemini-3-7-flash",
         "temperature": 0.7,
@@ -518,6 +543,44 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         # shared context, 65,536 synchronous output), which Databricks matches.
         # Reasoning-only: model_capabilities withholds temperature.
         "name": "databricks-gemini-4-argon",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1048576,
+        "max_output_tokens": 65536,
+    },
+    "databricks-gemini-4-carbon": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Google: 1M context, 64K output. Like Argon it refuses temperature and
+        # reasoning_effort (probed 2026-12-15).
+        "name": "system.ai.gemini-4-carbon",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1048576,
+        "max_output_tokens": 65536,
+    },
+    "databricks-gemini-4-hydrogen": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Databricks' recommended replacement for Gemini 3.7 Flash (retires
+        # 2027-01-14). 65,536 output tokens including thinking, per Databricks.
+        "name": "system.ai.gemini-4-hydrogen",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1048576,
+        "max_output_tokens": 65536,
+    },
+    "databricks-gemini-4-neon": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Google: 1M context, 64K output. Refuses temperature and reasoning_effort.
+        "name": "system.ai.gemini-4-neon",
         "temperature": 0.7,
         "provider": "databricks",
         "context_window": 1048576,
@@ -554,12 +617,18 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         "context_window": 1048576,
         "max_output_tokens": 65536,
     },
-    "databricks-gpt-5": {
-        "name": "databricks-gpt-5",
+    "databricks-glm-5-4": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Databricks: 1,048,576 context, up to 262,144 output tokens (accepted,
+        # probed 2026-12-15). Always reasons; temperature is accepted.
+        "name": "system.ai.glm-5-4",
         "temperature": 0.7,
         "provider": "databricks",
-        "context_window": 400000,
-        "max_output_tokens": 128000,
+        "context_window": 1048576,
+        "max_output_tokens": 262144,
     },
     "databricks-gpt-5-1": {
         "name": "databricks-gpt-5-1",
@@ -640,24 +709,29 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         "context_window": 1050000,
         "max_output_tokens": 128000,
     },
-    "databricks-gpt-5-mini": {
-        "name": "databricks-gpt-5-mini",
-        "temperature": 0.7,
-        "provider": "databricks",
-        "context_window": 200000,
-        "max_output_tokens": 64000,
-    },
-    "databricks-gpt-5-nano": {
-        "name": "databricks-gpt-5-nano",
-        "temperature": 0.7,
-        "provider": "databricks",
-        "context_window": 128000,
-        "max_output_tokens": 32000,
-    },
     # GPT-6 family. Endpoint names from Databricks' supported-models page (Sol
     # and Luna pay-per-token since 2026-09-22). Databricks publishes no limits
     # for them, so context/output mirror the direct-OpenAI gpt-6-* seeds above.
-    # All three are Responses API models (services/llm/manager.py).
+    # All of them are Responses API models (services/llm/manager.py).
+    "databricks-gpt-6-1-sol": {
+        # OpenAI: 1,050,000 context, 128,000 output. Databricks' replacement for
+        # GPT-5, retired 2026-12-11. Function tools need the Responses API (Chat
+        # Completions refuses them with reasoning; probed 2026-12-15).
+        "name": "databricks-gpt-6-1-sol",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1050000,
+        "max_output_tokens": 128000,
+    },
+    "databricks-gpt-6-1-terra": {
+        # OpenAI: 1,050,000 context, 128,000 output. Databricks' replacement for
+        # GPT-5 mini, retired 2026-12-11. Responses API, as for Sol.
+        "name": "databricks-gpt-6-1-terra",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1050000,
+        "max_output_tokens": 128000,
+    },
     "databricks-gpt-6-astra": {
         "name": "databricks-gpt-6-astra",
         "temperature": 0.7,
@@ -686,22 +760,29 @@ DEFAULT_MODELS: Dict[str, Dict[str, Any]] = {
         "context_window": 500000,
         "max_output_tokens": 128000,
     },
-    "databricks-inkling": {
-        "name": "databricks-inkling",
+    "databricks-grok-4-7": {
+        # xAI: 500K context. Output mirrors Grok 4.6 (xAI publishes no cap; the
+        # endpoint accepted max_tokens up to 256,000, probed 2026-12-15).
+        "name": "databricks-grok-4-7",
         "temperature": 0.7,
         "provider": "databricks",
-        "context_window": 128000,
-        "max_output_tokens": 8192,
-    },
-    "databricks-kimi-k2-7-code": {
-        "name": "databricks-kimi-k2-7-code",
-        "temperature": 0.7,
-        "provider": "databricks",
-        "context_window": 262144,
-        "max_output_tokens": 32768,
+        "context_window": 500000,
+        "max_output_tokens": 128000,
     },
     "databricks-kimi-k3": {
         "name": "databricks-kimi-k3",
+        "temperature": 0.7,
+        "provider": "databricks",
+        "context_window": 1048576,
+        "max_output_tokens": 131072,
+    },
+    "databricks-kimi-k3-1-pro": {
+        # Newly launched: Databricks serves it ONLY through Unity Gateway, by its
+        # model service name (the serving endpoint answers "available only via
+        # Unity Gateway"), so it needs DatabricksConfig.ai_gateway_enabled, like
+        # databricks-glm-5-2.
+        # Databricks: 1,048,576 context. Output mirrors Kimi K3 (no published cap).
+        "name": "system.ai.kimi-k3-1-pro",
         "temperature": 0.7,
         "provider": "databricks",
         "context_window": 1048576,
@@ -831,6 +912,17 @@ REMOVED_MODEL_KEYS = [
     # quirks). Pruned per audit.
     "databricks-gpt-oss-120b",
     "databricks-gpt-oss-20b",
+    # Retired by Databricks, per its AI models maintenance policy
+    # (docs.databricks.com/aws/en/machine-learning/retired-models-policy),
+    # checked 2026-12-15. The replacements Databricks recommends are seeded.
+    "databricks-gpt-5",  # 2026-12-11 -> databricks-gpt-6-1-sol
+    "databricks-gpt-5-mini",  # 2026-12-11 -> databricks-gpt-6-1-terra
+    "databricks-gpt-5-nano",  # 2026-12-11, not redirected -> databricks-gpt-6-luna
+    "databricks-gemini-3-6-flash",  # 2026-11-19, redirected -> gemini-3-8-flash
+    "databricks-deepseek-v4-flash-0731",  # 2026-11-05 -> deepseek-v4-1-flash-1017
+    "databricks-deepseek-v4-pro-0813",  # 2026-10-30 -> deepseek-v4-1-flash-1017
+    "databricks-inkling",  # 2026-10-30 -> glm-5-3 or kimi-k3
+    "databricks-kimi-k2-7-code",  # 2026-10-30 -> kimi-k3
 ]
 
 

@@ -12,14 +12,16 @@ from src.core.databricks_app import DatabricksAppInstallation
 # installed model (the one endpoint the app is granted); the old
 # DISPATCHER_FALLBACK_MODELS / DEFAULT_DISPATCHER_MODEL env overrides are gone.
 _installed_model = DatabricksAppInstallation.from_env().default_model
+#: The chain outside Databricks Apps. Every entry must be a seeded model that
+#: Databricks still serves (tests/unit/services/chat/test_model_policy.py).
+CATALOGUE_FALLBACK_MODELS = (
+    "databricks-claude-haiku-4-5",
+    # gpt-5-nano retired 2026-12-11; gpt-5-4-nano is the same small tier.
+    "databricks-gpt-5-4-nano",
+    "databricks-gemini-3-5-flash",
+)
 DEFAULT_DISPATCHER_FALLBACK_MODELS = (
-    [_installed_model]
-    if _installed_model
-    else [
-        "databricks-claude-haiku-4-5",
-        "databricks-gpt-5-nano",
-        "databricks-gemini-3-5-flash",
-    ]
+    [_installed_model] if _installed_model else list(CATALOGUE_FALLBACK_MODELS)
 )
 DISPATCHER_FALLBACK_MODELS = list(DEFAULT_DISPATCHER_FALLBACK_MODELS)
 # First chain entry doubles as the default when no model is selected in chat.

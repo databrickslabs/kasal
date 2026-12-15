@@ -162,3 +162,19 @@ class TestRedactionSentinelIsAFlagNotText:
         llm._add_reasoning("actual reasoning")
         llm._add_reasoning(REDACTED_REASONING)
         assert llm._reasoning_text == "actual reasoning"
+
+
+def test_the_transport_shapes_every_catalogue_model_as_the_registry_says():
+    """The request builder keeps its own model tuples. A Claude model the
+    registry knows as adaptive but the tuple misses gets no `thinking` block,
+    so its effort setting is silently dropped (claude-haiku-5-5 would have)."""
+    from src.core.llm.transport import completion
+    from src.seeds.model_configs import DEFAULT_MODELS
+
+    for key, config in DEFAULT_MODELS.items():
+        served = str(config["name"]).lower()
+        mode = completion.thinking_mode(served) or completion.thinking_mode(key)
+        adaptive = any(n in served for n in completion._THINKING_ADAPTIVE_MODELS)
+        manual = any(n in served for n in completion._THINKING_BUDGET_MODELS)
+        assert adaptive == (mode == "adaptive"), key
+        assert manual == (mode == "manual"), key

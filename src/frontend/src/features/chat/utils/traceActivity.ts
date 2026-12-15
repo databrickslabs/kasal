@@ -222,7 +222,7 @@ export function buildTraceEntry(
   // Rendered as a step whose `detail` holds the text, which the activity list
   // already shows collapsed behind a click, matching tool results.
   //
-  // Only some models populate it (databricks-inkling, kimi-k2-7-code today).
+  // Only some models populate it (see REASONING_VISIBLE_MODELS).
   // Claude Fable 5 / Opus 5 send a reasoning block whose text Databricks
   // redacts, so they correctly produce nothing here.
   if (eventType === 'llm_call' || eventType === 'llm_response') {
