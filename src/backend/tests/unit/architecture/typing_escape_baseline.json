@@ -607,7 +607,7 @@
   "src/services/otel_tracing/trace_redaction.py::Any": 4,
   "src/services/powerbi/extractions.py::Any": 4,
   "src/services/powerbi/kpi_conversion.py::Any": 3,
-  "src/services/powerbi/pipeline_config.py::Any": 8,
+  "src/services/powerbi/pipeline_config.py::Any": 7,
   "src/services/powerbi/pipeline_config.py::cast": 4,
   "src/services/powerbi/semantic_model_cache.py::Any": 7,
   "src/services/powerbi/semantic_model_cache.py::cast": 1,
