@@ -20,7 +20,6 @@ from kasal import cli
 from kasal.sdk import runner
 from kasal.sdk.artifacts import write_run_outputs
 from kasal.sdk.outcomes import RunOutcome
-from kasal.sdk.secrets import ResolutionError
 from kasal.sdk.settings import load_settings
 from kasal.sdk.tool_flags import degraded_reason, tool_flags, withheld_note
 from kasal.sdk.validation import validate
@@ -132,7 +131,14 @@ def client_answering(answer: dict[str, Any]) -> FakeClient:
 
 
 def result_json(settings: Any, run: str = "config") -> dict[str, Any]:
+    """The result of the last run that succeeded."""
     return json.loads((settings.output_dir / run / "result.json").read_text())
+
+
+def failed_json(settings: Any, run: str = "config") -> dict[str, Any]:
+    """The result of the last run that did not succeed (kept under ``.failed/``)."""
+    path = settings.output_dir / run / ".failed" / "result.json"
+    return json.loads(path.read_text())
 
 
 # ------------------------------------------------------ reading the answers
@@ -333,7 +339,7 @@ def test_a_degraded_run_has_failed_and_the_next_run_is_not_started(
     assert [c[1][0] for c in client.calls if c[0] == "import_crew"] == ["Config crew"]
     assert f"warning: config: {WARNING}" in events
     assert any(line.startswith("config: FAILED — ") for line in events)
-    assert result_json(settings)["degraded"] == ["relationships"]
+    assert failed_json(settings)["degraded"] == ["relationships"]
 
 
 def test_a_plain_warning_is_printed_and_the_command_carries_on(settings: Any) -> None:
@@ -451,20 +457,22 @@ def test_a_run_started_without_validation_is_not_started_and_says_why(
     assert not [c for c in client.calls if c[0] == "run_crew"]
 
 
-def test_the_files_of_an_earlier_complete_run_do_not_survive_a_degraded_one(
+def test_a_degraded_run_keeps_the_last_complete_outputs_and_withholds_its_own(
     settings: Any,
 ) -> None:
-    """Otherwise `kasal run generate` would silently use the older, complete-looking files."""
+    """A degraded run has failed: the last complete outputs stay in place (the
+    failed run's own files are under ``.failed/``), and what it withheld is not
+    written there either."""
     execute(settings, ["config"], client_answering(config_answer()))
     folder = settings.output_dir / "config"
-    assert (folder / "relationships.json").is_file()
+    kept = (folder / "relationships.json").read_text(encoding="utf-8")
 
     execute(settings, ["config"], client_answering(DEGRADED))
 
-    assert not (folder / "relationships.json").exists()
-    assert not (folder / "pipeline_config.json").exists()
-    with pytest.raises(ResolutionError, match="read the model only in part"):
-        resolver_for(settings).resolve("${output:config/relationships.json}")
+    assert (folder / "relationships.json").read_text(encoding="utf-8") == kept
+    assert not (folder / ".failed" / "relationships.json").exists()
+    assert not (folder / ".failed" / "pipeline_config.json").exists()
+    assert "pipeline_config.json" in failed_json(settings)["withheld"]
 
 
 def test_the_note_is_empty_for_a_file_that_was_not_withheld(tmp_path: Path) -> None:

@@ -84,8 +84,11 @@ def test_a_metric_view_that_holds_a_credential_is_not_written_and_fails_the_run(
     assert "contain a credential" in (outcomes[0].error or "")
     assert SECRET not in (outcomes[0].error or "")
     folder = two_runs.output_dir / "config"
-    assert (folder / "metric_views" / "clean.yml").is_file()
+    # The run failed: its files are under .failed/, and the leaky view is in neither.
+    assert (folder / ".failed" / "metric_views" / "clean.yml").is_file()
+    assert not (folder / "metric_views" / "clean.yml").exists()
     assert not (folder / "metric_views" / "leaky.yml").exists()
+    assert not (folder / ".failed" / "metric_views" / "leaky.yml").exists()
     for path in files_under(folder):
         assert SECRET not in path.read_text(encoding="utf-8"), path
 
@@ -319,7 +322,7 @@ def test_a_deployed_server_gets_the_profile_and_the_allowed_hosts(
 # ------------------------------------------------------ the output folder
 
 
-def test_the_files_of_the_last_run_are_removed_once_this_one_has_started(
+def test_a_successful_run_replaces_the_files_of_the_last_one(
     two_runs: Any,
 ) -> None:
     """A file of last week must not be read as the result of this run."""
@@ -413,13 +416,16 @@ def test_metric_views_are_also_written_as_one_hand_off_file(two_runs: Any) -> No
     }
 
 
-def test_files_of_the_last_run_that_cannot_be_removed_fail_this_run(
+def test_a_symbolic_link_among_the_outputs_fails_the_run_and_removes_nothing(
     two_runs: Any, tmp_path: Path
 ) -> None:
-    """Found only after the run started: its result must not be reported as
-    written next to a file of the last run that is still there."""
+    """Found only when the outputs are replaced: the run is an error, the last
+    good outputs stay (every link is checked before the first file is removed),
+    and nothing is written through the link."""
     folder = two_runs.output_dir / "config"
     folder.mkdir(parents=True)
+    good = folder / "measures.json"
+    good.write_text("[1]")
     elsewhere = tmp_path / "elsewhere.json"
     elsewhere.write_text("{}")
     (folder / "result.json").symlink_to(elsewhere)
@@ -428,9 +434,11 @@ def test_files_of_the_last_run_that_cannot_be_removed_fail_this_run(
     outcomes, _ = execute(two_runs, ["config", "generate"], client)
 
     assert [(o.name, o.status) for o in outcomes] == [("config", runner.ERROR)]
-    assert "could not be removed first" in (outcomes[0].error or "")
-    assert outcomes[0].files == ()
+    assert "a symbolic link" in (outcomes[0].error or "")
+    assert good.read_text() == "[1]"
     assert elsewhere.read_text() == "{}"
+    assert outcomes[0].files
+    assert all((folder / ".failed") in path.parents for path in outcomes[0].files)
 
 
 def test_a_deploy_that_skipped_every_view_has_failed(two_runs: Any) -> None:

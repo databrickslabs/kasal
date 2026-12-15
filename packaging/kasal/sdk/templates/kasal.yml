@@ -24,10 +24,12 @@
 #   ${output:RUN/FILE}  a file another run wrote: <output_dir>/RUN/FILE (follows --out)
 # This file holds no secret. `kasal validate` warns about a credential typed in here.
 #
-# When a run has started, the files the last run of that name wrote under output_dir are
-# removed, so what is there is the result of this run and never a leftover. A run that could
-# not start (no sign-in, a secret that cannot be read) leaves the last result where it was.
-# Only files this command writes are removed; anything else in the folder is yours and stays.
+# A run's outputs replace the last good ones only when the run succeeds (completed, no tool
+# error, every file written). Any other run leaves the outputs of the last successful run in
+# <output_dir>/<run>/ and keeps its own files under <output_dir>/<run>/.failed/ (the result,
+# the traces, any partial files), which the command prints. A run that could not start (no
+# sign-in, a secret that cannot be read) changes nothing. Only files this command writes are
+# replaced; anything else in the folder is yours and stays.
 #
 # Four things can only be said on the command line, never here or in the environment,
 # because this file may come from someone else and must not decide them for itself:

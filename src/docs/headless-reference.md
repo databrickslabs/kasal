@@ -406,9 +406,9 @@ For each named run, in order:
 4. **Enable tools.** In-process, and on a deployed server with `--enable-tools`, the tools the definition lists and that are not enabled for the workspace are switched on.
 5. **Import.** Each crew file becomes a crew with its own agent and task rows. A flow file is saved pointed at the imported crews.
 6. **Start.** A crew starts with [`POST /crews/{crew_id}/run`](./api_endpoints.md#run-a-saved-crew-by-id); a flow with `POST /executions` and its `flow_id`. The server builds the run from what is saved.
-7. **Remove the previous output.** Only now are the files the last run of that name wrote removed. A run that could not start (`NOT_STARTED`), for example because a secret cannot be read or the server refused the import, leaves the last result where it was.
-8. **Wait.** The status is polled every two seconds until it is final, the timeout passes, or an approval gate is reached. Four consecutive failed status requests are tolerated; the fifth ends the wait, and the run is reported as lost.
-9. **Write.** The run record, its conversion history and its traces are read back and written to the output folder. A run that failed still gets its `result.json` and traces. When the record, the history or the traces cannot be read back, the run ends as `ERROR`.
+7. **Wait.** The status is polled every two seconds until it is final, the timeout passes, or an approval gate is reached. Four consecutive failed status requests are tolerated; the fifth ends the wait, and the run is reported as lost.
+8. **Write.** The run record, its conversion history and its traces are read back and written to a staging folder inside the run's output folder. When the record, the history or the traces cannot be read back, the run ends as `ERROR`.
+9. **Replace or keep.** A run that completed with no tool error and every file written replaces the outputs of its folder: the earlier files the command writes are removed, the new ones are moved in, and an earlier `.failed/` is removed. Any other run keeps the outputs of the last successful run as they were, and its own files go to `<output folder>/<run name>/.failed/`. A run that could not start (`NOT_STARTED`), for example because a secret cannot be read or the server refused the import, changes nothing.
 
 The import follows these rules:
 
@@ -479,7 +479,7 @@ For a failed in-process run the message ends with the log file to read: `<data_d
 
 ## Output files
 
-A run writes to `<output folder>/<run name>/`. Once a run has started, the files the last run of that name wrote are removed, so what is there is the result of this run and never a leftover. Only files this command writes are removed: the files of the table below and, inside `metric_views/`, `sql/` and `mappings/`, the files with the endings the command gives them. Anything else in the folder is yours and stays. A file exists only when the run has its content.
+A run writes to `<output folder>/<run name>/`. The files there are the outputs of the last run of that name that **succeeded**. A run that did not succeed leaves them in place, so a downstream `${output:...}` still reads the last good result; the failed run's `result.json`, `traces.jsonl` and any partial files are kept in `<output folder>/<run name>/.failed/` (the latest failed run only, removed by the next successful one), and the command prints where. A successful run replaces the files this command writes: the files of the table below and, inside `metric_views/`, `sql/` and `mappings/`, the files with the endings the command gives them. Anything else in the folder is yours and stays. A file exists only when the run has its content. A model list keeps the same rule in `<output folder>/<run name>/<model>/`.
 
 | File | Content | Source |
 |---|---|---|

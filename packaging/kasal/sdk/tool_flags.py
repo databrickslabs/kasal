@@ -11,9 +11,11 @@ A tool that could do its work, but not all of it, says so in its answer:
                ``table_sources`` when no table's Power Query could be read).
                What the tool built from the rest is not a result of the whole
                model, so **a run with a degraded answer did not succeed**: its
-               status is ``FAILED``, and the files the next run would read from
-               it (``pipeline_config.json`` and the hand-off files) are not
-               written. They are named in ``result.json`` under ``withheld``.
+               status is ``FAILED``, so the last successful outputs of its folder
+               stay in place, and the files the next run would read from it
+               (``pipeline_config.json`` and the hand-off files) are not written
+               to the run's ``.failed/`` folder either. They are named in
+               ``result.json`` under ``withheld``.
 
 A tool that could not do its work at all answers with an error instead
 (``kasal.sdk.tool_errors``).
@@ -31,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from kasal.sdk.run_folders import FAILED_FOLDER
 from kasal.sdk.tool_errors import as_json_object, unwrapped
 
 __all__ = [
@@ -146,11 +149,14 @@ def degraded_reason(
 
 def withheld_note(path: Path) -> str:
     """For a file a run reads from an earlier one and does not find: whether that
-    run withheld it. Empty when it did not, or when its ``result.json`` cannot
-    be read.
+    run withheld it. The run is the latest one that did not succeed, whose
+    ``result.json`` is in ``.failed/``. Empty when it did not withhold the file,
+    or when that ``result.json`` cannot be read.
     """
     try:
-        record = json.loads((path.parent / "result.json").read_text(encoding="utf-8"))
+        record = json.loads(
+            (path.parent / FAILED_FOLDER / "result.json").read_text(encoding="utf-8")
+        )
     except (OSError, ValueError):
         return ""
     if not isinstance(record, dict) or path.name not in _texts(record.get("withheld")):

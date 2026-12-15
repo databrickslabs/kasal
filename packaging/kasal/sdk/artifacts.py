@@ -436,7 +436,8 @@ def remove_previous_outputs(out_dir: Path, *, root: Path | None = None) -> None:
     """Remove what an earlier run wrote into ``out_dir``, and nothing else.
 
     A file left by an earlier run could be taken for this run's, so a run's
-    folder is cleared before its outputs are written. Only what this module
+    folder is cleared when a successful run's outputs replace it (``publish`` in
+    ``kasal.sdk.staging``, before the new files are moved in). Only what this module
     writes is removed: the files named in ``ARTIFACT_FILES``, and inside each
     folder of ``ARTIFACT_FOLDERS`` the files with the suffix the writer gives
     them; a folder is removed when that leaves it empty. Anything else in the
@@ -457,25 +458,32 @@ def remove_previous_outputs(out_dir: Path, *, root: Path | None = None) -> None:
     folder = _output_folder(out_dir, root)
     if not folder.is_dir():
         return
-    try:
-        for name in sorted(ARTIFACT_FILES):
-            path = folder / name
+    # Every entry is checked before the first one is removed: a refused run
+    # then removes nothing at all.
+    doomed: list[Path] = []
+    for name in sorted(ARTIFACT_FILES):
+        path = folder / name
+        if path.is_symlink():
+            raise OutputError(f"refusing to remove a symbolic link: {path}")
+        if path.is_file():
+            doomed.append(path)
+    for name in ARTIFACT_FOLDERS:
+        sub = folder / name
+        if sub.is_symlink():
+            raise OutputError(f"refusing to empty a symbolic link: {sub}")
+        if not sub.is_dir():
+            continue
+        for path in sorted(sub.iterdir()):
             if path.is_symlink():
                 raise OutputError(f"refusing to remove a symbolic link: {path}")
-            if path.is_file():
-                path.unlink()
+            if path.is_file() and path.name.endswith(_FOLDER_SUFFIXES[name]):
+                doomed.append(path)
+    try:
+        for path in doomed:
+            path.unlink()
         for name in ARTIFACT_FOLDERS:
             sub = folder / name
-            if sub.is_symlink():
-                raise OutputError(f"refusing to empty a symbolic link: {sub}")
-            if not sub.is_dir():
-                continue
-            for path in sorted(sub.iterdir()):
-                if path.is_symlink():
-                    raise OutputError(f"refusing to remove a symbolic link: {path}")
-                if path.is_file() and path.name.endswith(_FOLDER_SUFFIXES[name]):
-                    path.unlink()
-            if not any(sub.iterdir()):
+            if sub.is_dir() and not any(sub.iterdir()):
                 sub.rmdir()
     except OSError as error:
         raise OutputError(
@@ -605,9 +613,9 @@ def write_run_outputs(
     """Write a run's results under ``out_dir`` and say what was written and what failed.
 
     Nothing is removed: a file of the same name is replaced, other files are
-    left alone. Whoever starts a run clears its folder first
-    (``remove_previous_outputs``), so that a file of an earlier run cannot be
-    taken for this run's.
+    left alone. The runner writes into a staging folder and decides afterwards
+    (``kasal.sdk.staging``) whether these files replace the last run's outputs,
+    so a file of an earlier run is never taken for this run's.
 
     Args:
         out_dir: Created when missing, for the owner only. May not be a

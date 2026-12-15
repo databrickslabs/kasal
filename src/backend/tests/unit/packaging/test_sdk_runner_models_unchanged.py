@@ -103,9 +103,9 @@ def test_an_interrupted_model_no_longer_has_the_row_of_its_last_run(
     with pytest.raises(asyncio.CancelledError):
         execute(settings, ["config"], interrupted)
 
-    # a was started, so the files of its last run are gone, and it was stopped.
+    # a was started and stopped: its last successful outputs are still in place.
     assert ("stop", "exec-1") in interrupted.calls
-    assert not (settings.output_dir / "config" / "a" / "result.json").exists()
+    assert (settings.output_dir / "config" / "a" / "result.json").is_file()
     summary = summary_of(settings, "config")
     row = summary["rows"][0]
     assert (row["model"], row["status"], row["ok"]) == ("a", "STOPPED", False)

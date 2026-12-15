@@ -254,7 +254,7 @@ For the keys of a list, the summary fields and the resume rule, see [model lists
 
 ## Read the output
 
-Each run writes to `<output_dir>/<run name>/`. Once a run has started, the files the last run of that name wrote are removed, so what is there is the result of this run. A run that could not start (`NOT_STARTED`), for example because a secret cannot be read or the server refused the import, leaves the last result where it was. Only files this command writes are removed; anything else you put in the folder stays. Only the files a run produced exist:
+Each run writes to `<output_dir>/<run name>/`. The outputs there are those of the last run of that name that **succeeded** (completed, no tool error, every file written). A run that did not succeed (`FAILED`, `ERROR`, `TIMED_OUT`, `STOPPED`, `WAITING_FOR_APPROVAL`) leaves them as they were: `${output:...}` keeps reading them, and `--resume` does not count that run as done. The failed run's own files are kept apart in `<output_dir>/<run name>/.failed/` (its `result.json`, `traces.jsonl` and any partial files), and the command prints where. `.failed/` holds the latest failed run only; a successful run removes it. A run that could not start (`NOT_STARTED`), for example because a secret cannot be read or the server refused the import, changes nothing. Only files this command writes are replaced; anything else you put in the folder stays. Only the files a run produced exist:
 
 | File | Content |
 |---|---|

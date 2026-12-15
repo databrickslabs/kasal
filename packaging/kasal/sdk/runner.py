@@ -8,11 +8,13 @@ each run, in the order asked for:
    a file doing what only a trusted file may, a crew or flow of the same name
    already saved on a deployed server, a tool that is not enabled there;
 3. make the tools available, import the definition, start it;
-4. only now remove what an earlier run of that name left in the output folder,
-   so a run that could not start (no sign-in, an unreadable secret) leaves the
-   last result where it was;
-5. wait for the run to end and write what it produced to
-   ``<output_dir>/<run name>/``.
+4. wait for the run to end and write what it produced to a staging folder inside
+   ``<output_dir>/<run name>/``;
+5. only a run that succeeded (below) replaces the outputs of its folder with what
+   it produced. Any other run leaves the last successful outputs in place and
+   keeps its own files under ``<output_dir>/<run name>/.failed/``
+   (``kasal.sdk.staging``). A run that could not start (no sign-in, an unreadable
+   secret) changes nothing.
 
 References are resolved just before each run starts, not all up front: a later
 run reads a file an earlier run of the same invocation wrote
@@ -51,7 +53,6 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 
 from kasal.sdk.artifacts import (
     OutputError,
-    remove_previous_outputs,
     write_run_outputs,
 )
 from kasal.sdk.client import (
@@ -111,6 +112,13 @@ from kasal.sdk.settings import (
     is_plain_value,
     is_secret_key,
     is_short_secret,
+)
+from kasal.sdk.staging import (
+    FAILED_FOLDER,
+    keep_failed,
+    prepare_staging,
+    publish,
+    rebased,
 )
 from kasal.sdk.summary import Summary
 from kasal.sdk.tool_errors import trace_tool_answers
@@ -394,17 +402,7 @@ async def _attempt(context: _Context, spec: RunSpec) -> RunOutcome:
         emit(f"{name}: not started — {message}")
         return RunOutcome(spec.name, "", NOT_STARTED, message, ())
     emit(f"{name}: started as {execution_id}")
-    # Only now: a run that could not start leaves the last result in place.
-    not_cleared: str | None = None
-    try:
-        await asyncio.to_thread(
-            remove_previous_outputs, folder, root=context.settings.output_dir
-        )
-    except OutputError as refused:
-        not_cleared = str(refused)
-    return await _finish(
-        context, spec, definition, execution_id, folder, secrets, not_cleared
-    )
+    return await _finish(context, spec, definition, execution_id, folder, secrets)
 
 
 def _refusal_text(refusal: BaseException) -> str:
@@ -642,9 +640,13 @@ async def _finish(
     execution_id: str,
     folder: Path,
     own: Sequence[str],
-    not_cleared: str | None,
 ) -> RunOutcome:
-    """Wait for the run, write its output, and say how it ended."""
+    """Wait for the run, write its output, and say how it ended.
+
+    The output is first written to the folder's staging area; it replaces the
+    last good output only when the run succeeded, else it is kept under
+    ``.failed/`` and the last good output stays (``_settle``).
+    """
     emit, client = context.emit, context.client
     name = label(spec.name, context.model)
     seen: list[str] = []
@@ -699,61 +701,80 @@ async def _finish(
 
     # The sign-in can have been renewed while waiting: read the list now.
     secrets = _needles((*context.secrets, *own))
-    files: tuple[Path, ...] = ()
     # What this command could not read or write (ERROR), and what the run's own
     # tools reported (FAILED): either way a completed run is not a done one.
     own_failures: list[str] = []
     tool_failures: list[str] = []
     metrics = None
-    dashboard = None
+    answers: Sequence[Mapping[str, Any]] = ()
     flagged: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
-    if not_cleared is not None:
-        own_failures.append(
-            "the output was not written: the files of the last run could not "
-            f"be removed first ({not_cleared})"
-        )
-    else:
-        read = await read_run(client, execution_id, record)
-        if read.failure:
-            own_failures.append(read.failure)
-        if read.record:
-            answers = trace_tool_answers(read.traces)[0]
-            metrics = run_metrics(read.record.get("result"), answers)
-            try:
-                written = await asyncio.to_thread(
-                    write_run_outputs,
-                    folder,
-                    execution=read.record,
-                    history=read.history,
-                    traces=read.traces,
-                    secrets=secrets,
+    staging: Path | None = None
+    written: tuple[Path, ...] = ()
+    read = await read_run(client, execution_id, record)
+    if read.failure:
+        own_failures.append(read.failure)
+    if read.record:
+        answers = trace_tool_answers(read.traces)[0]
+        metrics = run_metrics(read.record.get("result"), answers)
+        try:
+            staging = await asyncio.to_thread(
+                prepare_staging, folder, context.settings.output_dir
+            )
+            result = await asyncio.to_thread(
+                write_run_outputs,
+                staging,
+                execution=read.record,
+                history=read.history,
+                traces=read.traces,
+                secrets=secrets,
+            )
+        except OutputError as refused:
+            own_failures.append(f"the output was not written: {refused}")
+        else:
+            written = result.files
+            flagged = (result.tool_warnings, result.degraded)
+            for warning in result.tool_warnings:
+                emit(f"warning: {name}: {warning}")
+            if result.tool_errors or result.skipped or result.degraded:
+                tool_failures.append(why_not_done(result))
+            elif spec.name in DASHBOARD_STEPS and status == COMPLETED:
+                tool_failures += step_failures(
+                    required_tool_ids(definition),
+                    [path.name for path in written],
+                    read.record.get("result"),
                 )
-            except OutputError as refused:
-                own_failures.append(f"the output was not written: {refused}")
-            else:
-                files = tuple(written.files)
-                flagged = (written.tool_warnings, written.degraded)
-                dashboard = dashboard_info(read.record.get("result"), answers, files)
-                for warning in written.tool_warnings:
-                    emit(f"warning: {name}: {warning}")
-                if written.tool_errors or written.skipped or written.degraded:
-                    tool_failures.append(why_not_done(written))
-                elif spec.name in DASHBOARD_STEPS and status == COMPLETED:
-                    tool_failures += step_failures(
-                        required_tool_ids(definition),
-                        [path.name for path in files],
-                        read.record.get("result"),
-                    )
     if status == COMPLETED and (own_failures or tool_failures):
         status = ERROR if own_failures else FAILED
+    if status == COMPLETED and staging is None:
+        status = ERROR
+        own_failures.append("nothing was written for the run")
+    files, settle_failure = _settle(
+        staging,
+        written,
+        folder,
+        context.settings.output_dir,
+        succeeded=status == COMPLETED,
+    )
+    if settle_failure is not None:
+        own_failures.append(settle_failure)
+        status = ERROR
     problems = tool_failures + own_failures
     if problems:
         error = "; ".join(([error] if error else []) + problems)
+    dashboard = None
+    if read.record:
+        dashboard = dashboard_info(read.record.get("result"), answers, files)
     if error is not None:
         error = str(scrub(error, secrets)) + log_hint(context.settings, definition)
         emit(f"{name}: {status} — {error}")
     else:
         emit(f"{name}: {status} — {len(files)} file(s) in {folder}")
+    if status != COMPLETED:
+        failed = folder / FAILED_FOLDER
+        emit(
+            f"{name}: {folder} keeps the outputs of its last successful run, if any"
+            + (f"; this run's files are in {failed}" if files else "")
+        )
     if dashboard is not None:
         emit(f"{name}: {dashboard.line()}")
     return RunOutcome(
@@ -769,13 +790,43 @@ async def _finish(
     )
 
 
+def _settle(
+    staging: Path | None,
+    written: Sequence[Path],
+    folder: Path,
+    root: Path,
+    *,
+    succeeded: bool,
+) -> tuple[tuple[Path, ...], str | None]:
+    """Make a run's files the outputs of its folder when it succeeded, else keep
+    them under ``<folder>/.failed/`` and leave the last good outputs in place.
+
+    Returns where the files are now, and what could not be done with them (an
+    ``OutputError`` text; the files then stay in staging or in ``.failed/``).
+    """
+    failures: list[str] = []
+    if succeeded and staging is not None:
+        try:
+            publish(staging, folder, root)
+        except OutputError as refused:
+            failures.append(f"the output was not written: {refused}")
+        else:
+            return rebased(written, staging, folder), None
+    try:
+        target = keep_failed(staging, folder)
+    except OutputError as refused:
+        return (), "; ".join([*failures, str(refused)])
+    files = rebased(written, staging, target) if staging is not None else ()
+    return files, ("; ".join(failures) if failures else None)
+
+
 async def _stop_on_interrupt(
     context: _Context, spec: RunSpec, execution_id: str
 ) -> RunOutcome:
     """Ask the server to stop the run this command will no longer wait for.
 
-    Returns how the run was left, for the summary of a model list: the files
-    the last command wrote for it were removed when it started.
+    Returns how the run was left, for the summary of a model list. Nothing was
+    written for the run: the outputs of the last successful run stay in place.
     """
     name = label(spec.name, context.model)
     context.emit(f"{name}: interrupted — asking Kasal to stop {execution_id}")
