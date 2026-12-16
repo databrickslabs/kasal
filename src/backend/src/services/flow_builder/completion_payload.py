@@ -49,7 +49,7 @@ def is_paused_for_approval(result: Any) -> bool:
     return result.get("status") == "WAITING_FOR_APPROVAL"
 
 
-def outcome_metric(result: Any) -> str:
+def outcome_metric(result: object) -> str:
     """The executor metric a flow process's result counts under.
 
     A pause at an approval gate is not a failure: the run waits and is relaunched

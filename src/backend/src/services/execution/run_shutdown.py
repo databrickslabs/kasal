@@ -43,10 +43,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
-from collections.abc import Iterable
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterable
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +59,7 @@ BACKGROUND_GRACE_SECONDS = 5.0
 _closing = False
 _runs: weakref.WeakSet[asyncio.Task[object]] = weakref.WeakSet()
 #: Strong references: a task nothing else holds can be collected mid-run.
-_background: set[asyncio.Task[Any]] = set()
+_background: set[asyncio.Task[object]] = set()
 
 
 def begin_shutdown() -> None:
@@ -108,8 +107,8 @@ async def drain_runs(
 
 
 def start_background(
-    work: Coroutine[Any, Any, Any], name: str
-) -> Optional[asyncio.Task[Any]]:
+    work: Coroutine[object, object, object], name: str
+) -> Optional[asyncio.Task[object]]:
     """Start ``work`` as a task the teardown waits for (``stop_background_work``).
 
     Returns the task, or ``None`` when the app is stopping (the work is closed, not

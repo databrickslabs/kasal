@@ -139,7 +139,7 @@ class JoinDetector:
         # Read mode: the real columns of each joined source view, by table key (see
         # get_dim_dimensions). Empty outside read mode.
         self._source_columns: dict[str, list[str]] = dict(source_columns or {})
-        self._join_key_map = cfg.get("join_key_map", {})
+        self._join_key_map: dict = cfg.get("join_key_map", {})
         self._fact_join_map = cfg.get("fact_join_map", {})
         # P4a: global opt-in to dedup ALL dim joins with a QUALIFY subquery
         # (per-dim `dedup_dim` in join_key_map takes precedence / adds to this).
@@ -225,7 +225,7 @@ class JoinDetector:
                         referenced_dims.add(dim_name)
                         break
 
-        joins = []
+        joins: list[dict] = []
         for dim_name in sorted(referenced_dims):
             jk = self._join_key_map[dim_name]
             dim_table_info = self.mquery_tables.get(dim_name)

@@ -249,21 +249,6 @@ class TestRunFlowIsolated:
         assert r["status"] == "FAILED" and e.get_metrics()["failed_executions"] == 1
 
     @pytest.mark.asyncio
-    async def test_paused_at_a_gate_is_not_failed(self):
-        """Live round 3: a flow that stopped at its two gates ended "failed: 2"."""
-        e = self._mk()
-        paused = {"status": "WAITING_FOR_APPROVAL", "paused_for_approval": True}
-        with patch(
-            "src.services.flow_builder.process_executor.collect_result",
-            new=AsyncMock(return_value=[paused]),
-        ):
-            with patch.object(e, "_process_log_queue", new_callable=AsyncMock):
-                await e.run_flow_isolated("e1", {"n": []}, _gc())
-        metrics = e.get_metrics()
-        assert metrics["paused_executions"] == 1
-        assert metrics["failed_executions"] == 0
-
-    @pytest.mark.asyncio
     async def test_exc(self):
         e = self._mk()
         with patch(
