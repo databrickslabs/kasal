@@ -24,7 +24,7 @@ A Genie space changes in the UI, and nobody can see what changed or roll it back
 | `action` | all | `extract`, `deploy`, `check` or `eval` |
 | `space_id` | all but a first `deploy` | The Genie space |
 | `space_files` | `deploy`, `check` | YAML files from `extract` |
-| `warehouse_id` | `check`, `eval` | SQL warehouse for the row counts |
+| `warehouse_id` | `deploy`, `check`, `eval` | Required for `deploy` (the space's warehouse) and for the SQL row counts |
 | `confirm_deploy` | `deploy` | `false` (default) = dry run. Only the agent's call can confirm: set in the tool's configuration it is not read, and `kasal validate` reports it as not an option |
 | `check_sql` | `check` | Run the SQL (default `true`) |
 | `reconciliation_mappings` | `check` | Optional mappings to check as well |
@@ -52,6 +52,7 @@ A Genie space changes in the UI, and nobody can see what changed or roll it back
 ## Notes
 
 - Run `extract` and commit the files after every change made in the UI.
+- `deploy` updates the space named by `space_id` in `header.yaml`. Without one, or when that space no longer exists, it creates a new space. It never looks a space up by title: titles are not unique, and matching on one could overwrite another team's space. A create returns the files with the new `space_id`; write them back, or the next deploy creates a second space.
 - Run `check` after every metric view change. The view, the Genie space and the reconciliation mappings change together.
 - `eval` runs questions one after another; keep `max_questions` small for the first run.
 
