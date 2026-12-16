@@ -40,7 +40,7 @@
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService._run_dynamic_flow": 303,
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService._run_flow_execution": 367,
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService.run_flow": 255,
-  "src/backend/src/services/flow_builder/kasal_flow_service.py::KasalFlowService.run_flow": 235,
+  "src/backend/src/services/flow_builder/kasal_flow_service.py::KasalFlowService.run_flow": 217,
   "src/backend/src/services/flow_builder/modules/flow_builder.py::FlowBuilder._create_dynamic_flow": 1220,
   "src/backend/src/services/flow_builder/modules/flow_builder.py::FlowBuilder._create_dynamic_flow.router_factory": 225,
   "src/backend/src/services/flow_builder/modules/flow_builder.py::FlowBuilder._create_dynamic_flow.router_factory.route_method": 202,

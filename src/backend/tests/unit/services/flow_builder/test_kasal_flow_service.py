@@ -580,3 +580,15 @@ class TestTheTurnFieldsSurviveTheHandoff:
 
         assert passed["session_id"] is None
         assert passed["user_message"] is None
+
+    @pytest.mark.asyncio
+    async def test_the_runs_own_time_limit_reaches_the_flow(self, service):
+        # `kasal run pipeline` with timeout_minutes: 240 sent run_timeout_seconds
+        # and the whitelist dropped it: the run's deadline fell back to the server
+        # default and each crew of the flow to 40 minutes, so the generator step
+        # of the 2026-12-16 pipeline run was stopped after 40 minutes.
+        passed = await self._config_passed_to_engine(
+            service, {"nodes": [], "edges": [], "run_timeout_seconds": 14400}
+        )
+
+        assert passed["run_timeout_seconds"] == 14400
