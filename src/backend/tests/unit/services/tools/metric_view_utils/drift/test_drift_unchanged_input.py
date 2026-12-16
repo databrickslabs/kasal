@@ -13,7 +13,16 @@ from src.services.tools.metric_view_utils.drift.fingerprint import (
     normalize_dax,
 )
 
-from .test_drift_core import BASELINE_YAML, FP_REVENUE, _by, _classify, _pbi
+from .test_drift_core import (
+    BASELINE_YAML,
+    DAX_COST,
+    DAX_MARGIN,
+    DAX_REVENUE,
+    FP_REVENUE,
+    _by,
+    _classify,
+    _pbi,
+)
 
 RAW_DAX = (
     "var std = CALCULATE([F_Start_date])\n"
@@ -52,6 +61,41 @@ def test_a_view_stamped_before_the_preclean_from_raw_dax_still_reads_unchanged()
     text = BASELINE_YAML.replace(FP_REVENUE, _legacy_fingerprint(RAW_DAX))
     got = _by(_classify([_pbi("Revenue", RAW_DAX)], {"prod.sales.mv_sales": text}))
     assert got["Revenue"].status == D.UNCHANGED
+
+
+def _alloc(name, dax, primary, *others):
+    measure = _pbi(name, dax, alloc=primary)
+    measure["all_allocations"] = [{"table": t} for t in (primary, *others)]
+    return measure
+
+
+def test_only_the_primary_allocation_votes_and_places_a_new_measure():
+    """Live: deployed fact measures filtered on the calendar carried
+    ``C_Dim_calendar`` as a secondary allocation, so the calendar voted for the
+    fact view and 29 calendar measures (never generated) read as new there."""
+    measures = [
+        _alloc("Revenue", DAX_REVENUE, "FactSales", "C_Dim_calendar"),
+        _alloc("Margin %", DAX_MARGIN, "FactSales", "C_Dim_calendar"),
+        _alloc("Selected Period", "MAX(C_Dim_calendar[Date])", "C_Dim_calendar"),
+        _alloc("Losses", "SUM(Losses[Value])", "FactLosses", "C_Dim_calendar"),
+        _alloc("Cost", DAX_COST, "FactSales", "C_Dim_calendar"),
+    ]
+    got = _by(_classify(measures))
+
+    assert got["Selected Period"].status == D.UNASSIGNED
+    assert got["Losses"].status == D.UNASSIGNED  # its secondary is not its home
+    assert got["Cost"].status == D.NEW
+    assert got["Cost"].view == "prod.sales.mv_sales"
+
+
+def test_the_proposed_allocation_is_primary_even_when_listed_later():
+    from src.services.tools.metric_view_utils.drift.matcher import to_pbi_measures
+
+    measure = _pbi("Cost", DAX_COST, alloc="FactSales")
+    measure["all_allocations"] = [{"table": "C_Dim_calendar"}, {"table": "FactSales"}]
+    (pbi,) = to_pbi_measures([measure])
+    assert pbi.primary == "FactSales"
+    assert pbi.allocations == ["FactSales", "C_Dim_calendar"]
 
 
 def test_a_real_change_is_still_changed():
