@@ -9,6 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from src.services.tools.metric_view_utils.m_transform_folder import MTransformFolder
+from src.services.tools.metric_view_utils.source_layer_binding import (
+    DEFAULT_SOURCE_LAYER_NAMING,
+    source_layer_leaf_name,
+)
 from src.services.tools.metric_view_utils.source_layer_emitter import (
     CalcColumn,
     EmittedView,
@@ -24,11 +28,7 @@ from src.services.tools.ucmv_source_layer_utils.inputs import (
     parse_scope_rows,
     row_filter_for,
 )
-from src.services.tools.ucmv_source_layer_utils.names import (
-    is_uc_fqn,
-    quote_fqn,
-    snake_case,
-)
+from src.services.tools.ucmv_source_layer_utils.names import is_uc_fqn, quote_fqn
 from src.services.tools.ucmv_source_layer_utils.rls_checks import (
     fact_rls_findings,
     parse_relationships,
@@ -36,7 +36,13 @@ from src.services.tools.ucmv_source_layer_utils.rls_checks import (
     rls_suggestion,
 )
 
-SOURCE_LAYER_PREFIX = "src_"
+
+def view_leaf_name(table: str) -> str:
+    """Leaf name of a PBI table's source-layer view: the generator's own naming
+    (``source_layer_leaf_name``, ``src_<snake>``), so ``Selector_Act_UC_%age`` is
+    ``src_selector_act_uc_pctage`` here as in the generator's ``source_layer_ddl``.
+    """
+    return source_layer_leaf_name(table, DEFAULT_SOURCE_LAYER_NAMING)
 
 
 @dataclass(frozen=True)
@@ -172,12 +178,12 @@ def build_source_layer_plan(
         if entry.target:
             target = quote_fqn(entry.target)
         else:
-            name = snake_case(entry.table)
-            if not name:
+            leaf = view_leaf_name(entry.table)
+            if leaf == source_layer_leaf_name("", DEFAULT_SOURCE_LAYER_NAMING):
                 raise ValueError(
                     f"table {entry.table!r} has no usable name for its view"
                 )
-            target = f"{quote_fqn(catalog)}.{quote_fqn(schema)}.`{SOURCE_LAYER_PREFIX}{name}`"
+            target = f"{quote_fqn(catalog)}.{quote_fqn(schema)}.`{leaf}`"
         todos: list[str] = []
         if entry.native_sql:
             source = TableSource(native_sql=entry.native_sql)
