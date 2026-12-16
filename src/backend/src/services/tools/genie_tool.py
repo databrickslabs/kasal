@@ -46,6 +46,27 @@ class GenieInput(BaseModel):
         return str(value)
 
 
+def _http_error_answer(status: int, space_id: Optional[str]) -> str:
+    """What the agent is told when a Genie call fails with an HTTP error."""
+    if status in (403, 404):
+        # Genie answers 404 for a space that does not exist AND for one the caller may
+        # not see; the token itself was accepted, so it is not the token to blame.
+        return (
+            f"Genie space {space_id} was not found, or this identity has no access to "
+            f"it (HTTP {status}). Check the space ID and that the space is shared with "
+            "this user or service principal."
+        )
+    if status == 401:
+        return (
+            "HTTP Error 401 from the Databricks Genie API: the credential was "
+            "rejected (invalid or expired)."
+        )
+    return (
+        f"HTTP Error {status} when connecting to Databricks Genie API. "
+        "Please verify your API token and permissions."
+    )
+
+
 class GenieTool(BaseTool):
     name: str = "GenieTool"
     description: str = (
@@ -79,6 +100,8 @@ class GenieTool(BaseTool):
         default=120
     )  # Start backoff after 2 minutes
     _current_conversation_id: Optional[str] = PrivateAttr(default=None)
+    # The permission probe lists spaces; once per tool is enough, not once per question.
+    _permissions_checked: bool = PrivateAttr(default=False)
     _tool_id: int = PrivateAttr(default=35)  # Default tool ID
     _user_token: Optional[str] = PrivateAttr(default=None)  # For OBO authentication
     _group_id: Optional[str] = PrivateAttr(
@@ -313,22 +336,25 @@ class GenieTool(BaseTool):
                             f"Token client_id: {payload.get('client_id', 'No client_id found')}"
                         )
 
-                        # Check if token has required scopes
-                        token_scopes = payload.get("scope", "").split()
+                        # A scope list is only a hint: "all-apis" (a CLI or U2M
+                        # token) covers Genie, and a token without a scope claim is
+                        # judged by the call below, not by its claims.
+                        token_scopes = str(payload.get("scope") or "").split()
                         required_scopes = ["sql", "dashboards.genie"]
                         missing_scopes = [
                             scope
                             for scope in required_scopes
                             if scope not in token_scopes
                         ]
-
-                        if missing_scopes:
-                            logger.error(f"❌ MISSING SCOPES: {missing_scopes}")
-                            logger.error(
-                                "❌ SOLUTION: User needs to re-authorize app or token needs refresh"
+                        if (
+                            token_scopes
+                            and "all-apis" not in token_scopes
+                            and missing_scopes
+                        ):
+                            logger.warning(
+                                "Token scopes lack %s; the Genie call may be refused",
+                                missing_scopes,
                             )
-                        else:
-                            logger.info("✅ All required scopes present in token")
 
                     except Exception as jwt_error:
                         logger.warning(f"Could not decode JWT token: {jwt_error}")
@@ -383,18 +409,14 @@ class GenieTool(BaseTool):
             if not headers:
                 raise Exception("No authentication headers available")
 
-            # Test token permissions before proceeding
-            try:
-                has_permissions = await self._test_token_permissions(
-                    headers, workspace_url
-                )
-                if not has_permissions:
-                    raise Exception("Token lacks necessary permissions for Genie API")
-                else:
-                    logger.info("Token permissions validated successfully")
-            except Exception as perm_error:
-                logger.error(f"Permission validation failed: {perm_error}")
-                # Continue anyway, but log the issue
+            # Probe the token once per tool (diagnostic only: the run continues).
+            if not self._permissions_checked:
+                self._permissions_checked = True
+                try:
+                    if not await self._test_token_permissions(headers, workspace_url):
+                        logger.warning("Genie permission probe failed; continuing")
+                except Exception as perm_error:
+                    logger.warning(f"Permission validation failed: {perm_error}")
 
             if self._current_conversation_id:
                 # Continue existing conversation
@@ -898,7 +920,7 @@ Avoid broad questions like "show me all data" — use filters and aggregations t
                 return "Error connecting to Databricks Genie API. Please check your network connection and authentication configuration."
 
             except aiohttp.ClientResponseError as e:
-                return f"HTTP Error {e.status} when connecting to Databricks Genie API. Please verify your API token and permissions."
+                return _http_error_answer(e.status, self._space_id)
 
         except Exception as e:
             error_msg = f"Error executing Genie request: {str(e)}"
