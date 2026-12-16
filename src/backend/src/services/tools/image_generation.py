@@ -126,12 +126,15 @@ class ImageGenerationTool(BaseTool):
         elif first.get("b64_json"):
             b64 = first["b64_json"]
             # The agent gets a truncated marker; the full payload would swamp the
-            # context. Callers that need the bytes read them off the trace event.
+            # context. It is not kept anywhere else either: the tool result (and so
+            # its trace event) carries only this preview and the size.
             result["image_b64_preview"] = b64[:_B64_PREVIEW_CHARS]
             result["image_b64_bytes"] = len(b64)
             result["note"] = (
-                "Image returned inline as base64 and truncated here. "
-                "The full payload is on the tool-result event."
+                "The endpoint returned the image inline as base64; only the first "
+                f"{_B64_PREVIEW_CHARS} characters are kept, so the image itself is "
+                "not available from this result. Use a model or endpoint that "
+                "returns an image URL to get the image."
             )
         else:
             return "The endpoint returned an image in an unrecognized shape."
