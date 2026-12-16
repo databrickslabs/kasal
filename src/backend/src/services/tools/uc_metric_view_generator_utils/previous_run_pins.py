@@ -32,15 +32,17 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from src.services.tools.metric_view_utils.dax_preclean import preclean_dax
-from src.services.tools.metric_view_utils.drift.fingerprint import dax_fingerprint
+from src.services.tools.metric_view_utils import window_specs
+from src.services.tools.metric_view_utils.drift.fingerprint import (
+    dax_fingerprint,
+    dax_fingerprint_forms,
+)
 from src.services.tools.metric_view_utils.raw_fields import (
     as_int,
     as_list,
     as_map,
     opt_float,
 )
-from src.services.tools.metric_view_utils import window_specs
 from src.services.tools.metric_view_utils.translation_source import REUSED_PIN_COMMENT
 
 if TYPE_CHECKING:
@@ -138,8 +140,8 @@ def _as_dict(value: object) -> dict[str, object]:
 
 def _current_dax(measures: object) -> dict[str, tuple[int, set[str]]]:
     """Per PBI measure name of this run: how many distinct DAX texts it has, and the fingerprints
-    the translated DAX may carry. The translator stores the DAX after ``preclean_dax`` (variables
-    inlined), and prior-year measures store the raw text, so both forms are accepted."""
+    the translated DAX may carry (``dax_fingerprint_forms``: the current form and the one
+    views deployed before the fingerprint included ``preclean_dax`` carry)."""
     raw: dict[str, set[str]] = {}
     for m in as_list(measures):
         entry = as_map(m)
@@ -156,8 +158,7 @@ def _current_dax(measures: object) -> dict[str, tuple[int, set[str]]]:
     for name, texts in raw.items():
         forms: set[str] = set()
         for text in texts:
-            forms.add(dax_fingerprint(text))
-            forms.add(dax_fingerprint(preclean_dax(text)))
+            forms |= dax_fingerprint_forms(text)
         out[name] = (len(texts), forms - {""})
     return out
 

@@ -6,14 +6,23 @@ record of the source DAX a changed measure is indistinguishable from an unchange
 one. The generator stamps ``dax#<8 hex>`` into each DAX-translated measure's comment;
 the drift monitor recomputes it from the live DAX and compares.
 
-The hash is over a NORMALISED DAX string — comments stripped, whitespace collapsed,
-case folded outside string literals — so re-formatting a measure in PBI Desktop is
-not reported as drift. Only a change to what the DAX computes is.
+The hash is over a NORMALISED DAX string — first ``preclean_dax`` (comments,
+``BLANK()``, date-window scaffolding variables), then whitespace collapsed and case
+folded outside string literals — so re-formatting a measure in PBI Desktop is not
+reported as drift. Only a change to what the DAX computes is.
+
+The preclean is part of the fingerprint because the two sides see different text:
+the generator stamps the DAX the translator kept (already precleaned), the drift
+monitor hashes the raw DAX Power BI returns. ``preclean_dax`` is idempotent, so
+running it on both makes them agree; without it every measure with a
+``var std = CALCULATE([F_Start_date])`` prefix or a ``BLANK()`` read as changed.
 """
 
 import hashlib
 import re
 from typing import Optional
+
+from src.services.tools.metric_view_utils.dax_preclean import preclean_dax
 
 FINGERPRINT_PREFIX = "dax#"
 _FINGERPRINT_RE = re.compile(r"\bdax#([0-9a-f]{8})\b")
@@ -49,13 +58,30 @@ def normalize_dax(dax: str) -> str:
     return re.sub(r"\s*([(),=<>+\-*/&|\[\]{}])\s*", r"\1", joined)
 
 
-def dax_fingerprint(dax: str) -> str:
-    """``dax#<8 hex>`` for a DAX expression, or "" when there is no DAX."""
-    norm = normalize_dax(dax)
+def _hash(norm: str) -> str:
     if not norm:
         return ""
     digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:8]
     return f"{FINGERPRINT_PREFIX}{digest}"
+
+
+def dax_fingerprint(dax: str) -> str:
+    """``dax#<8 hex>`` for a DAX expression, or "" when there is no DAX.
+
+    The one fingerprint both the generator (stamping) and the drift monitor
+    (comparing) use: raw or already-precleaned DAX give the same value.
+    """
+    return _hash(normalize_dax(preclean_dax(dax or "")))
+
+
+def dax_fingerprint_forms(dax: str) -> set[str]:
+    """Every fingerprint a deployed measure built from ``dax`` may carry.
+
+    The current one, plus the pre-preclean form (``normalize_dax`` alone) that
+    views deployed before the fingerprint included the preclean were stamped
+    with — those must still read as unchanged.
+    """
+    return {dax_fingerprint(dax), _hash(normalize_dax(dax or ""))} - {""}
 
 
 def extract_fingerprint(comment: Optional[str]) -> Optional[str]:

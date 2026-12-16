@@ -19,7 +19,10 @@ Every measure on either side ends up in exactly one bucket:
 from dataclasses import dataclass, field
 from typing import Optional
 
-from src.services.tools.metric_view_utils.drift.fingerprint import dax_fingerprint
+from src.services.tools.metric_view_utils.drift.fingerprint import (
+    dax_fingerprint,
+    dax_fingerprint_forms,
+)
 from src.services.tools.metric_view_utils.drift.matcher import (
     BaselineMeasure,
     MatchResult,
@@ -68,8 +71,9 @@ def classify(match: MatchResult, pbi: list[PbiMeasure]) -> list[MeasureDrift]:
     for original, hits in match.matched.items():
         p = by_name[original]
         current_fp = dax_fingerprint(p.dax)
+        accepted = dax_fingerprint_forms(p.dax)
         for b in hits:
-            out.append(_matched_drift(p, b, current_fp))
+            out.append(_matched_drift(p, b, current_fp, accepted))
 
     for p in match.unmatched_pbi:
         view = next(
@@ -119,9 +123,11 @@ def classify(match: MatchResult, pbi: list[PbiMeasure]) -> list[MeasureDrift]:
     return out
 
 
-def _matched_drift(p: PbiMeasure, b: BaselineMeasure, current_fp: str) -> MeasureDrift:
+def _matched_drift(
+    p: PbiMeasure, b: BaselineMeasure, current_fp: str, accepted: set[str]
+) -> MeasureDrift:
     if b.fingerprint:
-        status = UNCHANGED if b.fingerprint == current_fp else CHANGED
+        status = UNCHANGED if b.fingerprint in accepted else CHANGED
     else:
         status = LEGACY
     return MeasureDrift(
