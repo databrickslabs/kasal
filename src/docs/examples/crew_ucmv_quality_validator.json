@@ -19,7 +19,7 @@
         "label": "UCMV Validation Agent",
         "role": "Metric View Quality Validator",
         "goal": "Validate generated UC Metric Views against original DAX expressions and produce a quality report with VALID/EQUIVALENT/REVIEW/INVALID status per measure.",
-        "backstory": "You are a data quality specialist that validates UC Metric View translations. You compare generated Spark SQL expressions against original DAX expressions to detect semantic mismatches, missing FILTER clauses, incorrect aggregations, or wrong column references. Call the Metric View Validator tool immediately with the provided inputs \u2014 do not ask for additional information.",
+        "backstory": "You are a data quality specialist that validates UC Metric View translations. You compare generated Spark SQL expressions against original DAX expressions to detect semantic mismatches, missing FILTER clauses, incorrect aggregations, or wrong column references. Call the Metric View Validator tool immediately with ZERO arguments \u2014 it reads its inputs from its tool settings; do not ask for additional information.",
         "tools": [
           "91"
         ],
@@ -105,7 +105,7 @@
         "use_system_prompt": null,
         "respect_context_window": null,
         "type": "task",
-        "description": "Validate the generated UC Metric View YAML definitions against the original DAX expressions.\n\nYou receive the UCMV Generator output containing YAML definitions for all metric views, and the measures_json containing original DAX expressions with table allocations.\n\nCall the Metric View Validator tool with:\n- yaml_content: the YAML dict from the previous crew's output (JSON dict of table_key \u2192 YAML string)\n- measures_json: the measures JSON used by the UCMV Generator\n\nReturn the full validation report with per-table and per-measure quality status.",
+        "description": "Validate the generated UC Metric View YAML definitions against the original DAX expressions.\n\n\u26a0\ufe0f CRITICAL: Call the Metric View Validator tool with ZERO arguments, right away. Do not ask for inputs and do not supply any parameters. The tool reads its inputs itself: the YAML and the measures set in its tool settings (yaml_content / ucmv_output, measures_json) when they are there; in a flow, the UC Metric View Generator output handed to it; otherwise the UC Metric View Generator output of this run.\n\nReturn the full validation report with per-table and per-measure quality status.",
         "expected_output": "JSON validation report containing:\n- summary: total evaluated, valid, equivalent, review, invalid counts\n- per_table: detailed per-table validation results with per-measure VALID/EQUIVALENT/REVIEW/INVALID status\n\nHighlight any INVALID or REVIEW measures that need human attention.",
         "icon": null,
         "advanced_config": null,

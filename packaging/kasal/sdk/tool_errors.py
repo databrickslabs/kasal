@@ -46,7 +46,10 @@ counts. An answer that the trace holds only in part cannot be read, and
 ``trace_tool_answers`` says so instead of passing over it.
 
 A failure is only detectable when the tool's answer arrives as JSON. An agent
-that paraphrases its tool's answer into prose leaves nothing to recognise.
+that paraphrases its tool's answer into prose leaves nothing to recognise. A
+run that called no tool at all leaves no answer either; ``tool_calls`` reads
+that from the trace (a warning, and a failure for a crew whose only task
+answers with its tool's result).
 """
 
 from __future__ import annotations

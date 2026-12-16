@@ -88,6 +88,20 @@ _MAX_QUOTED = 200
 
 Wanted = Callable[[Mapping[str, Any]], bool]
 
+#: Inputs a tool was handed and may echo in its answer (the UCMV Genie Config
+#: Generator answers with its ``ucmv_output``). What is under them is the answer
+#: of an earlier step, not of this run: a Genie config run once wrote the
+#: deployer's views as its own ``deployed_views.json``.
+_ECHOED_INPUTS = frozenset(
+    {
+        "ucmv_output",
+        "yaml_specs_json",
+        "report_references_json",
+        "report_references_override",
+        "visual_mappings_json",
+    }
+)
+
 
 def _find(value: Any, wanted: Wanted, depth: int = 0) -> Mapping[str, Any] | None:
     if depth > _MAX_JSON_DEPTH:
@@ -98,7 +112,9 @@ def _find(value: Any, wanted: Wanted, depth: int = 0) -> Mapping[str, Any] | Non
     if isinstance(value, Mapping):
         if wanted(value):
             return value
-        children: Iterable[Any] = value.values()
+        children: Iterable[Any] = [
+            child for key, child in value.items() if key not in _ECHOED_INPUTS
+        ]
     elif isinstance(value, (list, tuple)):
         children = value
     else:

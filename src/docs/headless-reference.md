@@ -445,6 +445,8 @@ A crew's result is its tool's answer. A flow's result is the answer of its last 
 
 A run with a tool error, a partial read or a held-back file is reported as `FAILED` and the command exits with code 1. A tool error, a warning or a partial read can only be found when the tool's answer arrives as JSON. An agent that rewrites the answer in its own words hides it.
 
+A run in which no tool was called has no answer to read. When its traces show the agents at work and no tool call, while its crews list tools, the command prints `warning: <run>: no tool was called: …` and carries it into `--json` and the summary row. A crew run whose only task answers with its tool's result (`result_as_answer`) exists to call that tool, so there it is a failure: the run is `FAILED` with `no tool was called` as the reason. The standalone validator once ended `COMPLETED` with the agent's request for its inputs as the answer.
+
 ### Warnings and a partial read
 
 A tool that did its work, but not all of it, says so in its answer. Both fields are read where the errors are read: in the run's result, then in the answers of the tool calls in its traces.

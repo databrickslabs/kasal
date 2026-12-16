@@ -372,7 +372,14 @@ def finish_database_work(
     "Cannot operate on a closed database". Pending tasks drain first, then the
     engines are disposed. Both steps are time-bounded and best-effort: a hang
     here must never block the run's result.
+
+    The queued-logs writer is stopped first: it loops until told to stop, so it
+    would only ever end by the drain timeout. A task still pending after the
+    drain is cancelled AND given the loop to unwind; left as it was, the loop
+    closed under it and the interpreter printed "Task was destroyed but it is
+    pending!" (``logs_writer_loop``) at the end of every crew run.
     """
+    _stop_logs_writer(loop)
     pending = asyncio.all_tasks(loop)
     if pending:
         try:
@@ -384,6 +391,7 @@ def finish_database_work(
             )
         except asyncio.TimeoutError:
             logger.debug("Teardown: pending work still running after drain timeout")
+            _unwind_cancelled(loop)
     try:
         loop.run_until_complete(
             asyncio.wait_for(dispose_engines(), timeout=dispose_timeout)
@@ -393,3 +401,24 @@ def finish_database_work(
     except Exception:
         # Best-effort teardown: a failed dispose must never block the run's result.
         logger.debug("Teardown: engine dispose failed", exc_info=True)
+
+
+def _stop_logs_writer(loop: asyncio.AbstractEventLoop, timeout: float = 6.0) -> None:
+    """Stop this loop's queued-logs writer, so its last batch lands; best-effort."""
+    from src.services.execution.logs.writer_task import LogWriterTask
+
+    try:
+        loop.run_until_complete(
+            asyncio.wait_for(LogWriterTask.stop_writer(), timeout=timeout)
+        )
+    except Exception:  # noqa: BLE001 — teardown never blocks the run's result
+        logger.debug("Teardown: logs writer not stopped cleanly", exc_info=True)
+
+
+def _unwind_cancelled(loop: asyncio.AbstractEventLoop, timeout: float = 1.0) -> None:
+    """Cancel what is still pending and let it run its cancellation, bounded."""
+    left = [task for task in asyncio.all_tasks(loop) if not task.done()]
+    for task in left:
+        task.cancel()
+    if left:
+        loop.run_until_complete(asyncio.wait(left, timeout=timeout))

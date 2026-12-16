@@ -70,6 +70,12 @@ def test_init_writes_the_settings_file_and_the_examples(
     assert sorted(p.name for p in (scaffold / "flows").iterdir()) == sorted(
         p.name for p in examples.glob("flow_*.json")
     )
+    # The sample data an example crew names (the Genie configuration of the
+    # IOM004 example) is copied too, beside the definitions.
+    assert sorted(p.name for p in (scaffold / cli.REFERENCE_FOLDER).iterdir()) == [
+        "genie_space_config_example_iom004.json",
+        "pbi_report_references_pe002_demo.json",
+    ]
     assert ".kasal/" in (scaffold / ".gitignore").read_text()
     out = capsys.readouterr().out
     assert "kasal validate" in out and "kasal run config" in out

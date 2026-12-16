@@ -77,7 +77,7 @@
         "response_template": null, "allow_code_execution": null, "code_execution_mode": null,
         "max_retry_limit": null, "use_system_prompt": null, "respect_context_window": null,
         "type": "task",
-        "description": "Generate UC Metric View YAML definitions.\n\n⚠️ CRITICAL: Call the UC Metric View Generator tool with ZERO arguments. The tool reads ALL configuration from its pre-configured tool settings. Do not invent or supply any parameters.\n\nReturn the full JSON output from the tool — it will be automatically passed to the next step.",
+        "description": "Generate UC Metric View YAML definitions.\n\n⚠️ CRITICAL: Call the UC Metric View Generator tool with ZERO arguments. The tool reads ALL configuration from its pre-configured tool settings. Do not invent or supply any parameters.\n\nReturn the full JSON output from the tool.",
         "expected_output": "JSON object containing:\n- yaml: dict of table_key → YAML definition string\n- sql: dict of table_key → deploy SQL string\n- stats: summary of generated views\n\nReturn the complete raw JSON output.",
         "icon": null, "advanced_config": null,
         "config": {
@@ -114,7 +114,7 @@
         "label": "Metric View Deployer Agent",
         "role": "Databricks Platform Engineer",
         "goal": "Deploy UC Metric View definitions to the Databricks workspace.",
-        "backstory": "You are a Databricks platform engineer. You deploy UC Metric View YAML definitions to Unity Catalog. Call the Metric View Deployer tool immediately with ZERO arguments — the YAML specs are automatically injected from the previous step's output.",
+        "backstory": "You are a Databricks platform engineer. You deploy UC Metric View YAML definitions to Unity Catalog. Call the Metric View Deployer tool immediately with ZERO arguments — it deploys the YAML specs set in its tool settings.",
         "tools": ["88"],
         "tool_configs": null,
         "agentId": "agent-mv-deployer-001",
@@ -154,7 +154,7 @@
         "response_template": null, "allow_code_execution": null, "code_execution_mode": null,
         "max_retry_limit": null, "use_system_prompt": null, "respect_context_window": null,
         "type": "task",
-        "description": "Deploy the UC Metric View definitions generated in the previous step to Databricks.\n\n⚠️ CRITICAL: Call the Metric View Deployer tool with ZERO arguments. The YAML/SQL specs are automatically injected from the UC Metric View Generator output. Do not invent or supply any parameters.\n\nReturn the full deployment status JSON.",
+        "description": "Deploy the UC Metric View definitions generated in the previous step to Databricks.\n\n⚠️ CRITICAL: Call the Metric View Deployer tool with ZERO arguments. It deploys the YAML/SQL specs set in its tool settings (yaml_specs_json). Do not invent or supply any parameters.\n\nReturn the full deployment status JSON.",
         "expected_output": "JSON object containing:\n- deployment_results: per-view status (deployed/updated/error)\n- summary: { total, deployed, updated, errors, dry_run }\n\nAll views should show status 'deployed' or 'updated'. Return the complete JSON.",
         "icon": null, "advanced_config": null,
         "config": {
@@ -231,7 +231,7 @@
         "response_template": null, "allow_code_execution": null, "code_execution_mode": null,
         "max_retry_limit": null, "use_system_prompt": null, "respect_context_window": null,
         "type": "task",
-        "description": "Deploy a Databricks Genie Space on top of the UC Metric Views deployed in the previous step.\n\n⚠️ CRITICAL: Call the Genie Space Generator tool with ZERO arguments. The metric view table names are automatically injected from the UC Metric View Generator output. Do not invent or supply any parameters.\n\nBefore running: configure the Genie Space Generator tool settings (space title, warehouse, catalog, schema, instructions, sample questions).",
+        "description": "Deploy a Databricks Genie Space on top of the UC Metric Views deployed in the previous step.\n\n⚠️ CRITICAL: Call the Genie Space Generator tool with ZERO arguments. It uses the metric views set in its tool settings (ucmv_output or additional_tables). Do not invent or supply any parameters.\n\nBefore running: configure the Genie Space Generator tool settings (space title, warehouse, catalog, schema, instructions, sample questions).",
         "expected_output": "JSON object with:\n- space_id: the Genie Space ID\n- url: direct link to the space in your workspace\n- operation: 'created' or 'updated'\n- table_count: number of metric view tables added\n\nShare the URL so the user can open the space immediately.",
         "icon": null, "advanced_config": null,
         "config": {

@@ -17,9 +17,11 @@ from src.services.flow_builder.modules.handoff_json import (
     UCMV_HANDOFF_KEYS,
     extract_first_json_object,
     handoff_config,
+    keyed_handoff,
     ucmv_output_payload,
     wants_ucmv_output,
 )
+from src.services.flow_builder.modules.skip_placeholder import skip_placeholder
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
     tasks_for_review,
@@ -1631,27 +1633,14 @@ class FlowMethodFactory:
                                         )
                                     continue
 
-                                # Visual mappings (has 'visual_mappings' or 'visual_mappings_json') → visual_mappings_json
-                                if "visual_mappings_json" in cfg and (
-                                    "visual_mappings" in prev_data
-                                    or "visual_mappings_json" in prev_data
-                                ):
-                                    if not cfg.get("visual_mappings_json") or cfg[
-                                        "visual_mappings_json"
-                                    ] in (None, "null", ""):
-                                        raw_mappings = prev_data.get(
-                                            "visual_mappings_json"
-                                        ) or _json.dumps(
-                                            prev_data.get("visual_mappings", [])
-                                        )
-                                        cfg["visual_mappings_json"] = (
-                                            raw_mappings
-                                            if isinstance(raw_mappings, str)
-                                            else _json.dumps(raw_mappings)
-                                        )
-                                        injected_count += 1
+                                # Visual mappings → visual_mappings_json; report
+                                # references ('reports') → report_references_json.
+                                matched, keys = keyed_handoff(cfg, prev_data)
+                                if matched:
+                                    injected_count += len(keys)
+                                    for _key in keys:
                                         logger.info(
-                                            f"📥 Injected visual_mappings_json from {source_label} into {tool_name}"
+                                            f"📥 Injected {_key} from {source_label} into {tool_name}"
                                         )
                                     continue
 
@@ -1962,12 +1951,8 @@ class FlowMethodFactory:
                         logger.warning(
                             "  ⚠️ No checkpoint output found, returning placeholder"
                         )
-                        # Create a placeholder output to allow flow to continue
-                        result_output = {
-                            "status": "skipped",
-                            "crew_name": crew_name,
-                            "message": f"Crew '{crew_name}' was skipped during checkpoint resume",
-                        }
+                        # A placeholder lets the flow continue; it is no answer.
+                        result_output = skip_placeholder(crew_name)
 
                 # Store in state for downstream propagation
                 if hasattr(self, "state"):
@@ -2025,12 +2010,8 @@ class FlowMethodFactory:
                         logger.warning(
                             "  ⚠️ No checkpoint output found and no previous_output, returning placeholder"
                         )
-                        # Create a placeholder output to allow flow to continue
-                        result_output = {
-                            "status": "skipped",
-                            "crew_name": crew_name,
-                            "message": f"Crew '{crew_name}' was skipped during checkpoint resume",
-                        }
+                        # A placeholder lets the flow continue; it is no answer.
+                        result_output = skip_placeholder(crew_name)
                 # Store in state to propagate to downstream crews
                 if hasattr(self, "state"):
                     self.state[method_name] = result_output

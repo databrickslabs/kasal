@@ -427,11 +427,15 @@ runs:
         warehouse_id: ${var:warehouse_id}
 
   # The dashboard as a flow, for a review before it is made: report visuals -> mapping to
-  # metric views -> AI/BI dashboard. It maps the visuals to the metric views of the latest
-  # `generate` (or `pipeline`) run in this project's data folder, so run one of those first:
-  # on its own the mapping step answers "No ucmv_output available". It stops twice for
-  # approval (after the report is read, and after the mapping); with auto_approve: false an
-  # in-process run ends at the first stop. Use it with `dashboard: false` on `deploy`.
+  # metric views -> AI/BI dashboard. The report step answers with the tool's JSON
+  # (result_as_answer), which the flow hands to the mapper as report_references_json. The
+  # mapper takes the metric views from the latest UC Metric View Generator answer stored in
+  # this project's data folder (.kasal/): whichever run last generated them (`generate`,
+  # `pipeline`, `plus_validation`), so run one of those first; with none the mapping step
+  # answers "No ucmv_output available". It names the views in `catalog`.`schema_name` below,
+  # so point those at the schema they were deployed to. It stops twice for approval (after
+  # the report is read, and after the mapping); with auto_approve: false an in-process run
+  # ends at the first stop. Use it with `dashboard: false` on `deploy`.
   dashboard:
     definition: flows/flow_pbi_to_dashboard_pipeline.json
     crews:
@@ -442,6 +446,8 @@ runs:
     timeout_minutes: 45
     tool_configs:
       Power BI Report References Tool:
+        result_as_answer: true
+        output_format: json
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         report_id: ${var:report_id}

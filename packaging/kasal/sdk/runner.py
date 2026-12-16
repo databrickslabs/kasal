@@ -119,6 +119,7 @@ from kasal.sdk.staging import (
     rebased,
 )
 from kasal.sdk.summary import Summary
+from kasal.sdk.tool_calls import no_tool_call
 from kasal.sdk.tool_errors import trace_tool_answers
 from kasal.sdk.transport import TransportError
 from kasal.sdk.validation import Problem, select_runs, trust_problems, validate
@@ -409,7 +410,9 @@ async def _attempt(context: _Context, spec: RunSpec) -> RunOutcome:
         emit(f"{name}: not started — {message}")
         return RunOutcome(spec.name, "", NOT_STARTED, message, ())
     emit(f"{name}: started as {execution_id}")
-    return await _finish(context, spec, definition, execution_id, folder, secrets)
+    return await _finish(
+        context, spec, definition, execution_id, folder, secrets, crews
+    )
 
 
 def _refusal_text(refusal: BaseException) -> str:
@@ -647,6 +650,7 @@ async def _finish(
     execution_id: str,
     folder: Path,
     own: Sequence[str],
+    crews: Sequence[Definition] = (),
 ) -> RunOutcome:
     """Wait for the run, write its output, and say how it ended.
 
@@ -739,11 +743,14 @@ async def _finish(
             own_failures.append(f"the output was not written: {refused}")
         else:
             written = result.files
-            flagged = (result.tool_warnings, result.degraded)
-            for warning in result.tool_warnings:
+            silent, uncalled = no_tool_call(definition, crews, read.traces)
+            flagged = ((*result.tool_warnings, *silent), result.degraded)
+            for warning in flagged[0]:
                 emit(f"warning: {name}: {warning}")
             if result.tool_errors or result.skipped or result.degraded:
                 tool_failures.append(why_not_done(result))
+            elif uncalled and status == COMPLETED:
+                tool_failures.append(uncalled)
             elif spec.name in DASHBOARD_STEPS and status == COMPLETED:
                 tool_failures += step_failures(
                     required_tool_ids(definition),
