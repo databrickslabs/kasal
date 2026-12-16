@@ -3,6 +3,7 @@ from typing import Annotated, List, Sequence, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 
+from src.core.exceptions import KasalError
 from src.core.permissions import check_role_in_context
 from src.dependencies.providers import (
     GroupContextDep,
@@ -77,6 +78,8 @@ async def create_task(
 
     try:
         return await service.create_with_group(task_in, group_context)
+    except KasalError:
+        raise  # a refusal written for the client (e.g. 422 unknown agent)
     except Exception as e:
         logger.exception("Error creating task")
         raise HTTPException(status_code=500, detail="Error creating task") from e

@@ -6,6 +6,7 @@ from src.core.base_service import BaseService
 from src.models.task import Task
 from src.repositories.task_repository import TaskRepository
 from src.schemas.task import TaskCreate, TaskUpdate
+from src.services.catalog.references import require_agents
 from src.utils.sensitive_data_utils import mask_sensitive_fields
 from src.utils.user_context import GroupContext
 
@@ -365,6 +366,8 @@ class TaskService(BaseService[Task, TaskCreate]):
         # Convert empty agent_id to None for PostgreSQL compatibility
         if "agent_id" in task_data and task_data["agent_id"] == "":
             task_data["agent_id"] = None
+        # An unknown agent is the caller's mistake (422), not a database error.
+        await require_agents(self.session, [task_data.get("agent_id")], group_context)
 
         # Create task using repository (pass dict, not object)
         return await self.repository.create(task_data)

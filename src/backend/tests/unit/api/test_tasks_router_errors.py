@@ -17,6 +17,7 @@ from src.api.tasks_router import (
     update_task,
     update_task_full,
 )
+from src.core.exceptions import UnprocessableEntityError
 from src.schemas.task import TaskCreate, TaskUpdate
 from src.utils.user_context import GroupContext
 
@@ -43,6 +44,17 @@ class TestCreateTaskErrorPath:
         with pytest.raises(HTTPException) as exc_info:
             await create_task(task_in, service=svc, group_context=gc("admin"))
         assert exc_info.value.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_unknown_agent_stays_a_422(self):
+        """A refusal written for the client is not rewrapped as a 500."""
+        svc = AsyncMock()
+        svc.create_with_group = AsyncMock(
+            side_effect=UnprocessableEntityError(detail="Unknown agent id(s): ['x']")
+        )
+        task_in = TaskCreate(name="T", description="d", expected_output="o")
+        with pytest.raises(UnprocessableEntityError):
+            await create_task(task_in, service=svc, group_context=gc("admin"))
 
 
 class TestListTasksErrorPath:
