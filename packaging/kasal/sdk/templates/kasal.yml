@@ -217,6 +217,9 @@ runs:
     # After a real deploy, the same command builds the AI/BI dashboard of the report: the
     # runs dashboard_report, dashboard_mapping and dashboard_publish below follow this one,
     # as the product's Import BI does in one action. A dry run builds none (and says so).
+    # When only some views deploy, this run is FAILED (exit 1) but the dashboard is still
+    # built from the views that did; coverage.md names the views that did not, and why.
+    # With no view deployed there is no dashboard.
     # They have no approval gate; to review the mapping first, set this to false and run
     # the `dashboard` flow at the end of this file.
     dashboard: true

@@ -242,7 +242,7 @@ A run name starts with a letter or digit and holds only letters, digits, `.`, `_
 | `model` | Text | Empty | The run-level model of this run; wins over the top-level `model` |
 | `auto_approve` | `true` or `false` | `false` | Flow only: approve each approval gate as it is reached |
 | `timeout_minutes` | Whole number above zero | `120` | After this the server is asked to stop the run and the run ends as `TIMED_OUT` |
-| `dashboard` | `true` or `false` | `false` | On the run of the Metric View Deployer: when it deploys for real (`dry_run` not true), the runs `dashboard_report`, `dashboard_mapping` and `dashboard_publish` of the file follow it in the same command, unless the command line names them itself. A dry run adds none and prints why. The scaffold's `deploy` sets `true`. See [build the dashboard in the same command](./powerbi/03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command) |
+| `dashboard` | `true` or `false` | `false` | On the run of the Metric View Deployer: when it deploys for real (`dry_run` not true), the runs `dashboard_report`, `dashboard_mapping` and `dashboard_publish` of the file follow it in the same command, unless the command line names them itself. A dry run adds none and prints why. A deploy that creates part of the views stays `FAILED` (exit code 1), and the three runs still follow it, given the views it did create (`.failed/deployed_views.json`, for this command only); `coverage.md` and the dashboard line name the views not deployed. When it created none, or timed out before the deployer answered, they are skipped and the command says why. The scaffold's `deploy` sets `true`. See [build the dashboard in the same command](./powerbi/03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command) |
 
 The rules for `tool_configs` are:
 
@@ -500,7 +500,7 @@ A run writes to `<output folder>/<run name>/`. The files there are the outputs o
 | `report.md` | The migration report | The generator's live answer |
 | `review.csv` | One row per measure with status and reason | The generator's live answer |
 | `scope.csv` | The report-scope decision per object | The generator's live answer |
-| `deployed_views.json` | The views a real deploy created: `deployment_results` (each with its full `view_name`) and `yaml`, for the views whose status is `deployed` or `deployed_grants_incomplete`. Not written for a dry run. Feeds `ucmv_output` of the PBI Visual-UCMV Mapper | The Metric View Deployer's answer |
+| `deployed_views.json` | The views a real deploy created: `deployment_results` (each with its full `view_name`) and `yaml`, for the views whose status is `deployed` or `deployed_grants_incomplete`. Not written for a dry run. Feeds `ucmv_output` of the PBI Visual-UCMV Mapper. A deploy that failed with some views created writes it to `.failed/`, and the dashboard runs of the same command read it from there | The Metric View Deployer's answer |
 | `report_references.json` | The report's pages and visuals. Feeds `report_references_json` of the mapper | The Power BI Report References Tool's answer with `output_format: json` |
 | `visual_mappings.json` | Each visual and the view it maps to (`ucmv_view` null: maps to none). Feeds `visual_mappings_json` of the Databricks Dashboard Creator | The mapper's answer |
 | `dashboard.json` | The dashboard: id, URL, name, `parent_path`, `path`, whether it was published, and the coverage per visual and page | The creator's answer |

@@ -200,6 +200,8 @@ The coverage report is this tool's own deliverable. It is not part of the migrat
 
 In the app, the result dialog of a run offers the report as a file: **Dashboard coverage report** downloads `<dashboard title>_dashboard_coverage.md`, next to **Dashboard YAML**. The button is there when the Dashboard Creator's output is the result of the run: a run of the Dashboard Creator crew, or a flow that ends with it. A flow that ends with another crew shows that crew's result; read `coverage_report` in the Dashboard Creator task's output in the run's trace instead.
 
+Headless (`kasal run … deploy` with `dashboard: true`), the coverage is written to `out/dashboard_publish/coverage.md`. When the deploy created only part of the metric views, the dashboard is still built from those, and the SDK appends a section **Metric views not deployed** to that file: each view the deploy did not create, with the deployer's reason. The tool itself is unchanged and is not told about them; a visual that reads only a missing view comes out of the mapper unmapped, as in the app. See [build the dashboard in the same command](./03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command).
+
 The same section can be added to a migration report in code. `metric_view_utils/report_emitter.py` renders the coverage as a "Dashboard Rebuild Coverage" section (per page, per visual, bookmarks and drill-through, screenshot differences), and `emit_migration_report(..., dashboard=<this tool's output>)` appends it. No tool calls it that way today.
 
 ---
