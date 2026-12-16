@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
 import pytest
 
-from src.core.exceptions import KasalError
+from src.core.exceptions import BadRequestError, KasalError
 from src.schemas.execution import CrewConfig, ExecutionStatus
 from src.services.execution.service import ExecutionService
 from src.services.flow_builder.flow_service import FlowService
@@ -290,18 +290,18 @@ class TestRunCrewExecutionFlow:
         assert result == {"status": "running"}
 
     @pytest.mark.asyncio
-    async def test_other_execution_type_uses_thread_pool(self):
+    async def test_other_execution_type_is_refused_not_stubbed(self):
         config = make_crew_config(execution_type="custom")
         with patch("src.services.execution.service.KasalExecutionService"):
-            with patch.object(ExecutionService, "_thread_pool") as pool:
-                pool.submit = Mock(return_value=Mock())
-                result = await ExecutionService.run_crew_execution(
-                    execution_id="exec-4",
-                    config=config,
-                    execution_type="custom",
-                )
-        assert result["execution_id"] == "exec-4"
-        assert result["status"] == ExecutionStatus.RUNNING.value
+            with patch("src.services.execution.service.ExecutionStatusService") as ess:
+                ess.update_status = AsyncMock(return_value=True)
+                with pytest.raises(BadRequestError):
+                    await ExecutionService.run_crew_execution(
+                        execution_id="exec-4",
+                        config=config,
+                        execution_type="custom",
+                    )
+        assert ess.update_status.await_args.kwargs["status"] == "failed"
 
     @pytest.mark.asyncio
     async def test_error_updates_status_to_failed_and_reraises(self):

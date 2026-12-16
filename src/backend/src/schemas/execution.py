@@ -39,6 +39,25 @@ class ExecutionNameGenerationResponse(BaseModel):
     name: str = Field(..., description="Generated execution name")
 
 
+#: The wire values of the three execution paths (frozen: persisted in
+#: ``execution_history``). See ``services/execution/CLAUDE.md``.
+EXECUTION_TYPES = ("crew", "flow", "agent")
+
+
+def known_execution_type(value: Optional[str]) -> Optional[str]:
+    """One of the three paths, lower-cased (the hub compares lower-case).
+
+    An unknown type used to fall through to a stub that marked the run
+    COMPLETED with a made-up result. ``None`` keeps meaning "crew".
+    """
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if normalized not in EXECUTION_TYPES:
+        raise ValueError(f"execution_type must be one of {', '.join(EXECUTION_TYPES)}")
+    return normalized
+
+
 class CrewConfig(BaseModel):
     """Pydantic schema for CrewAI crew execution configuration.
 
@@ -107,7 +126,11 @@ class CrewConfig(BaseModel):
         None, description="LLM provider to use (openai, anthropic, etc)"
     )
     execution_type: Optional[str] = Field(
-        "crew", description="Type of execution (crew or flow)"
+        "crew",
+        description=(
+            "Which path runs it: 'crew' (Agent Builder), 'flow' (Flow Builder) "
+            "or 'agent' (Chat). Anything else is a 422."
+        ),
     )
     schema_detection_enabled: Optional[bool] = Field(
         True, description="Whether schema detection is enabled"
@@ -232,6 +255,8 @@ class CrewConfig(BaseModel):
             else:
                 agents[key] = value
         return agents
+
+    _check_execution_type = field_validator("execution_type")(known_execution_type)
 
     @model_validator(mode="after")
     def _resolve_execution_effort(self) -> "CrewConfig":

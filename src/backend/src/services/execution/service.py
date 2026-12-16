@@ -6,7 +6,6 @@ coordination between different execution engines.
 
 Key Features:
     - Asynchronous flow execution with job tracking
-    - Thread pool management for concurrent operations
     - Integration with CrewAI execution engine
     - Automatic execution name generation
     - Status monitoring and error handling
@@ -25,7 +24,6 @@ Example:
 """
 
 import asyncio
-import concurrent.futures
 import logging
 import uuid
 from datetime import datetime
@@ -49,7 +47,6 @@ from src.services.execution.stored_inputs import (
     mask_run_inputs,
     strip_run_credentials,
 )
-from src.utils.asyncio_utils import create_and_run_loop, run_in_thread_with_loop
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
@@ -62,12 +59,10 @@ class ExecutionService:
 
     This service provides the main interface for executing flows, managing
     execution lifecycles, and coordinating between different execution engines.
-    It maintains a thread pool for concurrent operations and tracks active
-    executions across the system.
+    It tracks active executions across the system.
 
     Attributes:
         executions: Class-level dictionary tracking all active executions
-        _thread_pool: Thread pool executor for concurrent operations (10 workers)
         execution_name_service: Service for generating descriptive execution names
         kasal_execution_service: Service for CrewAI-specific execution logic
 
@@ -77,9 +72,6 @@ class ExecutionService:
     """
 
     executions: Dict[str, Any] = {}
-
-    # Initialize the thread pool executor
-    _thread_pool = concurrent.futures.ThreadPoolExecutor(max_workers=10)
 
     def __init__(self, session: Optional[AsyncSession] = None) -> None:
         """Initialize the ExecutionService with required dependencies.
@@ -813,24 +805,12 @@ class ExecutionService:
                 )
                 return result
             else:
-                # For other execution types, use the standard thread pool approach
-                exec_logger.debug(
-                    f"[run_crew_execution] Using thread pool execution for {execution_type} job_id {execution_id}"
+                # CrewConfig rejects any other value with a 422; this is for a
+                # caller that builds the config in code. It used to start a
+                # stub that marked the run COMPLETED with a made-up result.
+                raise BadRequestError(
+                    detail=f"Unsupported execution_type '{execution_type}'"
                 )
-                ExecutionService._thread_pool.submit(
-                    run_in_thread_with_loop,
-                    ExecutionService._execute_crew,
-                    execution_id,
-                    config,
-                    execution_type,
-                )
-
-                # Return immediate response with execution details
-                return {
-                    "execution_id": execution_id,
-                    "status": ExecutionStatus.RUNNING.value,
-                    "message": f"{execution_type.capitalize()} execution started (logging may be incomplete)",
-                }
 
         except Exception as e:
             exec_logger.error(
@@ -944,72 +924,6 @@ class ExecutionService:
 
             # CRITICAL: Re-raise the exception so we can see what's happening
             raise
-
-    @staticmethod
-    def _execute_crew(
-        execution_id: str, config: CrewConfig, execution_type: str
-    ) -> None:
-        """
-        Execute a crew or flow with proper database updates.
-
-        Args:
-            execution_id: String ID for the execution
-            config: Configuration for the execution
-            execution_type: Type of execution (crew or flow)
-        """
-        exec_logger.info(f"Executing {execution_type} with ID {execution_id}")
-
-        result = None
-        success = False
-
-        try:
-            # NOTE: Databricks authentication is now handled via get_auth_context() in databricks_auth.py
-            # No need to set up environment variables here - each component uses unified auth
-
-            # Main execution logic would go here
-            # For non-crew executions, such as flows
-            if execution_type == "flow":
-                # Run flow execution
-                result = {"status": "completed", "message": "Flow execution completed"}
-            else:
-                # Generic execution handling
-                result = {
-                    "status": "completed",
-                    "message": f"{execution_type} execution completed",
-                }
-
-            # Mark as successful
-            success = True
-            exec_logger.info(
-                f"{execution_type.capitalize()} execution {execution_id} completed successfully"
-            )
-
-        except Exception as e:
-            exec_logger.error(
-                f"Error during {execution_type} execution {execution_id}: {str(e)}"
-            )
-            result = {"status": "failed", "error": str(e)}
-
-        finally:
-            # Update execution status in database using a new session
-            # We need a new session since this runs in a different thread
-            try:
-                # Use create_and_run_loop to properly manage the event loop
-                create_and_run_loop(
-                    ExecutionService._update_execution_status(
-                        execution_id,
-                        (
-                            ExecutionStatus.COMPLETED.value
-                            if success
-                            else ExecutionStatus.FAILED.value
-                        ),
-                        result,
-                    )
-                )
-            except Exception as update_error:
-                exec_logger.error(
-                    f"Error updating execution status: {str(update_error)}"
-                )
 
     @staticmethod
     async def _update_execution_status(

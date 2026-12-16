@@ -413,9 +413,9 @@ class TestExecutionServiceClassAttributes:
         assert hasattr(ExecutionService, "executions")
         assert isinstance(ExecutionService.executions, dict)
 
-    def test_thread_pool_exists(self):
-        """Test that _thread_pool class variable exists."""
-        assert hasattr(ExecutionService, "_thread_pool")
+    def test_thread_pool_is_gone(self):
+        """The stub executor's pool went with it."""
+        assert not hasattr(ExecutionService, "_thread_pool")
 
 
 # ============================================================================

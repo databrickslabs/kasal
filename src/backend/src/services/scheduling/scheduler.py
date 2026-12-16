@@ -13,7 +13,11 @@ from src.core.logger import LoggerManager
 from src.db.database_router import get_smart_db_session
 from src.models.schedule import Schedule
 from src.repositories.schedule_repository import ScheduleRepository
-from src.schemas.execution import CrewConfig, ExecutionNameGenerationRequest
+from src.schemas.execution import (
+    EXECUTION_TYPES,
+    CrewConfig,
+    ExecutionNameGenerationRequest,
+)
 from src.schemas.schedule import (
     ScheduleCreate,
     ScheduleCreateFromExecution,
@@ -833,6 +837,17 @@ class SchedulerService:
                                 schedule,
                                 f"Its cron line or timezone cannot be read "
                                 f"({unreadable}), so the schedule was turned off.",
+                                now_utc,
+                            )
+                            continue
+
+                        if str(execution_type).lower() not in EXECUTION_TYPES:
+                            # Saved before the type was validated: it would
+                            # fail CrewConfig every tick. Off, saying why.
+                            await self._retire_quietly(
+                                schedule,
+                                f"Its execution type {execution_type!r} is not "
+                                "one Kasal runs, so the schedule was turned off.",
                                 now_utc,
                             )
                             continue
