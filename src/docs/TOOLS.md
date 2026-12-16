@@ -86,15 +86,17 @@ A separate `Genie Space Generator` tool (and the `UCMV Genie Space Config Genera
 
 ## Knowledge Search
 
-`DatabricksKnowledgeSearchTool` performs semantic (vector) search over documents you have uploaded to Databricks Vector Search, providing Retrieval-Augmented Generation (RAG) for your agents. Unlike automatic knowledge sources, this is an explicit tool: the agent decides when to search, which makes behavior predictable and easy to debug.
+`DatabricksKnowledgeSearchTool` performs semantic (vector) search over documents you have uploaded to Kasal, providing Retrieval-Augmented Generation (RAG) for your agents. The uploaded documents are chunked, embedded and stored in Kasal's own database: a pgvector table in Lakebase when Lakebase is the memory backend, otherwise the app database. Databricks Vector Search is not used. Unlike automatic knowledge sources, this is an explicit tool: the agent decides when to search, which makes behavior predictable and easy to debug.
 
 Input fields:
 
 - `query` (required): the search string.
-- `limit` (optional): maximum number of results (default 5).
+- `limit` (optional): maximum number of results (default 10, at most 20).
 - `file_paths` (optional): restrict results to specific uploaded files.
 
-The tool is configured automatically with `group_id`, `execution_id`, and a user token for OBO authentication, and it returns formatted results with a similarity score and source per match.
+The tool is configured automatically with `group_id` (the workspace; results never cross it) and a user token for OBO authentication. It is not given an `execution_id`, so it searches every document of the workspace rather than one run's uploads. It returns formatted results with a similarity score and source per match.
+
+A match must reach a minimum similarity score (Engines → Advanced, `knowledge_min_score`, default 0.35). That default is permissive: an unrelated query can still score about 0.5 against a document, so read the scores before trusting a match.
 
 ## Agent Bricks
 

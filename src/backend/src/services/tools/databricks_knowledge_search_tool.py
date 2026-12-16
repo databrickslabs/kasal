@@ -45,10 +45,12 @@ class DatabricksKnowledgeSearchInput(BaseModel):
 
 class DatabricksKnowledgeSearchTool(BaseTool):
     """
-    A tool that searches through uploaded knowledge documents in Databricks Vector Index.
+    A tool that searches through uploaded knowledge documents.
 
-    This tool allows agents to search through documents that have been uploaded
-    and indexed for the current execution context.
+    The documents are chunked and embedded into Kasal's own vector store (pgvector in
+    Lakebase when it is the memory backend, else the app database), not Databricks
+    Vector Search. The search is scoped to the workspace (``group_id``); the tool
+    factory gives it no ``execution_id``, so it covers every upload of the workspace.
     """
 
     name: str = "DatabricksKnowledgeSearchTool"

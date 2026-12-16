@@ -61,7 +61,7 @@ tools_data = [
     (
         36,
         "DatabricksKnowledgeSearchTool",
-        "A powerful knowledge search tool that enables semantic search across documents uploaded to Databricks Vector Search. It provides RAG (Retrieval-Augmented Generation) capabilities by searching through indexed documents based on vector similarity. This tool allows agents to access and retrieve relevant information from uploaded knowledge files including PDFs, Word documents, text files, and other document formats. Essential for building context-aware AI applications with access to custom knowledge bases.",
+        "A knowledge search tool for semantic search across documents uploaded to Kasal. The documents are embedded into Kasal's own vector store (pgvector in Lakebase or the app database, not Databricks Vector Search) and searched by vector similarity within the workspace, giving agents RAG (Retrieval-Augmented Generation) over them. This tool allows agents to access and retrieve relevant information from uploaded knowledge files including PDFs, Word documents, text files, and other document formats. Essential for building context-aware AI applications with access to custom knowledge bases.",
         "search",
     ),
     (
