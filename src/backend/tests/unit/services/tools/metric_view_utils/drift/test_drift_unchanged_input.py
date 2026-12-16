@@ -98,6 +98,49 @@ def test_the_proposed_allocation_is_primary_even_when_listed_later():
     assert pbi.allocations == ["FactSales", "C_Dim_calendar"]
 
 
+RECORDING_YAML = BASELINE_YAML.replace(
+    "source: prod.sales.fact_sales\n",
+    "source: prod.sales.fact_sales\n\n"
+    "comment: |-\n"
+    "  SALES — UC Metric View (FactSales)\n"
+    "  1 untranslatable DAX measures (documented below)\n\n"
+    "  Untranslatable:\n"
+    "    DPMO_Actual — LLM declined [unsupported] — needs EDGE_Measure[Edge]\n",
+).replace(
+    '    comment: "PBI: Units"',
+    '    comment: "Plant branch of geo-selector SWITCH [Plant_Comp Value] — x"',
+)
+
+
+def test_measures_the_view_records_are_neither_new_nor_translated_again():
+    from src.services.tools.metric_view_utils.drift import run_drift_check
+
+    from .test_drift_core import _fake_generator, _sql_fn_for
+
+    calls: list = []
+    measures = [
+        _pbi("Revenue", DAX_REVENUE),
+        _pbi("DPMO_Actual", "[Edge All DPMO] * 1"),
+        _pbi("Plant_Comp Value", "SWITCH(TRUE(), ISFILTERED(P[x]), [A], [B])"),
+    ]
+    report = run_drift_check(
+        ["prod.sales.mv_sales"],
+        {"measures_json": measures},
+        sql_fn=_sql_fn_for({"prod.sales.mv_sales": RECORDING_YAML}),
+        generate_fn=_fake_generator(calls),
+    )
+
+    assert calls == []
+    summary = report["summary"]
+    assert (summary["new_in_pbi"], summary["changed_in_pbi"]) == (0, 0)
+    assert summary["recorded_untranslatable"] == 2
+    notes = {
+        m["original_name"]: m.get("note", "") for m in report["views"][0]["measures"]
+    }
+    assert "untranslatable" in notes["DPMO_Actual"]
+    assert "SWITCH" in notes["Plant_Comp Value"]
+
+
 def test_a_real_change_is_still_changed():
     stamped = dax_fingerprint(RAW_DAX)
     text = BASELINE_YAML.replace(FP_REVENUE, stamped)

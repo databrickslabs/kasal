@@ -9,6 +9,10 @@ Every measure on either side ends up in exactly one bucket:
                      ``possibly_changed`` or ``unchanged_llm``
   new_in_pbi         in PBI, not in any deployed view, and its PRIMARY fact table
                      maps to one of the views being monitored
+  recorded_untranslatable
+                     in PBI, not deployed as itself, but a monitored view records
+                     it (its ``Untranslatable:`` list, or SWITCH branch measures) —
+                     not re-translated; a DAX change to it is not detected
   unassigned         in PBI, not deployed, and no monitored view hosts its fact
   removed_from_pbi   deployed, tagged as coming from PBI, but PBI no longer has it
                      (flagged only — the baseline keeps it)
@@ -36,6 +40,7 @@ POSSIBLY_CHANGED = "possibly_changed"
 UNCHANGED_LLM = "unchanged_llm"
 NEW = "new_in_pbi"
 UNASSIGNED = "unassigned"
+RECORDED = "recorded_untranslatable"
 REMOVED = "removed_from_pbi"
 BASELINE_ONLY = "baseline_only"
 
@@ -77,6 +82,20 @@ def classify(match: MatchResult, pbi: list[PbiMeasure]) -> list[MeasureDrift]:
 
     for p in match.unmatched_pbi:
         view = match.fact_to_view.get(p.primary) if p.primary else None
+        recorded = match.recorded.get(p.original_name.lower())
+        if recorded and view in (None, recorded[0]):
+            out.append(
+                MeasureDrift(
+                    status=RECORDED,
+                    original_name=p.original_name,
+                    view=recorded[0],
+                    current_dax=p.dax,
+                    current_fingerprint=dax_fingerprint(p.dax) or None,
+                    allocations=p.allocations,
+                    note=recorded[1],
+                )
+            )
+            continue
         if not p.dax.strip():
             note = "PBI returned no DAX for this measure — cannot translate"
         elif view is None:

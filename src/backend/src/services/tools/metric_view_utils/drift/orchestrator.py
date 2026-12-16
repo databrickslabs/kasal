@@ -209,6 +209,7 @@ def run_drift_check(
             "legacy_unverified": counts[D.LEGACY],
             "new_in_pbi": counts[D.NEW],
             "unassigned": counts[D.UNASSIGNED],
+            "recorded_untranslatable": counts[D.RECORDED],
             "removed_from_pbi": counts[D.REMOVED],
             "baseline_only": counts[D.BASELINE_ONLY],
             "measures_added": sum(v["counts"]["measures_added"] for v in views_out),

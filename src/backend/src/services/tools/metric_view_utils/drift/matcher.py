@@ -18,8 +18,15 @@ filters touch (the calendar, a mapping table), so letting them vote mapped
 and every calendar-allocated measure then read as new in that view. When a fact has no matched
 measures yet, the view whose name or source table equals the fact's snake name is
 used. Anything still unresolved is reported as unassigned — never guessed.
+
+A PBI measure no view deploys may still be KNOWN to a view: the generator lists the
+measures it could not translate under ``Untranslatable:`` in the view comment, and a
+SWITCH it decomposed is deployed as branch measures whose comment names it
+(``Plant branch of geo-selector SWITCH [<name>]``). Those are ``recorded`` — not
+new, and not sent back to the generator on every run.
 """
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Optional
@@ -67,6 +74,38 @@ class MatchResult:
     unclaimed_baseline: list[BaselineMeasure]
     # fact table -> full view name
     fact_to_view: dict[str, str]
+    # lower-cased PBI name -> (full view name, why it is not deployed as itself)
+    recorded: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+_UNTRANSLATABLE_HEADER = "\nUntranslatable:"
+_SWITCH_BRANCH_RE = re.compile(r"branch of (?:geo-selector )?SWITCH \[([^\]]+)\]")
+
+
+def recorded_measures(view: BaselineView) -> dict[str, str]:
+    """PBI names the view records without deploying them as one measure → why.
+
+    Read from what the generator writes: the ``Untranslatable:`` list of the view
+    comment (``  <name> — <reason>``) and the SWITCH branch measures' comments.
+    """
+    out: dict[str, str] = {}
+    _, mark, tail = str(view.spec.get("comment") or "").partition(
+        _UNTRANSLATABLE_HEADER
+    )
+    for line in tail.splitlines() if mark else []:
+        name, sep, reason = line.strip().partition(" — ")
+        if sep and name:
+            out[name.lower()] = f"recorded as untranslatable in the view: {reason}"
+    for m in view.spec.get("measures") or []:
+        if not isinstance(m, dict):
+            continue
+        found = _SWITCH_BRANCH_RE.search(str(m.get("comment") or ""))
+        if found:
+            out.setdefault(
+                found.group(1).strip().lower(),
+                "deployed as SWITCH branch measures (decomposed)",
+            )
+    return out
 
 
 def index_baseline(view: BaselineView) -> list[BaselineMeasure]:
@@ -162,7 +201,12 @@ def match_measures(views: list[BaselineView], pbi: list[PbiMeasure]) -> MatchRes
 
     unclaimed = [b for b in baseline if (b.view, b.index) not in claimed]
     fact_to_view = _vote_fact_views(views, pbi, matched)
-    return MatchResult(matched, unmatched, unclaimed, fact_to_view)
+    recorded: dict[str, tuple[str, str]] = {}
+    for v in views:
+        if v.ok:
+            for name, why in recorded_measures(v).items():
+                recorded.setdefault(name, (v.full_name, why))
+    return MatchResult(matched, unmatched, unclaimed, fact_to_view, recorded)
 
 
 def _vote_fact_views(
