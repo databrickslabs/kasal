@@ -487,9 +487,10 @@ class _Builder:
             desc = c.comment or c.sql_expr
             self.todo_steps.append(f"CalcColumn '{c.name}': {desc}")
             # One line: a formula on several lines would leave its tail outside the comment.
-            lines.append(
-                f"       -- TODO calc column '{c.name}': {' '.join(desc.split())}"
-            )
+            # No ';' either: the comment is prose, and a ';' reads as a second statement to
+            # any check that does not strip comments first.
+            prose = " ".join(desc.split()).replace(";", ",")
+            lines.append(f"       -- TODO calc column '{c.name}': {prose}")
         lines.append(f"FROM {self._current()}")
         return "\n".join(lines)
 

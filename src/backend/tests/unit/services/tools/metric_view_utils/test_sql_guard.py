@@ -12,6 +12,7 @@ from src.services.tools.dashboard_creator_utils.visual_matching import (
     match_sql,
 )
 from src.services.tools.metric_view_utils.sql_guard import (
+    has_no_side_effects,
     is_read_only_select,
     is_read_only_view_body,
     sql_value_literal,
@@ -63,6 +64,61 @@ class TestViewBody:
             "-- planned values\n/* note */ SELECT a FROM c.s.t"
         )
         assert not is_read_only_view_body("-- SELECT\nDELETE FROM c.s.t")
+
+
+class TestStatementSeparatorOutsideComments:
+    """A ``;`` in a comment is prose (the generator's ``-- TODO calc column ...; ...``);
+    any other ``;`` is a second statement, or may be one under some escape reading."""
+
+    def test_a_semicolon_in_a_line_comment_is_prose(self):
+        sql = "SELECT a\n       -- TODO calc column 'x': not translated; verify\nFROM c.s.t"
+        assert is_read_only_view_body(sql)
+
+    def test_a_semicolon_in_a_block_comment_is_prose(self):
+        assert is_read_only_view_body("SELECT a /* one; two */ FROM c.s.t")
+
+    def test_a_trailing_semicolon_and_comment_are_allowed(self):
+        assert is_read_only_view_body("SELECT a FROM c.s.t; -- done")
+
+    def test_a_real_second_statement_is_refused(self):
+        assert not is_read_only_view_body("SELECT a FROM c.s.t; DROP TABLE c.s.t")
+        assert not is_read_only_view_body("SELECT a FROM c.s.t; SELECT 2")
+
+    def test_a_comment_cannot_hide_a_statement_after_it(self):
+        assert not is_read_only_view_body("SELECT 1 /* x */; DROP TABLE t")
+        assert not is_read_only_view_body("SELECT 1 -- x\n; DROP TABLE t")
+
+    def test_a_carriage_return_ends_a_line_comment(self):
+        # Spark ends ``--`` at \r too; reading on to \n would blank the DROP.
+        assert not is_read_only_view_body("SELECT 1 -- x\r; DROP TABLE t\n")
+
+    def test_a_block_closer_ends_the_comment_at_the_first_one(self):
+        assert not is_read_only_view_body("SELECT 1 /* a */ ; DROP TABLE t /* b */")
+
+    def test_a_semicolon_inside_a_string_literal_is_still_refused(self):
+        assert not is_read_only_view_body("SELECT ';' AS sep FROM c.s.t")
+        assert not is_read_only_view_body("SELECT a FROM c.s.t WHERE b = 'x; y'")
+
+    def test_a_comment_opener_inside_a_string_is_a_value(self):
+        # ``'--'`` does not start a comment, so the ``;`` after it is code.
+        assert not is_read_only_view_body("SELECT '--' AS a; DROP TABLE t")
+        assert not is_read_only_view_body("SELECT '/*' AS a; DROP TABLE t -- */")
+        assert is_read_only_view_body("SELECT '--' AS a FROM c.s.t")
+
+    def test_a_backslash_cannot_turn_code_into_a_comment(self):
+        # With backslash escapes the ``--`` below is inside a comment; without them the
+        # literal ends at ``\'`` and ``; DROP`` is code. Both readings are checked.
+        sql = "SELECT 'x\\' , '-- ' ; DROP TABLE t"
+        assert not has_no_side_effects(sql)
+        sql = "SELECT 'x\\', '-- ' FROM c.s.t; DROP TABLE t"
+        assert not has_no_side_effects(sql)
+
+    def test_a_backslash_cannot_hide_a_side_effect_function(self):
+        # Escapes on: one literal. Escapes off: ai_query(...) is code.
+        assert not has_no_side_effects("SELECT 'a\\', ai_query('m', 'p'), 'b' FROM t")
+
+    def test_a_dollar_quote_is_refused_even_in_a_comment(self):
+        assert not has_no_side_effects("SELECT 1 -- $$\nFROM t")
 
 
 class TestDashboardFallbackSql:
