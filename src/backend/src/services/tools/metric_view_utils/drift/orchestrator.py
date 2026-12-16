@@ -7,7 +7,9 @@
 Every external effect is injected so the whole check runs offline in tests:
 
   sql_fn(statement)            -> SQL Statement API result (reads the deployed YAML)
-  generate_fn(measures_subset) -> UC Metric View Generator output for that subset
+  generate_fn(measures_subset, overrides) -> UC Metric View Generator output for that
+                 subset; overrides make it read what the deployed views read
+                 (source_binding.generator_overrides)
   complete_fn(system, user)    -> raw LLM text (legacy semantic check), or None
 
 READ-ONLY by design: nothing here deploys. The report's ``yaml`` key is shaped for the
@@ -47,6 +49,9 @@ from src.services.tools.metric_view_utils.drift.patcher import (
 from src.services.tools.metric_view_utils.drift.semantic_check import (
     CompleteFn,
     judge_legacy_measures,
+)
+from src.services.tools.metric_view_utils.drift.source_binding import (
+    generator_overrides,
 )
 from src.services.tools.metric_view_utils.raw_fields import as_list, as_map
 
@@ -170,7 +175,18 @@ def run_drift_check(
         d.original_name for d in drifts if d.status in _TRANSLATE and d.view
     }
     targets = [by_name[n] for n in sorted(target_names) if by_name[n].dax.strip()]
-    cands = build_candidates(targets, pbi, generate_fn) if targets else None
+    # Re-translate against what the deployed views read (source layer or raw).
+    overrides = (
+        generator_overrides(
+            baselines,
+            extraction,
+            (a for p in pbi for a in p.allocations),
+            sql_fn,
+        )
+        if targets
+        else {}
+    )
+    cands = build_candidates(targets, pbi, generate_fn, overrides) if targets else None
     if cands and cands.generator_warning:
         warnings.append(f"UC Metric View Generator: {cands.generator_warning}")
 

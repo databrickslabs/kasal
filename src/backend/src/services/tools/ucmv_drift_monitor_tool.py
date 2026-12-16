@@ -23,7 +23,7 @@ Logic lives in ``metric_view_utils/drift/``; this class only wires real I/O into
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, ClassVar, Optional, Tuple, Type
 
 from pydantic import BaseModel, Field, PrivateAttr
@@ -251,27 +251,35 @@ class UCMVDriftMonitorTool(BaseTool):
 
     def _generate_fn(
         self, get: Getter, extraction: dict[str, object], catalog: str, schema: str
-    ) -> Callable[[list[dict]], dict]:
+    ) -> Callable[[list[dict], Mapping[str, object]], dict]:
         from src.services.tools.uc_metric_view_generator_tool import (
             UCMetricViewGeneratorTool,
         )
 
-        def _gen(measures: list[dict]) -> dict:
+        def _gen(measures: list[dict], overrides: Mapping[str, object]) -> dict:
+            # The deployed views' binding (read mode, its namespace and columns)
+            # wins over the extraction's, so new SQL names the views' columns.
+            config = {
+                **as_map(extraction.get("proposed_config")),
+                **as_map(overrides.get("config")),
+            }
             cfg: dict[str, object] = {
                 "measures_json": json.dumps(measures),
                 "mquery_json": json.dumps(extraction.get("mquery_json") or []),
                 "relationships_json": json.dumps(
                     extraction.get("relationships_json") or []
                 ),
-                "config_json": json.dumps(extraction.get("proposed_config") or {}),
+                "config_json": json.dumps(config),
                 "visual_usage_index": json.dumps(
                     extraction.get("visual_usage_index") or {}
                 ),
                 "use_llm_fallback": True,
                 "llm_model": get("llm_model") or _DEFAULT_LLM,
-                "catalog": catalog,
-                "schema_name": schema,
+                "catalog": str(overrides.get("catalog") or catalog),
+                "schema_name": str(overrides.get("schema_name") or schema),
             }
+            if overrides.get("source_columns_json"):
+                cfg["source_columns_json"] = overrides["source_columns_json"]
             for k in ("domain_context", "naming_config"):
                 if get(k):
                     cfg[k] = get(k)

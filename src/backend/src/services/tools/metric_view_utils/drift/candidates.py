@@ -14,11 +14,12 @@ Only the target measures are taken from the result; dependencies are context. Ea
 target yields the measure's full YAML entry and any join it needs that the baseline
 does not have yet.
 
-The generator is injected (``generate_fn(measures_subset) -> output dict``) so this
+The generator is injected (``generate_fn(measures_subset, overrides) -> output dict``) so this
 module is pure and testable.
 """
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -28,7 +29,9 @@ from src.services.tools.metric_view_utils.drift.fingerprint import extract_pbi_n
 from src.services.tools.metric_view_utils.drift.matcher import PbiMeasure
 from src.services.tools.metric_view_utils.utils import to_snake_case
 
-GenerateFn = Callable[[list[dict]], dict]
+#: ``(measures subset, generator overrides) -> generator output``; the overrides are
+#: ``source_binding.generator_overrides`` (``{}`` for views in raw mode).
+GenerateFn = Callable[[list[dict], Mapping[str, object]], dict]
 
 _MEASURE_REF_RE = re.compile(r"\[([^\[\]]+)\]")
 _ALIAS_RE = re.compile(r"\b([A-Za-z_]\w*)\.[A-Za-z_`]")
@@ -78,11 +81,12 @@ def build_candidates(
     targets: list[PbiMeasure],
     all_measures: list[PbiMeasure],
     generate_fn: GenerateFn,
+    overrides: Mapping[str, object] | None = None,
 ) -> CandidateSet:
     if not targets:
         return CandidateSet({}, {})
     subset = dependency_closure(targets, all_measures)
-    output = generate_fn([m.raw for m in subset]) or {}
+    output = generate_fn([m.raw for m in subset], dict(overrides or {})) or {}
     target_names = {t.original_name for t in targets}
 
     by_name: dict[str, list[Candidate]] = {}
