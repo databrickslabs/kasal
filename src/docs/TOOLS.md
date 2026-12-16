@@ -57,26 +57,26 @@ Three related rules apply when a tool runs:
 
 ### Native vs custom tools
 
-- Built-in tools cover general capabilities such as web search (`SerperDevTool`, `serper_search.py`), scraping (`ScrapeWebsiteTool`, `scrape_website.py`) and image generation (`Dall-E Tool`, `image_generation.py`). Kasal does not depend on `crewai-tools`; these are first-party implementations.
-- Domain tools cover Databricks and Power BI work (for example the Genie, Knowledge Search, Agent Bricks, Gmail, Databricks Jobs, and Power BI tools).
+- Built-in tools cover general capabilities such as web search (`SerperDevTool`, `serper_search.py`), scraping (`ScrapeWebsiteTool`, `scrape_website.py`) and image generation (`Image Generation Tool`, `image_generation.py`). Kasal does not depend on `crewai-tools`; these are first-party implementations.
+- Domain tools cover Databricks and Power BI work (for example the Genie, Knowledge Search, Agent Bricks, Gmail, Databricks Jobs, Remote Agent, and Power BI tools).
 
 Both kinds live under `src/backend/src/services/tools/`, subclass Kasal's `BaseTool` (`services/tools/base.py`), and call into Kasal's own service layer. The active harness adapts them onto its runtime, so the same tool runs on the Kasal and CrewAI harnesses.
 
 ## Tool categories
 
-The icon field in `tools.py` groups tools into the categories below. Names are exactly as registered.
+The icon field in `src/backend/src/seeds/tools.py` groups tools into the categories below. Names are the registered titles in that file; check it when a name matters, since this table is maintained by hand.
 
 | Category | Tools |
 |----------|-------|
-| ai | Dall-E Tool |
+| ai | Image Generation Tool, Remote Agent |
 | development | SerperDevTool |
 | web | ScrapeWebsiteTool |
 | search | PerplexityTool, DatabricksKnowledgeSearchTool |
-| database | GenieTool, DatabricksJobsTool, Power BI DAX Executor, Genie Space Generator, Databricks Dashboard Creator |
+| database | GenieTool, DatabricksJobsTool, Power BI DAX Executor, Genie Space Generator, Databricks Dashboard Creator, UCMV Re-evaluation, UCMV Drift Monitor, Genie Space Sync, UCMV Source Layer Manager, UCMV Workbench |
 | databricks | AgentBricksTool |
 | communication | Gmail |
 | integration | MCPTool |
-| transform | Measure Conversion Pipeline, Power BI Hierarchies Tool, Power BI Field Parameters & Calculation Groups Tool, Power BI Report References Tool, DAX to SQL Translator, UC Metric View Generator, PBI Measure Allocator, Metric View Deployer, Config Generator, Pipeline Config Generator, Metric View Validator, UCMV Genie Space Config Generator, PBI Visual-UCMV Mapper |
+| transform | Measure Conversion Pipeline, Power BI Hierarchies Tool, Power BI Field Parameters & Calculation Groups Tool, Power BI Report References Tool, UC Metric View Generator, Metric View Deployer, Pipeline Config Generator, Metric View Validator, UCMV Genie Space Config Generator, PBI Visual-UCMV Mapper |
 
 ## Genie
 
@@ -106,9 +106,23 @@ Several tools cover live web access:
 
 - `SerperDevTool`: structured web search via the Serper.dev API, with configurable result count and geographic targeting. Use for current information and general research.
 - `PerplexityTool`: question answering over the web with citations, useful for fact-checking and detailed explanations on specialized topics.
-- `ScrapeWebsiteTool`: extracts the content of a specific web page for an agent to read.
+- `ScrapeWebsiteTool`: reads one public web page and returns its visible text, truncated to a per-read limit. It does not run JavaScript, so a page that renders its content in the browser comes back mostly empty, and it does not log in. An unknown or unreachable host is reported as "Could not reach <url>: ...".
 
-Web tools require their respective API credentials in the tool configuration.
+`SerperDevTool` and `PerplexityTool` need their API key (`SERPER_API_KEY`, `PERPLEXITY_API_KEY`) in the teamspace's API Keys settings; the process environment is never read for it. Without a key the tool is still attached to the agent and its call fails with a message naming the key to add. `ScrapeWebsiteTool` needs no key.
+
+## Image Generation
+
+`Image Generation Tool` calls an OpenAI-compatible `images/generations` endpoint (`OPENAI_API_KEY` in the API Keys settings). When the endpoint returns an image URL, the result carries the URL. When it returns the image inline as base64, the result carries only the first 256 characters and the size: the image itself is not kept, so use a model or endpoint that returns URLs when the image is needed.
+
+## Remote Agent
+
+`Remote Agent` delegates a task to another agent over the A2A protocol: one tool per remote agent registered under Configuration (system admins register remotes; workspace admins enable them). The tool sends the request, polls the remote task until it finishes, and returns its answer, a question the remote asked (answer it by calling the tool again with that `task_id`), or the error. `skill_id` names one of the remote's skills, listed in the tool's description; it may be left out when the remote publishes exactly one skill.
+
+When the remote is another Kasal, its card lists the crews that workspace published over A2A. A message without `skillId` starts the only one, or is refused with `400` and the skill names. The message text fills the crew's one input placeholder (for example `{question}`); a crew with several placeholders the text cannot fill is refused with `400` naming them, before a run is created.
+
+## UCMV Source Layer Manager
+
+`UCMV Source Layer Manager` creates and maintains the materialized-view layer under the UC Metric Views, and takes the UC Metric View Generator's `source_layer_ddl` as it is. See [Tool 100](./powerbi/tool-100-ucmv-source-layer-manager.md).
 
 ## Power BI
 
