@@ -76,7 +76,7 @@
   "src/backend/src/services/memory/config/lakebase_service.py::LakebaseMemoryService.initialize_tables": 201,
   "src/backend/src/services/mlflow/evaluation_runner.py::MLflowEvaluationRunner.complete_evaluation": 501,
   "src/backend/src/services/mlflow/mlflow_setup.py::configure_mlflow_in_subprocess": 748,
-  "src/backend/src/services/otel_tracing/event_bridge.py::OTelEventBridge._emit_span": 262,
+  "src/backend/src/services/otel_tracing/event_bridge.py::OTelEventBridge._emit_span": 260,
   "src/backend/src/services/otel_tracing/event_bridge.py::OTelEventBridge._set_extra_attributes": 495,
   "src/backend/src/services/otel_tracing/mlflow_exporter.py::KasalMLflowSpanExporter._build_mlflow_trace": 333,
   "src/backend/src/services/prompt_optimization/crew_runner.py::CrewRunnerMixin._execute_crew_optimization_sync": 856,

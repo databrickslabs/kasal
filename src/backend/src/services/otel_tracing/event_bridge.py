@@ -26,6 +26,7 @@ from opentelemetry.trace import (
 )
 
 from src.services.otel_tracing.auto_decision import LLM_EVENT_TYPES, AutoDecision
+from src.services.otel_tracing.crew_attribution import CrewAttribution
 from src.services.otel_tracing.event_subscriptions import _EVENT_CLASSES
 from src.services.trace.tool_args import observable_tool_args
 
@@ -405,9 +406,11 @@ class OTelEventBridge:
         self._registered_count = 0
         self._scoped = scoped
         self._subscriptions: List[Tuple[Any, Any, Callable[..., None]]] = []
-        # Captured from CrewKickoffStartedEvent and stamped on all subsequent
-        # spans so that task-level traces carry the crew name for flow monitoring.
+        # The crew of the event being emitted, resolved through its causal
+        # parent (see crew_attribution.py) and stamped on its span so task-level
+        # traces carry the crew name for flow monitoring.
         self._current_crew_name: Optional[str] = None
+        self._crew_attribution = CrewAttribution()
         # Most-recent agent/task seen on an agent/task event. Used to attribute
         # memory events that don't carry their own agent/task — CrewAI's recall
         # runs in a RecallFlow whose worker thread doesn't inherit the
@@ -559,6 +562,10 @@ class OTelEventBridge:
             event_type,
         )
         try:
+            # The crew this event belongs to: its own crew_name, else its causal
+            # parent's. Never "whichever crew event came last" (crew 1's
+            # completion lands after crew 2's start in a flow).
+            self._current_crew_name = self._crew_attribution.observe(event, event_type)
             agent_name: Optional[str] = _get_agent_name(event)
             task_name: Optional[str] = _get_task_name(event)
             tool_name = _get_tool_name(event)
@@ -693,12 +700,6 @@ class OTelEventBridge:
             # row (see _PLAN_TOOL). Errors keep theirs.
             if tool_name == _PLAN_TOOL and event_type == "tool_usage":
                 return
-
-            # Capture crew_name from crew lifecycle events so it can be
-            # propagated to task/agent spans that don't carry it themselves.
-            event_crew_name = getattr(event, "crew_name", None)
-            if event_crew_name:
-                self._current_crew_name = str(event_crew_name)
 
             # Memory events need special content handling: write events
             # replace "13 memories saved" with the agent-supplied payload,
@@ -1218,8 +1219,8 @@ class OTelEventBridge:
             span.set_attribute("kasal.extra.delegations", int(delegations))
 
         # ── Crew fields ──
-        # Use event.crew_name if present, otherwise fall back to the name
-        # captured from the last CrewKickoffStartedEvent in this bridge instance.
+        # Use event.crew_name if present, otherwise the crew _emit_span resolved
+        # for this event from its causal parent.
         crew_name = getattr(event, "crew_name", None) or self._current_crew_name
         if crew_name:
             span.set_attribute("kasal.extra.crew_name", str(crew_name))
