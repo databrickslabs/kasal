@@ -385,8 +385,8 @@ class PowerBIReportReferencesTool(BaseTool):
         # Step 2: Determine which reports to analyze
         reports_to_analyze: List[Dict[str, Any]] = []
 
-        if dataset_id:
-            # Discover all reports using this dataset
+        if dataset_id and not report_id:
+            # Discover all reports using this dataset (a requested report wins)
             logger.info(f"Discovering reports using dataset {dataset_id}")
             all_reports = await self._list_workspace_reports(workspace_id, token)
 
@@ -451,11 +451,8 @@ class PowerBIReportReferencesTool(BaseTool):
                     )
                     continue
 
-                # Log all paths for debugging
                 all_paths = [p.get("path", "") for p in report_parts]
-                logger.info(
-                    f"[Report {rname}] Definition has {len(report_parts)} parts: {all_paths}"
-                )
+                logger.info("[Report %s] definition parts: %s", rname, all_paths)
 
                 # Parse report structure
                 parsed_report_info = self._parse_report_info(report_parts)
@@ -541,10 +538,12 @@ class PowerBIReportReferencesTool(BaseTool):
         return f"https://app.powerbi.com/groups/{workspace_id}/reports/{report_id}"
 
     def _build_page_url(self, workspace_id: str, report_id: str, page_id: str) -> str:
-        """Build the Power BI report page URL."""
-        if page_id:
-            return f"https://app.powerbi.com/groups/{workspace_id}/reports/{report_id}/ReportSection{page_id}"
-        return f"https://app.powerbi.com/groups/{workspace_id}/reports/{report_id}"
+        """Build the Power BI report page URL (a classic page name has the prefix)."""
+        url = self._build_report_url(workspace_id, report_id)
+        if not page_id:
+            return url
+        prefix = "" if page_id.startswith("ReportSection") else "ReportSection"
+        return f"{url}/{prefix}{page_id}"
 
     async def _list_workspace_reports(
         self,

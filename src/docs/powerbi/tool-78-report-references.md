@@ -19,9 +19,9 @@ When an SA modifies a measure during migration, they need to know which report p
 
 ---
 
-## Fabric-only requirement
+## Report formats
 
-Requires Fabric reports in **PBIR format** (Power BI Enhanced Report Format). Classic `.pbix` files uploaded to Power BI Service are not supported. Reports must be in a Fabric workspace and in the new PBIR format.
+Reports in **PBIR format** (Power BI Enhanced Report Format) are read page by page and visual by visual. A classic report (a `.pbix` uploaded to the Power BI Service) also works: when the definition has no PBIR page files, the tool reads the pages and visuals embedded in the definition's `report.json`. The report must be in a Fabric workspace, because the tool reads it through the Fabric `getDefinition` API.
 
 ---
 
@@ -49,8 +49,15 @@ See [Authentication Setup](./01-authentication-setup.md).
 | `tenant_id` | Yes | Azure AD tenant ID |
 | `client_id` | Yes | SP client ID |
 | `client_secret` | Yes | SP client secret |
-| `output_format` | No | `json`, `markdown`, or `matrix` (default: `json`) |
+| `output_format` | No | `markdown`, `json`, or `matrix` (default: `markdown`) |
+| `include_visual_details` | No | List each visual's measures and columns (default: `true`) |
 | `group_by` | No | `page`, `measure`, or `table` (default: `page`) |
+
+`workspace_id`, `dataset_id` and the credentials come only from this configuration. The agent can pass `report_id`, `output_format`, `include_visual_details` and `group_by` in a call. A value the agent passes wins over the configured one, and the configured one wins over the default. See [Arguments and configuration](../TOOLS.md#arguments-and-configuration-which-value-a-call-uses).
+
+With a `report_id` (configured or passed by the agent), only that report is read, even when a `dataset_id` is configured. Without one, the tool reads every report in the workspace that uses the dataset.
+
+The tool reads report definitions only, not the semantic model. It does not check whether a measure a visual uses still exists in the model, so a visual that refers to a deleted or renamed measure is listed with that name.
 
 ---
 
@@ -77,7 +84,8 @@ See [Authentication Setup](./01-authentication-setup.md).
 
 ## Notes
 
-- Provide `dataset_id` (not `report_id`) to automatically discover and scan all reports that use the semantic model
+- Configure `dataset_id` and leave `report_id` empty to discover and scan all reports that use the semantic model
+- Page URLs use the page name. A classic page name already starts with `ReportSection`, and the tool does not add the prefix twice
 - The direct page URLs in the output let you immediately open the affected page in Power BI to verify impact
 - If a customer is on legacy Power BI Service (not Fabric), this tool returns empty results; Tool 72 can be used to find measure usage instead
 
