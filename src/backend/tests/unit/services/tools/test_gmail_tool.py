@@ -8,6 +8,7 @@ tool runs ONLY under OBO and refuses every other auth method.
 """
 
 import base64
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -19,6 +20,7 @@ from src.services.tools.gmail_tool import (
     _extract_body_text,
     _header_map,
 )
+from src.utils.user_context import GroupContext
 
 
 def _b64(text: str) -> str:
@@ -110,8 +112,44 @@ class TestPersonalWorkspaceEnforcement:
 
     @pytest.mark.asyncio
     async def test_refuses_when_workspace_identity_is_unknown(self):
-        tool = _tool(group_id=None, user_email=None)
+        with patch(
+            "src.utils.user_context.UserContext.get_group_context", return_value=None
+        ):
+            tool = _tool(group_id=None, user_email=None)
         result = await tool._run_async(action="read", message_id="m1")
+        assert "could not tell which workspace" in result
+        assert tool._is_personal_workspace() is False
+
+    @pytest.mark.asyncio
+    async def test_the_workspace_comes_from_the_group_context_when_not_passed(self):
+        """Live test 2026-12-16: a factory without group_id in its config built a
+        Gmail tool that refused "only in your Personal Space" while in it."""
+        context = GroupContext(
+            group_ids=["user_alice_x_com"], group_email="alice@example.com"
+        )
+        context.current_user = SimpleNamespace(
+            personal_group_id="user_alice_x_com", email="alice@example.com"
+        )
+        with patch(
+            "src.utils.user_context.UserContext.get_group_context",
+            return_value=context,
+        ):
+            tool = GmailTool(user_token=None, group_id=None, user_email=None)
+        assert tool._is_personal_workspace() is True
+        result = await tool._run_async(action="search")
+        # Past the workspace check; stopped by the missing OBO token instead.
+        assert "on-behalf-of user token" in result
+
+    @pytest.mark.asyncio
+    async def test_a_shared_context_still_refuses(self):
+        context = GroupContext(group_ids=["bi-specialist"], group_email="a@x.com")
+        context.current_user = SimpleNamespace(personal_group_id="user_a_x_com")
+        with patch(
+            "src.utils.user_context.UserContext.get_group_context",
+            return_value=context,
+        ):
+            tool = GmailTool(user_token="obo", group_id=None, user_email=None)
+        result = await tool._run_async(action="search")
         assert "Switch to your Personal Space to use Gmail" in result
 
     @pytest.mark.asyncio

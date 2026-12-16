@@ -166,6 +166,7 @@ class GmailTool(BaseTool):
         if user_email:
             self._user_email = user_email
         self._personal_group_id = personal_group_id
+        self._fill_workspace_from_context()
         if tool_config.get("connection_name"):
             self._connection_name = str(tool_config["connection_name"])
         if tool_config.get("timeout"):
@@ -175,6 +176,42 @@ class GmailTool(BaseTool):
             f"timeout={self._timeout}s, has_user_token={bool(self._user_token)}, "
             f"group_id={self._group_id}"
         )
+
+    def _fill_workspace_from_context(self) -> None:
+        """The active workspace and user from the request's group context, for what
+        the builder did not pass.
+
+        The tool factory passes ``group_id`` / ``user_email`` from ITS config, and a
+        factory built with only the group context set (no ``group_id`` key) left
+        them empty: the tool then refused as "only in your Personal Space" while it
+        was in it. ``personal_group_id`` already came from this same context.
+        """
+        if self._group_id and self._user_email and self._personal_group_id:
+            return
+        from src.utils.user_context import UserContext
+
+        context = UserContext.get_group_context()
+        if context is None:
+            return
+        user = getattr(context, "current_user", None)
+        if not self._group_id:
+            self._group_id = getattr(context, "primary_group_id", None) or None
+        if not self._user_email:
+            self._user_email = (
+                getattr(context, "group_email", None)
+                or getattr(user, "email", None)
+                or None
+            )
+        if not self._personal_group_id:
+            self._personal_group_id = getattr(user, "personal_group_id", None)
+
+    def _workspace_refusal(self) -> Optional[str]:
+        """Why Gmail may not run here, or None when this is the personal workspace."""
+        if self._is_personal_workspace():
+            return None
+        if not self._group_id or not self._user_email:
+            return self._UNKNOWN_WORKSPACE_MESSAGE
+        return self._SHARED_WORKSPACE_MESSAGE
 
     def _is_personal_workspace(self) -> bool:
         """True only when the active group IS the caller's personal workspace.
@@ -199,6 +236,12 @@ class GmailTool(BaseTool):
         "PAT/service-principal credentials are group-shared, so a fallback "
         "would expose one user's mailbox to everyone in the group. Run this on "
         "the deployed app, where each request carries your identity."
+    )
+
+    _UNKNOWN_WORKSPACE_MESSAGE = (
+        "Gmail could not tell which workspace this run belongs to, so it cannot "
+        "confirm it is your Personal Space, and it reads mail only there. Run the "
+        "crew from your Personal Space in Kasal."
     )
 
     _SHARED_WORKSPACE_MESSAGE = (
@@ -286,8 +329,9 @@ class GmailTool(BaseTool):
     # ------------------------------------------------------------------
 
     async def _search(self, max_results: int, days: Optional[int]) -> str:
-        if not self._is_personal_workspace():
-            return self._SHARED_WORKSPACE_MESSAGE
+        refusal = self._workspace_refusal()
+        if refusal:
+            return refusal
         if not self._user_token:
             return self._AUTH_REQUIRED_MESSAGE
         headers = await self._get_auth()
@@ -343,8 +387,9 @@ class GmailTool(BaseTool):
         return header_line + "\n" + "\n".join(lines) + footer
 
     async def _read(self, message_id: str) -> str:
-        if not self._is_personal_workspace():
-            return self._SHARED_WORKSPACE_MESSAGE
+        refusal = self._workspace_refusal()
+        if refusal:
+            return refusal
         if not self._user_token:
             return self._AUTH_REQUIRED_MESSAGE
         if not _MESSAGE_ID_PATTERN.fullmatch(message_id or ""):
