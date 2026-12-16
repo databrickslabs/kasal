@@ -129,6 +129,50 @@ async def test_trace_latest_output_is_tenant_scoped(db_url):
 
 
 @pytest.mark.asyncio
+async def test_a_crew_or_flow_tool_call_is_found_by_its_tool_name(db_url):
+    """The OTel bridge names a finished tool call `kasal.tool.complete` and puts the
+    tool in `event_context`; a span-name match alone never found one."""
+    sync = create_engine(db_url.replace("+aiosqlite", ""))
+    with Session(sync) as s:
+        s.add_all(
+            [
+                ExecutionTrace(
+                    job_id="run-flow",
+                    event_source="UC Metric View Generator",
+                    event_context="tool:UC Metric View Generator",
+                    event_type="tool_usage",
+                    span_name="kasal.tool.complete",
+                    output={"content": '{"yaml": {"t": "flow-view"}}'},
+                    group_id=A,
+                    created_at=datetime(2026, 9, 2, 12, 0, 0),
+                ),
+                # The start of the same call: no answer, and newer.
+                ExecutionTrace(
+                    job_id="run-flow",
+                    event_source="UC Metric View Generator",
+                    event_context="tool:UC Metric View Generator",
+                    event_type="tool_usage",
+                    span_name="kasal.tool.execute",
+                    output={"duration_ms": 1},
+                    group_id=A,
+                    created_at=datetime(2026, 9, 2, 12, 0, 1),
+                ),
+            ]
+        )
+        s.commit()
+    sync.dispose()
+    async with _session(db_url) as s:
+        repo = ExecutionTraceRepository(s)
+        prefix = "UC Metric View Generator"
+        found = await repo.latest_output_for_span_prefix(prefix, group_ids=[A])
+        assert "flow-view" in found
+        assert "flow-view" in await repo.latest_output_for_span_prefix(
+            prefix, group_ids=[A], job_id="run-flow"
+        )
+        assert await repo.latest_output_for_span_prefix(prefix, group_ids=[B]) is None
+
+
+@pytest.mark.asyncio
 async def test_history_fallbacks_are_tenant_scoped(db_url):
     async with _session(db_url) as s:
         repo = ExecutionHistoryRepository(s)
