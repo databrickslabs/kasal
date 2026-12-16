@@ -324,6 +324,10 @@ class GraphMemory:
             )
             return [self.storage.embed(text) for text in texts]
 
+    def extract_memories(self, content: str) -> list[str]:
+        """No-op: Kasal persists a run's output itself (see ``Memory``)."""
+        return []
+
     def add_save_hook(self, hook: SaveHook) -> None:
         """Called with the facts a write stored — how a chat run's trace gets
         its "Memory Write" rows (see ``Memory.add_save_hook``)."""

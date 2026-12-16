@@ -75,9 +75,7 @@ class TestExecutionServiceInit:
 
                 # Should have access to class-level attributes
                 assert hasattr(ExecutionService, "executions")
-                assert hasattr(ExecutionService, "_thread_pool")
                 assert isinstance(ExecutionService.executions, dict)
-                assert ExecutionService._thread_pool is not None
 
 
 class TestExecutionServiceStaticMethods:
@@ -325,14 +323,8 @@ class TestExecutionServiceConstants:
 
     def test_utils_imports(self):
         """Test utils imports"""
-        from src.services.execution.service import (
-            GroupContext,
-            create_and_run_loop,
-            run_in_thread_with_loop,
-        )
+        from src.services.execution.service import GroupContext
 
-        assert run_in_thread_with_loop is not None
-        assert create_and_run_loop is not None
         assert GroupContext is not None
 
 

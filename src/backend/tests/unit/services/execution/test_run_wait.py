@@ -117,6 +117,25 @@ class TestWaitForExit:
         with pytest.raises(asyncio.TimeoutError):
             await wait_for_exit(process, time.monotonic() - 1, poll_interval=0.001)
 
+    @pytest.mark.asyncio
+    async def test_a_child_reaped_by_another_stop_path_ends_the_wait(self):
+        """A stopped crew run's child was reaped by the flow stop's fallback
+        (psutil); its handle's is_alive() stayed True, so the run's wait never
+        ended and it counted as active until the server shut down."""
+        import multiprocessing as mp
+
+        import psutil
+
+        process = mp.get_context("spawn").Process(target=time.sleep, args=(60,))
+        process.start()
+        psutil.Process(process.pid).kill()
+        psutil.Process(process.pid).wait(timeout=10)
+        assert process.is_alive()  # the handle cannot see the exit
+
+        await asyncio.wait_for(
+            wait_for_exit(process, deadline=None, poll_interval=0.01), timeout=5
+        )
+
     def test_no_timeout_means_no_deadline(self):
         assert run_deadline(None) is None
         assert run_deadline(0) is None

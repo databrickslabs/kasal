@@ -139,7 +139,10 @@ class ChatHistoryListResponse(BaseModel):
 class SaveMessageRequest(BaseModel):
     """Schema for saving a chat message via API."""
 
-    session_id: str = Field(..., description="Chat session identifier")
+    # A blank id files the message under no session: nothing can list it.
+    session_id: str = Field(
+        ..., min_length=1, pattern=r"\S", description="Chat session identifier"
+    )
     id: Optional[str] = Field(
         None,
         description="Client-generated message id (optional; server generates when absent)",

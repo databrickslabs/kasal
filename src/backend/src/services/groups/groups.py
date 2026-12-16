@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.exceptions import KasalError, NotFoundError
 from src.core.logger import LoggerManager
 from src.models.enums import (
     GroupStatus,
@@ -410,38 +411,38 @@ class GroupService:
 
     async def delete_group(self, group_id: str) -> None:
         """
-        Delete a group and all associated data.
+        Delete a group and its user memberships.
 
-        This will remove:
-        - The group record
-        - All group user associations
-        - All related execution history and data
+        Rows other domains keep under the group id (runs, crews, ...) are not
+        touched here.
 
         Args:
             group_id: ID of the group to delete
 
         Raises:
-            ValueError: If group not found or cannot be deleted
+            NotFoundError: If the group does not exist
+            KasalError: If the delete fails (the cause is logged, not returned)
         """
         # Check if group exists
         group = await self.group_repo.get(group_id)
         if not group:
-            raise ValueError(f"Group {group_id} not found")
+            raise NotFoundError(detail=f"Group {group_id} not found")
 
         try:
-            # Delete the group (cascade will handle group_users)
-            await self.group_repo.delete(group_id)
-
-            logger.info(f"Deleted group {group_id} and all associated data")
-
-            # Group (and its memberships) gone — invalidate cached resolutions.
-            from src.utils.user_context import clear_membership_cache
-
-            clear_membership_cache()
-
+            # Memberships go with the group (the documented behaviour of this
+            # endpoint); the bulk delete would not cascade to them.
+            await self.group_repo.delete_with_memberships(group_id)
         except Exception as e:
-            logger.error(f"Error deleting group {group_id}: {e}")
-            raise ValueError(f"Failed to delete group: {str(e)}")
+            # The cause stays in the log: it is SQL, not a client message.
+            logger.exception(f"Error deleting group {group_id}")
+            raise KasalError(detail="Failed to delete group") from e
+
+        logger.info(f"Deleted group {group_id} and its memberships")
+
+        # Group (and its memberships) gone — invalidate cached resolutions.
+        from src.utils.user_context import clear_membership_cache
+
+        clear_membership_cache()
 
     async def get_group_stats(self) -> Dict[str, Any]:
         """

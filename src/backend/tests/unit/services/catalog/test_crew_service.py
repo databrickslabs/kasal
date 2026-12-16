@@ -400,6 +400,15 @@ class TestCrewServiceDeleteAll:
 class TestCrewServiceCreateWithGroup:
     """Test cases for create_with_group method."""
 
+    @pytest.fixture(autouse=True)
+    def _referenced_rows_exist(self):
+        """The agent/task reference check has its own tests (test_references)."""
+        with (
+            patch("src.services.catalog.crews.require_agents", AsyncMock()),
+            patch("src.services.catalog.crews.require_tasks", AsyncMock()),
+        ):
+            yield
+
     @pytest.mark.asyncio
     async def test_create_with_group_success(
         self, crew_service, mock_repository, sample_crew_create, sample_group_context

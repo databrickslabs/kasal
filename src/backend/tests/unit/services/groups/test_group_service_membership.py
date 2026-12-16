@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.core.exceptions import KasalError, NotFoundError
 from src.models.enums import (
     GroupStatus,
     GroupUserRole,
@@ -413,7 +414,7 @@ async def test_delete_group_not_found():
     svc = make_service()
     svc.group_repo.get = AsyncMock(return_value=None)
 
-    with pytest.raises(ValueError, match="not found"):
+    with pytest.raises(NotFoundError, match="not found"):
         await svc.delete_group("g1")
 
 
@@ -422,21 +423,24 @@ async def test_delete_group_success():
     svc = make_service()
     group = make_group()
     svc.group_repo.get = AsyncMock(return_value=group)
-    svc.group_repo.delete = AsyncMock()
+    svc.group_repo.delete_with_memberships = AsyncMock(return_value=True)
 
     await svc.delete_group("g1")
-    svc.group_repo.delete.assert_awaited_once()
+    svc.group_repo.delete_with_memberships.assert_awaited_once_with("g1")
 
 
 @pytest.mark.asyncio
-async def test_delete_group_exception():
+async def test_delete_group_exception_text_stays_in_the_log():
     svc = make_service()
     group = make_group()
     svc.group_repo.get = AsyncMock(return_value=group)
-    svc.group_repo.delete = AsyncMock(side_effect=RuntimeError("DB error"))
+    svc.group_repo.delete_with_memberships = AsyncMock(
+        side_effect=RuntimeError("FOREIGN KEY constraint failed [SQL: DELETE ...]")
+    )
 
-    with pytest.raises(ValueError, match="Failed to delete"):
+    with pytest.raises(KasalError) as raised:
         await svc.delete_group("g1")
+    assert raised.value.detail == "Failed to delete group"
 
 
 # ---------------------------------------------------------------------------

@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, patch
 
 import pytest
 
-from src.core.exceptions import KasalError
+from src.core.exceptions import BadRequestError, KasalError
 from src.schemas.execution import CrewConfig, ExecutionStatus
 from src.services.execution.service import ExecutionService
 from src.services.flow_builder.flow_service import FlowService
@@ -290,18 +290,18 @@ class TestRunCrewExecutionFlow:
         assert result == {"status": "running"}
 
     @pytest.mark.asyncio
-    async def test_other_execution_type_uses_thread_pool(self):
+    async def test_other_execution_type_is_refused_not_stubbed(self):
         config = make_crew_config(execution_type="custom")
         with patch("src.services.execution.service.KasalExecutionService"):
-            with patch.object(ExecutionService, "_thread_pool") as pool:
-                pool.submit = Mock(return_value=Mock())
-                result = await ExecutionService.run_crew_execution(
-                    execution_id="exec-4",
-                    config=config,
-                    execution_type="custom",
-                )
-        assert result["execution_id"] == "exec-4"
-        assert result["status"] == ExecutionStatus.RUNNING.value
+            with patch("src.services.execution.service.ExecutionStatusService") as ess:
+                ess.update_status = AsyncMock(return_value=True)
+                with pytest.raises(BadRequestError):
+                    await ExecutionService.run_crew_execution(
+                        execution_id="exec-4",
+                        config=config,
+                        execution_type="custom",
+                    )
+        assert ess.update_status.await_args.kwargs["status"] == "failed"
 
     @pytest.mark.asyncio
     async def test_error_updates_status_to_failed_and_reraises(self):
@@ -1606,28 +1606,21 @@ class TestCreateExecutionBranches:
 
     @pytest.mark.asyncio
     async def test_empty_agents_tasks_from_non_dict(self):
-        """Cover lines 849-850: agents_yaml/tasks_yaml not dicts."""
+        """Non-dict agents_yaml/tasks_yaml read as empty: a crew with none is a 400."""
         svc = make_service()
         cfg = self._make_cfg()
         cfg.agents_yaml = "not a dict"  # Not a dict - should become {}
         cfg.tasks_yaml = None  # Not a dict - should become {}
-
-        name_resp = SimpleNamespace(name="NonDict Config")
-        svc.execution_name_service.generate_execution_name = AsyncMock(
-            return_value=name_resp
-        )
-
         background_tasks = MagicMock()
-        background_tasks.add_task = MagicMock()
-
-        with patch(
-            "src.services.execution.status.ExecutionStatusService.create_execution",
-            new=AsyncMock(return_value=True),
+        with (
+            patch(
+                "src.services.execution.status.ExecutionStatusService.create_execution",
+                new=AsyncMock(return_value=True),
+            ) as create_row,
+            pytest.raises(BadRequestError),
         ):
-            result = await svc.create_execution(cfg, background_tasks=background_tasks)
-
-        assert result["execution_id"] is not None
-        ExecutionService.executions.clear()
+            await svc.create_execution(cfg, background_tasks=background_tasks)
+        create_row.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

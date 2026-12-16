@@ -64,6 +64,7 @@ def execution_summary_columns() -> tuple:
         run.group_email,
         run.execution_type,
         run.harness,
+        run.trigger_type,
         run.flow_id,
         run.crew_id,
         run.flow_uuid,

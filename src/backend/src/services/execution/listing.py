@@ -73,6 +73,7 @@ def _entry(
         or input_execution_type
         or "crew",
         "harness": getattr(row, "harness", None),
+        "trigger_type": getattr(row, "trigger_type", None),
         "flow_id": str(flow_id) if flow_id else input_flow_id,
         "crew_id": str(crew_id) if crew_id else None,
         "model": model,

@@ -306,29 +306,20 @@ async def delete_group(
     group_context: GroupContextDep,
 ) -> None:
     """
-    Delete a group and all associated data.
-
-    Warning: This permanently removes the group and all associated:
-    - User assignments
-    - Execution history
-    - All related data
+    Delete a group and its user assignments (memberships).
 
     This action cannot be undone.
     Requires admin privileges on the target group.
+    404 when the group does not exist; a failed delete is a 500 whose cause
+    stays in the server log.
     """
     # SECURITY: must be a system admin or an admin of THIS group (not just any group)
     await _verify_group_admin(service, admin_user, group_id)
 
-    # Use injected service
-
-    try:
-        await service.delete_group(group_id)
-        logger.info(f"Deleted group {group_id} by {admin_user.email}")
-        # Explicitly return None for 204 response to ensure proper session handling
-        return None
-
-    except ValueError as e:
-        raise NotFoundError(str(e))
+    await service.delete_group(group_id)
+    logger.info(f"Deleted group {group_id} by {admin_user.email}")
+    # Explicitly return None for 204 response to ensure proper session handling
+    return None
 
 
 @router.get("/{group_id}/users", response_model=List[GroupUserResponse])

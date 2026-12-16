@@ -3,6 +3,9 @@ from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+#: What the A2UI composer understands (services/a2ui/compose.py).
+CATALOG_TYPES = ("full", "select", "minimal", "custom")
+
 
 class UIConfigBase(BaseModel):
     """Shared fields for the per-workspace Predefined UI configuration."""
@@ -15,7 +18,7 @@ class UIConfigBase(BaseModel):
     # This matches the unconfigured-workspace behavior, so enabling A2UI and saving
     # does NOT silently downgrade to a structure-only catalog. "minimal" is an
     # explicit opt-in that restricts the composer to document/conversation surfaces.
-    catalog_type: str = "full"  # "full" | "select" | "minimal" | "custom"
+    catalog_type: str = "full"  # one of CATALOG_TYPES
     catalog_json: Optional[str] = None  # used only when catalog_type == "custom"
     # JSON array of component names switched off; only for catalog_type "select".
     disabled_components: Optional[str] = None
@@ -35,7 +38,14 @@ class UIConfigBase(BaseModel):
 class UIConfigUpdate(UIConfigBase):
     """Schema for updating the Predefined UI configuration (PUT body)."""
 
-    pass
+    @field_validator("catalog_type")
+    @classmethod
+    def _known_catalog_type(cls, value: str) -> str:
+        """Checked on write only, so a row saved before the check still loads."""
+        normalized = value.strip().lower()  # the composer compares lower-case
+        if normalized not in CATALOG_TYPES:
+            raise ValueError(f"catalog_type must be one of {', '.join(CATALOG_TYPES)}")
+        return normalized
 
 
 class UIConfigResponse(UIConfigBase):

@@ -616,6 +616,11 @@ class Memory(MemoryHygiene):
     def add_save_hook(self, hook: Callable[[list[MemoryRecord]], None]) -> None:
         self.save_hooks.append(hook)
 
+    def extract_memories(self, content: str) -> list[str]:
+        """None. CrewAI's ``Agent.kickoff`` auto-saves through this, but Kasal
+        persists the turn itself (``run/persist.py``): no double write."""
+        return []
+
     # ------------------------------ reading ------------------------------
 
     def recall(
