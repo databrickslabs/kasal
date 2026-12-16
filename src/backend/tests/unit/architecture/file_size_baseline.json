@@ -44,7 +44,7 @@
   "src/backend/src/services/llm/handlers/databricks_responses_llm.py": 838,
   "src/backend/src/services/llm/handlers/databricks_retry_llm.py": 1326,
   "src/backend/src/services/llm/manager.py": 1368,
-  "src/backend/src/services/mcp/mcp_client/service.py": 924,
+  "src/backend/src/services/mcp/mcp_client/service.py": 916,
   "src/backend/src/services/memory/run/crew_memory.py": 1035,
   "src/backend/src/services/mlflow/evaluation_runner.py": 1004,
   "src/backend/src/services/mlflow/mlflow_setup.py": 1454,

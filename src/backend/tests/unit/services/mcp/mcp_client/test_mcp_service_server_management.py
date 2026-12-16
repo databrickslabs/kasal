@@ -171,7 +171,7 @@ async def test_create_server_success(monkeypatch):
     svc.server_repository = AsyncMock()
     svc.server_repository.find_by_name = AsyncMock(return_value=None)
 
-    created = mk_server(id=2, name="new")
+    created = mk_server(id=2, name="new", encrypted_api_key="enc")
     svc.server_repository.create = AsyncMock(return_value=created)
 
     import src.services.mcp.mcp_client.service as module
@@ -187,7 +187,56 @@ async def test_create_server_success(monkeypatch):
     )
     result = await svc.create_server(server_data)
     assert result.name == "new"
-    assert result.api_key == "mykey"
+    # Keys are write-only: the create response never echoes the key back, but
+    # says one is stored, like every other read.
+    assert result.api_key == ""
+    assert result.has_api_key is True
+    assert "mykey" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_list_responses_flag_a_stored_key_without_showing_it():
+    svc = MCPService(session=SimpleNamespace())
+    svc.server_repository = AsyncMock()
+    with_key = mk_server(id=1, name="k", group_id="g1", encrypted_api_key="enc")
+    without = mk_server(id=2, name="n", group_id="g1", encrypted_api_key=None)
+    for method in ("list_for_group_scope", "find_enabled", "find_global_enabled"):
+        setattr(
+            svc.server_repository, method, AsyncMock(return_value=[with_key, without])
+        )
+    svc.server_repository.find_all_base = AsyncMock(return_value=[with_key, without])
+
+    for listing in (
+        await svc.get_all_servers_effective("g1"),
+        await svc.get_enabled_servers(["g1"]),
+        await svc.get_global_servers(["g1"]),
+        await svc.get_base_servers(),
+    ):
+        flags = {s.name: (s.api_key, s.has_api_key) for s in listing.servers}
+        assert flags == {"k": ("", True), "n": ("", False)}
+
+
+@pytest.mark.asyncio
+async def test_create_failure_does_not_send_the_exception_text(monkeypatch):
+    svc = MCPService(session=SimpleNamespace())
+    svc.server_repository = AsyncMock()
+    svc.server_repository.find_by_name = AsyncMock(return_value=None)
+    svc.server_repository.create = AsyncMock(
+        side_effect=RuntimeError("INSERT INTO mcp_servers ... secret-ish detail")
+    )
+    import src.services.mcp.mcp_client.service as module
+
+    monkeypatch.setattr(module.EncryptionUtils, "encrypt_value", lambda v: "enc")
+    with pytest.raises(KasalError) as raised:
+        await svc.create_server(
+            MCPServerCreate(
+                name="x",
+                server_url="https://example.com",
+                server_type="sse",
+                api_key="k",
+            )
+        )
+    assert "INSERT" not in str(raised.value.detail)
 
 
 @pytest.mark.asyncio
