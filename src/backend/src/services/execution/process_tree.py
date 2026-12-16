@@ -27,6 +27,7 @@ reported as not having happened.
 """
 
 import logging
+import multiprocessing.process
 import os
 from typing import Any, List
 
@@ -127,6 +128,12 @@ def terminate_process_tree(
     pid = getattr(process, "pid", None)
     if not process.is_alive():
         return True
+    if _reaped_elsewhere(process):
+        # Another stop path (the untracked-id fallback) already waited on this
+        # child with psutil. The handle can no longer see the exit, and the pid
+        # may since have been reused: signalling it would hit someone else.
+        logger.info("[process_tree] process %s already exited", pid)
+        return True
 
     descendants = _descendants(pid) if pid else []
     if graceful:
@@ -142,12 +149,35 @@ def terminate_process_tree(
         logger.warning("[process_tree] force killing process %s", pid)
         process.kill()
         process.join(timeout=1)
-    stopped = not process.is_alive()
+    stopped = not process.is_alive() or _reaped_elsewhere(process)
     if not stopped:
         logger.error("[process_tree] process %s is still alive after SIGKILL", pid)
 
     _reap_descendants(descendants, grace_timeout)
     return stopped
+
+
+def _reaped_elsewhere(process: object) -> bool:
+    """True when the handle's child is no longer a child of this process.
+
+    ``multiprocessing.Process.is_alive()`` stays True forever once something
+    else (``psutil.wait_procs`` in ``terminate_owned_processes``) has reaped
+    the child, so the handle alone cannot tell a running child from a gone
+    one. The process table can: a reaped pid either no longer exists, or now
+    belongs to a process that is not ours. A zombie is still our child (the
+    handle's ``join`` reaps it), and an unreadable table is not proof of exit.
+    """
+    if not isinstance(process, multiprocessing.process.BaseProcess):
+        return False  # only a multiprocessing handle has the stale is_alive()
+    pid = process.pid
+    if not isinstance(pid, int):
+        return False
+    try:
+        return bool(psutil.Process(pid).ppid() != os.getpid())
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.Error:
+        return False
 
 
 def find_owned_processes(execution_id: str) -> List[Any]:
