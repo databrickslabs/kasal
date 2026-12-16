@@ -185,7 +185,8 @@ async def _stop_runs(
        their multiprocessing queue semaphores so the resource_tracker does not
        report leaked semaphore objects at interpreter shutdown.
     3. ``drain_runs`` lets each run finish its own log write and final status
-       while the database is still open; those still running are cancelled.
+       while the database is still open; those still running are cancelled. Then
+       the background work the runs started (recipe mining) finishes or is cancelled.
     4. The queued-logs writer is stopped and the cancelled broadcast pollers are
        awaited, so none of them still holds a connection when the engines close.
     """
@@ -193,6 +194,7 @@ async def _stop_runs(
         begin_shutdown,
         drain_runs,
         settle_background,
+        stop_background_work,
         stop_logs_writer,
     )
 
@@ -212,6 +214,8 @@ async def _stop_runs(
             system_logger.info("Cancelled %d run(s) at shutdown", cancelled)
     except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the runs do
         system_logger.warning("Error draining runs at shutdown: %s", e)
+    # What the runs started as they ended (recipe mining), before the database closes.
+    await stop_background_work()
     await stop_logs_writer()
     await settle_background(cancelled_pollers)
 

@@ -242,10 +242,15 @@ class TestStopRuns:
         async def settle(tasks) -> None:
             order.append(f"settle {len(list(tasks))}")
 
+        async def background() -> int:
+            order.append("background work")
+            return 0
+
         monkeypatch.setattr(
             run_shutdown, "begin_shutdown", lambda: order.append("begin")
         )
         monkeypatch.setattr(run_shutdown, "drain_runs", drain)
+        monkeypatch.setattr(run_shutdown, "stop_background_work", background)
         monkeypatch.setattr(run_shutdown, "stop_logs_writer", stop_writer)
         monkeypatch.setattr(run_shutdown, "settle_background", settle)
         monkeypatch.setattr(crew_module, "process_crew_executor", FakeExecutor("crew"))
@@ -259,6 +264,8 @@ class TestStopRuns:
             "stop crew",
             "stop flow",
             "drain",
+            # recipe mining a run started as it ended: before the database closes
+            "background work",
             "logs writer",
             "settle 2",
         ]

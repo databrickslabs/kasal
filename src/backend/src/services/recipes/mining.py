@@ -75,9 +75,15 @@ def schedule_mining_after_run(execution_id: str) -> None:
                 f"[WorkflowRecipes] Mining after {execution_id} failed: {mining_err}"
             )
 
+    from src.services.execution.run_shutdown import start_background
+
+    work = _mine()
     try:
-        asyncio.get_running_loop().create_task(_mine())
+        # Tracked, so the app's teardown waits for it (or cancels it) before the
+        # database closes; nothing is started once the app is stopping.
+        start_background(work, name=f"recipe-mining-{execution_id}")
     except RuntimeError:
+        work.close()
         # Called from a thread with no loop. Nothing to schedule onto, and
         # blocking here would be worse than the recipe arriving later.
         logger.debug(

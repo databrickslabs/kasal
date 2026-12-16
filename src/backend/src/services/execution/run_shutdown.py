@@ -22,11 +22,20 @@ The lifespan teardown therefore does four things, in this order:
    final status while the database is still open. Runs still queued or still
    running after the timeout are cancelled, which also writes their status
    before the engines close.
-4. ``stop_logs_writer()`` and ``settle_background()``: the logs writer makes
+4. ``stop_background_work()``: the work a run started on its way out (recipe
+   mining after a completed crew) gets a short grace and is then cancelled, and
+   awaited either way. It was fire-and-forget: started as the run ended, it was
+   still reading when the engines closed and logged "Cannot operate on a closed
+   database" and "Can't reconnect until invalid transaction is rolled back" for
+   every run it tried to mine.
+5. ``stop_logs_writer()`` and ``settle_background()``: the logs writer makes
    its last write and the cancelled pollers give their connections back.
 
 ``track_current_task()`` is called at the start of each run. The set holds
 weak references, so a finished run is dropped without bookkeeping.
+``start_background()`` starts a task of the second kind and holds it until it is
+done (the loop keeps only a weak reference to a task); it starts nothing once the
+app is stopping.
 """
 
 from __future__ import annotations
@@ -35,8 +44,9 @@ import asyncio
 import logging
 import weakref
 from collections.abc import Iterable
+from collections.abc import Coroutine
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +54,13 @@ logger = logging.getLogger(__name__)
 DRAIN_SECONDS = 30.0
 #: How long cancelled runs get to write their final status.
 CANCEL_SECONDS = 10.0
+#: How long background work a run started (recipe mining) may still finish.
+BACKGROUND_GRACE_SECONDS = 5.0
 
 _closing = False
 _runs: weakref.WeakSet[asyncio.Task[object]] = weakref.WeakSet()
+#: Strong references: a task nothing else holds can be collected mid-run.
+_background: set[asyncio.Task[Any]] = set()
 
 
 def begin_shutdown() -> None:
@@ -90,6 +104,48 @@ async def drain_runs(
     for task in still_running:
         task.cancel()
     await asyncio.wait(still_running, timeout=cancel_timeout)
+    return len(still_running)
+
+
+def start_background(
+    work: Coroutine[Any, Any, Any], name: str
+) -> Optional[asyncio.Task[Any]]:
+    """Start ``work`` as a task the teardown waits for (``stop_background_work``).
+
+    Returns the task, or ``None`` when the app is stopping (the work is closed, not
+    run: it would read a database that is about to close). Raises ``RuntimeError``
+    when there is no running loop, as ``create_task`` does.
+    """
+    if _closing:
+        work.close()
+        return None
+    task = asyncio.get_running_loop().create_task(work, name=name)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return task
+
+
+async def stop_background_work(
+    grace: float = BACKGROUND_GRACE_SECONDS, cancel_timeout: float = CANCEL_SECONDS
+) -> int:
+    """Let background work finish within ``grace``, cancel the rest and wait for it.
+
+    Call after ``drain_runs`` (a run starts its mining as it ends) and before the
+    engines are disposed. Returns how many tasks had to be cancelled.
+    """
+    pending = {task for task in _background if not task.done()}
+    if not pending:
+        return 0
+    _, still_running = await asyncio.wait(pending, timeout=grace)
+    for task in still_running:
+        task.cancel()
+    if still_running:
+        await asyncio.wait(still_running, timeout=cancel_timeout)
+        logger.info(
+            "%d background task(s) cancelled at shutdown: %s",
+            len(still_running),
+            ", ".join(sorted(task.get_name() for task in still_running)),
+        )
     return len(still_running)
 
 
