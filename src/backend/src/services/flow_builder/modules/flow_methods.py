@@ -17,6 +17,7 @@ from src.services.flow_builder.modules.handoff_json import (
     UCMV_HANDOFF_KEYS,
     extract_first_json_object,
     handoff_config,
+    keyed_handoff,
     ucmv_output_payload,
     wants_ucmv_output,
 )
@@ -1632,27 +1633,14 @@ class FlowMethodFactory:
                                         )
                                     continue
 
-                                # Visual mappings (has 'visual_mappings' or 'visual_mappings_json') → visual_mappings_json
-                                if "visual_mappings_json" in cfg and (
-                                    "visual_mappings" in prev_data
-                                    or "visual_mappings_json" in prev_data
-                                ):
-                                    if not cfg.get("visual_mappings_json") or cfg[
-                                        "visual_mappings_json"
-                                    ] in (None, "null", ""):
-                                        raw_mappings = prev_data.get(
-                                            "visual_mappings_json"
-                                        ) or _json.dumps(
-                                            prev_data.get("visual_mappings", [])
-                                        )
-                                        cfg["visual_mappings_json"] = (
-                                            raw_mappings
-                                            if isinstance(raw_mappings, str)
-                                            else _json.dumps(raw_mappings)
-                                        )
-                                        injected_count += 1
+                                # Visual mappings → visual_mappings_json; report
+                                # references ('reports') → report_references_json.
+                                matched, keys = keyed_handoff(cfg, prev_data)
+                                if matched:
+                                    injected_count += len(keys)
+                                    for _key in keys:
                                         logger.info(
-                                            f"📥 Injected visual_mappings_json from {source_label} into {tool_name}"
+                                            f"📥 Injected {_key} from {source_label} into {tool_name}"
                                         )
                                     continue
 

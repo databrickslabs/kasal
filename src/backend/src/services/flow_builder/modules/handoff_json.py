@@ -138,3 +138,42 @@ def ucmv_output_payload(
             layer = {k: other[k] for k in SOURCE_LAYER_KEYS if k in other}
             return {**chosen, **layer}
     return chosen
+
+
+def _is_empty(value: object) -> bool:
+    return not value or value in ("null", "{}", "[]")
+
+
+def keyed_handoff(
+    cfg: dict[str, object], prev_data: dict[str, object]
+) -> tuple[bool, list[str]]:
+    """Hand an earlier crew's tool answer to the input of the same name.
+
+    Returns ``(matched, injected)``: ``matched`` when ``prev_data`` is an answer
+    of a kind this tool takes (the caller then stops looking at it), ``injected``
+    the config keys filled. A key is only filled when it is empty, so a value
+    given by hand is never replaced.
+
+    - Visual mappings (``visual_mappings`` / ``visual_mappings_json``, from the
+      PBI Visual-UCMV Mapper) -> ``visual_mappings_json`` (Dashboard Creator).
+    - Report references (a top-level ``reports`` list, from the Power BI Report
+      References Tool) -> ``report_references_json`` (PBI Visual-UCMV Mapper).
+      Without this the mapper of the ``dashboard`` flow found no report and
+      answered "No report_references_json available".
+    """
+    if "visual_mappings_json" in cfg and (
+        "visual_mappings" in prev_data or "visual_mappings_json" in prev_data
+    ):
+        if not _is_empty(cfg.get("visual_mappings_json")):
+            return True, []
+        raw = prev_data.get("visual_mappings_json") or prev_data.get(
+            "visual_mappings", []
+        )
+        cfg["visual_mappings_json"] = raw if isinstance(raw, str) else json.dumps(raw)
+        return True, ["visual_mappings_json"]
+    if "report_references_json" in cfg and isinstance(prev_data.get("reports"), list):
+        if not _is_empty(cfg.get("report_references_json")):
+            return True, []
+        cfg["report_references_json"] = json.dumps(prev_data)
+        return True, ["report_references_json"]
+    return False, []

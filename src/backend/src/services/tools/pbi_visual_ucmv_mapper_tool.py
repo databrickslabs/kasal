@@ -110,8 +110,8 @@ class PBIVisualUCMVMapperTool(BaseTool):
             "llm_model",
             "model_matching",
         )
-        # Seed ucmv_output so flow_methods.py injection check fires
-        default_config: dict = {"ucmv_output": None}
+        # Seed the inputs a flow hands on, so the flow_methods injection fires.
+        default_config: dict = {"ucmv_output": None, "report_references_json": None}
         for key in config_keys:
             val = kwargs.pop(key, None)
             if val is not None:
