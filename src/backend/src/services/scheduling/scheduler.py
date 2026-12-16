@@ -40,7 +40,7 @@ from src.services.scheduling.saved_targets import (
 )
 from src.utils.cron_utils import calculate_next_run_from_last, ensure_utc
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
-from src.utils.user_context import GroupContext
+from src.utils.user_context import GroupContext, UserContext
 
 logger = logging.getLogger(__name__)
 logger_manager = LoggerManager.get_instance()
@@ -563,6 +563,11 @@ class SchedulerService:
                     group_ids=[schedule.group_id] if schedule.group_id else [],
                     group_email=schedule.created_by_email,
                 )
+                # This job is its own asyncio task, so the context is this run's
+                # alone. Without it every LLM call made before the run starts
+                # (the run name) fails "group_id is required for API key
+                # operations" and the run is named by timestamp.
+                UserContext.set_group_context(group_context)
                 # A schedule of a saved crew or flow runs it as it is now; one
                 # whose crew or flow is gone is turned off, with a failed run
                 # that says why.
@@ -591,7 +596,9 @@ class SchedulerService:
                         tasks_yaml=config.tasks_yaml or {},
                         model=model,
                     )
-                    response = await execution_service.generate_execution_name(request)
+                    response = await execution_service.generate_execution_name(
+                        request, group_context
+                    )
                     run_name = response.get("name", f"Scheduled Run {job_id[:8]}")
                     logger_manager.scheduler.info(
                         f"Running scheduled crew job {job_id} for schedule {schedule_id}"
