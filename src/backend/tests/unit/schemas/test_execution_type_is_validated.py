@@ -63,3 +63,17 @@ async def test_a_config_built_in_code_with_an_unknown_type_fails_the_run():
             execution_type="banana",
         )
     assert update_status.await_args.kwargs["status"] == "failed"
+
+
+def test_the_run_response_says_how_it_was_started():
+    from datetime import datetime
+
+    from src.schemas.execution import ExecutionResponse
+
+    response = ExecutionResponse(
+        execution_id="e1",
+        status="COMPLETED",
+        created_at=datetime(2026, 12, 16),
+        trigger_type="scheduled",
+    )
+    assert response.model_dump()["trigger_type"] == "scheduled"

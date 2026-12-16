@@ -1093,8 +1093,8 @@ class ExecutionService:
                 ),
                 "run_name": execution.run_name,
                 "error": execution.error,
-                # Lets the trace poller skip requests that don't apply to this
-                # run type (e.g. task-states for light/agent chat runs).
+                "trigger_type": getattr(execution, "trigger_type", None),
+                # Lets the trace poller skip task-states for chat runs.
                 "execution_type": execution.execution_type,
                 # Which runtime ran it. Decided once at creation and stamped on
                 # the row; read back here so a finished run can SAY what ran it

@@ -316,6 +316,13 @@ class ExecutionResponse(BaseModel):
     execution_key: Optional[str] = Field(
         None, description="Optional external key for the execution"
     )
+    trigger_type: Optional[str] = Field(
+        None,
+        description=(
+            "How the run was started: 'api' (the default), 'chat', 'scheduled', "
+            "'trigger'. Recorded on every run and returned nowhere until now."
+        ),
+    )
     started_at: Optional[datetime] = Field(
         None, description="When the execution started"
     )

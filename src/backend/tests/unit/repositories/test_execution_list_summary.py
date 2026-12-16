@@ -42,6 +42,7 @@ async def session():
                     group_email="a@example.com",
                     run_name="crew run",
                     execution_type="crew",
+                    trigger_type="scheduled",
                     created_at=now,
                     inputs={
                         "model": "databricks-claude-sonnet-4-5",
@@ -101,6 +102,9 @@ async def test_summaries_carry_no_payload_and_a_bounded_preview(session):
     assert crew["result_preview"].startswith('{"content": "The answer.')
     assert len(crew["result_preview"]) == RESULT_PREVIEW_CHARS
     assert crew["execution_type"] == "crew"
+    # How it was started is listed too (a scheduled run could not be told apart).
+    assert crew["trigger_type"] == "scheduled"
+    assert entries["flow-legacy"]["trigger_type"] == "api"  # the column default
 
     legacy = entries["flow-legacy"]
     # Rows written before the columns existed fall back to the JSON inputs.
