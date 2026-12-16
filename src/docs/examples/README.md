@@ -43,9 +43,23 @@ Ready-to-import JSON definitions for the Power BI → Unity Catalog Metric View 
 
 ### Combined pipelines (single import)
 
-| File | Crews | Purpose |
+| File | Tools | Purpose |
 |------|-------|---------|
-| `crew_ucmv_deploy_genie_space_pipeline.json` | 88+93+92 | Deploy UCMVs then create Genie Space |
+| `crew_ucmv_deploy_genie_space_pipeline.json` | 86+88+92 | Generate UCMVs, deploy them, then create a Genie Space, as three tasks of one crew |
+
+> [!WARNING]
+> Tool output is handed from one step to the next only between the crews of a
+> **flow**. Inside one crew it is not: the deployer and the Genie task receive the
+> generator's answer only as task context (for a real model several megabytes, which
+> no model accepts), and their tools get no specs. Run as it is, this crew fails at
+> the deployer with "No metric view specs found". Use it only with the specs set in
+> the tool settings (the deployer's `yaml_specs_json`, the Genie Space Generator's
+> `ucmv_output` or `additional_tables`).
+>
+> For generate → deploy → Genie in one go, use the full pipeline flow (below). Without
+> the UI, that is the `pipeline` run of the `kasal init` settings file; step by step, it
+> is the `generate` and `deploy` runs (the deployer reads `generate`'s
+> `metric_views.json`).
 
 ### Flow definitions
 
