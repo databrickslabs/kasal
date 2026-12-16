@@ -35,6 +35,16 @@ NOT_DEPLOYED_HINT = (
     "Deployer step with dry_run false before the Genie step, or `kasal run deploy`)"
 )
 
+#: Said, before the Genie API is asked, when the space would have no table: the API
+#: answers ``SPACE_CONFIG_ERROR.NO_DATA_SOURCES`` (HTTP 400), which names the Genie
+#: step when it is the step before it that produced nothing.
+NO_DATA_SOURCES = (
+    "no deployed metric views; nothing to build a space from: no metric view reached "
+    "the Genie step and no additional_tables are set, because the step before it "
+    "generated or deployed none (see that step's error). Nothing was sent to the "
+    "Genie API"
+)
+
 
 @dataclass
 class GenieViews:

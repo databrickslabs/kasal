@@ -9,7 +9,11 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
 from src.services.tools.genie_space_questions import sample_questions_for
-from src.services.tools.genie_space_views import api_error_hint, genie_metric_views
+from src.services.tools.genie_space_views import (
+    NO_DATA_SOURCES,
+    api_error_hint,
+    genie_metric_views,
+)
 
 if TYPE_CHECKING:
     from src.utils.databricks_auth import AuthContext
@@ -202,6 +206,8 @@ class GenieSpaceGeneratorTool(BaseTool):
                 additional_tables.append(stripped)
 
         all_tables = metric_view_tables + additional_tables
+        if not all_tables:
+            return json.dumps({"error": NO_DATA_SOURCES})
 
         # ── 3. Parse JSON fields ─────────────────────────────────────────────────
         def _parse_json_list(raw: str, field_name: str) -> list:
@@ -269,11 +275,6 @@ class GenieSpaceGeneratorTool(BaseTool):
         # metric_view_tables come from ucmv_output; additional_tables are dimensions.
         mv_data = [{"identifier": t} for t in metric_view_tables]
         tbl_data = [{"identifier": t} for t in additional_tables]
-
-        # Fallback: if there was no ucmv_output, treat all tables as plain tables.
-        if not mv_data and not tbl_data:
-            tbl_data = [{"identifier": t} for t in all_tables]
-
         data_sources: dict = {}
         if tbl_data:
             data_sources["tables"] = tbl_data

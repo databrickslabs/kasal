@@ -130,6 +130,8 @@ def test_genie_run_with_foreign_host_sends_nothing():
             catalog="main",
             schema_name="m",
             databricks_host="https://attacker.example.net",
+            # A table, so the run reaches auth (a space with none is refused first).
+            additional_tables="main.m.dim_customer",
         )
     assert "configured Databricks workspace" in result
     requests_mock.post.assert_not_called()
