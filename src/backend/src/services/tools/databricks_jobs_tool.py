@@ -6,13 +6,13 @@ import logging
 import time
 from datetime import datetime
 from typing import Any, ClassVar, Coroutine, Dict, List, Optional, Type, TypeVar, Union
-from urllib.parse import urlencode
 
 import aiohttp
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from src.services.databricks.workspace.host_guard import normalize_workspace_host
 from src.services.tools.base import BaseTool
+from src.services.tools.databricks_jobs_utils import encode_query
 from src.services.tools.databricks_tool_utils import assert_tool_host
 from src.utils.telemetry import KasalProduct, get_user_agent_header
 
@@ -557,12 +557,10 @@ class DatabricksJobsTool(BaseTool):
             json_body = data
 
         # Append query parameters to URL
-        if params:
-            filtered_params = {k: v for k, v in params.items() if v is not None}
-            if filtered_params:
-                query_string = urlencode(filtered_params)
-                separator = "&" if "?" in url else "?"
-                url = f"{url}{separator}{query_string}"
+        query_string = encode_query(params or {})
+        if query_string:
+            separator = "&" if "?" in url else "?"
+            url = f"{url}{separator}{query_string}"
 
         # The token is the group's PAT or the auth context's credential: only the
         # workspace it belongs to may receive it, never a configured host (M4).
