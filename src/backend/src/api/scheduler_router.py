@@ -122,6 +122,21 @@ async def list_schedules(
     return response.schedules
 
 
+# Before "/{schedule_id}": registered after it, "/jobs" was matched as a
+# schedule id and answered 422.
+@router.get("/jobs", response_model=List[SchedulerJobResponse])
+async def get_all_jobs(
+    service: SchedulerServiceDep, group_context: GroupContextDep
+) -> List[SchedulerJobResponse]:
+    """
+    Get all scheduler jobs.
+
+    Returns:
+        List of scheduler jobs
+    """
+    return await service.get_all_jobs_for_group(group_context)
+
+
 @router.get("/{schedule_id}", response_model=ScheduleResponse)
 async def get_schedule(
     schedule_id: Annotated[int, Path(title="The ID of the schedule to get")],
@@ -218,19 +233,6 @@ async def toggle_schedule(
     active_status = "enabled" if response.is_active else "disabled"
     logger.info(f"Toggled schedule with ID {schedule_id}, now {active_status}")
     return response
-
-
-@router.get("/jobs", response_model=List[SchedulerJobResponse])
-async def get_all_jobs(
-    service: SchedulerServiceDep, group_context: GroupContextDep
-) -> List[SchedulerJobResponse]:
-    """
-    Get all scheduler jobs.
-
-    Returns:
-        List of scheduler jobs
-    """
-    return await service.get_all_jobs_for_group(group_context)
 
 
 @router.post("/jobs", response_model=SchedulerJobResponse)

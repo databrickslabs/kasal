@@ -120,8 +120,11 @@ api_router.include_router(task_generation_router)
 api_router.include_router(template_generation_router)
 api_router.include_router(prompt_improvement_router)
 api_router.include_router(prompt_optimization_router)
-api_router.include_router(executions_router)
+# History first: its literal /executions/history* routes must be tried before
+# executions_router's catch-all GET /executions/{execution_id}, which otherwise
+# answers GET /executions/history as the run "history" (404).
 api_router.include_router(execution_history_router)
+api_router.include_router(executions_router)
 api_router.include_router(execution_trace_router)
 api_router.include_router(flow_execution_router)
 api_router.include_router(runs_router)

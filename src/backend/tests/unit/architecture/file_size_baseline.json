@@ -79,7 +79,7 @@
   "src/backend/tests/unit/api/test_group_router.py": 802,
   "src/backend/tests/unit/api/test_hitl_router.py": 1530,
   "src/backend/tests/unit/api/test_memory_backend_router_local_default_store.py": 879,
-  "src/backend/tests/unit/api/test_scheduler_router.py": 1016,
+  "src/backend/tests/unit/api/test_scheduler_router.py": 1014,
   "src/backend/tests/unit/core/test_logger.py": 1676,
   "src/backend/tests/unit/db/test_database_router.py": 1725,
   "src/backend/tests/unit/db/test_lakebase_session.py": 2287,
