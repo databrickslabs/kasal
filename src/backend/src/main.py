@@ -938,7 +938,10 @@ from src.core.exceptions import KasalError  # noqa: E402
 
 @app.exception_handler(KasalError)
 async def kasal_error_handler(request: Request, exc: KasalError) -> JSONResponse:
-    logger.error("KasalError [%s]: %s", exc.status_code, exc.detail)
+    # A 4xx is the client's mistake answered as designed (a 404 for a gone
+    # run, a 422 for a bad reference): a WARNING, not an ERROR that pages.
+    level = logging.ERROR if exc.status_code >= 500 else logging.WARNING
+    logger.log(level, "KasalError [%s]: %s", exc.status_code, exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},
