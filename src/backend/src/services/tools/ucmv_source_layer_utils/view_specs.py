@@ -124,12 +124,14 @@ def parse_view_entries(raw: object) -> list[ViewEntry]:
                     if isinstance(c, dict)
                 ),
                 target=target,
-                todo_steps=tuple(
-                    str(s) for s in (item.get("todo_steps") or []) if isinstance(s, str)
-                ),
+                todo_steps=_todo_steps(item.get("todo_steps")),
             )
         )
     return entries
+
+
+def _todo_steps(raw: object) -> tuple[str, ...]:
+    return tuple(s for s in raw if isinstance(s, str)) if isinstance(raw, list) else ()
 
 
 def fold_dimension_read(
