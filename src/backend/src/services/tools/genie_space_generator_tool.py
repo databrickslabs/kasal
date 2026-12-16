@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional, Type
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.genie_space_questions import sample_questions_for
 from src.services.tools.genie_space_views import api_error_hint, genie_metric_views
 
 if TYPE_CHECKING:
@@ -68,6 +69,19 @@ class GenieSpaceGeneratorSchema(BaseModel):
     example_sqls_json: Optional[str] = Field(
         None, description="JSON array of {question, sql} example SQL queries"
     )
+
+
+def _configured_questions(raw: str) -> list[str]:
+    """The questions set on the tool: a JSON array, else one per line."""
+    text = raw.strip()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(q) for q in parsed]
+    return [q.strip() for q in text.splitlines() if q.strip()]
 
 
 class GenieSpaceGeneratorTool(BaseTool):
@@ -163,6 +177,7 @@ class GenieSpaceGeneratorTool(BaseTool):
 
         # ── 1. Parse metric views from ucmv_output ──────────────────────────────
         metric_view_tables: list[str] = []
+        ucmv: object = None
         if ucmv_raw:
             try:
                 ucmv = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
@@ -205,22 +220,10 @@ class GenieSpaceGeneratorTool(BaseTool):
         sql_filters = _parse_json_list(sql_filters_raw, "sql_filters_json")
         example_sqls = _parse_json_list(example_sqls_raw, "example_sqls_json")
 
-        # Parse sample questions (newline-sep or JSON array)
-        sample_questions: list[str] = []
-        if sample_questions_raw.strip():
-            if sample_questions_raw.strip().startswith("["):
-                try:
-                    sample_questions = json.loads(sample_questions_raw)
-                except json.JSONDecodeError:
-                    sample_questions = [
-                        q.strip()
-                        for q in sample_questions_raw.splitlines()
-                        if q.strip()
-                    ]
-            else:
-                sample_questions = [
-                    q.strip() for q in sample_questions_raw.splitlines() if q.strip()
-                ]
+        # Configured (newline-separated or a JSON array), else written from the views.
+        sample_questions = _configured_questions(
+            sample_questions_raw
+        ) or sample_questions_for(ucmv, metric_view_tables, catalog, schema)
 
         # ── 4. Authenticate ──────────────────────────────────────────────────────
         try:
@@ -449,6 +452,7 @@ class GenieSpaceGeneratorTool(BaseTool):
                     "metric_view_count": len(metric_view_tables),
                     "additional_table_count": len(additional_tables),
                     "question_count": len(sample_questions),
+                    "sample_questions": sample_questions,
                     "sql_snippet_count": len(expressions_list)
                     + len(measures_list)
                     + len(filters_list),

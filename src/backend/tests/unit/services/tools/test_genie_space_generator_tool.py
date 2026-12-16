@@ -438,6 +438,27 @@ class TestCreateNewSpace:
         data = json.loads(result)
         assert data["question_count"] == 2
 
+    def test_without_sample_questions_they_are_written_from_the_views(self):
+        """No configured questions: each asks about a measure of a view in the space."""
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
+        result = _run_tool(
+            tool,
+            mock_requests,
+            ucmv_output=SAMPLE_UCMV_OUTPUT,
+            warehouse_id="wh-abc123",
+            space_title="Test Space",
+            catalog="main",
+            schema_name="metrics",
+        )
+        data = json.loads(result)
+        assert data["sample_questions"] == ["What is the total?"]
+        assert data["question_count"] == 1
+        space = json.loads(data["cicd_serialized_space"])
+        assert [q["question"] for q in space["config"]["sample_questions"]] == [
+            ["What is the total?"]
+        ]
+
     def test_sql_snippets_counted(self):
         tool = GenieSpaceGeneratorTool()
         mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
