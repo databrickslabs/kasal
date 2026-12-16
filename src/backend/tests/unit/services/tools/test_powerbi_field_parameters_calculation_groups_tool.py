@@ -129,9 +129,11 @@ class TestPowerBIFieldParametersCalculationGroupsSchema:
         schema = PowerBIFieldParametersCalculationGroupsSchema()
         assert schema.target_schema == "default"
 
-    def test_translate_measures_default(self):
-        schema = PowerBIFieldParametersCalculationGroupsSchema()
-        assert schema.translate_measures is True
+    def test_no_translate_measures_option(self):
+        # It was accepted but never used: the tool has no measure translation.
+        assert "translate_measures" not in (
+            PowerBIFieldParametersCalculationGroupsSchema.model_fields
+        )
 
     def test_include_sql_translation_default(self):
         schema = PowerBIFieldParametersCalculationGroupsSchema()
