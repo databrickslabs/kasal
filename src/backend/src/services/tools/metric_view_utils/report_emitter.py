@@ -86,12 +86,7 @@ def _executive_summary_lines(
 ) -> list[str]:
     """Headline counts: measures in scope, translated, artifacts and coverage."""
     lines: list[str] = []
-    # ── Executive Summary ──────────────────────────────────────────────────
-
-    lines.append("# UC Metric View Migration Report")
-    lines.append("")
-    lines.append(f"Generated: {datetime.now():%Y-%m-%d %H:%M}")
-    lines.append("")
+    # ── Executive Summary (the report's title is emit_migration_report's) ──
 
     total_measures = sum(
         s.get("total", 0) for k, s in stats.items() if k != "__unassigned__"
