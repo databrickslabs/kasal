@@ -724,10 +724,10 @@ def write_run_outputs(
         for tool in unreadable
     ]
 
-    found = tool_errors(result)
-    for other in answers:
-        found += tool_errors(other)
-    errors = shown(dict.fromkeys(found))
+    # In run order: the trace's answers first, the result (a flow's LAST crew) after
+    # them, so the reason names the failure that came first, not what it left behind.
+    found = [error for other in answers for error in tool_errors(other)]
+    errors = shown(dict.fromkeys(found + tool_errors(result)))
     warnings, degraded = shown(flags.warnings), shown(flags.degraded)
     record["tool_errors"] = errors
     if errors and str(record.get("status") or "").upper() == "COMPLETED":

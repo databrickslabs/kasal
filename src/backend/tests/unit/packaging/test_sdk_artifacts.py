@@ -617,6 +617,27 @@ def test_a_completed_run_whose_tool_failed_reports_it(tmp_path):
     assert SECRET not in (tmp_path / "result.json").read_text()
 
 
+def test_the_reason_names_the_first_tool_that_failed_not_the_last(tmp_path):
+    """A flow's result is its LAST crew's answer: in the pipeline run of 2026-12-16
+    the config step failed, every later step ran on nothing, and the reason named
+    the Genie step's 400 instead of the failure that caused it."""
+    first, last = "the relationships could not be read", "Genie API returned HTTP 400"
+    traces = [
+        {
+            "id": index,
+            "event_type": "tool_usage",
+            "trace_metadata": {"tool_name": tool},
+            "output": json.dumps({"error": error}),
+        }
+        for index, (tool, error) in enumerate([("config", first), ("genie", last)])
+    ]
+    result = {"content": json.dumps({"error": last})}
+    execution = {"status": "COMPLETED", "result": result}
+    files = write_run_outputs(tmp_path, execution=execution, history=[], traces=traces)
+    assert files.tool_errors == (first, last)
+    assert _record(tmp_path)["outcome_reason"] == f"a tool reported an error: {first}"
+
+
 def test_a_completed_run_without_tool_errors_has_no_outcome_key(tmp_path):
     execution = {"execution_id": "run-1", "status": "COMPLETED", "result": "done"}
     write_run_outputs(tmp_path, execution=execution, history=[], traces=[])

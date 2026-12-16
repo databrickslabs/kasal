@@ -343,7 +343,7 @@ Add `--verbose` to see the full error and, for an in-process run, the app's own 
 | Symptom | Cause | Fix |
 |---|---|---|
 | `FAILED — Failed to prepare crew for …` | The API error is generic; the reason is in the log | Read the file the message names: `<data_dir>/logs/crew.log` for a crew, `flow.log` for a flow. The usual reason is no Databricks credential |
-| `FAILED — the run completed but a tool reported an error: …` | A tool answered a failure as text | Read the message and `tool_errors` in `result.json` |
+| `FAILED — the run completed but a tool reported an error: …` | A tool answered a failure as text | Read the message and `tool_errors` in `result.json`. The message is the first failure in run order; in a flow, a later step that ran on nothing can fail too, and its error is listed after it |
 | `FAILED — … file(s) were not written because they contain a credential` | A tool echoed a value it was given into a metric view | Do not use the remaining files as a complete result; find out why the tool wrote the value |
 | The log says a model was not found | A crew file of your own names a model that is not in this installation's model catalog | Set `llm` on the agent in the crew file to a model the catalog has |
 | `refused — … already saved on the server — nothing was changed` | A crew or flow of that name is already saved on the server | Pass `--replace`, or rename yours |
