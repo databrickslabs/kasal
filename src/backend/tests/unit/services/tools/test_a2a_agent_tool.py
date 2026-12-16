@@ -139,3 +139,26 @@ class TestGuards:
 
     def test_an_empty_request_is_refused(self):
         assert "Error" in _tool()._run(request="")
+
+
+class TestSkillChoice:
+    """skill_id "may be omitted": the remote's only skill is then sent."""
+
+    def _run(self, tool, **kwargs):
+        send = AsyncMock(return_value=_task("TASK_STATE_COMPLETED", "done"))
+        with patch("src.services.a2a.a2a_client.client.send_message", new=send):
+            tool._run(request="go", **kwargs)
+        return send.await_args.kwargs["skill_id"]
+
+    def test_the_only_skill_is_sent_when_none_is_named(self):
+        assert self._run(_tool()) == "research"
+
+    def test_a_named_skill_wins(self):
+        assert self._run(_tool(), skill_id="other") == "other"
+
+    def test_several_skills_send_no_guess(self):
+        skills = [{"id": "a"}, {"id": "b"}]
+        assert self._run(_tool(skills=skills)) is None
+
+    def test_continuing_a_task_names_no_skill(self):
+        assert self._run(_tool(), task_id="t-1") is None
