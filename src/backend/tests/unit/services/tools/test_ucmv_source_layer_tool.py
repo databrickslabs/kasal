@@ -333,3 +333,49 @@ def test_an_argument_can_hold_back_a_setup_the_configuration_confirms():
 
 def test_with_nothing_configured_the_argument_confirms_setup_access():
     assert _setup_mode({}, confirm=True) == "executed"
+
+
+def _refresh_tool(**cfg):
+    statements = []
+
+    def fake_sql(statement):
+        statements.append(statement)
+        if "information_schema" in statement:
+            return SqlResult(
+                columns=["table_name", "last_altered"],
+                rows=[["src_a", "2026-12-01 00:00:00"]],
+            )
+        return SqlResult()
+
+    tool = UCMVSourceLayerTool(catalog="cat", schema_name="sch", **cfg)
+    tool._sql = lambda _get: fake_sql
+
+    def no_pbi(_get):
+        raise ValueError("No credentials available")
+
+    tool._pbi = no_pbi
+    return tool, statements
+
+
+def test_refresh_without_snapshots_or_skip_needs_no_power_bi():
+    """refresh asked Power BI for its last refresh even when nothing read it, so a
+    plain view refresh failed with "No credentials available"."""
+    tool, statements = _refresh_tool()
+    out = json.loads(tool._run(action="refresh"))
+    assert "error" not in out
+    assert out["views"] == [{"view": "src_a", "status": "refreshed"}]
+    assert out["pbi_last_refresh_utc"] is None
+    assert any(s.startswith("REFRESH MATERIALIZED VIEW") for s in statements)
+
+
+def test_refresh_with_skip_if_unchanged_still_needs_power_bi():
+    tool, _ = _refresh_tool(skip_if_unchanged=True)
+    out = json.loads(tool._run(action="refresh"))
+    assert "No credentials available" in out["error"]
+
+
+def test_refresh_with_snapshots_still_needs_power_bi():
+    specs = json.dumps([{"pbi_table": "Targets"}])
+    tool, _ = _refresh_tool(snapshot_tables_json=specs)
+    out = json.loads(tool._run(action="refresh"))
+    assert "No credentials available" in out["error"]

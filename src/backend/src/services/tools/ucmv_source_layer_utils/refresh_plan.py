@@ -87,13 +87,19 @@ def select_views(altered: dict[str, str], request: RefreshRequest) -> list[str]:
 def run_refresh(
     request: RefreshRequest,
     *,
-    last_refresh: LastRefreshFn,
+    last_refresh: LastRefreshFn | None,
     list_views: ListViewsFn,
     load_snapshots: Callable[[str | None], dict[str, object]] | None,
     refresh_view: Callable[[str], None],
 ) -> dict[str, object]:
-    """Decide, reload snapshots, refresh views. Reports what ran; no data."""
-    pbi_refresh = last_refresh()
+    """Decide, reload snapshots, refresh views. Reports what ran; no data.
+
+    ``last_refresh`` is None when Power BI is not needed: no snapshots to reload and no
+    ``skip_if_unchanged`` decision to make. The views are then refreshed without it.
+    """
+    if last_refresh is None and request.skip_if_unchanged:
+        raise ValueError("skip_if_unchanged needs Power BI's last refresh time")
+    pbi_refresh = last_refresh() if last_refresh is not None else None
     altered_all = list_views()
     selected = select_views(altered_all, request)
     report: dict[str, object] = {

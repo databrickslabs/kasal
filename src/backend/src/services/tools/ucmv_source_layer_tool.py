@@ -566,29 +566,34 @@ class UCMVSourceLayerTool(BaseTool):
     def _refresh(self, get: Getter) -> dict[str, object]:
         catalog, schema = self._catalog_schema(get)
         sql = self._sql(get)
-        pbi = self._pbi(get)
         specs_raw = get("snapshot_tables_json")
         has_snapshots = bool(parse_snapshot_specs(specs_raw))
+        skip_if_unchanged = _flag(get("skip_if_unchanged"))
+        # Power BI only when it is read: snapshots to reload, or the skip decision.
+        pbi = self._pbi(get) if has_snapshots or skip_if_unchanged else None
+        load: Callable[[str | None], dict[str, object]] | None = None
+        if has_snapshots and pbi is not None:
+            client = pbi
 
-        def _load(refreshed: str | None) -> dict[str, object]:
-            refreshed_at = utc_stamp(parse_utc(refreshed)) if refreshed else None
-            return load_snapshots(
-                parse_snapshot_specs(specs_raw),
-                self._snapshot_context(get, refreshed_at, sql, pbi),
-            )
+            def load(refreshed: str | None) -> dict[str, object]:
+                refreshed_at = utc_stamp(parse_utc(refreshed)) if refreshed else None
+                return load_snapshots(
+                    parse_snapshot_specs(specs_raw),
+                    self._snapshot_context(get, refreshed_at, sql, client),
+                )
 
         request = RefreshRequest(
             catalog=catalog,
             schema=schema,
             views=tuple(parse_names(get("views"))),
             prefix=str(get("view_prefix") or ""),
-            skip_if_unchanged=_flag(get("skip_if_unchanged")),
+            skip_if_unchanged=skip_if_unchanged,
         )
         return run_refresh(
             request,
-            last_refresh=pbi.last_completed_refresh,
+            last_refresh=pbi.last_completed_refresh if pbi is not None else None,
             list_views=lambda: parse_views(sql(list_views_sql(catalog, schema))),
-            load_snapshots=_load if has_snapshots else None,
+            load_snapshots=load,
             refresh_view=runner(sql),
         )
 
