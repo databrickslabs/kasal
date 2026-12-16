@@ -1,5 +1,6 @@
 """`kasal init`: the scaffold it writes, and that the scaffold is a valid start."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -220,15 +221,26 @@ def test_a_flow_run_lists_exactly_the_crews_its_flow_names(
     assert listed == referenced_crew_ids(load_definition(spec.definition))
 
 
-def test_the_pipeline_run_clears_the_sample_config_of_the_generator_crew(
-    scaffold: Path,
-) -> None:
-    """A flow hands the pipeline config on only to a crew that has none of its
-    own, and the example generator crew ships a sample one."""
+def test_the_pipeline_run_reads_the_source_layer(scaffold: Path) -> None:
+    """The generator crew's sample config is replaced by switches only: the flow
+    hands the first crew's pipeline config on and keeps the switches on top
+    (handoff_json.handoff_config), so the views read the source layer, as in the
+    reviewed config of the benchmark. Without it a fresh run deployed 1 of 25."""
     spec = load_settings(scaffold / "kasal.yml", env={}).runs["pipeline"]
 
-    assert spec.tool_configs["UC Metric View Generator"]["config_json"] == "{}"
+    switches = json.loads(spec.tool_configs["UC Metric View Generator"]["config_json"])
+    assert switches == {"read_from_source_layer": True, "multi_fact_views": "conformed"}
     assert spec.auto_approve is False
+
+
+def test_the_standalone_runs_read_the_config_run_as_it_is(scaffold: Path) -> None:
+    """generate and benchmark read the config run's file unchanged: read mode there
+    comes from a reviewed copy (03-migration-without-the-ui.md), not this file."""
+    runs = load_settings(scaffold / "kasal.yml", env={}).runs
+
+    for name in ("generate", "benchmark"):
+        options = runs[name].tool_configs["UC Metric View Generator"]
+        assert options["config_json"] == "${output:config/pipeline_config.json}"
 
 
 def test_the_template_holds_no_credential_and_no_customer_value(

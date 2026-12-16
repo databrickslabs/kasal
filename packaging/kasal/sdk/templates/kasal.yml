@@ -148,7 +148,9 @@ runs:
   #    here instead:
   #        config_json: ${file:pipeline_config.reviewed.json}
   #
-  #    Two keys of that pipeline config are not set by this file and are read from the copy:
+  #    Two keys of that pipeline config are not set by this run and are read from the copy
+  #    (`config` rewrites its own file each time, so a switch has nowhere else to stay here;
+  #    the `pipeline` run below sets them itself, in its flow):
   #    read_from_source_layer (default false): true makes each metric view read a source-layer
   #    view of its Power BI table, which applies the table's Power Query (renamed columns,
   #    filters, native SQL). Without it a renamed column is refused on deploy (UNRESOLVED_COLUMN).
@@ -359,7 +361,9 @@ runs:
   # files the flow is built from; the flow file names them by id. A Genie space reads only
   # views that exist, so the deploy step creates them (and, in read mode, the source-layer
   # views they read) in the schema below first. With dry_run: true it creates nothing and
-  # the Genie step stops with the reason.
+  # the Genie step stops with the reason. Unlike `generate`, this run reads the source layer
+  # without a reviewed copy (see config_json below): one command that ends in a Genie space
+  # needs views that deploy.
   #
   # This flow stops twice for a person: after the metric views are generated and after they
   # are validated (before anything is deployed). With auto_approve: false the run ends at the
@@ -388,10 +392,16 @@ runs:
         admin_client_id: ${secret:admin_client_id}
         admin_client_secret: ${secret:admin_client_secret}
       UC Metric View Generator:
-        # Empty on purpose. The flow hands the first crew's pipeline config to this one, and
-        # it only does so when the crew brings no pipeline config of its own. The example
-        # crew file carries a sample one, which this line clears.
-        config_json: "{}"
+        # Switches only, on purpose. The flow hands the first crew's pipeline config to this
+        # one and keeps these switches on top; a pipeline config of the crew's own (the
+        # example crew file carries a sample one, which this line replaces) would stop the
+        # handoff. read_from_source_layer: each metric view reads a source-layer view of its
+        # Power BI table (its Power Query: renamed columns, filters, native SQL), which the
+        # deploy step creates first; without it the views read the raw tables and most are
+        # refused on deploy (UNRESOLVED_COLUMN). multi_fact_views: conformed adds a combined
+        # view for measures over several facts. The same two keys as the reviewed config of
+        # the benchmark. Use "{}" for the raw tables.
+        config_json: '{"read_from_source_layer": true, "multi_fact_views": "conformed"}'
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         catalog: ${var:catalog}

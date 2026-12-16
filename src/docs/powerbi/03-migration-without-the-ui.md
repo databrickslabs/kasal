@@ -200,7 +200,7 @@ Commit the reviewed file: it is the input the metric views were generated from. 
 
 ## Settings that decide the result: the source layer
 
-Three keys of the pipeline config change what the metric views read. The scaffold's runs do not set any of them, so with the defaults every view reads the warehouse tables directly.
+Three keys of the pipeline config change what the metric views read. Of the scaffold's runs only `pipeline` sets two of them (`read_from_source_layer: true`, `multi_fact_views: conformed`, see *The pipeline run* below); `generate` and `benchmark` read the `config` run's file as it is, so there every view reads the warehouse tables directly until you point them at a reviewed copy.
 
 | Key | Default | Values | Effect |
 |---|---|---|---|
@@ -212,7 +212,7 @@ Three keys of the pipeline config change what the metric views read. The scaffol
 
 **The symptom without it.** The deploy refuses the view with `UNRESOLVED_COLUMN`. In a headless run on 2026-12-14, with read mode off, 9 of 27 metric views were refused this way. The fix is in [the troubleshooting table](../headless-runs.md#troubleshoot-a-run).
 
-**Set the keys headless.** The scaffold's runs do not set these keys, and `kasal run config` rewrites `out/config/pipeline_config.json` each time. So the keys go into a reviewed copy, which the runs read instead of the output. Make the copy and add the keys (with `jq`, or with `python3` and `json`):
+**Set the keys headless.** The scaffold's `generate` and `benchmark` runs do not set these keys, and `kasal run config` rewrites `out/config/pipeline_config.json` each time. So the keys go into a reviewed copy, which the runs read instead of the output. Make the copy and add the keys (with `jq`, or with `python3` and `json`):
 
 ```bash
 jq '. + {"read_from_source_layer": true, "source_layer_naming": "src_prefix"}' \
@@ -246,7 +246,7 @@ To add `multi_fact_views: conformed`, put it in the same copy. It changes the se
 - The reconciliation loop deploys the source layer during a run. The loop runs inside the generator when `enable_reconciliation` is `true`, or when `warehouse_id` is set and `enable_reconciliation` is not set, and the warehouse and the Power BI credentials are present. Then, before the metric views of each cycle, it deploys the layer's views into the run's catalog and schema, again only when their DDL changed (`services/tools/ucmv_iterative_recon.py`, `_deploy_layer_once`; `services/tools/ucmv_recon_source_layer.py`). Without the warehouse or the credentials the run is single-pass and no layer is built; the answer names what is missing in `reconciliation_skipped`.
 - `generate` writes the layer's DDL into its answer (`source_layer_ddl`, with `source_layer_read_mode`) and into `out/generate/source_layer_ddl.json`. That file holds `{}` unless read mode is on. `generate` creates nothing itself unless the loop runs.
 - `deploy` creates the layer's views before the metric views when it is given the DDL: `source_layer_ddl_json`, which the scaffold's deploy run reads from that file, or, in a flow, the generator's answer when read mode is on. With no DDL it creates the metric views only, as before. See [tool 88](./tool-88-metric-view-deployer.md#source-layer).
-- In the scaffold, `benchmark` is the only run with `enable_reconciliation: true` and `warehouse_id`, so it is the only run that builds the layer during the run. `deploy` creates the layer from the file `generate` wrote. `generate` and `pipeline` do not create it.
+- In the scaffold, `benchmark` is the only run with `enable_reconciliation: true` and `warehouse_id`, so it is the only run that builds the layer during the run. `deploy` creates the layer from the file `generate` wrote, and the deploy step of `pipeline` from the generator's answer. `generate` does not create it.
 
 So a plain `generate` then `deploy` with read mode on creates the layer: `deploy` reads `out/generate/source_layer_ddl.json` and creates the layer's views in the deploy's catalog and schema before the metric views. A dry run only lists them. Each view is reported under `source_layer` in the deploy's result. A metric view that reads a view not in place carries `source_layer_failed`, with the view and the reason. To have the loop build and compare the layer during `generate` as well, keep `enable_reconciliation: true` and `warehouse_id` on that run; it takes longer, and a deploy after it creates the same views again.
 
@@ -271,7 +271,9 @@ A config generated from now on still gives both tables the same alias; giving th
 
 A dimension column whose Power BI name starts with an underscore (Auto Loader's `_rescued_data`) keeps it in the config's `dim_columns`. A config written before this fix lists `rescued_data`; run `config` again and make the copy again.
 
-**The pipeline run.** Its generator's `config_json` is `"{}"`, and a switch-only JSON there is kept on top of the config the flow hands over. So `config_json: '{"read_from_source_layer": true}'` works without a copy. The `pipeline` run does not build the layer (the rules above apply to it too).
+**The pipeline run.** It reads the source layer by default. Its generator's `config_json` is a switch-only JSON, `'{"read_from_source_layer": true, "multi_fact_views": "conformed"}'`, the two keys of the benchmark's reviewed config. The flow hands the first crew's pipeline config to the generator and keeps those switches on top (`services/flow_builder/modules/handoff_json.py`, `handoff_config`); a `config_json` with a pipeline config of its own (`join_key_map`, `enrichment_joins`, `filter_sets` or `measure_resolutions`) would be left as it is and stop the handoff, so only switches go there. The generator runs single-pass (no `warehouse_id` on it), writes the layer's DDL into its answer, and the flow's deploy step is handed that answer (`ucmv_output_payload` adds the layer when the step before it, the validator, passes only the YAML on). The deploy step then creates the layer's views before the metric views, as `deploy` does. On 2026-12-16 a fresh `kasal run pipeline` with `config_json: "{}"` deployed 1 of 25 metric views: the others read the raw tables under their Power BI column names and were refused (`UNRESOLVED_COLUMN`, `TABLE_OR_VIEW_NOT_FOUND`). Set `config_json: "{}"` for the raw tables.
+
+Why `generate` does not default to read mode as well: it reads `${output:config/pipeline_config.json}`, which `config` rewrites on every run, and the SDK has no way to add a key on top of a file it hands on, so a switch has nowhere to stay but a reviewed copy. Keeping it there also keeps a recorded `benchmark` comparable with earlier results: the switches change the set of views.
 
 ## Generate the metric views
 
@@ -400,7 +402,7 @@ kasal run pipeline
 
 Two things differ from the three single runs:
 
-- **There is no file to review between the steps.** The flow hands the proposed config straight to the generator. It does so only when the generator crew brings no pipeline config of its own, which is why the scaffold sets `config_json: "{}"` for the `UC Metric View Generator` in this run: the example crew file carries a sample config, and this clears it. The flow has two approval gates instead: after the metric views are generated and after they are validated.
+- **There is no file to review between the steps.** The flow hands the proposed config straight to the generator. It does so only when the generator crew brings no pipeline config of its own (switches only are kept on top), which is why the scaffold sets `config_json` of the `UC Metric View Generator` in this run to the read-mode switches: the example crew file carries a sample config, and this replaces it (see *The pipeline run* under [settings that decide the result](#settings-that-decide-the-result-the-source-layer)). The flow has two approval gates instead: after the metric views are generated and after they are validated.
 - **The checks cover the whole flow.** A tool error of any crew in the flow fails the run: the answers of the earlier crews are read from the run's traces.
 - **A gate ends an in-process run.** With `auto_approve: false` the run ends as `WAITING_FOR_APPROVAL` at the first gate. On a deployed Kasal (`server.url`) the run keeps waiting and you approve it in the UI. `auto_approve: true` passes both gates unattended.
 
