@@ -22,7 +22,11 @@ from src.services.tools.metric_view_utils.source_layer_emitter import (
     emit_views,
 )
 from src.services.tools.metric_view_utils.sql_guard import is_read_only_view_body
+from src.services.tools.ucmv_source_layer_utils.ddl_input import (
+    entries_from_source_layer_ddl,
+)
 from src.services.tools.ucmv_source_layer_utils.inputs import (
+    load_json,
     parse_json_list,
     parse_row_filters,
     parse_scope_rows,
@@ -56,6 +60,7 @@ class ViewEntry:
     group_by_columns: tuple[str, ...] = ()
     calc_columns: tuple[dict[str, str], ...] = ()
     target: str = ""
+    todo_steps: tuple[str, ...] = ()
 
 
 @dataclass
@@ -119,6 +124,9 @@ def parse_view_entries(raw: object) -> list[ViewEntry]:
                     if isinstance(c, dict)
                 ),
                 target=target,
+                todo_steps=tuple(
+                    str(s) for s in (item.get("todo_steps") or []) if isinstance(s, str)
+                ),
             )
         )
     return entries
@@ -198,7 +206,7 @@ def build_source_layer_plan(
                 if folded
                 else TableSource(full_table_name=quote_fqn(entry.source_table))
             )
-        plan.fold_todos[entry.table] = todos
+        plan.fold_todos[entry.table] = list(entry.todo_steps) + todos
         plan.specs.append(
             ViewSpec(
                 table_name=entry.table,
@@ -270,10 +278,25 @@ def emit_source_layer(
     access_schema: str | None = None,
     relationships_json: object = None,
     rls_dax_json: dict[str, str] | None = None,
+    source_layer_ddl: object = None,
 ) -> dict[str, object]:
-    """Emit the source-layer DDL with its row filters, RLS hints and fact checks (pure)."""
+    """Emit the source-layer DDL with its row filters, RLS hints and fact checks (pure).
+
+    The views come from ``entries_json`` (view_specs_json) or from the generator's
+    ``source_layer_ddl`` (see ``ddl_input``), never from both.
+    """
     filters = parse_row_filters(row_filters_json, access_schema)
-    entries = parse_view_entries(entries_json)
+    from_ddl = entries_from_source_layer_ddl(
+        source_layer_ddl,
+        catalog,
+        schema,
+        lambda table: row_filter_for(table, filters) is not None,
+    )
+    if from_ddl is not None and load_json(entries_json, "view_specs_json"):
+        raise ValueError("pass view_specs_json or source_layer_ddl, not both")
+    entries = parse_view_entries(
+        from_ddl.entries if from_ddl is not None else entries_json
+    )
     plan = build_source_layer_plan(entries, catalog, schema, materialized=materialized)
     for spec in plan.specs:
         spec.row_filter = row_filter_for(spec.table_name, filters)
@@ -300,6 +323,8 @@ def emit_source_layer(
             "error": view.error,
             "row_filter": _row_filter_summary(spec.row_filter),
         }
+    for table, refused in (from_ddl.errors if from_ddl is not None else {}).items():
+        views[table] = {"target": "", "ddl": "", "row_filter": None, **refused}
     notes = [
         "A row filter is set when the view is created; changing it means recreating the view.",
         "Dropping a materialized view leaves its __materialization_mat_* backing tables behind.",
