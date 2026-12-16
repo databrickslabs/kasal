@@ -434,6 +434,7 @@ The tools answer a failure as text and the run still ends `COMPLETED`, so the st
 | Answer | Returned by |
 |---|---|
 | An object that is only `{"error": "<text>"}`, as the whole answer or as one entry | Pipeline config generator, metric view generator, deployer, validator |
+| The whole answer `{"error": "<text>", …}` whose other keys only explain the failure (`detail`, `details`, `message`, `hint`, `payload_sent`, `http_status`, `status_code`) or say it failed (`success` / `ok` false). An answer with any other key, an empty `error`, or `success: true` is a result | Genie space generator (`Genie API returned HTTP 403` with `detail` and `payload_sent`), Genie space sync. Before 2026-12-16 the generator's refusal ended the `pipeline` flow `COMPLETED` with exit code 0 and no space |
 | An entry of `deployment_results` or `results` whose `status` is `error`, `failed`, `fail`, `deployed_incomplete` or `deployed_grants_incomplete` | Deployer, per view: the statement failed, the deployed view exposes none of its measures, or its grants were not put back |
 | `deployment_results` with entries, none of them `validated` or `deployed…` | Deployer: every view was skipped (its definition is empty or its source is still a TODO), so nothing was deployed |
 | `zero_view_diagnosis` filled and no view in `yaml` | Metric view generator: nothing could be generated; the diagnosis says why. The catch-all `none_allocated_measures` does not count as a view |
