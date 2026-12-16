@@ -13,6 +13,7 @@ Two real failures came from announcing the status alone:
 from src.services.flow_builder.completion_payload import (
     answer_from_result,
     is_paused_for_approval,
+    outcome_metric,
 )
 
 
@@ -106,3 +107,16 @@ class TestAPausedFlowHasNotFinished:
 
         assert is_paused_for_approval(finished) is False
         assert answer_from_result(finished) == "x"
+
+
+def test_the_metric_a_result_counts_under():
+    """A gate pause is counted as paused, not failed (the method succeeded and
+    status may say COMPLETED; the run waits for its approval)."""
+    assert outcome_metric({"status": "COMPLETED"}) == "completed_executions"
+    assert outcome_metric({"status": "WAITING_FOR_APPROVAL"}) == "paused_executions"
+    assert (
+        outcome_metric({"status": "COMPLETED", "paused_for_approval": True})
+        == "paused_executions"
+    )
+    assert outcome_metric({"status": "FAILED"}) == "failed_executions"
+    assert outcome_metric(None) == "failed_executions"

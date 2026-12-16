@@ -102,7 +102,10 @@ from src.services.execution.run_wait import (
     run_deadline,
 )
 from src.services.flow_builder.checkpoint_adapter import FlowCrewCheckpointRecorder
-from src.services.flow_builder.completion_payload import is_paused_for_approval
+from src.services.flow_builder.completion_payload import (
+    is_paused_for_approval,
+    outcome_metric,
+)
 from src.services.flow_builder.run_outcome import (
     early_announcement,
     failure_message,
@@ -1289,6 +1292,7 @@ class ProcessFlowExecutor:
             "active_executions": 0,
             "completed_executions": 0,
             "failed_executions": 0,
+            "paused_executions": 0,
             "terminated_executions": 0,
         }
 
@@ -1532,12 +1536,7 @@ class ProcessFlowExecutor:
             # This reads the flow.log file after execution to capture ALL logs
             await self._process_log_queue(log_queue, execution_id, group_context)
 
-            # Update metrics
-            if result.get("status") == "COMPLETED":
-                self._metrics["completed_executions"] += 1
-            else:
-                self._metrics["failed_executions"] += 1
-
+            self._metrics[outcome_metric(result)] += 1  # a gate pause is no failure
             return result
 
         except asyncio.TimeoutError:
