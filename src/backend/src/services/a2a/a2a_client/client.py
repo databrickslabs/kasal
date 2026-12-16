@@ -22,6 +22,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
+from src.config.settings import settings
 from src.services.external.state import ExternalTaskState
 from src.utils.safe_http import PublicHTTPTransport
 from src.utils.url_security import UnsafeUrlError, assert_safe_outbound_url
@@ -84,22 +85,43 @@ def card_url_for(url: str) -> str:
     return urljoin(url if url.endswith("/") else url + "/", WELL_KNOWN_PATH.lstrip("/"))
 
 
+#: Where a Kasal server answers A2A (``api/a2a_router.py``): the task operations are
+#: on the API-prefixed router, the card at the domain root.
+KASAL_A2A_PATH = f"{settings.API_V1_STR}/a2a/v1"
+
+
 def interface_url_of(card: Dict[str, Any], fallback: str) -> str:
     """Where to send messages, per the card.
 
-    A card that names no interface falls back to the URL the card was fetched
-    from with the well-known suffix removed — which is what a card served at
-    the root of its own agent means.
+    In order: the card's ``interfaces[].url``; its top-level ``url`` (how A2A cards
+    before 1.0 name the endpoint); else derived from ``fallback``, the URL the card
+    is fetched from. A card served under a path (``https://host/agents/x/.well-known/
+    agent.json``) means the agent is at that path; one at the domain root is read as
+    a Kasal server, whose A2A endpoints are under the API prefix (``KASAL_A2A_PATH``).
+    ``/a2a/v1`` at the root, the old guess, is a 404 on Kasal.
     """
     for interface in card.get("interfaces") or []:
         url = (interface or {}).get("url")
         if url:
             result: str = url.rstrip("/")
             return result
+    top_level = card.get("url")
+    if isinstance(top_level, str) and top_level.strip():
+        return top_level.strip().rstrip("/")
 
     parsed = urlparse(fallback)
     base = f"{parsed.scheme}://{parsed.netloc}"
-    return f"{base}/a2a/v1"
+    path = parsed.path.rstrip("/")
+    if path.endswith(WELL_KNOWN_PATH):
+        path = path[: -len(WELL_KNOWN_PATH)]
+    elif path.endswith(".json"):
+        path = path.rsplit("/", 1)[0]
+    path = path.rstrip("/")
+    if not path:
+        return f"{base}{KASAL_A2A_PATH}"
+    if path.endswith("/a2a/v1"):
+        return f"{base}{path}"
+    return f"{base}{path}/a2a/v1"
 
 
 def _headers(api_key: Optional[str], token: Optional[str]) -> Dict[str, str]:
