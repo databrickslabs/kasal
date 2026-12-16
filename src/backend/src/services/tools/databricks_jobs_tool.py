@@ -16,6 +16,7 @@ from src.services.tools.databricks_jobs_utils import (
     JobListing,
     collect_jobs,
     encode_query,
+    fetch_run_outputs,
 )
 from src.services.tools.databricks_tool_utils import assert_tool_host
 from src.utils.telemetry import KasalProduct, get_user_agent_header
@@ -1718,88 +1719,95 @@ class DatabricksJobsTool(BaseTool):
             else:
                 return f"Error creating job: {error_msg}"
 
+    @staticmethod
+    def _format_run_output(response: Dict[str, Any]) -> str:
+        """One task run's ``runs/get-output`` body as readable text."""
+        output = ""
+        # Notebook output
+        notebook_output = response.get("notebook_output")
+        if notebook_output:
+            result = notebook_output.get("result", "")
+            truncated = notebook_output.get("truncated", False)
+            output += "\n📔 Notebook Output:\n"
+            if result:
+                output += f"   Result: {result}\n"
+            else:
+                output += "   Result: (empty)\n"
+            if truncated:
+                output += "   ⚠️ Output was truncated\n"
+
+        # Error information
+        error = response.get("error")
+        error_trace = response.get("error_trace")
+        if error:
+            output += f"\n❌ Error: {error}\n"
+        if error_trace:
+            output += f"\n📋 Error Trace:\n{error_trace[:2000]}\n"
+            if len(error_trace) > 2000:
+                output += (
+                    f"   ... (truncated, full trace is {len(error_trace)} chars)\n"
+                )
+
+        # SQL output
+        sql_output = response.get("sql_output")
+        if sql_output:
+            output += "\n📊 SQL Output:\n"
+            if "query_output" in sql_output:
+                query_out = sql_output["query_output"]
+                output += f"   Query: {query_out.get('query_text', 'N/A')}\n"
+                output += f"   Warehouse: {query_out.get('warehouse_id', 'N/A')}\n"
+                if query_out.get("output_link"):
+                    output += f"   Output Link: {query_out['output_link']}\n"
+            if "dashboard_output" in sql_output:
+                dash_out = sql_output["dashboard_output"]
+                widgets = dash_out.get("widgets", [])
+                output += f"   Dashboard Widgets: {len(widgets)}\n"
+            if "alert_output" in sql_output:
+                alert_out = sql_output["alert_output"]
+                output += f"   Alert State: {alert_out.get('alert_state', 'N/A')}\n"
+
+        # Run job output (for run_job_task)
+        run_job_output = response.get("run_job_output")
+        if run_job_output:
+            output += "\n🔗 Run Job Output:\n"
+            output += f"   Triggered Run ID: {run_job_output.get('run_id', 'N/A')}\n"
+
+        # Metadata
+        metadata = response.get("metadata", {})
+        if metadata:
+            state = metadata.get("state", {})
+            if state:
+                output += f"\nRun State: {state.get('life_cycle_state', 'Unknown')}"
+                if state.get("result_state"):
+                    output += f" ({state['result_state']})"
+                output += "\n"
+                if state.get("state_message"):
+                    output += f"Message: {state['state_message']}\n"
+
+        # If no output sections found
+        if not any([notebook_output, error, sql_output, run_job_output]):
+            output += "\nNo output data available for this run.\n"
+            output += "The run may still be in progress or may not produce output.\n"
+
+        return output
+
     async def _get_run_output(self, run_id: int) -> str:
         """Get the output of a completed job run."""
         start_time = time.time()
         logger.info(f"[get_run_output] Getting output for run {run_id}")
 
         try:
-            response = await self._make_api_call(
-                "GET", "/api/2.2/jobs/runs/get-output", params={"run_id": run_id}
-            )
+            outputs = await fetch_run_outputs(self._make_api_call, run_id)
 
             output = f"Run Output for {run_id}:\n"
             output += "=" * 80 + "\n"
-
-            # Notebook output
-            notebook_output = response.get("notebook_output")
-            if notebook_output:
-                result = notebook_output.get("result", "")
-                truncated = notebook_output.get("truncated", False)
-                output += "\n📔 Notebook Output:\n"
-                if result:
-                    output += f"   Result: {result}\n"
+            for task_key, task_run_id, task_output in outputs:
+                if task_key:
+                    output += f"\n── Task {task_key} (run {task_run_id}) ──\n"
+                if isinstance(task_output, str):
+                    output += f"❌ Could not get this task's output: {task_output}\n"
                 else:
-                    output += "   Result: (empty)\n"
-                if truncated:
-                    output += "   ⚠️ Output was truncated\n"
-
-            # Error information
-            error = response.get("error")
-            error_trace = response.get("error_trace")
-            if error:
-                output += f"\n❌ Error: {error}\n"
-            if error_trace:
-                output += f"\n📋 Error Trace:\n{error_trace[:2000]}\n"
-                if len(error_trace) > 2000:
-                    output += (
-                        f"   ... (truncated, full trace is {len(error_trace)} chars)\n"
-                    )
-
-            # SQL output
-            sql_output = response.get("sql_output")
-            if sql_output:
-                output += "\n📊 SQL Output:\n"
-                if "query_output" in sql_output:
-                    query_out = sql_output["query_output"]
-                    output += f"   Query: {query_out.get('query_text', 'N/A')}\n"
-                    output += f"   Warehouse: {query_out.get('warehouse_id', 'N/A')}\n"
-                    if query_out.get("output_link"):
-                        output += f"   Output Link: {query_out['output_link']}\n"
-                if "dashboard_output" in sql_output:
-                    dash_out = sql_output["dashboard_output"]
-                    widgets = dash_out.get("widgets", [])
-                    output += f"   Dashboard Widgets: {len(widgets)}\n"
-                if "alert_output" in sql_output:
-                    alert_out = sql_output["alert_output"]
-                    output += f"   Alert State: {alert_out.get('alert_state', 'N/A')}\n"
-
-            # Run job output (for run_job_task)
-            run_job_output = response.get("run_job_output")
-            if run_job_output:
-                output += "\n🔗 Run Job Output:\n"
-                output += (
-                    f"   Triggered Run ID: {run_job_output.get('run_id', 'N/A')}\n"
-                )
-
-            # Metadata
-            metadata = response.get("metadata", {})
-            if metadata:
-                state = metadata.get("state", {})
-                if state:
-                    output += f"\nRun State: {state.get('life_cycle_state', 'Unknown')}"
-                    if state.get("result_state"):
-                        output += f" ({state['result_state']})"
-                    output += "\n"
-                    if state.get("state_message"):
-                        output += f"Message: {state['state_message']}\n"
-
-            # If no output sections found
-            if not any([notebook_output, error, sql_output, run_job_output]):
-                output += "\nNo output data available for this run.\n"
-                output += (
-                    "The run may still be in progress or may not produce output.\n"
-                )
+                    output += self._format_run_output(task_output)
 
             execution_time = time.time() - start_time
             logger.info(f"[get_run_output] Completed in {execution_time:.3f}s")

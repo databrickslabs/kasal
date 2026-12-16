@@ -12,10 +12,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
 
 #: ``(method, endpoint, params=...)`` -> the decoded JSON body.
-JobsApiCall = Callable[..., Awaitable[dict[str, Any]]]
+JobsApiCall = Callable[..., Awaitable[dict[str, object]]]
 
 JOBS_LIST_ENDPOINT = "/api/2.2/jobs/list"
 #: The largest page ``jobs/list`` serves.
@@ -26,19 +25,21 @@ MAX_PAGES = 20
 
 @dataclass(frozen=True)
 class JobListing:
-    jobs: list[dict[str, Any]]
+    jobs: list[dict[str, object]]
     scanned: int  # jobs read from the API
     complete: bool  # every job in the workspace was read, or ``limit`` matched
 
 
-def job_matches(job: dict[str, Any], needle: str) -> bool:
+def job_matches(job: dict[str, object], needle: str) -> bool:
     """``needle`` is a case-insensitive substring of the job's name or its ID."""
     lowered = needle.lower()
-    name = str((job.get("settings") or {}).get("name") or "").lower()
+    settings = job.get("settings")
+    name = str(settings.get("name") or "") if isinstance(settings, dict) else ""
+    name = name.lower()
     return lowered in name or lowered in str(job.get("job_id", ""))
 
 
-def _keep(job: dict[str, Any], name_filter: str | None, creator: str | None) -> bool:
+def _keep(job: dict[str, object], name_filter: str | None, creator: str | None) -> bool:
     if creator and job.get("creator_user_name", "") != creator:
         return False
     return not name_filter or job_matches(job, name_filter)
@@ -55,15 +56,20 @@ async def collect_jobs(
     """Up to ``limit`` jobs that pass the filters, reading at most ``max_pages``."""
     filtering = bool(name_filter or creator)
     page_size = PAGE_SIZE if filtering else max(1, min(limit, PAGE_SIZE))
-    kept: list[dict[str, Any]] = []
+    kept: list[dict[str, object]] = []
     scanned = 0
     page_token: str | None = None
     for _ in range(max_pages):
-        params: dict[str, Any] = {"limit": page_size, "expand_tasks": True}
+        params: dict[str, object] = {"limit": page_size, "expand_tasks": True}
         if page_token:
             params["page_token"] = page_token
         response = await call("GET", JOBS_LIST_ENDPOINT, params=params)
-        jobs = [job for job in response.get("jobs") or [] if isinstance(job, dict)]
+        page = response.get("jobs")
+        jobs = (
+            [job for job in page if isinstance(job, dict)]
+            if isinstance(page, list)
+            else []
+        )
         scanned += len(jobs)
         kept.extend(job for job in jobs if _keep(job, name_filter, creator))
         if len(kept) >= limit:

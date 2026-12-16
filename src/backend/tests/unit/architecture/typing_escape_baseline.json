@@ -657,7 +657,7 @@
   "src/services/tools/base.py::Any": 50,
   "src/services/tools/base.py::type-ignore": 2,
   "src/services/tools/databricks_dashboard_creator_tool.py::Any": 6,
-  "src/services/tools/databricks_jobs_tool.py::Any": 20,
+  "src/services/tools/databricks_jobs_tool.py::Any": 19,
   "src/services/tools/databricks_knowledge_search_tool.py::Any": 2,
   "src/services/tools/generate_config.py::Any": 1,
   "src/services/tools/genie_space_generator_tool.py::Any": 3,

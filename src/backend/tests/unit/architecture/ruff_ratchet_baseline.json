@@ -726,7 +726,7 @@
   "src/services/tools/databricks_dashboard_creator_tool.py::G004": 6,
   "src/services/tools/databricks_jobs_tool.py::B904": 3,
   "src/services/tools/databricks_jobs_tool.py::BLE001": 19,
-  "src/services/tools/databricks_jobs_tool.py::G004": 76,
+  "src/services/tools/databricks_jobs_tool.py::G004": 73,
   "src/services/tools/databricks_jobs_tool.py::TRY400": 15,
   "src/services/tools/databricks_knowledge_search_tool.py::G004": 15,
   "src/services/tools/genie_space_generator_tool.py::BLE001": 2,
