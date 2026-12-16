@@ -33,6 +33,27 @@ class GroupRepository(BaseRepository[Group]):
         )
         return result.scalar_one_or_none()
 
+    async def delete_with_memberships(self, group_id: str) -> bool:
+        """Delete a group together with its ``group_users`` rows.
+
+        ``BaseRepository.delete`` issues a bulk ``DELETE``, which never runs the
+        ORM's ``delete-orphan`` cascade on ``Group.group_users``, and
+        ``group_users.group_id`` has no ``ON DELETE``. A group with members
+        therefore failed on the foreign key. Memberships go first, then the
+        group, in the caller's transaction (flushed, not committed).
+
+        Returns:
+            True when the group row was deleted.
+        """
+        await self.session.execute(
+            delete(GroupUser).where(GroupUser.group_id == group_id)
+        )
+        deleted = await self.session.execute(
+            delete(Group).where(Group.id == group_id).returning(Group.id)
+        )
+        await self.session.flush()
+        return deleted.scalar_one_or_none() is not None
+
     async def list_with_user_counts(
         self, skip: int = 0, limit: int = 100
     ) -> List[Dict[str, Any]]:

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.group_router import router
+from src.core.exceptions import NotFoundError
 from src.dependencies.admin_auth import (
     get_admin_user,
     get_authenticated_user,
@@ -360,7 +361,7 @@ class TestGroupRouter:
         """Test group deletion when group not found."""
         mock_service = AsyncMock()
         mock_service_class.return_value = mock_service
-        mock_service.delete_group.side_effect = ValueError("Group not found")
+        mock_service.delete_group.side_effect = NotFoundError(detail="Group not found")
 
         response = client.delete("/groups/nonexistent")
 
