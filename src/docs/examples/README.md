@@ -89,6 +89,18 @@ ships a sample `config_json`; clear it (`{}`) when the crew runs inside a flow.
 | `pbi_report_references_pe002_demo.json` | Sample report references output (PE002 dataset) |
 | `genie_space_config_example_iom004.json` | Sample Genie Space config (example IOM004 dataset) |
 
+`genie_space_config_example_iom004.json` holds the settings of
+`crew_genie_space_generator_example_iom004.json` for a dataset that does not come
+with Kasal: a metric view `iom004_example` and the dimension tables `dim_customer`,
+`dim_material`, `dim_sales_organization` and `dim_fiscal_period`. It shows the shape
+of a full Genie configuration. Before you use it, replace `<YOUR_CATALOG>` and
+`<YOUR_SCHEMA>` (in `catalog`, `schema_name` and every table name in the
+instructions, joins and SQL) with where your tables are, rename the tables and
+columns to yours, and set `warehouse_id`. In the UI, load the file with
+**Load Config from JSON** in the tool settings; without the UI, give its values in
+the run's `tool_configs`. `kasal init` copies both reference files into
+`reference/`.
+
 ---
 
 ## Required credentials

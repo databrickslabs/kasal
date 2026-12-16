@@ -156,6 +156,10 @@ def _serve(argv: Sequence[str], prog: str = "kasal") -> int:
 # --------------------------------------------------------------------------
 
 
+#: Where `kasal init` puts the example data files the example crews refer to.
+REFERENCE_FOLDER = "reference"
+
+
 def examples_dir() -> Path:
     """The example crew and flow JSON files.
 
@@ -179,6 +183,13 @@ def _scaffold_plan(target: Path) -> list[tuple[Path, Path]]:
     plan += [
         (path, target / "flows" / path.name)
         for path in sorted(examples.glob("flow_*.json"))
+    ]
+    # The sample data the example crews name (a Genie configuration, a report
+    # references answer): not definitions, so beside them rather than among them.
+    plan += [
+        (path, target / REFERENCE_FOLDER / path.name)
+        for path in sorted(examples.glob("*.json"))
+        if not path.name.startswith(("crew_", "flow_"))
     ]
     return plan
 
@@ -262,7 +273,11 @@ def _init(argv: Sequence[str]) -> int:
 
     crews = sum(1 for _, d in plan if d.parent.name == "crews")
     flows = sum(1 for _, d in plan if d.parent.name == "flows")
-    print(f"Wrote {SETTINGS_FILE}, {crews} crews and {flows} flows to {target}")
+    samples = sum(1 for _, d in plan if d.parent.name == REFERENCE_FOLDER)
+    print(
+        f"Wrote {SETTINGS_FILE}, {crews} crews, {flows} flows and {samples} "
+        f"sample data file(s) ({REFERENCE_FOLDER}/) to {target}"
+    )
     if ignored:
         print(ignored)
     print("Next:")

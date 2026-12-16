@@ -93,6 +93,7 @@ cd my-project
 | `kasal.yml` | The settings file, with the example runs of the Power BI to metric view pipeline |
 | `crews/` | The example crew JSON files |
 | `flows/` | The example flow JSON files |
+| `reference/` | Sample data the example crews name: the Genie Space configuration of the IOM004 example (its `<YOUR_CATALOG>` and `<YOUR_SCHEMA>` placeholders to replace) and a sample Report References answer |
 | `.gitignore` | `.kasal/` and `out/`; added to an existing `.gitignore` when they are missing |
 
 Open `kasal.yml` and set the values under `variables` and the scope and key names under `secrets`. The file holds names, never credentials. For every key, see the [`kasal.yml` reference](./headless-reference.md#settings-file).
