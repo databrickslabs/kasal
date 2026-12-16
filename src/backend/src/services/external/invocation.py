@@ -342,6 +342,15 @@ async def start_run(
         )
     except SavedCrewNotFound as gone:
         raise ValueError(f"Published crew {entity_id} no longer exists") from gone
+    # A free-text request fills the crew's one open placeholder; a placeholder left
+    # without a value is a 400 now rather than a run that fails at kickoff.
+    from src.services.external.crew_inputs import crew_placeholders, fit_inputs
+
+    config.inputs = fit_inputs(
+        publication.external_name,
+        config.inputs or {},
+        crew_placeholders(config.agents_yaml, config.tasks_yaml),
+    )
     # Stamped after the check, so it is the server's value and not the caller's.
     config.inputs = {**(config.inputs or {}), "external_origin": caller.origin}
 

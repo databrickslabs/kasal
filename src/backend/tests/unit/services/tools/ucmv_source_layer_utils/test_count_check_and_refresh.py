@@ -281,3 +281,27 @@ def test_list_views_sql_escapes_schema_quote():
     sql = rp.list_views_sql("cat", "o'x")
     assert "table_schema = 'o''x'" in sql
     assert "MATERIALIZED_VIEW" in sql
+
+
+def test_run_refresh_without_power_bi_refreshes_the_views():
+    refreshed = []
+    report = rp.run_refresh(
+        rp.RefreshRequest(catalog="c", schema="s"),
+        last_refresh=None,
+        list_views=lambda: {"src_sales": ALTERED["src_sales"]},
+        load_snapshots=None,
+        refresh_view=refreshed.append,
+    )
+    assert refreshed == ["src_sales"]
+    assert report["pbi_last_refresh_utc"] is None
+
+
+def test_run_refresh_skip_if_unchanged_needs_the_power_bi_time():
+    with pytest.raises(ValueError, match="skip_if_unchanged"):
+        rp.run_refresh(
+            rp.RefreshRequest(catalog="c", schema="s", skip_if_unchanged=True),
+            last_refresh=None,
+            list_views=dict,
+            load_snapshots=None,
+            refresh_view=print,
+        )

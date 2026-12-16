@@ -299,6 +299,23 @@ class TestCreateTool:
         call_kwargs = mock_cls.call_args[1]
         assert call_kwargs.get("api_key") == "ws-key"
 
+    def test_perplexity_without_a_key_is_built_and_says_so_when_used(self):
+        """Live test 2026-12-16: the missing key raised in the constructor, the
+        factory turned that into None, and the agent silently had no tool."""
+        from src.services.tools.perplexity_tool import PerplexitySearchTool
+
+        f = _make_factory()
+        f._available_tools["PerplexityTool"] = _make_tool_info(
+            "PerplexityTool", 31, config={}
+        )
+        f._tool_implementations["PerplexityTool"] = PerplexitySearchTool
+        with patch.object(f, "_get_api_key", return_value=None):
+            tool = f.create_tool("PerplexityTool")
+
+        assert isinstance(tool, PerplexitySearchTool)
+        with pytest.raises(ValueError, match="Add PERPLEXITY_API_KEY"):
+            tool._run(query="q")
+
     def test_perplexity_tool_key_from_config(self):
         f = _make_factory()
         info = _make_tool_info("PerplexityTool", 3, config={"api_key": "config-key"})

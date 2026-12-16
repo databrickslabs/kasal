@@ -26,7 +26,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Mapping
-from typing import ClassVar, Optional, Tuple, Type
+from typing import ClassVar, Optional, Tuple, Type, Union
 
 import httpx
 from pydantic import BaseModel, Field, PrivateAttr
@@ -49,7 +49,10 @@ from src.services.tools.ucmv_source_layer_utils.count_check import (
     CountRequest,
     run_count_check,
 )
-from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_order
+from src.services.tools.ucmv_source_layer_utils.deploy_order import (
+    deploy_order,
+    view_dependencies,
+)
 from src.services.tools.ucmv_source_layer_utils.inputs import (
     parse_column_map,
     parse_names,
@@ -132,6 +135,7 @@ _OWN_KEYS = (
     "warehouse_id",
     "databricks_host",
     "view_specs_json",
+    "source_layer_ddl",
     "row_filters",
     "report_scope",
     "materialized",
@@ -226,6 +230,15 @@ class UCMVSourceLayerSchema(BaseModel):
         description=(
             'JSON list for emit/deploy: [{"table", "source_table" or "native_sql", '
             '"m_expression", "group_by_columns", "calc_columns", "target"}].'
+        ),
+    )
+    source_layer_ddl: Optional[Union[str, dict[str, object]]] = Field(
+        None,
+        description=(
+            "Instead of view_specs_json: the UC Metric View Generator's source_layer_ddl "
+            'as it is ({"PBI table": {"ddl", "error", "todo_steps"}}). Each view keeps '
+            "its name and is created in catalog.schema_name; row filters come from "
+            "row_filters, never from the DDL."
         ),
     )
     row_filters: Optional[str] = Field(
@@ -331,8 +344,10 @@ class UCMVSourceLayerTool(BaseTool):
         "(set at CREATE; value_access / object_access shorthand expands to the "
         "access functions in access_schema), RLS review hints with value_access "
         "suggestions (suggestions only), and warnings when a fact view is not "
-        "filtered by the field its dimension is filtered by. action=deploy: "
-        "emit and CREATE the views in dependency-safe order. action=load_snapshots: "
+        "filtered by the field its dimension is filtered by. The views come from "
+        "view_specs_json or, as it is, the generator's source_layer_ddl. action=deploy: "
+        "emit and CREATE the views in dependency-safe order; a failed view skips only "
+        "the views that read it. action=load_snapshots: "
         "PBI-only tables (typed-in, Excel, other models) read from the published "
         "model into typed pbi_<table> tables, with the row filter re-applied. "
         "action=refresh: reload snapshots, then REFRESH MATERIALIZED VIEW, optionally "
@@ -475,6 +490,7 @@ class UCMVSourceLayerTool(BaseTool):
             access_schema=_access_schema_or_none(get),
             relationships_json=get("relationships_json"),
             rls_dax_json=parse_rls_dax(get("rls_dax_json")),
+            source_layer_ddl=get("source_layer_ddl"),
         )
 
     def _emit(self, get: Getter) -> dict[str, object]:
@@ -489,21 +505,8 @@ class UCMVSourceLayerTool(BaseTool):
             if not view_map.get("error"):
                 pending[table] = (str(view_map["target"]), str(view_map["ddl"]))
         sql = self._sql(get)
-        steps: list[dict[str, object]] = []
-        stopped_by: str | None = None
-        for table in deploy_order(pending):
-            target = pending[table][0]
-            if stopped_by:
-                steps.append(
-                    {"view": target, "status": "not attempted", "reason": stopped_by}
-                )
-                continue
-            try:
-                sql(pending[table][1])
-                steps.append({"view": target, "status": "deployed"})
-            except SqlError as exc:
-                steps.append({"view": target, "status": "failed", "error": str(exc)})
-                stopped_by = f"{target} failed"
+        schema_errors = _ensure_schemas(pending, sql)
+        steps = _create_views(pending, sql)
         for table, view in views.items():
             if as_map(view).get("error"):
                 steps.append(
@@ -521,6 +524,7 @@ class UCMVSourceLayerTool(BaseTool):
             ],
             "rls_warnings": emitted.get("rls_warnings"),
             "notes": emitted.get("notes"),
+            **({"schema_errors": schema_errors} if schema_errors else {}),
         }
 
     def _snapshot_context(
@@ -564,29 +568,34 @@ class UCMVSourceLayerTool(BaseTool):
     def _refresh(self, get: Getter) -> dict[str, object]:
         catalog, schema = self._catalog_schema(get)
         sql = self._sql(get)
-        pbi = self._pbi(get)
         specs_raw = get("snapshot_tables_json")
         has_snapshots = bool(parse_snapshot_specs(specs_raw))
+        skip_if_unchanged = _flag(get("skip_if_unchanged"))
+        # Power BI only when it is read: snapshots to reload, or the skip decision.
+        pbi = self._pbi(get) if has_snapshots or skip_if_unchanged else None
+        load: Callable[[str | None], dict[str, object]] | None = None
+        if has_snapshots and pbi is not None:
+            client = pbi
 
-        def _load(refreshed: str | None) -> dict[str, object]:
-            refreshed_at = utc_stamp(parse_utc(refreshed)) if refreshed else None
-            return load_snapshots(
-                parse_snapshot_specs(specs_raw),
-                self._snapshot_context(get, refreshed_at, sql, pbi),
-            )
+            def load(refreshed: str | None) -> dict[str, object]:
+                refreshed_at = utc_stamp(parse_utc(refreshed)) if refreshed else None
+                return load_snapshots(
+                    parse_snapshot_specs(specs_raw),
+                    self._snapshot_context(get, refreshed_at, sql, client),
+                )
 
         request = RefreshRequest(
             catalog=catalog,
             schema=schema,
             views=tuple(parse_names(get("views"))),
             prefix=str(get("view_prefix") or ""),
-            skip_if_unchanged=_flag(get("skip_if_unchanged")),
+            skip_if_unchanged=skip_if_unchanged,
         )
         return run_refresh(
             request,
-            last_refresh=pbi.last_completed_refresh,
+            last_refresh=pbi.last_completed_refresh if pbi is not None else None,
             list_views=lambda: parse_views(sql(list_views_sql(catalog, schema))),
-            load_snapshots=_load if has_snapshots else None,
+            load_snapshots=load,
             refresh_view=runner(sql),
         )
 
@@ -673,6 +682,56 @@ class UCMVSourceLayerTool(BaseTool):
         except (ValueError, PbiError, SqlError, httpx.HTTPError) as exc:
             return _fail(action, str(exc))
         return json.dumps({"action": action, **result}, indent=2, default=str)
+
+
+def _ensure_schemas(pending: dict[str, tuple[str, str]], sql: SqlFn) -> list[str]:
+    """CREATE SCHEMA IF NOT EXISTS for every schema the views go to, as the deployer
+    does (``MetricViewDeployerTool._ensure_schema``). A failure is reported, not
+    fatal: a schema that already exists may still refuse CREATE to this principal."""
+    errors: list[str] = []
+    schemas = dict.fromkeys(target.rsplit(".", 1)[0] for target, _ in pending.values())
+    for schema in schemas:
+        try:
+            sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        except SqlError as exc:
+            errors.append(f"{schema}: {exc}")
+    return errors
+
+
+def _create_views(
+    pending: dict[str, tuple[str, str]], sql: SqlFn
+) -> list[dict[str, object]]:
+    """CREATE each view in dependency order; one step per view.
+
+    A view that fails skips only the views that read it, directly or through another
+    skipped view ("not attempted"); every other view is still created. The same rule
+    as the reconciliation loop's source layer (``ucmv_recon_source_layer``), which
+    attempts every view.
+    """
+    deps = view_dependencies(pending)
+    not_created: set[str] = set()
+    steps: list[dict[str, object]] = []
+    for table in deploy_order(pending):
+        target, ddl = pending[table]
+        missing = sorted(d for d in deps[table] if d in not_created)
+        if missing:
+            not_created.add(table)
+            reads = ", ".join(pending[d][0] for d in missing)
+            steps.append(
+                {
+                    "view": target,
+                    "status": "not attempted",
+                    "reason": f"reads {reads}, which was not created",
+                }
+            )
+            continue
+        try:
+            sql(ddl)
+            steps.append({"view": target, "status": "deployed"})
+        except SqlError as exc:
+            not_created.add(table)
+            steps.append({"view": target, "status": "failed", "error": str(exc)})
+    return steps
 
 
 def _fail(action: str, message: str) -> str:

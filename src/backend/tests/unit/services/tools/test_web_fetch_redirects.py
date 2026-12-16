@@ -195,3 +195,43 @@ def test_a_redirect_to_a_file_url_has_nowhere_to_go():
         name.startswith(("File", "FTP", "Data")) for name in captured["handlers"]
     )
     assert "_PinnedHandler" in captured["handlers"]
+
+
+class TestAnUnknownHostIsAnUnreachableSite:
+    """An unresolvable host escaped as a bare ValueError from inside the transport,
+    where every other unreachable site reads "Could not reach <url>: ..."."""
+
+    def _no_such_host(self, monkeypatch):
+        import socket
+
+        def gaierror(*_a, **_k):
+            raise socket.gaierror(8, "nodename nor servname provided, or not known")
+
+        monkeypatch.setattr(web_fetch.socket, "getaddrinfo", gaierror)
+
+    def test_the_fetch_says_could_not_reach(self, monkeypatch):
+        self._no_such_host(monkeypatch)
+        with pytest.raises(RuntimeError, match=r"Could not reach https://nonexistent"):
+            web_fetch._safe_fetch("https://nonexistent.invalid", headers={})
+
+    def test_the_scrape_tool_reports_it_cleanly(self, monkeypatch):
+        from src.services.tools.scrape_website import ScrapeWebsiteTool
+
+        self._no_such_host(monkeypatch)
+        with pytest.raises(RuntimeError) as info:
+            ScrapeWebsiteTool()._run(website_url="https://nonexistent.invalid")
+        assert str(info.value).startswith("Could not reach https://nonexistent.invalid")
+        assert "Cannot resolve host" in str(info.value)
+
+    def test_a_private_address_is_still_refused_as_before(self, monkeypatch):
+        monkeypatch.setattr(
+            web_fetch.socket,
+            "getaddrinfo",
+            lambda *a, **k: [(2, 1, 6, "", ("127.0.0.1", 0))],
+        )
+        with pytest.raises(ValueError, match="private/internal") as info:
+            web_fetch._safe_fetch("http://localhost.example.com/x", headers={})
+        assert not isinstance(info.value, web_fetch.UnresolvedHostError)
+
+    def test_a_redirect_to_an_unknown_host_is_refused_as_a_hop(self):
+        assert issubclass(web_fetch.UnresolvedHostError, ValueError)

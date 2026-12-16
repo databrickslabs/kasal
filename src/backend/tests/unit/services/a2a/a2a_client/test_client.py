@@ -61,13 +61,33 @@ class TestUrlResolution:
             == "https://agent.example.com/api/v1/a2a/v1"
         )
 
-    def test_a_card_without_an_interface_falls_back_to_its_own_host(self):
-        """A card served at an agent's root means the agent is at that root."""
+    def test_a_card_at_the_domain_root_falls_back_to_kasals_api_path(self):
+        """A Kasal server serves its card at the root and answers A2A under the API
+        prefix; the old fallback (``/a2a/v1`` at the root) was a 404 there."""
         assert (
             client.interface_url_of(
                 {}, "https://agent.example.com/.well-known/agent.json"
             )
-            == "https://agent.example.com/a2a/v1"
+            == "https://agent.example.com/api/v1/a2a/v1"
+        )
+
+    def test_a_card_under_a_path_means_the_agent_is_at_that_path(self):
+        assert (
+            client.interface_url_of(
+                {}, "https://agent.example.com/agents/x/.well-known/agent.json"
+            )
+            == "https://agent.example.com/agents/x/a2a/v1"
+        )
+        assert (
+            client.interface_url_of({}, "https://agent.example.com/api/v1/a2a/v1/")
+            == "https://agent.example.com/api/v1/a2a/v1"
+        )
+
+    def test_a_pre_1_0_card_names_its_endpoint_in_url(self):
+        card = {"url": "https://agent.example.com/rpc/"}
+        assert (
+            client.interface_url_of(card, "https://agent.example.com")
+            == "https://agent.example.com/rpc"
         )
 
 

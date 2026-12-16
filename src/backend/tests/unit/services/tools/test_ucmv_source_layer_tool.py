@@ -76,10 +76,12 @@ def test_bad_row_filter_config_fails_with_message():
     assert "255" in out["error"] or "characters" in out["error"]
 
 
-def test_deploy_runs_views_in_order_and_stops_on_failure():
+def test_deploy_runs_views_in_order_and_reports_a_failure():
     executed = []
 
     def fake_sql(statement):
+        if statement.startswith("CREATE SCHEMA"):
+            return SqlResult()
         executed.append(statement)
         if "src_fact" in statement:
             raise SqlError("no such table")
@@ -92,6 +94,49 @@ def test_deploy_runs_views_in_order_and_stops_on_failure():
     statuses = [s["status"] for s in out["deploy"]]
     assert "failed" in statuses
     assert len(executed) == 2
+
+
+def test_a_failed_view_skips_only_the_views_that_read_it():
+    """One failed view used to stop every later view; now only its dependants wait."""
+    entries = json.dumps(
+        [
+            {"table": "Banner", "source_table": "raw.sales.banner"},
+            {
+                "table": "Reads Banner",
+                "native_sql": "SELECT * FROM cat.sch.`src_banner`",
+            },
+            {
+                "table": "Reads Reads",
+                "native_sql": "SELECT * FROM cat.sch.`src_reads_banner`",
+            },
+            {"table": "Alone", "source_table": "raw.sales.alone"},
+            {"table": "Zeta", "native_sql": "SELECT * FROM raw.sales.zeta"},
+        ]
+    )
+    executed = []
+
+    def fake_sql(statement):
+        if statement.startswith("CREATE SCHEMA"):
+            return SqlResult()
+        executed.append(statement)
+        if "raw`.`sales`.`banner`" in statement:
+            raise SqlError("TABLE_OR_VIEW_NOT_FOUND")
+        return SqlResult()
+
+    tool = _tool(view_specs_json=entries)
+    tool._sql = lambda _get: fake_sql
+    out = json.loads(tool._run(action="deploy"))
+    by_view = {s["view"].rsplit(".", 1)[-1].strip("`"): s for s in out["deploy"]}
+    assert by_view["src_banner"]["status"] == "failed"
+    assert by_view["src_alone"]["status"] == "deployed"
+    assert by_view["src_zeta"]["status"] == "deployed"
+    assert by_view["src_reads_banner"]["status"] == "not attempted"
+    assert "src_banner" in by_view["src_reads_banner"]["reason"]
+    # Transitive: a view reading a skipped view is skipped too, never sent.
+    assert by_view["src_reads_reads"]["status"] == "not attempted"
+    assert "src_reads_banner" in by_view["src_reads_reads"]["reason"]
+    assert len(executed) == 3
+    assert out["all_deployed"] is False
 
 
 def test_refresh_requires_catalog_before_any_connection():
@@ -290,3 +335,79 @@ def test_an_argument_can_hold_back_a_setup_the_configuration_confirms():
 
 def test_with_nothing_configured_the_argument_confirms_setup_access():
     assert _setup_mode({}, confirm=True) == "executed"
+
+
+def _refresh_tool(**cfg):
+    statements = []
+
+    def fake_sql(statement):
+        statements.append(statement)
+        if "information_schema" in statement:
+            return SqlResult(
+                columns=["table_name", "last_altered"],
+                rows=[["src_a", "2026-12-01 00:00:00"]],
+            )
+        return SqlResult()
+
+    tool = UCMVSourceLayerTool(catalog="cat", schema_name="sch", **cfg)
+    tool._sql = lambda _get: fake_sql
+
+    def no_pbi(_get):
+        raise ValueError("No credentials available")
+
+    tool._pbi = no_pbi
+    return tool, statements
+
+
+def test_refresh_without_snapshots_or_skip_needs_no_power_bi():
+    """refresh asked Power BI for its last refresh even when nothing read it, so a
+    plain view refresh failed with "No credentials available"."""
+    tool, statements = _refresh_tool()
+    out = json.loads(tool._run(action="refresh"))
+    assert "error" not in out
+    assert out["views"] == [{"view": "src_a", "status": "refreshed"}]
+    assert out["pbi_last_refresh_utc"] is None
+    assert any(s.startswith("REFRESH MATERIALIZED VIEW") for s in statements)
+
+
+def test_refresh_with_skip_if_unchanged_still_needs_power_bi():
+    tool, _ = _refresh_tool(skip_if_unchanged=True)
+    out = json.loads(tool._run(action="refresh"))
+    assert "No credentials available" in out["error"]
+
+
+def test_refresh_with_snapshots_still_needs_power_bi():
+    specs = json.dumps([{"pbi_table": "Targets"}])
+    tool, _ = _refresh_tool(snapshot_tables_json=specs)
+    out = json.loads(tool._run(action="refresh"))
+    assert "No credentials available" in out["error"]
+
+
+def test_deploy_creates_the_target_schema_first():
+    """A deploy into a new schema failed on every view (SCHEMA_NOT_FOUND)."""
+    executed = []
+
+    def fake_sql(statement):
+        executed.append(statement)
+        return SqlResult()
+
+    tool = _tool()
+    tool._sql = lambda _get: fake_sql
+    out = json.loads(tool._run(action="deploy"))
+    assert executed[0] == "CREATE SCHEMA IF NOT EXISTS `cat`.`sch`"
+    assert sum(s.startswith("CREATE SCHEMA") for s in executed) == 1
+    assert out["all_deployed"] is True
+    assert "schema_errors" not in out
+
+
+def test_a_schema_that_cannot_be_created_is_reported_and_views_still_tried():
+    def fake_sql(statement):
+        if statement.startswith("CREATE SCHEMA"):
+            raise SqlError("PERMISSION_DENIED")
+        return SqlResult()
+
+    tool = _tool()
+    tool._sql = lambda _get: fake_sql
+    out = json.loads(tool._run(action="deploy"))
+    assert "PERMISSION_DENIED" in out["schema_errors"][0]
+    assert out["all_deployed"] is True

@@ -37,7 +37,7 @@ tools_data = [
     (
         26,
         "ScrapeWebsiteTool",
-        "A comprehensive web scraping tool for extracting entire website content and converting it into structured, usable data. It handles various website complexities including JavaScript rendering, authentication, and cookie management to ensure complete content extraction. Ideal for content aggregation, data collection for analysis, competitive research, and building searchable archives of web content.",
+        "Reads one public web page over HTTP(S) and returns its visible text (scripts and styles removed), truncated to a per-read limit. It does not run JavaScript, so pages that render their content in the browser come back mostly empty, and it does not log in: a cookie or headers set in the tool configuration are sent only to the configured site. Private and internal addresses are refused, on the first URL and on every redirect. Use it to read articles, documentation and other server-rendered pages.",
         "web",
     ),
     (

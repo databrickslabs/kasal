@@ -13,10 +13,10 @@ A metric view that carries a whole Power Query transformation in its `source:` i
 | Action | What it does | Writes? |
 |---|---|---|
 | `emit` | Produces the source-layer DDL with Unity Catalog row filters (`WITH ROW FILTER`), plus a hint for every Power BI RLS role | No |
-| `deploy` | Creates the views in dependency order | Yes |
+| `deploy` | Creates the target schema if needed, then the views in dependency order. A view that fails skips only the views that read it (directly or through another skipped view, reported as `not attempted`); every other view is still created. Each view gets its own step: `deployed`, `failed` with the warehouse error, `not attempted` naming the view it waits for, or `not deployed` when its DDL could not be emitted | Yes |
 | `setup_access` | Creates the access schema, the row access map and the access functions (`object_access`, `value_access`), and grants the reader groups | Only with `confirm: true` |
 | `load_snapshots` | Copies tables that exist only inside Power BI into typed `pbi_<table>` tables, from the published model. Typed-in data, Excel/SharePoint and other models count. Large tables are paged, and the row filter is re-applied after every load | Yes |
-| `refresh` | Reloads the snapshots, then refreshes the views. With `skip_if_unchanged`, only after Power BI has refreshed | Yes |
+| `refresh` | Reloads the snapshots, then refreshes the views. With `skip_if_unchanged`, only after Power BI has refreshed. Power BI credentials are needed only when there are snapshots or `skip_if_unchanged` is on; a plain view refresh needs just the warehouse | Yes |
 | `count_check` | Compares a Power BI table with its UC object: total and per-period row counts, members on one side only, numeric columns that differ. Separates drift after Power BI's last refresh from real differences | No |
 
 Outputs carry verdicts and counts only, never values.
@@ -28,6 +28,7 @@ Outputs carry verdicts and counts only, never values.
 | `action` | all | See above (default `emit`) |
 | `catalog`, `schema_name`, `warehouse_id` | all | Target and warehouse |
 | `view_specs_json` | `emit`, `deploy` | `[{table, source_table or native_sql, m_expression, group_by_columns, calc_columns, target}]` |
+| `source_layer_ddl` | `emit`, `deploy` | Instead of `view_specs_json`: the UC Metric View Generator's `source_layer_ddl` as it is (`{"PBI table": {"ddl", "error", "todo_steps"}}`, or the generator's whole result). Each view keeps the generator's name and is created in `catalog.schema_name`; the body after the `AS` line goes through the same read-only check as `native_sql`; `todo_steps` are carried over; an entry with an `error` is reported as `not deployed`. Row filters come from `row_filters` only: a DDL that sets one without a matching `row_filters` entry is refused for that table |
 | `row_filters` | `emit`, `deploy` | Per table, e.g. `{"fact_sales": {"value_access": {"field": "region", "column": "region_code"}}}` |
 | `relationships_json`, `rls_dax_json` | `emit` | Lets the tool warn about facts a dimension filter does not reach and suggest filters from RLS DAX |
 | `report_scope` | `emit` | Scope table: only `keep` / `snapshot` tables get views |
@@ -45,7 +46,9 @@ Outputs carry verdicts and counts only, never values.
 - A fact table needs the column its row filter uses; `rls_warnings` names the ones where it is missing.
 - `load_snapshots` copies data out of the published model. Run it only where that data may land in the target workspace.
 - Snapshot loads are not atomic. If one fails, rerun it.
-- The UC Metric View Generator's `source_layer_ddl` is not passed to this tool automatically yet. Deploy that DDL in the SQL editor, or write `view_specs_json`.
+- Pass the UC Metric View Generator's `source_layer_ddl` to `emit` / `deploy` as it is (see `source_layer_ddl` above); views are named with the generator's own naming, so `Selector_Act_UC_%age` is `src_selector_act_uc_pctage` either way.
+- There is no `drop` or `verify` action. Drop views in the SQL editor (a dropped materialized view leaves its `__materialization_mat_*` backing tables behind), and check them with `count_check` or a query.
+- A `;` inside a SQL comment is allowed in a view body; any other `;` (a second statement, or one inside a string literal) is refused.
 
 ## See also
 

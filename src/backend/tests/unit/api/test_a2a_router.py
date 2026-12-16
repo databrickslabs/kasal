@@ -166,6 +166,25 @@ class TestTaskOperations:
             )
         assert response.status_code == 404
 
+    def test_a_missing_skill_is_a_400_with_the_skill_list(self, client):
+        """Omitting skillId with several skills published is an incomplete request,
+        not a missing resource; it used to answer 404."""
+        from src.services.a2a.a2a_server.tasks import SkillRequiredError
+
+        with (
+            _accept(),
+            patch(
+                "src.api.a2a_router.a2a_tasks.send_message",
+                new=AsyncMock(side_effect=SkillRequiredError("Skills: a, b.")),
+            ),
+        ):
+            response = client.post(
+                "/a2a/v1/message:send",
+                json={"message": {"role": "user", "parts": []}},
+            )
+        assert response.status_code == 400
+        assert "Skills: a, b." in response.json()["detail"]
+
     def test_a_task_the_caller_may_not_see_is_a_404(self, client):
         """Same status for "does not exist" and "not yours" — task ids must not
         become an oracle for other workspaces."""

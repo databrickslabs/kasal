@@ -601,7 +601,18 @@ def test_no_calc_column_translated_gives_no_trailing_comma():
     warehouse (TRAILING_COMMA_IN_SELECT), so the table had no source view."""
     ddl = _sales_view(_todo("Band"))
     assert _select_items(ddl) == ["*"]
-    assert "SELECT *\n       -- TODO calc column 'Band': not translated\nFROM src" in ddl
+    assert (
+        "SELECT *\n       -- TODO calc column 'Band': not translated\nFROM src" in ddl
+    )
+
+
+def test_a_todo_comment_carries_no_semicolon():
+    """Refusal reasons read "x is a calculated column; a calculated column cannot ...".
+    The comment is prose; a ';' in it read as a second statement to the view-body guard.
+    """
+    ddl = _sales_view(_todo("Band", "x is calculated; it cannot be read"))
+    assert "-- TODO calc column 'Band': x is calculated, it cannot be read" in ddl
+    assert ";" not in ddl
 
 
 def test_several_untranslated_columns_are_all_listed_and_reported():
@@ -652,7 +663,9 @@ def test_every_mix_of_translated_and_untranslated_columns_is_valid(columns, item
 
 
 def test_comments_keep_the_order_of_the_columns():
-    ddl = _sales_view(_todo("x", "first"), CalcColumn("a", "amount * 2"), _todo("y", "last"))
+    ddl = _sales_view(
+        _todo("x", "first"), CalcColumn("a", "amount * 2"), _todo("y", "last")
+    )
     assert ddl.endswith(
         "SELECT *,\n"
         "       -- TODO calc column 'x': first\n"
@@ -672,7 +685,7 @@ def test_a_formula_on_several_lines_stays_inside_its_comment():
     ddl = _sales_view(column)
     assert _select_items(ddl) == ["*"]
     assert (
-        "-- TODO calc column 'Band': IF( Sales[amount] > 10, \"high\", \"low\" )\nFROM src"
+        '-- TODO calc column \'Band\': IF( Sales[amount] > 10, "high", "low" )\nFROM src'
         in ddl
     )
 

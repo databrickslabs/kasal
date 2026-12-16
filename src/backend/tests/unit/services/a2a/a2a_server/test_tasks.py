@@ -96,9 +96,46 @@ class TestSendMessage:
                 await a2a_tasks.send_message(_caller(), _msg(), skill_id="nope")
 
     @pytest.mark.asyncio
-    async def test_a_message_with_neither_skill_nor_task_is_rejected(self):
-        with pytest.raises(a2a_tasks.UnknownSkillError):
-            await a2a_tasks.send_message(_caller(), _msg())
+    async def test_no_skill_named_with_several_published_is_a_400_listing_them(self):
+        caps = [
+            PublishedCapability(entity_id="c1", name="b_skill", description="d"),
+            PublishedCapability(entity_id="c2", name="a_skill", description="d"),
+        ]
+        with patch("src.services.a2a.a2a_server.tasks.PublicationService") as svc:
+            svc.return_value.list_capabilities = AsyncMock(return_value=caps)
+            with pytest.raises(a2a_tasks.SkillRequiredError) as refused:
+                await a2a_tasks.send_message(_caller(), _msg())
+        assert refused.value.status_code == 400
+        assert "a_skill, b_skill" in refused.value.detail
+
+    @pytest.mark.asyncio
+    async def test_no_skill_named_with_none_published_is_a_400(self):
+        with patch("src.services.a2a.a2a_server.tasks.PublicationService") as svc:
+            svc.return_value.list_capabilities = AsyncMock(return_value=[])
+            with pytest.raises(a2a_tasks.SkillRequiredError, match="no skills"):
+                await a2a_tasks.send_message(_caller(), _msg())
+
+    @pytest.mark.asyncio
+    async def test_no_skill_named_starts_the_only_published_one(self):
+        """The client tool says skill_id may be omitted; the server used to 404 it."""
+        only = PublishedCapability(entity_id="c1", name="geo", description="d")
+        with (
+            patch("src.services.a2a.a2a_server.tasks.PublicationService") as svc,
+            patch(
+                "src.services.a2a.a2a_server.tasks.start_run",
+                new=AsyncMock(
+                    return_value=InvocationResult(
+                        run_id="run-1", state=ExternalTaskState.SUBMITTED
+                    )
+                ),
+            ),
+        ):
+            svc.return_value.list_capabilities = AsyncMock(return_value=[only])
+            svc.return_value.resolve_capability = AsyncMock(return_value=only)
+            task = await a2a_tasks.send_message(_caller(), _msg())
+        svc.return_value.resolve_capability.assert_awaited_once()
+        assert svc.return_value.resolve_capability.await_args.args[1] == "geo"
+        assert task.id == "run-1"
 
 
 class TestContinuingATask:
