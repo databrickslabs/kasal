@@ -42,6 +42,10 @@ def _pct(entry: dict[str, object]) -> float:
         return 0.0
 
 
+def _list(value: object) -> list[object]:
+    return value if isinstance(value, list) else []
+
+
 def _count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
@@ -53,6 +57,26 @@ def _mapped_pbi(mapping: dict[str, object], name: str) -> str:
         if isinstance(m, dict) and m.get("ucmv_measure") == name:
             return _text(m.get("pbi_measure"))
     return ""
+
+
+def _generator_mapping(output: dict[str, object], key: str) -> object:
+    """The generator's mapping draft for the view of table ``key``.
+
+    ``yaml`` is keyed by table (``FT_QSE``), ``pbi_ucmv_mapping`` by view name
+    (``mv_qse``, ``specs_summary[key].view_name``): looking the mapping up by the table key
+    alone found none, and the workbench started every view with an empty mapping.
+    """
+    mappings = output.get("pbi_ucmv_mapping")
+    if not isinstance(mappings, dict):
+        return None
+    if key in mappings:
+        return mappings[key]
+    summary = output.get("specs_summary")
+    spec = summary.get(key) if isinstance(summary, dict) else None
+    view_name = spec.get("view_name") if isinstance(spec, dict) else None
+    if isinstance(view_name, str) and view_name in mappings:
+        return mappings[view_name]
+    return None
 
 
 def _visual_count(item: dict[str, object]) -> int:
@@ -97,12 +121,11 @@ class Workbench:
     @classmethod
     def from_generator_output(cls, output: dict[str, object]) -> "Workbench":
         yamls = output.get("yaml")
-        mappings = output.get("pbi_ucmv_mapping")
         items = output.get("untranslatable_items")
         views: dict[str, ViewState] = {}
         for key, text in (yamls.items() if isinstance(yamls, dict) else []):
             if isinstance(text, str) and text.strip():
-                raw = mappings.get(key) if isinstance(mappings, dict) else None
+                raw = _generator_mapping(output, str(key))
                 views[str(key)] = ViewState(str(key), text, edits.mapping_dict(raw))
         orphans: list[dict[str, object]] = []
         for item in items if isinstance(items, list) else []:
@@ -264,6 +287,48 @@ class Workbench:
             "dax": dax[:_MAX_DAX],
             "reconciliation": v.reconciliation.get(measure),
         }
+
+    def reconciliation_mapping(
+        self, key: str, view_fqn: str, model: dict[str, object]
+    ) -> dict[str, object]:
+        """The mapping to compare the view by, bound to ``view_fqn``.
+
+        The generator's mapping is a review draft: no ``time_dimension``, the PBI fact
+        ``TODO``. Such a draft is completed the way the reconciliation loop builds its
+        mappings (``mapping_assembly``: the period dimension, a second dimension, every
+        translated measure), and the measures edited here are kept on top. Raises
+        ``EditError`` naming what is missing when no time dimension can be found.
+        """
+        from src.services.tools.metric_view_utils.reconciliation.mapping_assembly import (
+            assemble_mapping,
+        )
+
+        v = self.view(key)
+        binding = v.mapping.get("binding")
+        if "time_dimension" in v.mapping or (
+            isinstance(binding, dict) and "time_dimension" in binding
+        ):
+            return edits.rebind_mapping(v.mapping, view_fqn)
+        assembled, reason = assemble_mapping(
+            v.key, v.yaml, self.resolved.get(v.key), view_fqn, {}, model
+        )
+        if assembled is None:
+            raise edits.EditError(
+                f"the reconciliation mapping of {v.key} has no time_dimension (the "
+                f"generator writes a draft) and none could be derived: {reason}. "
+                "The mappings the generator's reconciliation loop builds carry one"
+            )
+        edited = {
+            str(m.get("ucmv_measure")): m
+            for m in _list(v.mapping.get("measures"))
+            if isinstance(m, dict) and m.get("ucmv_measure") in v.edited
+        }
+        measures = [
+            m
+            for m in _list(assembled.get("measures"))
+            if not (isinstance(m, dict) and m.get("ucmv_measure") in edited)
+        ]
+        return {**assembled, "measures": [*measures, *edited.values()]}
 
     # ── writes ─────────────────────────────────────────────────────────────
 

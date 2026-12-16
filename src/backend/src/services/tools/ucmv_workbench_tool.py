@@ -173,7 +173,8 @@ class UCMVWorkbenchTool(BaseTool):
         if not v.mapping.get("measures"):
             raise edits.EditError("this view has no reconciliation mapping; set pbi_measure on set_measure first")
         fqn = self._fqn(v.key)
-        mapping = edits.rebind_mapping(v.mapping, fqn)
+        model = {"dataset_id": self._cfg("dataset_id"), "workspace_id": self._cfg("workspace_id")}
+        mapping = bench.reconciliation_mapping(v.key, fqn, model)
         ctor = {dst: self._cfg(src) for src, dst in _PBI_KEYS.items() if self._cfg(src)}
         statistics_only = self._cfg("statistics_only")
         ctor["statistics_only"] = True if statistics_only is None else bool(statistics_only)
