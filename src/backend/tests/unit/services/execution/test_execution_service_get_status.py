@@ -1606,28 +1606,21 @@ class TestCreateExecutionBranches:
 
     @pytest.mark.asyncio
     async def test_empty_agents_tasks_from_non_dict(self):
-        """Cover lines 849-850: agents_yaml/tasks_yaml not dicts."""
+        """Non-dict agents_yaml/tasks_yaml read as empty: a crew with none is a 400."""
         svc = make_service()
         cfg = self._make_cfg()
         cfg.agents_yaml = "not a dict"  # Not a dict - should become {}
         cfg.tasks_yaml = None  # Not a dict - should become {}
-
-        name_resp = SimpleNamespace(name="NonDict Config")
-        svc.execution_name_service.generate_execution_name = AsyncMock(
-            return_value=name_resp
-        )
-
         background_tasks = MagicMock()
-        background_tasks.add_task = MagicMock()
-
-        with patch(
-            "src.services.execution.status.ExecutionStatusService.create_execution",
-            new=AsyncMock(return_value=True),
+        with (
+            patch(
+                "src.services.execution.status.ExecutionStatusService.create_execution",
+                new=AsyncMock(return_value=True),
+            ) as create_row,
+            pytest.raises(BadRequestError),
         ):
-            result = await svc.create_execution(cfg, background_tasks=background_tasks)
-
-        assert result["execution_id"] is not None
-        ExecutionService.executions.clear()
+            await svc.create_execution(cfg, background_tasks=background_tasks)
+        create_row.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

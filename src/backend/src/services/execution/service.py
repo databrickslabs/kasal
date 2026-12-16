@@ -1215,9 +1215,6 @@ class ExecutionService:
         # Before the try: the error answer quotes it.
         execution_id = ExecutionService.create_execution_id()
         try:
-            logger.debug(
-                f"[ExecutionService.create_execution] Generated execution_id: {execution_id}"
-            )
             # The run's live events reach only its own workspace (audit F04).
             from src.core.sse_manager import sse_manager
 
@@ -1286,12 +1283,14 @@ class ExecutionService:
             # Add run_name to config inputs for crew consistency
             config.inputs = config.inputs or {}
             config.inputs["run_name"] = run_name
-            logger.info(
-                "[ExecutionService.create_execution] Added run_name to config.inputs for consistent crew_id generation"
-            )
 
-            # Extract execution type and flow_id
-            # Note: execution_type is already captured above for logger selection
+            # A crew with no agent or no task can only fail: refuse it before
+            # a RUNNING row exists (it used to answer 200, then go FAILED).
+            if execution_type == "crew" and not (agents_yaml and tasks_yaml):
+                raise BadRequestError(
+                    "A crew run needs at least one agent and one task "
+                    "(agents_yaml, tasks_yaml)"
+                )
             flow_id = None
 
             if execution_type == "flow":

@@ -398,7 +398,7 @@
   "src/services/execution/runtime/guardrail.py::BLE001": 1,
   "src/services/execution/service.py::B904": 1,
   "src/services/execution/service.py::BLE001": 12,
-  "src/services/execution/service.py::G004": 93,
+  "src/services/execution/service.py::G004": 92,
   "src/services/execution/service.py::S110": 1,
   "src/services/execution/service.py::TRY400": 10,
   "src/services/execution/status.py::BLE001": 5,
