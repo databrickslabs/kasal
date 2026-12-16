@@ -209,10 +209,11 @@ class TestChangePropagatesAlongTheGraph:
     def test_declaration_order_does_not_decide_dependency(self):
         """The exact shape that exposed the bug in a real flow.
 
-        black (seq 1) -> white (seq 3) -> green (seq 2). green is declared
-        BEFORE white, so it takes the lower sequence while depending on it.
-        Skipping "everything below the resume point" replayed green against a
-        white that was being re-run.
+        black -> white -> green, with green declared BEFORE white. Under the
+        old build-order numbering green took the lower sequence while depending
+        on white, and skipping "everything below the resume point" replayed
+        green against a white that was being re-run. Sequences now follow the
+        run order (black 1, white 2, green 3); the edit must still propagate.
         """
         black = [make_task(description="black")]
         white = [make_task(description="white")]
@@ -227,16 +228,16 @@ class TestChangePropagatesAlongTheGraph:
             identities,
             starting_points=[sp("black", "t-black", black)],
             listeners=[
-                # green is declared first -> sequence 2, but listens to white.
+                # green is declared first, but listens to white -> sequence 3.
                 listener("green", "c-green", "t-green", green, ["t-white"]),
                 listener("white", "c-white", "t-white", edited_white, ["t-black"]),
             ],
         )
 
         assert gate.may_skip("black", black, 1) is True
-        assert gate.may_skip("white", edited_white, 3) is False
-        # The bug: green has the LOWER sequence but is DOWNSTREAM of white.
-        assert gate.may_skip("green", green, 2) is False
+        assert gate.may_skip("white", edited_white, 2) is False
+        # green is DOWNSTREAM of the edited white, so it re-runs too.
+        assert gate.may_skip("green", green, 3) is False
 
     def test_a_cycle_terminates(self):
         """A malformed config must not hang the build."""

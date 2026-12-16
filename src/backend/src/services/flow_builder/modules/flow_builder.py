@@ -91,6 +91,9 @@ DEFAULT_ROUTE: Final[str] = "default"
 from src.services.flow_builder.checkpoint_skip import (  # noqa: E402 - import follows module initialization
     CrewSkipPolicy,
 )
+from src.services.flow_builder.crew_sequence import (  # noqa: E402
+    sequences_by_method,
+)
 
 _FLOW_CONDITION_CALLS = frozenset(
     {"int", "float", "str", "bool", "len", "abs", "min", "max", "where"}
@@ -583,10 +586,11 @@ class FlowBuilder:
             if restore_uuid:
                 logger.info(f"Flow will resume from checkpoint: {restore_uuid}")
 
-        # Track crew sequence for checkpoint resume support
-        # When resume_from_crew_sequence is provided, crews with sequence < that value will be skipped
-        # (The resume_from value is the sequence of the crew TO RUN, not the last completed)
-        crew_sequence_counter = 0  # Will be incremented to 1 for first crew
+        # Crew sequence = position in the RUN order (topological over the listen
+        # edges), never the config's listing order — see flow_builder/crew_sequence.py.
+        # resume_from_crew_sequence names the crew TO RUN; lower ones are skipped.
+        crew_sequences = sequences_by_method(starting_points, listener_crews)
+        crew_sequence_counter = max(crew_sequences.values(), default=0)
         # Decided ONCE for the whole flow, before any crew is built: a crew's
         # verdict depends on crews that may be built after it (declaration
         # order is not dependency order), so it cannot be answered lazily.
@@ -635,9 +639,7 @@ class FlowBuilder:
                 starting_point_info
             )
 
-            # Increment sequence counter for each crew (1-indexed to match frontend)
-            crew_sequence_counter += 1
-            current_crew_sequence = crew_sequence_counter
+            current_crew_sequence = crew_sequences[method_name]
 
             # CRITICAL: Use crew name from flow config (frontend), not from database
             # The flow config has the user-facing crew name, database might have agent role
@@ -740,16 +742,9 @@ class FlowBuilder:
 
         # Build a mapping from method name to crew sequence for HITL gates
         # This allows us to pass the SOURCE crew sequence (not the target crew sequence)
-        method_to_sequence = {}
-        for starting_point_info in starting_points:
-            sp_method_name, sp_task_ids, sp_task_objects, sp_crew_name, sp_crew_data = (
-                starting_point_info
-            )
-            # Find the sequence number for this starting point from the counter used above
-            # Starting points are numbered 1, 2, 3, ... in order
-            sp_sequence = starting_points.index(starting_point_info) + 1
-            method_to_sequence[sp_method_name] = sp_sequence
-            logger.info(f"  Mapped method '{sp_method_name}' to sequence {sp_sequence}")
+        # Known for EVERY crew up front, so a gate behind a listener that is
+        # listed later in the config still gets its source's real sequence.
+        method_to_sequence = dict(crew_sequences)
 
         # Map each router route's target task IDs → the route-listener method that
         # runs that branch. A listener wired after a router branch (e.g. a final
@@ -787,9 +782,7 @@ class FlowBuilder:
                 crew_data,
             ) = listener_info
 
-            # Increment sequence counter for each crew (1-indexed to match frontend)
-            crew_sequence_counter += 1
-            current_crew_sequence = crew_sequence_counter
+            current_crew_sequence = crew_sequences[method_name]
 
             # CRITICAL: Use crew name from flow config (frontend), not from database
             # The flow config has the user-facing crew name, database might have agent role
@@ -1188,7 +1181,9 @@ class FlowBuilder:
                         gate_node_id=node_id,
                         gate_config=gate_config,
                         previous_method_name=previous_method_name,
-                        crew_sequence=crew_sequence_counter,
+                        crew_sequence=method_to_sequence.get(
+                            previous_method_name, crew_sequence_counter
+                        ),
                         callbacks=callbacks,
                         group_context=group_context,
                     )

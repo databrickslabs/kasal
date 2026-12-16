@@ -465,7 +465,7 @@
   "src/services/flow_builder/modules/agent_adapter.py::TRY400": 1,
   "src/services/flow_builder/modules/flow_builder.py::B904": 1,
   "src/services/flow_builder/modules/flow_builder.py::BLE001": 4,
-  "src/services/flow_builder/modules/flow_builder.py::G004": 125,
+  "src/services/flow_builder/modules/flow_builder.py::G004": 124,
   "src/services/flow_builder/modules/flow_builder.py::TRY400": 1,
   "src/services/flow_builder/modules/flow_conditions.py::S110": 4,
   "src/services/flow_builder/modules/flow_config.py::G004": 13,

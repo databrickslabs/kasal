@@ -20,6 +20,7 @@ from src.services.flow_builder.modules.handoff_json import (
     ucmv_output_payload,
     wants_ucmv_output,
 )
+from src.services.flow_builder.modules.skip_placeholder import skip_placeholder
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
     tasks_for_review,
@@ -1962,12 +1963,8 @@ class FlowMethodFactory:
                         logger.warning(
                             "  ⚠️ No checkpoint output found, returning placeholder"
                         )
-                        # Create a placeholder output to allow flow to continue
-                        result_output = {
-                            "status": "skipped",
-                            "crew_name": crew_name,
-                            "message": f"Crew '{crew_name}' was skipped during checkpoint resume",
-                        }
+                        # A placeholder lets the flow continue; it is no answer.
+                        result_output = skip_placeholder(crew_name)
 
                 # Store in state for downstream propagation
                 if hasattr(self, "state"):
@@ -2025,12 +2022,8 @@ class FlowMethodFactory:
                         logger.warning(
                             "  ⚠️ No checkpoint output found and no previous_output, returning placeholder"
                         )
-                        # Create a placeholder output to allow flow to continue
-                        result_output = {
-                            "status": "skipped",
-                            "crew_name": crew_name,
-                            "message": f"Crew '{crew_name}' was skipped during checkpoint resume",
-                        }
+                        # A placeholder lets the flow continue; it is no answer.
+                        result_output = skip_placeholder(crew_name)
                 # Store in state to propagate to downstream crews
                 if hasattr(self, "state"):
                     self.state[method_name] = result_output

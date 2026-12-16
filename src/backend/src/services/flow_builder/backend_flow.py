@@ -42,6 +42,9 @@ from src.services.flow_builder.exceptions import (
 from src.services.flow_builder.modules.flow_builder import (
     FlowBuilder,
 )
+from src.services.flow_builder.modules.skip_placeholder import (
+    fail_on_skip_placeholder,
+)
 from src.services.flow_builder.runtime import Flow as CrewAIFlow
 from src.utils.sensitive_data_utils import mask_sensitive_fields
 
@@ -1128,8 +1131,6 @@ class BackendFlow:
                 # Use string representation as fallback
                 processed_result = str(flow_result) if flow_result else None
 
-            logger.info("Flow executed successfully, result processed")
-
             # Extract flow_uuid (state.id) for checkpoint/resume functionality
             # This is CrewAI's internal state identifier when using @persist
             flow_uuid = _extract_flow_uuid(engine_flow)
@@ -1142,12 +1143,13 @@ class BackendFlow:
                     "Could not extract flow_uuid from flow state for checkpoint"
                 )
 
-            return {
+            outcome = {
                 "success": True,
                 "result": processed_result,
                 "flow_id": self._flow_id,
                 "flow_uuid": flow_uuid,  # CrewAI state.id for checkpoint resume
             }
+            return fail_on_skip_placeholder(outcome)
         except FlowPausedForApprovalException:
             # Re-raise HITL pause exception so it's handled by flow_runner_service
             logger.info("Re-raising FlowPausedForApprovalException for proper handling")
