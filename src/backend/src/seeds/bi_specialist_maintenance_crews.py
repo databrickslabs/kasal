@@ -88,9 +88,7 @@ UCMV_REEVAL_TASK = {
             # set dataset_ids to target specific models.
             "group_id": None,
             "dataset_ids": None,
-            # Cost guards. use_llm=False keeps a scheduled sweep free (deterministic
-            # fast-path only); flip it on for a deeper, token-spending pass.
-            "use_llm": False,
+            # Cost guards (the sweep makes no LLM call; these bound its compute).
             "include_impossible": False,
             "max_measures_per_dataset": 200,
             "max_datasets": 50,

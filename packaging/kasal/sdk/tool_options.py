@@ -263,7 +263,6 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "max_datasets",
             "max_measures_per_dataset",
             "result_as_answer",
-            "use_llm",
         }
     ),
     "UCMV Drift Monitor": frozenset(

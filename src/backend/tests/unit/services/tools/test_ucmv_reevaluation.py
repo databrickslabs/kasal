@@ -325,10 +325,11 @@ class TestUCMVReevaluationTool:
         assert out["summary"]["measures_recovered"] == 0
 
     def test_reports_capability_and_settings(self):
-        out = self._run_with([self._record("ds", "old0", self._items())], use_llm=False)
+        out = self._run_with([self._record("ds", "old0", self._items())])
         assert out["capability"]["fingerprint"] == cv.capability_fingerprint()
-        # use_llm must default OFF so a scheduled sweep burns no tokens.
-        assert out["settings"]["use_llm"] is False
+        # No use_llm: the sweep never calls an LLM, so it offers no switch that
+        # promises one.
+        assert "use_llm" not in out["settings"]
 
     def test_load_failure_is_reported_not_raised(self):
         """A dead DB must produce an error report, never an exception that kills a
@@ -458,7 +459,6 @@ class TestConfiguredOptionsAgainstArguments:
     def test_with_nothing_configured_or_passed_the_defaults_hold(self):
         assert _settings_as_an_agent({}) == {
             "include_impossible": False,
-            "use_llm": False,
             "max_measures_per_dataset": 200,
             "max_datasets": 50,
             "force": False,
@@ -468,7 +468,6 @@ class TestConfiguredOptionsAgainstArguments:
         ("option", "configured", "argument"),
         [
             ("include_impossible", True, False),
-            ("use_llm", True, False),
             ("force", True, False),
             ("max_measures_per_dataset", 25, 7),
             ("max_datasets", 3, 9),
@@ -501,3 +500,25 @@ def test_the_generator_result_carries_the_fingerprint_the_reevaluation_gate_read
     stored = UCMVReevaluationTool._find_fingerprint(result)
     assert stored == cv.capability_fingerprint()
     assert cv.has_capability_changed(stored) is False
+
+
+def test_reevaluation_runs_the_full_deterministic_rule_set_and_no_llm():
+    """``use_llm`` used to map to ``trivial_only=not use_llm``: the default ran only
+    the fast path, and "true" ran the full rules — never an LLM. The sweep now runs
+    the rules the generator uses with its LLM off, and offers no LLM switch."""
+    item = {
+        "original_name": "Shipped",
+        "table_key": "Sales",
+        "category": "complex_dax",
+        "skip_reason": "No matching pattern",
+        "dax_expression": "CALCULATE(SUM(Sales[Amount]), "
+        "USERELATIONSHIP(Sales[ShipDate], Dates[Date]))",
+    }
+    with patch(
+        "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm"
+    ) as llm:
+        out = reevaluate_measures([item], {})
+
+    assert [r["original_name"] for r in out["newly_translatable"]] == ["Shipped"]
+    llm.assert_not_called()
+    assert "use_llm" not in UCMVReevaluationTool().args_schema.model_fields
