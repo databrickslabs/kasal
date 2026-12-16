@@ -87,6 +87,45 @@ def test_a_draft_without_a_period_is_a_clear_error_not_a_key_error():
         bench.reconciliation_mapping("Fact_Sales", "sandbox.work.fact_sales", {})
 
 
+def test_check_reads_the_deployers_results_and_names_the_failing_measures():
+    """Live: ``check`` returned ``"results": null`` — the deployer's check mode
+    answers under ``results``, and the workbench read other keys."""
+    import json
+    from unittest.mock import patch
+
+    from src.services.tools.ucmv_workbench_tool import UCMVWorkbenchTool
+
+    answer = {
+        "mode": "check",
+        "summary": {"total": 1, "failing": 1, "measures_failing": 1},
+        "results": {
+            "Fact_Sales": {
+                "status": "failing",
+                "measures": 3,
+                "failing": 1,
+                "per_measure": {
+                    "revenue": {"status": "ok"},
+                    "broken": {"status": "fail", "error": "UNRESOLVED_COLUMN fltp"},
+                    "heavy": {"status": "slow", "seconds": 41.0},
+                },
+            }
+        },
+    }
+    tool = UCMVWorkbenchTool(
+        ucmv_output=json.dumps(_output()), catalog="sandbox", schema_name="work"
+    )
+    with patch(
+        "src.services.tools.metric_view_deployer_tool.MetricViewDeployerTool._run",
+        lambda self, **kwargs: json.dumps(answer),
+    ):
+        out = json.loads(tool._run(action="check", view="Fact_Sales"))
+
+    assert out["status"] == "failing"
+    assert out["failing_measures"] == {"broken": "UNRESOLVED_COLUMN fltp"}
+    assert out["slow_measures"] == ["heavy"]
+    assert out["results"]["per_measure"]["revenue"] == {"status": "ok"}
+
+
 def test_a_mapping_without_a_time_dimension_is_refused_by_name():
     with pytest.raises(ValueError, match="no time_dimension"):
         load_mapping_dict(yaml.safe_load(DRAFT))
