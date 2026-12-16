@@ -14,6 +14,7 @@ from .period_folding import (
     fold_period_dimensions,
     has_closed_period_logic,
 )
+from .shared_join_aliases import join_table
 from .utils import col_to_readable, to_snake_case
 
 logger = logging.getLogger(__name__)
@@ -154,6 +155,11 @@ class JoinDetector:
         self.dropped_dims: list[dict] = []
         # {dimension table: configured dim_columns its known source-view columns lack}.
         self.left_out_columns: dict[str, list[str]] = {}
+
+    @property
+    def join_key_map(self) -> dict:
+        """The config's ``join_key_map``: dimension table -> alias, key, columns."""
+        return self._join_key_map
 
     def _record_dropped(
         self, fact_table_key: str, dim_name: str, measures: list[dict] | None = None
@@ -300,6 +306,17 @@ class JoinDetector:
                 }
                 if inner_dim_joins:
                     join_entry["join_type"] = "inner"
+                if any(j["name"] == alias for j in joins):
+                    # Another table with this alias is joined already (C_Dim_Plant and
+                    # Dim_Plant are both dim_plant): a view joins an alias once, and the
+                    # dimensions must be one table's, so the first one stays.
+                    logger.info(
+                        "[JoinDetector] %s: %s not joined, it shares the alias %s",
+                        fact_table_key,
+                        dim_name,
+                        alias,
+                    )
+                    continue
                 joins.append(join_entry)
 
         return joins
@@ -664,10 +681,14 @@ class JoinDetector:
         column reads the real column of the joined source view it names, and is left out when
         the view has none (``source_columns``, the constructor's)."""
         dims = []
+        raw = {k: t.source_table for k, t in self.mquery_tables.items()}
         for j in joins:
             alias = j["name"]
+            # Several tables can share the alias (C_Dim_Plant and Dim_Plant): the
+            # dimensions are the ones of the table this join reads (shared_join_aliases).
+            table = join_table(j, self._join_key_map, raw)
             for dim_name, jk in self._join_key_map.items():
-                if jk["alias"] == alias:
+                if jk["alias"] == alias and dim_name == table:
                     real = list(self._source_columns.get(dim_name) or [])
                     left_out = 0
                     for col_spec in jk["dim_columns"]:

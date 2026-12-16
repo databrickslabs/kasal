@@ -124,6 +124,7 @@ def declared_layer_columns(
     )
     from src.services.tools.metric_view_utils.source_view_columns import (
         declared_source_columns,
+        physical_columns,
     )
 
     if not (read_from_source_layer(config) and source_columns_enabled(config)):
@@ -137,7 +138,7 @@ def declared_layer_columns(
         "schema",
         mquery_expressions=raw_m_by_table(None, parsed.scan_data, config),
     )
-    declared = declared_source_columns(ddl)
+    declared = declared_source_columns(ddl, physical_columns(config))
     logger.info(
         "[UCMV] read mode without the loop: columns of %d of %d source view(s) read "
         "off their DDL",

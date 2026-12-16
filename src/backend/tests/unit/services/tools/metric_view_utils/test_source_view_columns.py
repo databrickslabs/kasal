@@ -13,6 +13,7 @@ from src.services.tools.metric_view_utils.source_layer_check import (
 from src.services.tools.metric_view_utils.source_view_columns import (
     declared_source_columns,
     output_columns,
+    physical_columns,
     view_columns,
 )
 
@@ -176,3 +177,75 @@ def test_a_materialized_view_column_delta_refuses_is_named():
         "Sel": {**layer["Sel"], "ddl": layer["Sel"]["ddl"].replace("MATERIALIZED ", "")}
     }
     assert check_source_layer_references({}, plain)["source_layer"] == []
+
+
+# ── A star over a physical table whose columns the config lists ──────────────
+
+#: The Dim_Plant view of live round 3: the columns of the table it reads are not in the DDL.
+PLANT_VIEW = (
+    "SELECT\n  * EXCEPT (plant_txtmd),\n  plant_txtmd AS plant_txtmd_ref,\n"
+    "  concat(concat(plant, ' - '), plant_txtmd_ref) AS plant_txtmd\n"
+    "FROM (\nselect distinct * from cat.sch.ca_dim_plant\n) _src\n"
+    "WHERE (comp_code IS NOT NULL)"
+)
+
+
+def test_star_except_over_a_listed_physical_table_resolves():
+    physical = physical_columns(
+        {
+            "source_table_columns": {
+                "`cat`.`sch`.`CA_DIM_PLANT`": ["plant", "plant_txtmd", "city"]
+            }
+        }
+    )
+    assert view_columns(_ddl(PLANT_VIEW)) is None  # unknown without the config
+    assert view_columns(_ddl(PLANT_VIEW), physical) == [
+        "plant",
+        "city",
+        "plant_txtmd_ref",
+        "plant_txtmd",
+    ]
+    # a listed name the table's name is the dotted tail of
+    assert view_columns(_ddl(PLANT_VIEW), {"sch.ca_dim_plant": ["plant"]}) == [
+        "plant",
+        "plant_txtmd_ref",
+        "plant_txtmd",
+    ]
+    declared = declared_source_columns(
+        {"Dim_Plant": {"ddl": _ddl(PLANT_VIEW)}}, physical
+    )
+    assert declared["Dim_Plant"] == ["plant", "city", "plant_txtmd_ref", "plant_txtmd"]
+
+
+def test_unlisted_or_malformed_table_stays_unknown():
+    assert view_columns(_ddl(PLANT_VIEW), {"cat.sch.other": ["a"]}) is None
+    assert physical_columns({"source_table_columns": {"t": [], "u": "a,b"}}) == {}
+    assert physical_columns({"source_table_columns": ["t"]}) == {}
+    assert physical_columns(None) == {}
+
+
+def test_check_names_a_column_the_listed_table_lacks():
+    """With the table's columns listed the check sees the join read plant_desc, which the
+    Dim_Plant view does not have; without them the view was only "unchecked"."""
+    yaml_text = (
+        "version: '1.1'\nsource: c.s.src_f\njoins:\n  - name: dim_plant\n"
+        "    source: c.s.src_dim_plant\n    on: source.plant = dim_plant.plant\n"
+        "dimensions:\n  - name: plant_desc\n    expr: dim_plant.plant_desc\n"
+    )
+    ddl = {
+        "F": {"ddl": _ddl("SELECT plant, v FROM cat.sch.f", "src_f")},
+        "Dim_Plant": {"ddl": _ddl(PLANT_VIEW, "src_dim_plant")},
+    }
+    before = check_source_layer_references({"F": yaml_text}, ddl)
+    assert before["problems"] == {}
+    assert "src_dim_plant" in before["unchecked_sources"]
+    after = check_source_layer_references(
+        {"F": yaml_text}, ddl, {"cat.sch.ca_dim_plant": ["plant", "plant_txtmd"]}
+    )
+    assert after["problems"] == {
+        "F": [
+            "dimension plant_desc reads dim_plant.plant_desc, which src_dim_plant "
+            "does not have"
+        ]
+    }
+    assert "src_dim_plant" not in after["unchecked_sources"]

@@ -52,13 +52,21 @@ class SourceLayerOutputs:
         }
 
 
-def checked_references(yaml_output: dict, ddl: dict) -> SourceColumnCheck:
-    """``check_source_layer_references`` of the emitted views, logged per view with a problem."""
+def checked_references(
+    yaml_output: dict, ddl: dict, config: Mapping[str, object] | None = None
+) -> SourceColumnCheck:
+    """``check_source_layer_references`` of the emitted views, logged per view with a problem.
+    ``config``: its ``source_table_columns`` resolve a ``*`` over a listed table."""
     from src.services.tools.metric_view_utils.source_layer_check import (
         check_source_layer_references,
     )
+    from src.services.tools.metric_view_utils.source_view_columns import (
+        physical_columns,
+    )
 
-    report = check_source_layer_references(yaml_output or {}, ddl or {})
+    report = check_source_layer_references(
+        yaml_output or {}, ddl or {}, physical_columns(config)
+    )
     for view, problems in report["problems"].items():
         logger.warning(
             "[UCMVGenerator] %s reads %d column(s) its source views do not have "
@@ -113,7 +121,7 @@ def build_source_layer_outputs(
         )
         if outputs.read_mode:
             outputs.source_column_check = checked_references(
-                yaml_output, outputs.source_layer_ddl
+                yaml_output, outputs.source_layer_ddl, config
             )
         outputs.pbi_only_ingestion_tasks = detect_pbi_only_tables(
             mq_exprs, catalog, schema

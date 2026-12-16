@@ -9,9 +9,11 @@ deploy with UNRESOLVED_COLUMN.
 
 The generator writes the views' DDL itself, so most of their columns are known before anything
 is deployed: this module reads them off the DDL. It follows the view's final SELECT through
-``*`` / ``* EXCEPT (...)`` into a subquery, a CTE or embedded ``VALUES ... AS t(cols)``. When a
-``*`` reads a physical table, or an item has no name it can be sure of, the view's columns are
-unknown (``None``), and nothing is checked against them: a guess would drop what is there.
+``*`` / ``* EXCEPT (...)`` into a subquery, a CTE or embedded ``VALUES ... AS t(cols)``. A ``*``
+over a physical table resolves when the pipeline config lists that table's columns
+(``source_table_columns``: ``{"catalog.schema.table": [columns]}``, see ``physical_columns``).
+When it does not, or an item has no name it can be sure of, the view's columns are unknown
+(``None``), and nothing is checked against them: a guess would drop what is there.
 
 Pure functions: no I/O.
 """
@@ -204,9 +206,54 @@ _SOURCE_ALIAS = re.compile(rf"(?:\bAS\s+|\s)(?P<alias>{_IDENT})\s*$", re.IGNOREC
 
 #: A FROM item: its alias (lower case, "" for none) and its columns (None when unknown).
 Source = tuple[str, Optional[list[str]]]
+#: Columns of physical tables, by lower-cased dotted name without back-quotes.
+Physical = Mapping[str, list[str]]
 
 
-def _one_source(text: str, ctes: dict[str, str], depth: int) -> Source:
+def _plain_name(name: str) -> str:
+    parts = re.split(r"\s*\.\s*", name.strip())
+    return ".".join(_unquote(p).lower() for p in parts if p.strip())
+
+
+def _physical_lookup(name: str, physical: Physical | None) -> list[str] | None:
+    """The listed columns of a physical table: its full name, or the one listed name it is
+    the dotted tail of (``schema.table`` for ``catalog.schema.table``), or the reverse.
+    """
+    if not physical:
+        return None
+    want = _plain_name(name)
+    listed_columns = {_plain_name(k): v for k, v in physical.items()}
+    if want in listed_columns:
+        return list(listed_columns[want])
+    hits = [
+        cols
+        for listed, cols in listed_columns.items()
+        if listed.endswith("." + want) or want.endswith("." + listed)
+    ]
+    return list(hits[0]) if len(hits) == 1 else None
+
+
+def physical_columns(config: Mapping[str, object] | None) -> dict[str, list[str]]:
+    """``source_table_columns`` of the pipeline config: ``{table: [columns]}`` of physical
+    tables a source view reads with ``*``. Names are matched without case or back-quotes; a
+    malformed entry is ignored."""
+    raw = (config or {}).get("source_table_columns")
+    out: dict[str, list[str]] = {}
+    if not isinstance(raw, Mapping):
+        return out
+    for table, columns in raw.items():
+        if (
+            isinstance(columns, list)
+            and columns
+            and all(isinstance(c, str) and c.strip() for c in columns)
+        ):
+            out[_plain_name(str(table))] = [c.strip() for c in columns]
+    return out
+
+
+def _one_source(
+    text: str, ctes: dict[str, str], depth: int, physical: Physical | None = None
+) -> Source:
     """One FROM item (a table, a CTE, a subquery or VALUES) with its alias and columns."""
     text = text.strip()
     mask = _mask(text)
@@ -220,7 +267,7 @@ def _one_source(text: str, ctes: dict[str, str], depth: int) -> Source:
         rest = text[close + 1 :]
         named = _SOURCE_ALIAS.search(" " + rest)
         alias = _unquote(named.group("alias")).lower() if named else ""
-        return alias, output_columns(text[1:close], ctes, depth + 1)
+        return alias, output_columns(text[1:close], ctes, depth + 1, physical)
     ref = _TABLE_REF.match(text)
     if ref is None:
         return "", None
@@ -231,15 +278,18 @@ def _one_source(text: str, ctes: dict[str, str], depth: int) -> Source:
     alias = _unquote(named.group("alias")).lower() if named else leaf
     if "." not in _mask(name) and leaf in ctes:
         inner = {k: v for k, v in ctes.items() if k != leaf}
-        return alias, output_columns(ctes[leaf], inner, depth + 1)
-    return alias, None  # a physical table: its columns are not in the DDL
+        return alias, output_columns(ctes[leaf], inner, depth + 1, physical)
+    # A physical table: its columns are not in the DDL, only in the config when listed.
+    return alias, _physical_lookup(name, physical)
 
 
-def _sources(from_text: str, ctes: dict[str, str], depth: int) -> list[Source]:
+def _sources(
+    from_text: str, ctes: dict[str, str], depth: int, physical: Physical | None = None
+) -> list[Source]:
     """The FROM items of a FROM clause, joined ones included, with their columns."""
     text = from_text.strip()
     if re.match(r"(?i)VALUES\b", text):
-        return [_one_source(text, ctes, depth)]
+        return [_one_source(text, ctes, depth, physical)]
     mask = _mask(text)
     out: list[Source] = []
     start = 0
@@ -250,7 +300,7 @@ def _sources(from_text: str, ctes: dict[str, str], depth: int) -> list[Source]:
         if condition:
             piece = piece[: condition.start()]
         if piece.strip():
-            out.append(_one_source(piece, ctes, depth))
+            out.append(_one_source(piece, ctes, depth, physical))
         if match:
             start = match.end()
     return out
@@ -289,7 +339,10 @@ def _item_names(item: str, sources: list[Source]) -> list[str] | None:
 
 
 def output_columns(
-    sql: str, ctes: Mapping[str, str] | None = None, depth: int = 0
+    sql: str,
+    ctes: Mapping[str, str] | None = None,
+    depth: int = 0,
+    physical: Physical | None = None,
 ) -> list[str] | None:
     """The output columns of a query, in order and as spelled; None when not fully known."""
     if depth > 25:
@@ -300,9 +353,11 @@ def output_columns(
     mask = _mask(body)
     union = _SET_OP.search(mask)
     if union:  # a set operation is named by its first branch
-        return output_columns(body[: union.start()], defined, depth + 1)
+        return output_columns(body[: union.start()], defined, depth + 1, physical)
     if body.startswith("(") or re.match(r"(?i)WITH\b", body):
-        return output_columns(body, defined, depth + 1) if body != text else None
+        if body == text:
+            return None
+        return output_columns(body, defined, depth + 1, physical)
     head = _SELECT_HEAD.match(mask)
     if not head:
         return None
@@ -312,7 +367,7 @@ def output_columns(
     if from_at:
         end = _CLAUSE_END.search(mask, from_at.end())
         from_text = body[from_at.end() : end.start() if end else len(body)]
-        sources = _sources(from_text, defined, depth)
+        sources = _sources(from_text, defined, depth, physical)
     items = body[head.end() : select_end]
     names: list[str] = []
     for item in _split_top(items, mask[head.end() : select_end]):
@@ -328,15 +383,17 @@ def output_columns(
     return list(unique.values())
 
 
-def view_columns(ddl: str) -> list[str] | None:
+def view_columns(ddl: str, physical: Physical | None = None) -> list[str] | None:
     """The columns of the view a ``CREATE ... VIEW ... AS <query>`` DDL creates."""
     parts = _HEADER_END.split(ddl or "", maxsplit=1)
     if len(parts) != 2:
         return None
-    return output_columns(parts[1])
+    return output_columns(parts[1], physical=physical)
 
 
-def declared_source_columns(ddl_map: Mapping[str, object]) -> dict[str, list[str]]:
+def declared_source_columns(
+    ddl_map: Mapping[str, object], physical: Physical | None = None
+) -> dict[str, list[str]]:
     """``{table: columns}`` for every view of the layer that is emitted (DDL, no error): the
     columns its DDL gives it, ``[]`` when they cannot be read off it. A table with no view is
     left out, as the loop leaves out a view it could not create (``source_columns.py``).
@@ -347,5 +404,5 @@ def declared_source_columns(ddl_map: Mapping[str, object]) -> dict[str, list[str
         ddl = str(entry.get("ddl") or "")
         if entry.get("error") or not ddl.strip():
             continue
-        out[str(table)] = view_columns(ddl) or []
+        out[str(table)] = view_columns(ddl, physical) or []
     return out

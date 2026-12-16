@@ -25,7 +25,7 @@ import yaml
 
 from .source_columns import columns_read, is_physical_name
 from .source_layer_binding import normalized_name
-from .source_view_columns import output_columns, view_columns
+from .source_view_columns import Physical, output_columns, view_columns
 
 _TARGET = re.compile(
     r"\bVIEW\s+((?:`[^`]+`|[\w-]+)(?:\.(?:`[^`]+`|[\w-]+)){2})", re.IGNORECASE
@@ -52,6 +52,7 @@ def _leaf(name: str) -> str:
 
 def layer_columns(
     ddl_map: Mapping[str, object],
+    physical: Physical | None = None,
 ) -> tuple[dict[str, frozenset[str]], dict[str, str], list[str]]:
     """``({view leaf: columns (lower case)}, {view leaf: table}, [problems of the DDL])``.
 
@@ -68,7 +69,7 @@ def layer_columns(
             continue
         leaf = _leaf(target.group(1))
         tables[leaf] = str(table)
-        names = view_columns(ddl)
+        names = view_columns(ddl, physical)
         if not names:
             continue
         columns[leaf] = frozenset(n.lower() for n in names)
@@ -82,11 +83,13 @@ def layer_columns(
     return columns, tables, problems
 
 
-def todo_columns(ddl_map: Mapping[str, object]) -> dict[str, frozenset[str]]:
+def todo_columns(
+    ddl_map: Mapping[str, object], physical: Physical | None = None
+) -> dict[str, frozenset[str]]:
     """``{view leaf: calculated columns (lower case) it leaves as a TODO}`` of the views whose
     columns the DDL does not show (``SELECT *``): those columns are known to be absent.
     """
-    shown, _tables, _problems = layer_columns(ddl_map)
+    shown, _tables, _problems = layer_columns(ddl_map, physical)
     out: dict[str, frozenset[str]] = {}
     for raw in (ddl_map or {}).values():
         entry = raw if isinstance(raw, Mapping) else {}
@@ -231,13 +234,16 @@ class SourceColumnCheck(TypedDict):
 
 
 def check_source_layer_references(
-    yaml_by_view: Mapping[str, object], ddl_map: Mapping[str, object]
+    yaml_by_view: Mapping[str, object],
+    ddl_map: Mapping[str, object],
+    physical: Physical | None = None,
 ) -> SourceColumnCheck:
     """The read-mode consistency report: ``{views_checked, problems: {view: [...]},
     source_layer: [...], unchecked_sources: [...]}``. ``problems`` is empty when every
-    reference resolves (as far as the DDL shows the columns)."""
-    columns, _tables, layer_problems = layer_columns(ddl_map)
-    absent = todo_columns(ddl_map)
+    reference resolves (as far as the DDL shows the columns). ``physical``: listed columns of
+    the tables a view reads with ``*`` (``source_view_columns.physical_columns``)."""
+    columns, _tables, layer_problems = layer_columns(ddl_map, physical)
+    absent = todo_columns(ddl_map, physical)
     problems: dict[str, list[str]] = {}
     unchecked: set[str] = set()
     checked = 0

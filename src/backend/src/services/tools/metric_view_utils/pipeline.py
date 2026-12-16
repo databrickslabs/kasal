@@ -88,6 +88,7 @@ from .source_layer_binding import (
     read_from_source_layer,
     source_layer_naming,
 )
+from .source_view_columns import physical_columns
 from .sourceless_tables import (
     demote_rooted,
     refusals,
@@ -1302,6 +1303,7 @@ class MetricViewPipeline:
             raw_by_key=raw_source_by_key(self.all_specs, self.mquery_tables),
             calc_columns=self._untranslated_calc_columns(),
             join_key_map=self.config.get("join_key_map"),
+            physical=physical_columns(self.config),
         )
         self._limitations["source_layer_binding"] = self.source_layer_binding.to_dict()
         if self.source_columns:
