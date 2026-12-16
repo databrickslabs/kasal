@@ -115,7 +115,8 @@ def merge_tool_args(
     """The effective arguments of one tool call — the same rule for every tool.
 
     Per key: an argument passed to this call (not None) wins, then the value
-    configured on the tool (task/tool config, not None), then the schema default.
+    configured on the tool (task/tool config, not None and not ``""``: the seeded
+    configurations hold ``""`` for "not set"), then the schema default.
     ``locked`` keys — credentials and the targets an admin configured (workspace,
     dataset) — keep the configured value whenever one is set; an argument is used
     for them only when nothing is configured.
@@ -124,18 +125,19 @@ def merge_tool_args(
     default never reaches ``run_args`` and cannot displace a configured value.
     """
     locked_keys = set(locked)
+    configured = {k: v for k, v in config.items() if v is not None and v != ""}
     merged: ToolArgs = {}
     if schema is not None:
         for name, field in schema.model_fields.items():
             if not field.is_required():
                 merged[name] = field.get_default(call_default_factory=True)
     for key, value in config.items():
-        if value is not None or key not in merged:
+        if key in configured or key not in merged:
             merged[key] = value
     for key, value in run_args.items():
         if value is None:
             merged.setdefault(key, None)
-        elif key not in locked_keys or config.get(key) is None:
+        elif key not in locked_keys or key not in configured:
             merged[key] = value
     return merged
 

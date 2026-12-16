@@ -54,7 +54,7 @@ The run log names each ignored or withheld key, without its value.
 A tool call combines what the agent passed with what the tool is configured with. For each option the value is, in order:
 
 1. the argument the agent passed in this call, unless it is empty (`null`);
-2. the value configured on the tool (the task's or agent's `tool_configs`, or the teamspace configuration);
+2. the value configured on the tool (the task's or agent's `tool_configs`, or the teamspace configuration), unless it is empty (`null` or `""`);
 3. the default of the tool's argument schema.
 
 An option the agent leaves out is not an argument. So a configured target catalog, `max_rows` or output format is not replaced by the schema default, which is what happened before this rule.

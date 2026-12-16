@@ -63,6 +63,18 @@ def test_merge_falls_back_to_schema_default():
     }
 
 
+def test_merge_empty_configured_string_counts_as_not_configured():
+    # seeded tool configurations hold "" for an unset id
+    merged = merge_tool_args(
+        {"dataset_id": "agent-ds"},
+        {"dataset_id": "", "target": ""},
+        schema=_Schema,
+        locked={"dataset_id"},
+    )
+    assert merged["dataset_id"] == "agent-ds"
+    assert merged["target"] == "main"
+
+
 def test_merge_locked_key_keeps_the_configured_value():
     merged = merge_tool_args(
         {"workspace_id": "agent-ws", "dataset_id": "agent-ds"},

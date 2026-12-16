@@ -362,7 +362,7 @@ def get_tool_configs() -> Dict[str, Dict[str, Any]]:
             "result_as_answer": True,
             "mode": "static",  # Configuration mode: "static" (UI-configured) or "dynamic" (runtime inputs)
             "inbound_connector": "powerbi",  # Source: "powerbi" or "yaml"
-            "outbound_format": "uc_metrics",  # Target: "dax", "sql", "uc_metrics", "yaml"
+            "outbound_format": "uc_metrics",  # Target: "dax", "sql", "uc_metrics"
             # Power BI inbound configuration
             "powerbi_semantic_model_id": "",
             "powerbi_group_id": "",

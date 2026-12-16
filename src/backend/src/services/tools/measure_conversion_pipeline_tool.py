@@ -54,39 +54,9 @@ class MeasureConversionPipelineSchema(BaseModel):
         description="[Power BI] Workspace ID (required if inbound_connector='powerbi')",
     )
 
-    # Service Principal authentication (required for Power BI)
-    powerbi_tenant_id: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Azure AD tenant ID (required for Service Principal or Service Account auth)",
-    )
-    powerbi_client_id: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Application/Client ID (required for Service Principal or Service Account auth)",
-    )
-    powerbi_client_secret: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Client secret (required for Service Principal auth)",
-    )
-
-    # Service Account authentication (alternative to Service Principal)
-    powerbi_username: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Service account username/UPN (for Service Account authentication)",
-    )
-    powerbi_password: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Service account password (for Service Account authentication)",
-    )
-    powerbi_auth_method: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Authentication method: 'service_principal', 'service_account', or auto-detect",
-    )
-
-    # User OAuth token (alternative to Service Principal/Service Account)
-    powerbi_access_token: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Pre-obtained OAuth access token (alternative to SP/Service Account credentials).",
-    )
+    # NOTE: Power BI credentials and auth_method are deliberately NOT part of
+    # this schema: they come from the tool configuration (__init__) only, so
+    # the model is never invited to fill or echo them.
 
     # Other Power BI settings
     powerbi_info_table_name: str = Field(
@@ -111,9 +81,9 @@ class MeasureConversionPipelineSchema(BaseModel):
     )
 
     # ===== OUTBOUND FORMAT SELECTION =====
-    outbound_format: Optional[Literal["dax", "sql", "uc_metrics", "yaml"]] = Field(
+    outbound_format: Optional[Literal["dax", "sql", "uc_metrics"]] = Field(
         None,
-        description="[OPTIONAL - Pre-configured] Target output format: 'dax' (Power BI), 'sql' (SQL dialects), 'uc_metrics' (Databricks UC Metrics), 'yaml' (YAML definition). Leave empty to use pre-configured value.",
+        description="[OPTIONAL - Pre-configured] Target output format: 'dax' (Power BI), 'sql' (SQL dialects), 'uc_metrics' (Databricks UC Metrics). Leave empty to use pre-configured value.",
     )
 
     # ===== OUTBOUND: SQL CONFIGURATION =====
@@ -169,7 +139,6 @@ class MeasureConversionPipelineTool(BaseTool):
     - **DAX**: Power BI / Analysis Services measures
     - **SQL**: Multiple SQL dialects (Databricks, PostgreSQL, MySQL, etc.)
     - **UC Metrics**: Databricks Unity Catalog Metrics Store
-    - **YAML**: Portable YAML definition format
 
     **Example Workflows**:
     1. Power BI → SQL: Migrate Power BI measures to Databricks
@@ -191,7 +160,7 @@ class MeasureConversionPipelineTool(BaseTool):
         "This tool has been configured with source and target formats. "
         "Simply call this tool WITHOUT any parameters to execute the conversion. "
         "The tool will convert measures from the configured source format to the configured target format. "
-        "Returns formatted output in the target format (DAX, SQL, UC Metrics, or YAML)."
+        "Returns formatted output in the target format (DAX, SQL, or UC Metrics)."
     )
     args_schema: Type[BaseModel] = MeasureConversionPipelineSchema
 
@@ -348,7 +317,7 @@ class MeasureConversionPipelineTool(BaseTool):
 
         Args:
             inbound_connector: Source type ('powerbi', 'yaml')
-            outbound_format: Target format ('dax', 'sql', 'uc_metrics', 'yaml')
+            outbound_format: Target format ('dax', 'sql', 'uc_metrics')
             execution_inputs: Dictionary of dynamic parameter values (for external app integration)
             [source-specific parameters]
             [target-specific parameters]
@@ -497,8 +466,9 @@ class MeasureConversionPipelineTool(BaseTool):
                 )
 
             # Extract common parameters from merged config
-            inbound_connector = merged_kwargs.get("inbound_connector", "powerbi")
-            outbound_format = merged_kwargs.get("outbound_format", "dax")
+            # A key configured as None is "not configured": use the default.
+            inbound_connector = merged_kwargs.get("inbound_connector") or "powerbi"
+            outbound_format = merged_kwargs.get("outbound_format") or "dax"
             definition_name = merged_kwargs.get("definition_name")
 
             logger.info(
@@ -510,8 +480,8 @@ class MeasureConversionPipelineTool(BaseTool):
                 return f"Error: Unsupported inbound_connector '{inbound_connector}'. Must be: powerbi, yaml"
 
             # Validate outbound format
-            if outbound_format not in ["dax", "sql", "uc_metrics", "yaml"]:
-                return f"Error: Unsupported outbound_format '{outbound_format}'. Must be: dax, sql, uc_metrics, yaml"
+            if outbound_format not in ["dax", "sql", "uc_metrics"]:
+                return f"Error: Unsupported outbound_format '{outbound_format}'. Must be: dax, sql, uc_metrics"
 
             logger.info(
                 f"Executing conversion: {inbound_connector} → {outbound_format}"
@@ -658,7 +628,6 @@ class MeasureConversionPipelineTool(BaseTool):
                 "dax": OutboundFormat.DAX,
                 "sql": OutboundFormat.SQL,
                 "uc_metrics": OutboundFormat.UC_METRICS,
-                "yaml": OutboundFormat.YAML,
             }
             outbound_format_enum = format_map[outbound_format]
 
@@ -859,13 +828,6 @@ class MeasureConversionPipelineTool(BaseTool):
                     definition.kpis, metadata
                 )
                 output = uc_generator.format_consolidated_uc_metrics_yaml(uc_metrics)
-
-            elif outbound_format == "yaml":
-                # YAMLKPIParser has no export_to_yaml (YAML export was removed from
-                # the converters); this branch used to fail with an AttributeError.
-                return (
-                    "Error: YAML -> YAML is not supported; use dax, sql or uc_metrics"
-                )
 
             return self._format_output(
                 output=output,
