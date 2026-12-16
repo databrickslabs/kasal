@@ -53,3 +53,42 @@ async def test_a_failure_is_still_a_failure():
     await _run(executor, {"status": "FAILED", "error": "x"})
     assert executor.get_metrics()["failed_executions"] == 1
     assert executor.get_metrics()["paused_executions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_outcome_is_counted_before_the_logs_are_written():
+    """The app may shut down while the run's logs are written (live round 4: a finished
+    pipeline ended "completed_executions: 0, active_executions: 1")."""
+    executor = _executor()
+    seen = {}
+
+    async def write_logs(*_args):
+        seen.update(executor.get_metrics())
+
+    with patch(
+        "src.services.flow_builder.process_executor.collect_result",
+        new=AsyncMock(return_value=[{"status": "COMPLETED"}]),
+    ):
+        with patch.object(executor, "_process_log_queue", side_effect=write_logs):
+            await executor.run_flow_isolated("e1", {"n": []}, _gc())
+
+    assert seen["completed_executions"] == 1 and seen["active_executions"] == 0
+    assert executor.get_metrics()["active_executions"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_log_write_failure_after_the_outcome_is_not_counted_again():
+    executor = _executor()
+    with patch(
+        "src.services.flow_builder.process_executor.collect_result",
+        new=AsyncMock(return_value=[{"status": "COMPLETED"}]),
+    ):
+        with patch.object(
+            executor, "_process_log_queue", side_effect=RuntimeError("db closed")
+        ):
+            await executor.run_flow_isolated("e1", {"n": []}, _gc())
+
+    metrics = executor.get_metrics()
+    assert metrics["completed_executions"] == 1
+    assert metrics["failed_executions"] == 0
+    assert metrics["active_executions"] == 0

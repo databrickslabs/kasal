@@ -104,7 +104,7 @@ from src.services.execution.run_wait import (
 from src.services.flow_builder.checkpoint_adapter import FlowCrewCheckpointRecorder
 from src.services.flow_builder.completion_payload import (
     is_paused_for_approval,
-    outcome_metric,
+    settle_outcome,
 )
 from src.services.flow_builder.run_outcome import (
     early_announcement,
@@ -1512,11 +1512,13 @@ class ProcessFlowExecutor:
             relay_execution_events(log_queue, execution_id, group_context)
         )
 
+        settled = False  # counted once the result is read, before the log write
         try:
             # Read the result while the child runs, then wait for its exit;
             # never join first (see services/execution/run_wait.py).
             drained = await collect_result(process, result_queue, deadline)
             result = drained[0] if drained else self._no_result(execution_id, process)
+            settled = settle_outcome(self._metrics, result)  # a gate pause: paused
 
             # The child has exited; append a parent-side EOF so the relay
             # drains the final frames and stops deterministically.
@@ -1532,11 +1534,8 @@ class ProcessFlowExecutor:
                 except asyncio.CancelledError:
                     pass
 
-            # Process logs from flow.log file and write to database
-            # This reads the flow.log file after execution to capture ALL logs
+            # Reads the run's lines from flow.log and writes them to the database.
             await self._process_log_queue(log_queue, execution_id, group_context)
-
-            self._metrics[outcome_metric(result)] += 1  # a gate pause is no failure
             return result
 
         except asyncio.TimeoutError:
@@ -1550,11 +1549,10 @@ class ProcessFlowExecutor:
             }
         except Exception as e:
             logger.error(f"Error waiting for flow execution {execution_id}: {e}")
-            self._metrics["failed_executions"] += 1
+            self._metrics["failed_executions"] += 0 if settled else 1
             return {"status": "FAILED", "execution_id": execution_id, "error": str(e)}
         finally:
-            # The relay must be finished before log_queue is closed below —
-            # error paths (timeout/exception) skip the graceful drain above.
+            # The relay must finish before log_queue closes (error paths skip the drain).
             if not relay_task.done():
                 relay_task.cancel()
                 try:
@@ -1564,7 +1562,8 @@ class ProcessFlowExecutor:
                 except Exception:
                     pass
 
-            self._metrics["active_executions"] -= 1
+            if not settled:
+                self._metrics["active_executions"] -= 1
             # Clean up tracking; a timed-out or failed run may still be alive.
             tracked = self._running_processes.pop(execution_id, None)
             if tracked is not None and tracked.is_alive():
