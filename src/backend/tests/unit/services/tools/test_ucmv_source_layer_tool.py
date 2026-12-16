@@ -76,7 +76,7 @@ def test_bad_row_filter_config_fails_with_message():
     assert "255" in out["error"] or "characters" in out["error"]
 
 
-def test_deploy_runs_views_in_order_and_stops_on_failure():
+def test_deploy_runs_views_in_order_and_reports_a_failure():
     executed = []
 
     def fake_sql(statement):
@@ -92,6 +92,49 @@ def test_deploy_runs_views_in_order_and_stops_on_failure():
     statuses = [s["status"] for s in out["deploy"]]
     assert "failed" in statuses
     assert len(executed) == 2
+
+
+def test_a_failed_view_skips_only_the_views_that_read_it():
+    """One failed view used to stop every later view; now only its dependants wait."""
+    entries = json.dumps(
+        [
+            {"table": "Banner", "source_table": "raw.sales.banner"},
+            {
+                "table": "Reads Banner",
+                "native_sql": "SELECT * FROM cat.sch.`src_banner`",
+            },
+            {
+                "table": "Reads Reads",
+                "native_sql": "SELECT * FROM cat.sch.`src_reads_banner`",
+            },
+            {"table": "Alone", "source_table": "raw.sales.alone"},
+            {"table": "Zeta", "native_sql": "SELECT * FROM raw.sales.zeta"},
+        ]
+    )
+    executed = []
+
+    def fake_sql(statement):
+        if statement.startswith("CREATE SCHEMA"):
+            return SqlResult()
+        executed.append(statement)
+        if "raw`.`sales`.`banner`" in statement:
+            raise SqlError("TABLE_OR_VIEW_NOT_FOUND")
+        return SqlResult()
+
+    tool = _tool(view_specs_json=entries)
+    tool._sql = lambda _get: fake_sql
+    out = json.loads(tool._run(action="deploy"))
+    by_view = {s["view"].rsplit(".", 1)[-1].strip("`"): s for s in out["deploy"]}
+    assert by_view["src_banner"]["status"] == "failed"
+    assert by_view["src_alone"]["status"] == "deployed"
+    assert by_view["src_zeta"]["status"] == "deployed"
+    assert by_view["src_reads_banner"]["status"] == "not attempted"
+    assert "src_banner" in by_view["src_reads_banner"]["reason"]
+    # Transitive: a view reading a skipped view is skipped too, never sent.
+    assert by_view["src_reads_reads"]["status"] == "not attempted"
+    assert "src_reads_banner" in by_view["src_reads_reads"]["reason"]
+    assert len(executed) == 3
+    assert out["all_deployed"] is False
 
 
 def test_refresh_requires_catalog_before_any_connection():

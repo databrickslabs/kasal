@@ -49,7 +49,10 @@ from src.services.tools.ucmv_source_layer_utils.count_check import (
     CountRequest,
     run_count_check,
 )
-from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_order
+from src.services.tools.ucmv_source_layer_utils.deploy_order import (
+    deploy_order,
+    view_dependencies,
+)
 from src.services.tools.ucmv_source_layer_utils.inputs import (
     parse_column_map,
     parse_names,
@@ -489,21 +492,7 @@ class UCMVSourceLayerTool(BaseTool):
             if not view_map.get("error"):
                 pending[table] = (str(view_map["target"]), str(view_map["ddl"]))
         sql = self._sql(get)
-        steps: list[dict[str, object]] = []
-        stopped_by: str | None = None
-        for table in deploy_order(pending):
-            target = pending[table][0]
-            if stopped_by:
-                steps.append(
-                    {"view": target, "status": "not attempted", "reason": stopped_by}
-                )
-                continue
-            try:
-                sql(pending[table][1])
-                steps.append({"view": target, "status": "deployed"})
-            except SqlError as exc:
-                steps.append({"view": target, "status": "failed", "error": str(exc)})
-                stopped_by = f"{target} failed"
+        steps = _create_views(pending, sql)
         for table, view in views.items():
             if as_map(view).get("error"):
                 steps.append(
@@ -673,6 +662,42 @@ class UCMVSourceLayerTool(BaseTool):
         except (ValueError, PbiError, SqlError, httpx.HTTPError) as exc:
             return _fail(action, str(exc))
         return json.dumps({"action": action, **result}, indent=2, default=str)
+
+
+def _create_views(
+    pending: dict[str, tuple[str, str]], sql: SqlFn
+) -> list[dict[str, object]]:
+    """CREATE each view in dependency order; one step per view.
+
+    A view that fails skips only the views that read it, directly or through another
+    skipped view ("not attempted"); every other view is still created. The same rule
+    as the reconciliation loop's source layer (``ucmv_recon_source_layer``), which
+    attempts every view.
+    """
+    deps = view_dependencies(pending)
+    not_created: set[str] = set()
+    steps: list[dict[str, object]] = []
+    for table in deploy_order(pending):
+        target, ddl = pending[table]
+        missing = sorted(d for d in deps[table] if d in not_created)
+        if missing:
+            not_created.add(table)
+            reads = ", ".join(pending[d][0] for d in missing)
+            steps.append(
+                {
+                    "view": target,
+                    "status": "not attempted",
+                    "reason": f"reads {reads}, which was not created",
+                }
+            )
+            continue
+        try:
+            sql(ddl)
+            steps.append({"view": target, "status": "deployed"})
+        except SqlError as exc:
+            not_created.add(table)
+            steps.append({"view": target, "status": "failed", "error": str(exc)})
+    return steps
 
 
 def _fail(action: str, message: str) -> str:
