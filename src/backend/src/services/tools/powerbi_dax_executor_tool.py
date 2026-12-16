@@ -40,6 +40,17 @@ def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
     return run_async_with_context(coro, timeout=DEFAULT_TIMEOUT)
 
 
+def _clean_column_name(column: str) -> str:
+    """The column's own name from a Power BI result header.
+
+    Headers come as ``[Table].[Column]``, ``Table[Column]`` / ``'Table'[Column]``
+    or ``[name]`` (a ROW / SUMMARIZECOLUMNS alias).
+    """
+    if column.endswith("]") and "[" in column:
+        return column[column.rindex("[") + 1 : -1]
+    return column
+
+
 class PowerBIDaxExecutorSchema(BaseModel):
     """Input schema for PowerBIDaxExecutorTool."""
 
@@ -236,16 +247,13 @@ class PowerBIDaxExecutorTool(BaseTool):
         if not columns:
             return "No columns returned."
 
-        # Clean column names (Power BI returns "[TableName].[ColumnName]" style)
-        clean_cols = [
-            c.split("].[")[-1].rstrip("]") if "].[" in c else c for c in columns
-        ]
+        clean_cols = [_clean_column_name(c) for c in columns]
 
         header = "| " + " | ".join(clean_cols) + " |"
         separator = "| " + " | ".join(["---"] * len(clean_cols)) + " |"
         data_rows = []
         for row in rows:
-            cells = [str(row.get(col, "")) for col in columns]
+            cells = ["" if row.get(col) is None else str(row[col]) for col in columns]
             data_rows.append("| " + " | ".join(cells) + " |")
 
         return "\n".join([header, separator] + data_rows)
