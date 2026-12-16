@@ -51,10 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 
-from kasal.sdk.artifacts import (
-    OutputError,
-    write_run_outputs,
-)
+from kasal.sdk.artifacts import OutputError, write_run_outputs
 from kasal.sdk.client import (
     ApprovalRequired,
     ExistsError,
@@ -93,6 +90,7 @@ from kasal.sdk.outcomes import (
     RunOutcome,
     run_metrics,
 )
+from kasal.sdk.partial_deploy import PartialDashboards
 from kasal.sdk.readback import log_hint, read_run, why_not_done
 from kasal.sdk.redaction import CREDENTIAL_VARIABLES, environment_secrets, scrub
 from kasal.sdk.secrets import (
@@ -346,10 +344,16 @@ async def _run_all(
     context = dataclasses.replace(context, interrupted=summary.record)
     contexts = {model.name: context.for_model(model) for model in spread.models}
 
-    async def one(model: ModelSpec | None, spec: RunSpec) -> RunOutcome:
-        return await _run_one(context if model is None else contexts[model.name], spec)
+    # A deploy that created part of the views: its dashboard steps still run.
+    partial = PartialDashboards(
+        emit, lambda model: (contexts[model] if model else context).resolver
+    )
 
-    outcomes = await fan_out(specs, spread, one, summary, emit)
+    async def one(model: ModelSpec | None, spec: RunSpec) -> RunOutcome:
+        own = context if model is None else contexts[model.name]
+        return await partial.finished(await _run_one(own, spec))
+
+    outcomes = await fan_out(specs, spread, one, summary, emit, partial.rescue)
     for problem in summary.problems:
         emit(problem)
     return outcomes

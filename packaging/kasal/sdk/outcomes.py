@@ -111,6 +111,15 @@ METRIC_FIELDS: tuple[str, ...] = (
 )
 
 
+_SHORT_REASON = 120
+
+
+def _short(text: str, limit: int = _SHORT_REASON) -> str:
+    """A reason on one line, cut to ``limit`` characters."""
+    line = " ".join(str(text).split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
 @dataclass(frozen=True)
 class DashboardInfo:
     """The AI/BI dashboard a run created (``kasal.sdk.dashboard_files``).
@@ -119,7 +128,10 @@ class DashboardInfo:
     creator's coverage (total visuals, the share rebuilt as widgets);
     ``by_status`` counts the visuals per outcome (``mapped``, ``unmapped``, …);
     ``coverage_file`` is the coverage report written for the run. A number the
-    creator did not state is ``None``.
+    creator did not state is ``None``. ``views_not_deployed`` is set when the
+    dashboard was built from a deploy that created only part of the metric views
+    (``kasal.sdk.partial_deploy``): each view it did not create, with the reason;
+    ``views_deployed`` is then the number it did create.
     """
 
     display_name: str
@@ -131,9 +143,11 @@ class DashboardInfo:
     rebuilt_share: float | None = None
     by_status: tuple[tuple[str, int], ...] = ()
     coverage_file: Path | None = None
+    views_deployed: int | None = None
+    views_not_deployed: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "display_name": self.display_name,
             "path": self.path,
             "url": self.url,
@@ -144,6 +158,14 @@ class DashboardInfo:
             "by_status": dict(self.by_status),
             "coverage_file": str(self.coverage_file) if self.coverage_file else None,
         }
+        # Only for a dashboard of a deploy that created part of the views.
+        if self.views_not_deployed:
+            data["views_deployed"] = self.views_deployed
+            data["views_not_deployed"] = [
+                {"view": view, "reason": reason}
+                for view, reason in self.views_not_deployed
+            ]
+        return data
 
     def line(self) -> str:
         """One line for the command's output: name, path, link, how much was rebuilt."""
@@ -159,6 +181,16 @@ class DashboardInfo:
             counts = ", ".join(f"{count} {status}" for status, count in self.by_status)
             text += f" ({self.visuals} visual(s){share}" + (
                 f": {counts})" if counts else ")"
+            )
+        if self.views_not_deployed:
+            missing = len(self.views_not_deployed)
+            total = (self.views_deployed or 0) + missing
+            names = ", ".join(
+                f"{view} ({_short(reason)})" for view, reason in self.views_not_deployed
+            )
+            text += (
+                f"; built from {self.views_deployed} of {total} metric view(s), "
+                f"not deployed: {names}"
             )
         if self.coverage_file is not None:
             text += f"; coverage: {self.coverage_file}"
@@ -355,7 +387,9 @@ def _summed(stats: Any, field: str) -> int | None:
 def _approximated(generator: Mapping[str, Any]) -> int | None:
     """``limitations.approximations.count``; ``None`` when the answer does not state it."""
     limitations = generator.get("limitations")
-    found = limitations.get("approximations") if isinstance(limitations, Mapping) else None
+    found = (
+        limitations.get("approximations") if isinstance(limitations, Mapping) else None
+    )
     return _count(found.get("count")) if isinstance(found, Mapping) else None
 
 

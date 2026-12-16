@@ -16,6 +16,13 @@ one exception: a run that reads the output of a run that did not succeed in
 this command is not started (``SKIPPED``). Its input would be missing, or
 worse, left over from an earlier command.
 
+**What still runs after a failure.** ``rescue`` (when given) is asked about
+each run that did not succeed and names the later runs that start all the
+same: the dashboard steps after a deploy that created part of the views
+(``kasal.sdk.partial_deploy``). They run, even without ``keep_going``, and may
+read the failed run's output; then the command stops as it would have. Every
+other later run is not started, and the failed run is still a failure.
+
 **Side by side.** ``parallel`` models run at once, each with its runs in
 order. In-process there is one data folder and one run at a time, so
 ``models.plan`` refuses more than one there. A run that is in flight when
@@ -40,6 +47,12 @@ __all__ = ["fan_out", "label"]
 
 Emit = Callable[[str], None]
 RunOne = Callable[[ModelSpec | None, RunSpec], Awaitable[RunOutcome]]
+#: (model, the run that did not succeed, its outcome, the runs after it) -> the
+#: names of those that start all the same.
+Rescue = Callable[
+    [ModelSpec | None, RunSpec, RunOutcome, Sequence[RunSpec]],
+    Awaitable[frozenset[str]],
+]
 
 
 def label(run: str, model: str) -> str:
@@ -53,6 +66,7 @@ async def fan_out(
     run_one: RunOne,
     summary: Summary,
     emit: Emit,
+    rescue: Rescue | None = None,
 ) -> list[RunOutcome]:
     """Run ``specs`` once, or once per model of ``plan``; see the module docstring.
 
@@ -66,15 +80,23 @@ async def fan_out(
         name = model.name if model is not None else ""
         outcomes: list[RunOutcome] = []
         failed: set[str] = set()
+        # Run -> the failed runs whose output it may read all the same.
+        allowed: dict[str, set[str]] = {}
+        # After a failure that lets some runs still start: only those, then stop.
+        finishing: tuple[str, frozenset[str]] | None = None
         ran = False
         for index, spec in enumerate(specs):
-            if stop.is_set():
+            if finishing is not None and spec.name not in finishing[1]:
+                later = [after.name for after in specs[index:]]
+                emit(f"{finishing[0]}: did not succeed; skipping {', '.join(later)}")
+                break
+            if stop.is_set() and finishing is None:
                 break
             here = label(spec.name, name)
             carried = (
                 None if ran or not plan.resume else summary.succeeded(spec.name, name)
             )
-            blocked = sorted(reads_from(spec) & failed)
+            blocked = sorted(reads_from(spec) & failed - allowed.get(spec.name, set()))
             if carried is not None:
                 emit(f"{here}: succeeded in the last command — not run again")
                 outcome = carried
@@ -93,17 +115,30 @@ async def fan_out(
             if outcome.ok:
                 continue
             failed.add(spec.name)
+            rest = specs[index + 1 :]
+            still = (
+                await rescue(model, spec, outcome, rest)
+                if rescue is not None and outcome.status != SKIPPED
+                else frozenset()
+            )
+            if finishing is not None:
+                still = still & finishing[1]
+            for run in still:
+                allowed.setdefault(run, set()).add(spec.name)
             if not plan.keep_going:
                 stop.set()
-                later = [after.name for after in specs[index + 1 :]]
-                if later:
+                first = finishing is None
+                later = [after.name for after in rest]
+                if later and not still:
                     emit(f"{here}: did not succeed; skipping {', '.join(later)}")
-                if model is not None:
+                if model is not None and first:
                     emit(
                         f"{here}: did not succeed; no further model is started "
                         "(--keep-going carries on)"
                     )
-                break
+                if not still:
+                    break
+                finishing = (finishing[0] if finishing else here, still)
         return outcomes
 
     if plan.parallel <= 1:

@@ -50,7 +50,9 @@ __all__ = [
     "DEPLOYED_VIEWS_FILE",
     "dashboard_info",
     "dashboard_texts",
+    "deploy_answer",
     "step_failures",
+    "views_not_deployed",
 ]
 
 DEPLOYED_VIEWS_FILE = "deployed_views.json"
@@ -158,6 +160,35 @@ def _deployed_views(answer: Mapping[str, Any]) -> dict[str, Any] | None:
         "deployment_results": created,
         "yaml": {key: definitions.get(key) for key in created if key in definitions},
     }
+
+
+def deploy_answer(
+    result: Any, answers: Sequence[Mapping[str, Any]] = ()
+) -> Mapping[str, Any] | None:
+    """The Metric View Deployer's answer of a run, or None when it has none."""
+    return _answer(result, answers, _is_deploy)
+
+
+def views_not_deployed(answer: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Each view of a deployer's answer that it did not create, with the reason.
+
+    The views ``deployed_views.json`` leaves out: failed, skipped, or deployed with
+    no view name. The reason is the tool's own message, else the view's status.
+    """
+    created = _deployed_views(answer) or {"deployment_results": {}}
+    missing: list[tuple[str, str]] = []
+    for key, entry in answer["deployment_results"].items():
+        if str(key) in created["deployment_results"]:
+            continue
+        entry = entry if isinstance(entry, Mapping) else {}
+        status = str(entry.get("status") or "").lower() or "no status"
+        detail = " ".join(str(entry.get("message") or entry.get("error") or "").split())
+        if status == "skipped":
+            reason = f"skipped — {detail}" if detail else "skipped"
+        else:
+            reason = detail or status
+        missing.append((str(key), reason))
+    return missing
 
 
 def _json(value: Any) -> str:
