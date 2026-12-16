@@ -120,6 +120,8 @@ Several tools cover live web access:
 
 When the remote is another Kasal, its card lists the crews that workspace published over A2A. A message without `skillId` starts the only one, or is refused with `400` and the skill names. The message text fills the crew's one input placeholder (for example `{question}`); a crew with several placeholders the text cannot fill is refused with `400` naming them, before a run is created.
 
+Every request to a remote goes through the outbound URL guard (`src/backend/src/utils/url_security.py`): the URL must be `https`, its host must not be `localhost`, `*.local`, `*.internal` or a metadata host, and every address it resolves to must be public, checked again on each request; redirects are not followed. So a Kasal-to-Kasal remote must be a deployed Kasal reachable over `https` at a publicly resolvable name, such as a Databricks App URL. A Kasal on `http://localhost` or a private address cannot be registered as a remote, and there is no setting to allow it. Register the remote by its base URL or card URL (`https://<host>/.well-known/agent.json`); Kasal answers A2A at `https://<host>/api/v1/a2a/v1`, which is also where the tool sends messages when the card names no interface.
+
 ## UCMV Source Layer Manager
 
 `UCMV Source Layer Manager` creates and maintains the materialized-view layer under the UC Metric Views, and takes the UC Metric View Generator's `source_layer_ddl` as it is. See [Tool 100](./powerbi/tool-100-ucmv-source-layer-manager.md).
