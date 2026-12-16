@@ -1,6 +1,6 @@
 # Tool 73 - measure conversion pipeline
 
-**What it is:** Extracts DAX measures from a Power BI semantic model and converts them to your chosen output format: Unity Catalog Metrics YAML, Databricks SQL, or DAX (reformatted).
+**What it is:** Extracts DAX measures from a Power BI semantic model and converts them to your chosen output format: Unity Catalog Metrics YAML, Databricks SQL, or DAX (each measure's own expression).
 
 ---
 
@@ -101,6 +101,14 @@ There is no YAML output format: the converters have no YAML emitter.
   }]
 }
 ```
+
+---
+
+## Outputs
+
+- **`dax`** (from Power BI): each measure's own DAX expression, as the model defines it, under its Power BI name and with its home table. The tool does not rewrite it, so filters (`CALCULATE`, `KEEPFILTERS`, ...) and compound expressions are kept.
+- **`sql`**: one SQL expression per measure, under the measure's Power BI name. A measure the DAX patterns cannot translate is a gap (see the notes).
+- **`uc_metrics`**: UC Metrics YAML with one document per source table (documents separated by `---`), because a metric view aggregates one source. Each source is `<uc_catalog>.<uc_schema>.<table>`. A measure name is made identifier-safe (`Sales volume in bottles(M)` becomes `sales_volume_in_bottles_m`), and the Power BI name is kept as a comment under it.
 
 ---
 

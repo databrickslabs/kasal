@@ -11,6 +11,11 @@ from .base.connectors import BaseInboundConnector, ConnectorType
 from .base.models import KPIDefinition
 from .formats.powerbi import PowerBIConnector
 from .formats.powerbi.helpers.dax_smart import SmartDAXGenerator
+from .formats.powerbi.source_measures import (
+    display_name,
+    powerbi_dax_measures,
+    powerbi_uc_metrics_yaml,
+)
 from .formats.sql import SQLDialect, SQLGenerator
 from .formats.uc_metrics import UCMetricsGenerator
 from .formats.uc_metrics.helpers.uc_metrics_smart import SmartUCMetricsGenerator
@@ -39,8 +44,7 @@ def translation_gaps(definition: Optional[KPIDefinition]) -> List[Dict[str, str]
         if advanced.get("is_transpilable") and advanced.get("transpiled_sql"):
             continue
         reason = advanced.get("transpilability_reason") or "not translated to SQL"
-        name = kpi.technical_name or kpi.description or "unnamed measure"
-        gaps.append({"name": name, "reason": str(reason)})
+        gaps.append({"name": display_name(kpi), "reason": str(reason)})
     return gaps
 
 
@@ -234,6 +238,10 @@ class ConversionPipeline:
             )
 
         if format == OutboundFormat.DAX:
+            if inbound_type == ConnectorType.POWERBI:
+                # The source IS DAX: emit it. Regenerating it from the KPI's
+                # base formula dropped filters and mangled compound measures.
+                return powerbi_dax_measures(definition)
             return self._convert_to_dax(definition, params)
         elif format == OutboundFormat.SQL:
             return self._convert_to_sql(
@@ -326,7 +334,7 @@ class ConversionPipeline:
 
             measures.append(
                 {
-                    "name": kpi.technical_name,
+                    "name": display_name(kpi),
                     "sql": transpiled_sql if is_transpilable else None,
                     "description": kpi.description,
                     "is_transpilable": is_transpilable,
@@ -353,7 +361,8 @@ class ConversionPipeline:
         Wrap transpiled SQL in UC Metrics YAML format.
 
         PowerBI measures are transpiled to SQL during extraction. This method
-        wraps them in Unity Catalog Metrics YAML structure.
+        wraps them in Unity Catalog Metrics YAML: one document per source
+        table, since a metric view aggregates a single source.
 
         Args:
             definition: KPIDefinition with PowerBI measures
@@ -366,66 +375,19 @@ class ConversionPipeline:
             f"✨ Formatting {len(definition.kpis)} transpiled SQL measures as UC Metrics YAML"
         )
 
-        # Extract metadata
-        catalog = params.get("catalog", "main")
-        schema = params.get("schema", "default")
-        name = params.get("name", definition.technical_name)
-
-        # Build UC Metrics structure
-        lines = []
-        lines.append("version: '0.1'")
-        lines.append("")
-        lines.append(f"# --- UC Metrics for PowerBI measures from {name} ---")
-        lines.append("")
-
-        # Determine source table (use first KPI's source table or default)
-        source_table = None
-        for kpi in definition.kpis:
-            if kpi.source_table:
-                source_table = kpi.source_table
-                break
-
-        if source_table:
-            # Build fully qualified source reference
-            if "." in source_table:
-                source = source_table
-            else:
-                source = f"{catalog}.{schema}.{source_table}"
-            lines.append(f"source: {source}")
-            lines.append("")
-
-        # Add measures section
-        lines.append("measures:")
-
-        for kpi in definition.kpis:
-            # Check if this KPI has advanced parsing metadata
-            if not hasattr(kpi, "_advanced_parsing"):
-                self.logger.warning(
-                    f"KPI {kpi.technical_name} missing _advanced_parsing metadata"
-                )
-                continue
-
-            advanced = kpi._advanced_parsing
-            transpiled_sql = advanced.get("transpiled_sql") or None
-
-            if not (advanced.get("is_transpilable") and transpiled_sql):
-                # A gap gets no measure: an `expr:` holding None or a bare
-                # column name would deploy as a wrong-but-valid-looking metric.
-                reason = advanced.get("transpilability_reason") or "no SQL"
-                lines.append(
-                    f"  # GAP: {kpi.technical_name} was not translated "
-                    f"({reason}); no measure emitted"
-                )
-                lines.append("")
-                continue
-
-            lines.append(f"  - name: {kpi.technical_name}")
-            lines.append(f"    expr: {transpiled_sql}")
-            if kpi.description:
-                lines.append(f"    # {kpi.description}")
-            lines.append("")
-
-        return "\n".join(lines)
+        missing = [
+            k.technical_name
+            for k in definition.kpis
+            if not hasattr(k, "_advanced_parsing")
+        ]
+        if missing:
+            self.logger.warning("KPIs missing _advanced_parsing metadata: %s", missing)
+        return powerbi_uc_metrics_yaml(
+            definition,
+            catalog=params.get("catalog") or "main",
+            schema=params.get("schema") or "default",
+            name=params.get("name") or definition.technical_name,
+        )
 
     def _convert_to_sql(
         self,

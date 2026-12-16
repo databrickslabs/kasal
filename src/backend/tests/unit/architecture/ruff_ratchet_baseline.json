@@ -261,7 +261,7 @@
   "src/services/converters/formats/uc_metrics/uc_metrics_to_sql.py::B904": 1,
   "src/services/converters/formats/uc_metrics/uc_metrics_to_sql.py::G004": 1,
   "src/services/converters/formats/uc_metrics/yaml_to_uc_metrics.py::G004": 3,
-  "src/services/converters/pipeline.py::G004": 13,
+  "src/services/converters/pipeline.py::G004": 12,
   "src/services/converters/pipeline.py::TRY400": 2,
   "src/services/databricks/agentbricks/service.py::BLE001": 4,
   "src/services/databricks/agentbricks/service.py::G004": 15,

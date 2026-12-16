@@ -422,6 +422,11 @@ class PowerBIConnector(BaseInboundConnector):
             # Store advanced parsing metadata as additional attributes (optional)
             # This allows access to transpiled SQL, tokens, signature, etc.
             kpi._advanced_parsing = {
+                # The measure as Power BI defines it: the KPI above holds only
+                # the parser's base formula, which loses filters and structure.
+                "measure_name": measure_name,
+                "dax_expression": expression,
+                "home_table": get_value(row, table_col, table_col_alt),
                 "transpiled_sql": parsed["transpiled_sql"],
                 "is_transpilable": parsed["is_transpilable"],
                 "transpilability_reason": parsed["transpilability_reason"],
