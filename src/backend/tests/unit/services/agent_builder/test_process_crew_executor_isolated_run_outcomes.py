@@ -260,10 +260,12 @@ class TestRunCrewIsolated:
                 pass
 
     @pytest.mark.asyncio
-    async def test_exitcode_negative_15_returns_stopped(self):
-        """Exit code -15 (SIGTERM) results in STOPPED status."""
+    @pytest.mark.parametrize("exitcode", [-15, None])
+    async def test_exitcode_negative_15_returns_stopped(self, exitcode):
+        """SIGTERM, or no code at all (the child was reaped by a stop's fallback,
+        so the handle never saw it; this was logged as a FAILED run), is STOPPED."""
         executor, mock_process, mock_q = self._make_isolated_executor_with_mocks(
-            11, -15
+            11, exitcode
         )
 
         group_ctx = MagicMock()

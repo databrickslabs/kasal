@@ -2095,13 +2095,13 @@ class ProcessCrewExecutor:
             await self._process_log_queue(log_queue, execution_id, group_context)
 
             # Determine status based on process exit code
-            # Exit codes: -15 (SIGTERM), -9 (SIGKILL) = terminated/stopped
-            #            0 = normal completion
-            #            >0 = error/failure
-            if process.exitcode in [-15, -9]:
+            # Exit codes: -15 (SIGTERM), -9 (SIGKILL) = terminated/stopped; None
+            # = reaped by a stop's fallback (the handle never sees the code).
+            #            0 = normal completion, >0 = error/failure
+            if process.exitcode in [-15, -9, None]:
                 # Process was terminated (stopped by user)
                 logger.info(
-                    f"Process {process.pid} was terminated with signal {-process.exitcode}"
+                    f"Process {process.pid} was terminated (exit code {process.exitcode})"
                 )
                 result = {
                     "status": "STOPPED",
