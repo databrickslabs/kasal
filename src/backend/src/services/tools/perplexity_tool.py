@@ -71,7 +71,16 @@ def _safe_citation_url(value: str) -> str:
     return url
 
 
+#: The run-time error with no key, worded like Serper's.
+MISSING_KEY_MESSAGE = (
+    "No Perplexity API key configured. Add PERPLEXITY_API_KEY in the API Keys "
+    "settings."
+)
+
+
 # Input schema for PerplexitySearchTool
+
+
 class PerplexitySearchInput(BaseModel):
     """Input schema for PerplexitySearchTool."""
 
@@ -135,20 +144,16 @@ class PerplexitySearchTool(BaseTool):
         # workspace's ApiKeysService; an exported app its own environment). It is
         # never read from os.environ here: the process environment is shared by
         # every workspace this server serves.
+        #
+        # Built without one, like Serper: the run then fails with a message saying
+        # which key to add. Raising here made the factory drop the tool (it returns
+        # None for a tool it cannot build), so the agent ran with no Perplexity
+        # tool and nothing said why.
         if not api_key:
-            logger.error(
-                "No Perplexity API key provided. Please configure PERPLEXITY_API_KEY in the API Keys settings."
+            logger.warning(
+                "No Perplexity API key configured; the tool will report it when used"
             )
-            raise ValueError(
-                "Perplexity API key is required. Please configure it in the API Keys settings."
-            )
-
         self._api_key = api_key
-
-        if api_key:
-            logger.info("Initialized Perplexity tool with an API key")
-        else:
-            logger.error("Failed to initialize Perplexity tool with a valid API key")
 
         # Set optional parameters if provided
         if model is not None:
@@ -184,6 +189,8 @@ class PerplexitySearchTool(BaseTool):
         """
         Execute a search query using the Perplexity API directly.
         """
+        if not self._api_key:
+            raise ValueError(MISSING_KEY_MESSAGE)
         try:
             url = "https://api.perplexity.ai/chat/completions"
 
