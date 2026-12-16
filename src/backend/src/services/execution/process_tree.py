@@ -149,12 +149,22 @@ def terminate_process_tree(
         logger.warning("[process_tree] force killing process %s", pid)
         process.kill()
         process.join(timeout=1)
-    stopped = not process.is_alive() or _reaped_elsewhere(process)
+    stopped = has_exited(process)
     if not stopped:
         logger.error("[process_tree] process %s is still alive after SIGKILL", pid)
 
     _reap_descendants(descendants, grace_timeout)
     return stopped
+
+
+def has_exited(process: "multiprocessing.process.BaseProcess") -> bool:
+    """True once the run's child is gone, however it was reaped.
+
+    ``is_alive()`` alone never turns False for a child something else waited
+    on (see ``_reaped_elsewhere``): a run's exit wait polling only that kept a
+    stopped run "active" until the server shut down.
+    """
+    return not process.is_alive() or _reaped_elsewhere(process)
 
 
 def _reaped_elsewhere(process: object) -> bool:

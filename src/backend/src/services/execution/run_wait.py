@@ -13,7 +13,8 @@ draining the queue while the child lives.
 
 **Thread use per run is fixed at one.** The reader holds one
 ``RUN_WAIT_EXECUTOR`` thread for the run's lifetime. The exit wait holds no
-thread: it polls ``is_alive()`` (a non-blocking ``waitpid``) on the event loop.
+thread: it polls ``process_tree.has_exited`` (a non-blocking ``waitpid``, plus
+the process table for a child another stop path reaped) on the event loop.
 The final "has the reader finished" wait awaits the reader's own future and
 submits nothing new to the pool, so a run that has finished cannot queue behind
 other runs' whole-run waits. ``run_admission`` keeps the number of live runs at
@@ -90,7 +91,9 @@ async def wait_for_exit(
             passed while the process was still alive. The process is left
             running; stopping it is the caller's decision.
     """
-    while process.is_alive():
+    from src.services.execution.process_tree import has_exited
+
+    while not has_exited(process):
         if deadline is not None and time.monotonic() >= deadline:
             raise asyncio.TimeoutError()
         await asyncio.sleep(poll_interval)
