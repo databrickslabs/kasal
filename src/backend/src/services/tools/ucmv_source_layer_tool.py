@@ -505,6 +505,7 @@ class UCMVSourceLayerTool(BaseTool):
             if not view_map.get("error"):
                 pending[table] = (str(view_map["target"]), str(view_map["ddl"]))
         sql = self._sql(get)
+        schema_errors = _ensure_schemas(pending, sql)
         steps = _create_views(pending, sql)
         for table, view in views.items():
             if as_map(view).get("error"):
@@ -523,6 +524,7 @@ class UCMVSourceLayerTool(BaseTool):
             ],
             "rls_warnings": emitted.get("rls_warnings"),
             "notes": emitted.get("notes"),
+            **({"schema_errors": schema_errors} if schema_errors else {}),
         }
 
     def _snapshot_context(
@@ -680,6 +682,20 @@ class UCMVSourceLayerTool(BaseTool):
         except (ValueError, PbiError, SqlError, httpx.HTTPError) as exc:
             return _fail(action, str(exc))
         return json.dumps({"action": action, **result}, indent=2, default=str)
+
+
+def _ensure_schemas(pending: dict[str, tuple[str, str]], sql: SqlFn) -> list[str]:
+    """CREATE SCHEMA IF NOT EXISTS for every schema the views go to, as the deployer
+    does (``MetricViewDeployerTool._ensure_schema``). A failure is reported, not
+    fatal: a schema that already exists may still refuse CREATE to this principal."""
+    errors: list[str] = []
+    schemas = dict.fromkeys(target.rsplit(".", 1)[0] for target, _ in pending.values())
+    for schema in schemas:
+        try:
+            sql(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        except SqlError as exc:
+            errors.append(f"{schema}: {exc}")
+    return errors
 
 
 def _create_views(

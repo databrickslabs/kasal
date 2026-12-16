@@ -80,6 +80,8 @@ def test_deploy_runs_views_in_order_and_reports_a_failure():
     executed = []
 
     def fake_sql(statement):
+        if statement.startswith("CREATE SCHEMA"):
+            return SqlResult()
         executed.append(statement)
         if "src_fact" in statement:
             raise SqlError("no such table")
@@ -379,3 +381,33 @@ def test_refresh_with_snapshots_still_needs_power_bi():
     tool, _ = _refresh_tool(snapshot_tables_json=specs)
     out = json.loads(tool._run(action="refresh"))
     assert "No credentials available" in out["error"]
+
+
+def test_deploy_creates_the_target_schema_first():
+    """A deploy into a new schema failed on every view (SCHEMA_NOT_FOUND)."""
+    executed = []
+
+    def fake_sql(statement):
+        executed.append(statement)
+        return SqlResult()
+
+    tool = _tool()
+    tool._sql = lambda _get: fake_sql
+    out = json.loads(tool._run(action="deploy"))
+    assert executed[0] == "CREATE SCHEMA IF NOT EXISTS `cat`.`sch`"
+    assert sum(s.startswith("CREATE SCHEMA") for s in executed) == 1
+    assert out["all_deployed"] is True
+    assert "schema_errors" not in out
+
+
+def test_a_schema_that_cannot_be_created_is_reported_and_views_still_tried():
+    def fake_sql(statement):
+        if statement.startswith("CREATE SCHEMA"):
+            raise SqlError("PERMISSION_DENIED")
+        return SqlResult()
+
+    tool = _tool()
+    tool._sql = lambda _get: fake_sql
+    out = json.loads(tool._run(action="deploy"))
+    assert "PERMISSION_DENIED" in out["schema_errors"][0]
+    assert out["all_deployed"] is True
