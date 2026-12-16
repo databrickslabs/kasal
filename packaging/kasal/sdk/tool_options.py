@@ -353,6 +353,7 @@ TOOL_OPTIONS: dict[str, frozenset[str]] = {
             "schema_name",
             "skip_if_unchanged",
             "snapshot_tables_json",
+            "source_layer_ddl",
             "sums",
             "tenant_id",
             "uc_by",
