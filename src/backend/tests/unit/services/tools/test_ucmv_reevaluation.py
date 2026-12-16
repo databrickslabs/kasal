@@ -488,3 +488,16 @@ class TestConfiguredOptionsAgainstArguments:
         """``force`` only repeats a retry that is normally skipped; the tool is
         read-only, so an argument may set it either way."""
         assert _settings_as_an_agent({"force": False}, force=True)["force"] is True
+
+
+def test_the_generator_result_carries_the_fingerprint_the_reevaluation_gate_reads():
+    """The gate read capability_fingerprint from the execution result while only
+    ConversionHistory recorded it, so every run looked unfingerprinted and was
+    retried. A result generated today is now skipped as nothing-to-gain."""
+    from tests.unit.services.tools.test_uc_metric_view_generator_tool import _generate
+
+    result = _generate({})
+
+    stored = UCMVReevaluationTool._find_fingerprint(result)
+    assert stored == cv.capability_fingerprint()
+    assert cv.has_capability_changed(stored) is False
