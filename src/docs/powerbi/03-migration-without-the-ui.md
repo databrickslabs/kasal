@@ -384,7 +384,15 @@ Dashboard: 'Migrated Power BI report' at /Workspace/Shared/Migrated Power BI rep
 
 ## Run the whole pipeline as one flow
 
-The run `pipeline` executes `flows/flow_ucmv_full_pipeline.json`: four crews in one run, each handing its result to the next (pipeline config, metric views, validation, Genie space). `crews` lists the crew files the flow is built from.
+The run `pipeline` executes `flows/flow_ucmv_full_pipeline.json`: five crews in one run, each handing its result to the next (pipeline config, metric views, validation, deploy, Genie space). `crews` lists the crew files the flow is built from.
+
+**The flow deploys before it builds the Genie space.** A Genie space reads only views that exist, and a fresh schema has none, so the `Metric View Deployer` step creates the metric views (and, in read mode, the source-layer views they read, taken from the generator's answer) after the second approval gate. The scaffold gives it `dry_run: false` and the `warehouse_id`; `kasal validate` blocks the run until `warehouse_id` is set. The Genie step then uses the views the deployer created (`deployment_results`, status `deployed…`), not a failed or skipped one. Before 2026-12-16 the flow had no deploy step: on a fresh schema the Genie API refused the space (HTTP 403, `Table … does not exist`) and the run still ended `COMPLETED` with exit code 0.
+
+- With `dry_run: true` the deployer creates nothing, and the Genie step stops with `no metric view was deployed before the Genie step (the deploy was a dry run)`: the run fails.
+- A Genie step handed the generator's answer directly (a flow of your own without a deploy step) takes the names a deploy creates (the Power BI table in lower case, `ft_bpc003`), and leaves out the catch-all `none_allocated_measures` and every view without a measure. If the views are not there, the Genie API's refusal fails the run, and the error says to deploy first.
+- To keep the views you deployed and only rebuild the space, run `deploy` once and leave the flow; the deploy step replaces views of the same name.
+
+The generator's answer also lists a `view_name` per table under `specs_summary` (`mv_bpc003`); the deployer does not use it. The views are created under the table key in lower case, which is what `deployed_views.json` and the Genie space name.
 
 ```bash
 kasal run pipeline

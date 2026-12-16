@@ -139,7 +139,7 @@ tools_data = [
     (
         92,
         "Genie Space Generator",
-        "Creates or updates a Databricks Genie Space from deployed UC Metric Views. Configures instructions, join specs, sample questions, and SQL snippets. Idempotent — patches existing space or creates new one. Designed as the final step in the UCMV pipeline: Config Generator → UCMV Generator → UCMV Validator → Genie Space Generator.",
+        "Creates or updates a Databricks Genie Space from deployed UC Metric Views. Configures instructions, join specs, sample questions, and SQL snippets. Idempotent — patches existing space or creates new one. Designed as the final step in the UCMV pipeline: Config Generator → UCMV Generator → UCMV Validator → Metric View Deployer → Genie Space Generator. It reads only views that exist: the deployer's deployed views, or, without a deploy step, the generator's views with measures (refused by the Genie API when they are not deployed).",
         "database",
     ),
     (

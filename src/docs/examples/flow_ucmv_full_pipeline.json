@@ -1,6 +1,6 @@
 {
   "id": "flow-ucmv-full-pipeline-001",
-  "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+  "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
   "crew_id": "d294f4ef-8666-4f97-afbe-8b665f71b527",
   "nodes": [
     {
@@ -29,7 +29,7 @@
         "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
         "flowConfig": {
           "id": "flow-ucmv-full-pipeline-001",
-          "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+          "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
           "type": "default",
           "listeners": [
             {
@@ -75,17 +75,38 @@
               "conditionType": "NONE"
             },
             {
+              "id": "listener-mv-deployer",
+              "name": "Metric View Deployer",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "task-mv-deployer-standalone-001",
+                  "name": "Deploy UC Metric Views",
+                  "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
               "id": "listener-genie-space",
               "name": "Genie Space Generator",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
-              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskIds": ["task-mv-deployer-standalone-001"],
               "listenToTaskNames": [],
               "tasks": [
                 {
                   "id": "genie-space-gen-task-001",
                   "name": "Deploy Genie Space",
-                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views. The ucmv_output is auto-injected from the UCMV Generator output. Call the Genie Space Generator tool immediately with the pre-configured space_title, catalog, schema_name, warehouse_id, and sample questions. Return the full tool output including the Genie Space URL.",
+                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
                   "expected_output": "",
                   "tools": [],
                   "context": [],
@@ -112,7 +133,14 @@
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-validator-to-genie",
+              "id": "action-validator-to-deploy",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "taskId": "task-mv-deployer-standalone-001",
+              "taskName": "Deploy UC Metric Views"
+            },
+            {
+              "id": "action-deploy-to-genie",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
               "taskId": "genie-space-gen-task-001",
@@ -166,7 +194,7 @@
         "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
         "flowConfig": {
           "id": "flow-ucmv-full-pipeline-001",
-          "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+          "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
           "type": "default",
           "listeners": [
             {
@@ -212,17 +240,38 @@
               "conditionType": "NONE"
             },
             {
+              "id": "listener-mv-deployer",
+              "name": "Metric View Deployer",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "task-mv-deployer-standalone-001",
+                  "name": "Deploy UC Metric Views",
+                  "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
               "id": "listener-genie-space",
               "name": "Genie Space Generator",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
-              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskIds": ["task-mv-deployer-standalone-001"],
               "listenToTaskNames": [],
               "tasks": [
                 {
                   "id": "genie-space-gen-task-001",
                   "name": "Deploy Genie Space",
-                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views.",
+                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
                   "expected_output": "",
                   "tools": [],
                   "context": [],
@@ -249,7 +298,14 @@
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-validator-to-genie",
+              "id": "action-validator-to-deploy",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "taskId": "task-mv-deployer-standalone-001",
+              "taskName": "Deploy UC Metric Views"
+            },
+            {
+              "id": "action-deploy-to-genie",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
               "taskId": "genie-space-gen-task-001",
@@ -303,7 +359,7 @@
         "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
         "flowConfig": {
           "id": "flow-ucmv-full-pipeline-001",
-          "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+          "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
           "type": "default",
           "listeners": [
             {
@@ -349,17 +405,38 @@
               "conditionType": "NONE"
             },
             {
+              "id": "listener-mv-deployer",
+              "name": "Metric View Deployer",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "task-mv-deployer-standalone-001",
+                  "name": "Deploy UC Metric Views",
+                  "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
               "id": "listener-genie-space",
               "name": "Genie Space Generator",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
-              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskIds": ["task-mv-deployer-standalone-001"],
               "listenToTaskNames": [],
               "tasks": [
                 {
                   "id": "genie-space-gen-task-001",
                   "name": "Deploy Genie Space",
-                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views.",
+                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
                   "expected_output": "",
                   "tools": [],
                   "context": [],
@@ -386,7 +463,14 @@
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-validator-to-genie",
+              "id": "action-validator-to-deploy",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "taskId": "task-mv-deployer-standalone-001",
+              "taskName": "Deploy UC Metric Views"
+            },
+            {
+              "id": "action-deploy-to-genie",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
               "taskId": "genie-space-gen-task-001",
@@ -415,12 +499,12 @@
       "measured": null
     },
     {
-      "id": "crew-genie-space-gen-crew-001-4",
+      "id": "crew-metric-view-deployer-crew-4",
       "type": "crewNode",
       "position": { "x": 720, "y": 150 },
       "data": {
-        "label": "Genie Space Generator",
-        "crewName": "Genie Space Generator",
+        "label": "Metric View Deployer",
+        "crewName": "Metric View Deployer",
         "type": null,
         "decorator": null,
         "listenTo": null,
@@ -430,17 +514,17 @@
         "listener": null,
         "allTasks": [
           {
-            "id": "genie-space-gen-task-001",
-            "name": "Deploy Genie Space",
-            "description": "Deploy a Databricks Genie Space on top of the UC Metric Views. The ucmv_output is auto-injected from the UCMV Generator output. Call the Genie Space Generator tool immediately with the pre-configured space_title, catalog, schema_name, warehouse_id, and sample questions."
+            "id": "task-mv-deployer-standalone-001",
+            "name": "Deploy UC Metric Views",
+            "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON."
           }
         ],
         "selectedTasks": [],
         "order": 4,
-        "crewId": "genie-space-gen-crew-001",
+        "crewId": "metric-view-deployer-crew",
         "flowConfig": {
           "id": "flow-ucmv-full-pipeline-001",
-          "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+          "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
           "type": "default",
           "listeners": [
             {
@@ -486,17 +570,38 @@
               "conditionType": "NONE"
             },
             {
+              "id": "listener-mv-deployer",
+              "name": "Metric View Deployer",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "task-mv-deployer-standalone-001",
+                  "name": "Deploy UC Metric Views",
+                  "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
               "id": "listener-genie-space",
               "name": "Genie Space Generator",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
-              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskIds": ["task-mv-deployer-standalone-001"],
               "listenToTaskNames": [],
               "tasks": [
                 {
                   "id": "genie-space-gen-task-001",
                   "name": "Deploy Genie Space",
-                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views.",
+                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
                   "expected_output": "",
                   "tools": [],
                   "context": [],
@@ -523,7 +628,179 @@
               "taskName": "Validate UC Metric Views"
             },
             {
-              "id": "action-validator-to-genie",
+              "id": "action-validator-to-deploy",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "taskId": "task-mv-deployer-standalone-001",
+              "taskName": "Deploy UC Metric Views"
+            },
+            {
+              "id": "action-deploy-to-genie",
+              "crewId": "genie-space-gen-crew-001",
+              "crewName": "Genie Space Generator",
+              "taskId": "genie-space-gen-task-001",
+              "taskName": "Deploy Genie Space"
+            }
+          ],
+          "startingPoints": [
+            {
+              "crewId": "d294f4ef-8666-4f97-afbe-8b665f71b527",
+              "crewName": "UCMV — Generate Pipeline Config (API-Direct)",
+              "taskId": "0da91c09-7a16-49c6-afbf-d4f901ea2be2",
+              "taskName": "Generate Pipeline Config from PBI APIs",
+              "isStartPoint": true
+            }
+          ]
+        },
+        "id": "crew-metric-view-deployer-crew"
+      },
+      "width": null,
+      "height": null,
+      "selected": null,
+      "positionAbsolute": null,
+      "dragging": null,
+      "style": null,
+      "className": null,
+      "measured": null
+    },
+    {
+      "id": "crew-genie-space-gen-crew-001-5",
+      "type": "crewNode",
+      "position": { "x": 940, "y": 150 },
+      "data": {
+        "label": "Genie Space Generator",
+        "crewName": "Genie Space Generator",
+        "type": null,
+        "decorator": null,
+        "listenTo": null,
+        "routerCondition": null,
+        "stateType": null,
+        "stateDefinition": null,
+        "listener": null,
+        "allTasks": [
+          {
+            "id": "genie-space-gen-task-001",
+            "name": "Deploy Genie Space",
+            "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL."
+          }
+        ],
+        "selectedTasks": [],
+        "order": 5,
+        "crewId": "genie-space-gen-crew-001",
+        "flowConfig": {
+          "id": "flow-ucmv-full-pipeline-001",
+          "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
+          "type": "default",
+          "listeners": [
+            {
+              "id": "listener-ucmv-gen",
+              "name": "UC Metric View Generator",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator — JSON Mode",
+              "listenToTaskIds": ["0da91c09-7a16-49c6-afbf-d4f901ea2be2"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "9b19fcd7-1890-438c-be65-0989d08161ce",
+                  "name": "Generate UC Metric Views",
+                  "description": "Generate UC Metric View YAML + deploy SQL for all fact tables.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
+              "id": "listener-ucmv-validator",
+              "name": "UCMV Quality Validator",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
+              "crewName": "UCMV Quality Validator",
+              "listenToTaskIds": ["9b19fcd7-1890-438c-be65-0989d08161ce"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "ucmv-validator-task-001",
+                  "name": "Validate UC Metric Views",
+                  "description": "Validate the UC Metric View YAML against DAX expressions.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
+              "id": "listener-mv-deployer",
+              "name": "Metric View Deployer",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "listenToTaskIds": ["ucmv-validator-task-001"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "task-mv-deployer-standalone-001",
+                  "name": "Deploy UC Metric Views",
+                  "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            },
+            {
+              "id": "listener-genie-space",
+              "name": "Genie Space Generator",
+              "crewId": "genie-space-gen-crew-001",
+              "crewName": "Genie Space Generator",
+              "listenToTaskIds": ["task-mv-deployer-standalone-001"],
+              "listenToTaskNames": [],
+              "tasks": [
+                {
+                  "id": "genie-space-gen-task-001",
+                  "name": "Deploy Genie Space",
+                  "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
+                  "expected_output": "",
+                  "tools": [],
+                  "context": [],
+                  "markdown": false
+                }
+              ],
+              "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+              "conditionType": "NONE"
+            }
+          ],
+          "actions": [
+            {
+              "id": "action-config-to-gen",
+              "crewId": "3a7c247d-5412-4902-9453-c3fe6afa6823",
+              "crewName": "UC Metric View Generator — JSON Mode",
+              "taskId": "9b19fcd7-1890-438c-be65-0989d08161ce",
+              "taskName": "Generate UC Metric Views"
+            },
+            {
+              "id": "action-gen-to-validator",
+              "crewId": "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
+              "crewName": "UCMV Quality Validator",
+              "taskId": "ucmv-validator-task-001",
+              "taskName": "Validate UC Metric Views"
+            },
+            {
+              "id": "action-validator-to-deploy",
+              "crewId": "metric-view-deployer-crew",
+              "crewName": "Metric View Deployer",
+              "taskId": "task-mv-deployer-standalone-001",
+              "taskName": "Deploy UC Metric Views"
+            },
+            {
+              "id": "action-deploy-to-genie",
               "crewId": "genie-space-gen-crew-001",
               "crewName": "Genie Space Generator",
               "taskId": "genie-space-gen-task-001",
@@ -611,22 +888,50 @@
     },
     {
       "source": "crew-76ccfc9c-7afa-4cc0-b7c6-26cfad608491-3",
-      "target": "crew-genie-space-gen-crew-001-4",
-      "id": "edge-validator-to-genie",
+      "target": "crew-metric-view-deployer-crew-4",
+      "id": "edge-validator-to-deploy",
       "type": "crewEdge",
       "sourceHandle": "right",
       "targetHandle": "left",
       "data": {
         "listenToTaskIds": ["ucmv-validator-task-001"],
-        "targetTaskIds": ["genie-space-gen-task-001"],
+        "targetTaskIds": ["task-mv-deployer-standalone-001"],
         "logicType": "NONE",
         "description": "",
         "checkpoint": true,
         "hitl": {
           "enabled": true,
-          "message": "Validation complete. Review the quality report and approve to deploy the Genie Space.",
+          "message": "Validation complete. Review the quality report and approve to deploy the metric views and the Genie Space.",
           "timeout_seconds": 86400,
           "timeout_action": "auto_reject",
+          "require_comment": false
+        }
+      },
+      "style": { "stroke": "#009688", "strokeWidth": 2 },
+      "animated": true,
+      "label": null,
+      "labelStyle": null,
+      "labelBgStyle": null,
+      "className": null
+    },
+    {
+      "source": "crew-metric-view-deployer-crew-4",
+      "target": "crew-genie-space-gen-crew-001-5",
+      "id": "edge-deploy-to-genie",
+      "type": "crewEdge",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "listenToTaskIds": ["task-mv-deployer-standalone-001"],
+        "targetTaskIds": ["genie-space-gen-task-001"],
+        "logicType": "NONE",
+        "description": "",
+        "checkpoint": true,
+        "hitl": {
+          "enabled": false,
+          "message": "Review and approve to continue",
+          "timeout_seconds": 86400,
+          "timeout_action": "auto_approve",
           "require_comment": false
         }
       },
@@ -640,7 +945,7 @@
   ],
   "flow_config": {
     "id": "flow-ucmv-full-pipeline-001",
-    "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+    "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
     "type": "default",
     "listeners": [
       {
@@ -686,17 +991,38 @@
         "conditionType": "NONE"
       },
       {
+        "id": "listener-mv-deployer",
+        "name": "Metric View Deployer",
+        "crewId": "metric-view-deployer-crew",
+        "crewName": "Metric View Deployer",
+        "listenToTaskIds": ["ucmv-validator-task-001"],
+        "listenToTaskNames": [],
+        "tasks": [
+          {
+            "id": "task-mv-deployer-standalone-001",
+            "name": "Deploy UC Metric Views",
+            "description": "Deploy the UC Metric Views (and, in read mode, the source-layer views they read) to Databricks. The ucmv_output is auto-injected from the UCMV Generator output. Call the Metric View Deployer tool with ZERO arguments: catalog, schema_name, warehouse_id and dry_run are pre-configured in tool_configs. Return the full deployment status JSON.",
+            "expected_output": "",
+            "tools": [],
+            "context": [],
+            "markdown": false
+          }
+        ],
+        "state": { "stateType": "unstructured", "stateDefinition": "", "stateData": {} },
+        "conditionType": "NONE"
+      },
+      {
         "id": "listener-genie-space",
         "name": "Genie Space Generator",
         "crewId": "genie-space-gen-crew-001",
         "crewName": "Genie Space Generator",
-        "listenToTaskIds": ["ucmv-validator-task-001"],
+        "listenToTaskIds": ["task-mv-deployer-standalone-001"],
         "listenToTaskNames": [],
         "tasks": [
           {
             "id": "genie-space-gen-task-001",
             "name": "Deploy Genie Space",
-            "description": "Deploy a Databricks Genie Space on top of the UC Metric Views. The ucmv_output is auto-injected from the UCMV Generator output via the flow. Call the Genie Space Generator tool immediately — space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
+            "description": "Deploy a Databricks Genie Space on top of the UC Metric Views the previous step deployed. The deployer's result (the views it created) is auto-injected via the flow. Call the Genie Space Generator tool immediately; space_title, catalog, schema_name, warehouse_id, and sample questions are pre-configured in tool_configs. Return the full tool output including the Genie Space URL.",
             "expected_output": "",
             "tools": [],
             "context": [],
@@ -723,7 +1049,14 @@
         "taskName": "Validate UC Metric Views"
       },
       {
-        "id": "action-validator-to-genie",
+        "id": "action-validator-to-deploy",
+        "crewId": "metric-view-deployer-crew",
+        "crewName": "Metric View Deployer",
+        "taskId": "task-mv-deployer-standalone-001",
+        "taskName": "Deploy UC Metric Views"
+      },
+      {
+        "id": "action-deploy-to-genie",
         "crewId": "genie-space-gen-crew-001",
         "crewName": "Genie Space Generator",
         "taskId": "genie-space-gen-task-001",
@@ -744,7 +1077,7 @@
   "updated_at": "2026-05-26T00:00:00.000000",
   "flowConfig": {
     "id": "flow-ucmv-full-pipeline-001",
-    "name": "UCMV Full Pipeline — Config → Generator → Validator → Genie Space",
+    "name": "UCMV Full Pipeline — Config → Generator → Validator → Deploy → Genie Space",
     "type": "default"
   }
 }

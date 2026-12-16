@@ -155,7 +155,11 @@ def _error_answer(value: Mapping[str, Any]) -> str | None:
         return None
     detail = value.get("detail") or value.get("details") or value.get("message")
     detail = str(detail).strip()[:300] if detail else ""
-    return f"{text.strip()}: {detail}" if detail else text.strip()
+    hint = value.get("hint")
+    message = text.strip()
+    if isinstance(hint, str) and hint.strip():
+        message += f" ({hint.strip()})"
+    return f"{message}: {detail}" if detail else message
 
 
 def _status(entry: Any) -> str:

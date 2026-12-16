@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional, Type
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.genie_space_views import api_error_hint, genie_metric_views
 
 if TYPE_CHECKING:
     from src.utils.databricks_auth import AuthContext
@@ -165,34 +166,18 @@ class GenieSpaceGeneratorTool(BaseTool):
         if ucmv_raw:
             try:
                 ucmv = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-                import re as _re
-
-                # Prefer actual deployed view names from deployment_results
-                # (these have the exact names used when deploying, no suffix guessing needed)
-                deployment_results = ucmv.get("deployment_results", {})
-                if isinstance(deployment_results, dict):
-                    for result in deployment_results.values():
-                        view_name = result.get("view_name", "")
-                        if view_name and view_name.count(".") == 2:
-                            metric_view_tables.append(view_name)
-                    if metric_view_tables:
-                        logger.info(
-                            f"[GenieSpace] Using {len(metric_view_tables)} view names from deployment_results"
-                        )
-
-                # Fallback: derive from yaml dict keys (legacy path)
-                if not metric_view_tables:
-                    yaml_dict = ucmv.get("yaml", {})
-                    if isinstance(yaml_dict, dict):
-                        for table_key in sorted(yaml_dict.keys()):
-                            safe_key = _re.sub(r"[^a-zA-Z0-9_]", "_", table_key.lower())
-                            safe_cat = _re.sub(r"[^a-zA-Z0-9_]", "_", catalog)
-                            safe_sch = _re.sub(r"[^a-zA-Z0-9_]", "_", schema)
-                            # Don't append _uc_metric_view — Deployer now omits this suffix
-                            fqn = f"{safe_cat}.{safe_sch}.{safe_key}"
-                            metric_view_tables.append(fqn)
+                views = genie_metric_views(ucmv, catalog, schema)
             except (json.JSONDecodeError, AttributeError) as e:
                 logger.warning(f"[GenieSpace] Could not parse ucmv_output: {e}")
+            else:
+                if views.refusal:
+                    return json.dumps({"error": views.refusal})
+                metric_view_tables = views.names
+                logger.info(
+                    "[GenieSpace] %d metric view(s) from %s",
+                    len(metric_view_tables),
+                    views.origin,
+                )
 
         # ── 2. Parse additional_tables ───────────────────────────────────────────
         additional_tables: list[str] = []
@@ -436,13 +421,15 @@ class GenieSpaceGeneratorTool(BaseTool):
                 operation = "created"
 
             if resp.status_code not in (200, 201):
-                return json.dumps(
-                    {
-                        "error": f"Genie API returned HTTP {resp.status_code}",
-                        "detail": resp.text[:500],
-                        "payload_sent": space_payload,
-                    }
-                )
+                refused: dict[str, object] = {
+                    "error": f"Genie API returned HTTP {resp.status_code}",
+                    "detail": resp.text[:500],
+                    "payload_sent": space_payload,
+                }
+                hint = api_error_hint(resp.text, catalog, schema)
+                if hint:
+                    refused["hint"] = hint
+                return json.dumps(refused)
 
             resp_data = resp.json()
             space_id = (

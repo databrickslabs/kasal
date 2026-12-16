@@ -354,20 +354,24 @@ runs:
         # does not ask for the warehouse of a deploy before warehouse_id is filled in.
         dry_run: true
 
-  # The same pipeline as ONE run: a flow of four crews, each handing its result to the next
-  # (config -> metric views -> validation -> Genie space). `crews` lists the crew files the
-  # flow is built from; the flow file names them by id.
+  # The same pipeline as ONE run: a flow of five crews, each handing its result to the next
+  # (config -> metric views -> validation -> deploy -> Genie space). `crews` lists the crew
+  # files the flow is built from; the flow file names them by id. A Genie space reads only
+  # views that exist, so the deploy step creates them (and, in read mode, the source-layer
+  # views they read) in the schema below first. With dry_run: true it creates nothing and
+  # the Genie step stops with the reason.
   #
   # This flow stops twice for a person: after the metric views are generated and after they
-  # are validated. With auto_approve: false the run ends at the first stop and tells you so
-  # (on a deployed Kasal the step can then be approved in the UI). auto_approve: true passes
-  # both stops unattended; use it once you trust the output.
+  # are validated (before anything is deployed). With auto_approve: false the run ends at the
+  # first stop and tells you so (on a deployed Kasal the step can then be approved in the UI).
+  # auto_approve: true passes both stops unattended; use it once you trust the output.
   pipeline:
     definition: flows/flow_ucmv_full_pipeline.json
     crews:
       - crews/crew_ucmv_pipeline_config_generator.json
       - crews/crew_uc_metric_view_generator.json
       - crews/crew_ucmv_quality_validator.json
+      - crews/crew_metric_view_deployer.json
       - crews/crew_genie_space_generator.json
     auto_approve: false
     timeout_minutes: 240
@@ -397,6 +401,12 @@ runs:
         client_secret: ${secret:client_secret}
         admin_client_id: ${secret:admin_client_id}
         admin_client_secret: ${secret:admin_client_secret}
+      Metric View Deployer:
+        # The views and the source layer come from the generator step through the flow.
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        dry_run: false
       Genie Space Generator:
         space_title: Example metrics
         catalog: ${var:catalog}

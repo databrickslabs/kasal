@@ -98,3 +98,43 @@ def extract_first_json_object(raw: str) -> dict[str, object] | None:
                     return None
                 return parsed if isinstance(parsed, dict) else None
     return None
+
+
+#: The generator's source-layer keys: the deployer creates the views they describe before
+#: the metric views that read them. A step between the generator and the deployer (the
+#: validator) passes the YAML on but not these.
+SOURCE_LAYER_KEYS = ("source_layer_ddl", "source_layer_read_mode")
+
+
+def wants_ucmv_output(cfg: dict[str, object]) -> bool:
+    """Whether a tool's config takes a handed-off ``ucmv_output``: it has none yet and no
+    YAML given by hand (``yaml_specs_json``)."""
+    manual = cfg.get("yaml_specs_json")
+    if manual and manual not in ("{}", None, ""):
+        return False
+    return not cfg.get("ucmv_output") or cfg["ucmv_output"] in (None, "null", "")
+
+
+def ucmv_output_payload(
+    chosen: dict[str, object], outputs: list[dict[str, object]]
+) -> dict[str, object]:
+    """``chosen`` (the handed-off output with ``yaml``) with the source layer of the
+    generator answer it carries the views of, when it has none itself.
+
+    In config -> generator -> validator -> deployer the deployer is handed the validator's
+    answer, which has the YAML but not the source layer, so in read mode the views the
+    metric views read would never be created. The layer is taken from another output whose
+    ``yaml`` covers every view of ``chosen``; ``chosen`` itself is not changed."""
+    if any(chosen.get(key) for key in SOURCE_LAYER_KEYS):
+        return chosen
+    views = chosen.get("yaml")
+    if not isinstance(views, dict) or not views:
+        return chosen
+    for other in outputs:
+        theirs = other.get("yaml") if isinstance(other, dict) else None
+        if other is chosen or not isinstance(theirs, dict):
+            continue
+        if other.get("source_layer_ddl") and set(views) <= set(theirs):
+            layer = {k: other[k] for k in SOURCE_LAYER_KEYS if k in other}
+            return {**chosen, **layer}
+    return chosen

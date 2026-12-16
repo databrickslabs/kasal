@@ -55,7 +55,7 @@ together: import (or list) exactly those crews with the flow.
 
 | File | Purpose | Crew files it needs |
 |------|---------|---------------------|
-| `flow_ucmv_full_pipeline.json` | Config Generator → UCMV Generator → Validator → Genie Space. Stops for approval after the generator and after the validator. | `crew_ucmv_pipeline_config_generator.json`, `crew_uc_metric_view_generator.json`, `crew_ucmv_quality_validator.json`, `crew_genie_space_generator.json` |
+| `flow_ucmv_full_pipeline.json` | Config Generator → UCMV Generator → Validator → Deployer → Genie Space. Stops for approval after the generator and after the validator (before anything is deployed). The deployer creates the metric views the Genie space reads; set its `warehouse_id` and `dry_run: false`. | `crew_ucmv_pipeline_config_generator.json`, `crew_uc_metric_view_generator.json`, `crew_ucmv_quality_validator.json`, `crew_metric_view_deployer.json`, `crew_genie_space_generator.json` |
 | `flow_ucmv_plus_validation.json` | Config Generator → UCMV Generator → Validator. Stops for approval before the generator and before the validator. | `crew_ucmv_pipeline_config_generator.json`, `crew_uc_metric_view_generator.json`, `crew_ucmv_quality_validator.json` |
 | `flow_pbi_to_dashboard_pipeline.json` | References → Visual Mapper → Dashboard Creator. Stops for approval after the references and after the mapping. | `crew_pbi_report_references.json`, `crew_pbi_visual_ucmv_mapper.json`, `crew_databricks_dashboard_creator.json` |
 

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+
 from kasal import cli
 from kasal.sdk import validation
-from kasal.sdk.definitions import (TOOL_OPTIONS, load_definition,
-                                   referenced_crew_ids)
+from kasal.sdk.definitions import TOOL_OPTIONS, load_definition, referenced_crew_ids
 from kasal.sdk.handoff import HANDOFF_FILES
 from kasal.sdk.secrets import output_references
 from kasal.sdk.settings import literal_secrets, load_settings
@@ -403,14 +403,15 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
     }
 
 
-def test_a_fresh_scaffold_blocks_only_the_real_benchmark_deploy(scaffold: Path) -> None:
-    """benchmark_deploy creates views (dry_run: false), so with no warehouse it blocks."""
+def test_a_fresh_scaffold_blocks_only_the_real_deploys(scaffold: Path) -> None:
+    """benchmark_deploy and the pipeline flow's deploy step create views (dry_run: false),
+    so with no warehouse they block."""
     settings = load_settings(scaffold / "kasal.yml", env={})
 
     blocking = [p for p in validation.validate(settings) if p.blocking]
 
-    assert [p.run for p in blocking] == ["benchmark_deploy"]
-    assert "warehouse_id is empty" in blocking[0].message
+    assert [p.run for p in blocking] == ["benchmark_deploy", "pipeline"]
+    assert all("warehouse_id is empty" in p.message for p in blocking)
 
 
 def test_benchmark_deploy_creates_the_generated_views_in_the_scratch_schema(

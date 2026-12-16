@@ -202,6 +202,10 @@ GENIE_OK = {
             {"ok": False, "error": "boom", "message": "the view is gone"},
             ["boom: the view is gone"],
         ),
+        (
+            {"error": "HTTP 403", "hint": "deploy them first", "detail": "no table"},
+            ["HTTP 403 (deploy them first): no table"],
+        ),
         (GENIE_OK, []),
         # an answer that merely carries an "error" field is not a failure
         ({**GENIE_OK, "error": None}, []),

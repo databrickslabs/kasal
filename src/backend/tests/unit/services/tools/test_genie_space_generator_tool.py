@@ -15,8 +15,10 @@ from src.services.tools.genie_space_generator_tool import (
 SAMPLE_UCMV_OUTPUT = json.dumps(
     {
         "yaml": {
-            "fact_sales": "name: fact_sales_uc_metric_view\nsource: main.metrics.fact_sales\n",
-            "fact_orders": "name: fact_orders_uc_metric_view\nsource: main.metrics.fact_orders\n",
+            "fact_sales": "name: fact_sales_uc_metric_view\nsource: main.metrics.fact_sales\n"
+            "measures:\n  - name: total\n    expr: SUM(source.amount)\n",
+            "fact_orders": "name: fact_orders_uc_metric_view\nsource: main.metrics.fact_orders\n"
+            "measures:\n  - name: total\n    expr: SUM(source.amount)\n",
         },
         "sql": {
             "fact_sales": "CREATE METRIC VIEW main.metrics.fact_sales_uc_metric_view ...",
@@ -692,7 +694,9 @@ class TestUcmvOutputParsing:
     def test_single_metric_view_extracted(self):
         single_ucmv = json.dumps(
             {
-                "yaml": {"fact_revenue": "name: fact_revenue_uc_metric_view\n"},
+                "yaml": {
+                    "fact_revenue": "name: fact_revenue_uc_metric_view\nmeasures:\n  - name: total\n    expr: SUM(source.amount)\n"
+                },
                 "sql": {},
             }
         )

@@ -8,15 +8,17 @@ import asyncio
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from src.services.execution.run_timeout import flow_crew_kickoff_timeout
 from src.core.llm.output_cap import output_cap
 from src.core.logger import LoggerManager
 from src.services.execution.harnesses import active_harness
+from src.services.execution.run_timeout import flow_crew_kickoff_timeout
 from src.services.flow_builder.modules.handoff_json import (
     PIPELINE_CONFIG_KEYS,
     UCMV_HANDOFF_KEYS,
     extract_first_json_object,
     handoff_config,
+    ucmv_output_payload,
+    wants_ucmv_output,
 )
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
@@ -1618,19 +1620,14 @@ class FlowMethodFactory:
 
                                 # UCMV output (has 'yaml' key) → ucmv_output
                                 if "ucmv_output" in cfg and "yaml" in prev_data:
-                                    has_manual_yaml = bool(
-                                        cfg.get("yaml_specs_json")
-                                        and cfg["yaml_specs_json"]
-                                        not in ("{}", None, "")
-                                    )
-                                    if not has_manual_yaml and (
-                                        not cfg.get("ucmv_output")
-                                        or cfg["ucmv_output"] in (None, "null", "")
-                                    ):
-                                        cfg["ucmv_output"] = _json.dumps(prev_data)
+                                    if wants_ucmv_output(cfg):
+                                        _ucmv = ucmv_output_payload(
+                                            prev_data, all_outputs
+                                        )
+                                        cfg["ucmv_output"] = _json.dumps(_ucmv)
                                         injected_count += 1
                                         logger.info(
-                                            f"📥 Injected UCMV output from {source_label} ({len(_json.dumps(prev_data)):,} chars) into {tool_name}.ucmv_output"
+                                            f"📥 Injected UCMV output from {source_label} ({len(cfg['ucmv_output']):,} chars) into {tool_name}.ucmv_output"
                                         )
                                     continue
 
