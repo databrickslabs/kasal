@@ -945,6 +945,38 @@ class TestNoDataSources:
         assert "error" in json.loads(result)
         mock_requests.post.assert_not_called()
 
+    def test_data_sources_are_sorted_by_identifier(self):
+        """The API refuses an unsorted list ("Invalid export proto: data_sources.
+        metric_views must be sorted by identifier", pipeline run of 2026-12-16): the
+        deployer names its views in deploy order, ``c_dim_calendar_daily`` first."""
+        deployed = {
+            key: {"status": "deployed", "view_name": f"main.m.{key}"}
+            for key in ("c_dim_calendar_daily", "c_dim_calendar", "ft_b", "fact_a")
+        }
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
+        _run_tool(
+            tool,
+            mock_requests,
+            ucmv_output=json.dumps({"deployment_results": deployed}),
+            additional_tables="main.raw.dim_b\nmain.raw.dim_a\nmain.raw.dim_a",
+            warehouse_id="wh-123",
+            catalog="main",
+            schema_name="m",
+        )
+        body = mock_requests.post.call_args.kwargs["json"]
+        sources = json.loads(body["serialized_space"])["data_sources"]
+        assert [v["identifier"] for v in sources["metric_views"]] == [
+            "main.m.c_dim_calendar",
+            "main.m.c_dim_calendar_daily",
+            "main.m.fact_a",
+            "main.m.ft_b",
+        ]
+        assert [t["identifier"] for t in sources["tables"]] == [
+            "main.raw.dim_a",
+            "main.raw.dim_b",
+        ]
+
     def test_additional_tables_alone_are_a_data_source(self):
         tool = GenieSpaceGeneratorTool()
         mock_requests = _make_requests_mock(list_spaces=[], post_status=201)

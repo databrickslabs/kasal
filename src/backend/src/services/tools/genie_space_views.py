@@ -114,6 +114,23 @@ def genie_metric_views(ucmv: object, catalog: str, schema: str) -> GenieViews:
     return _from_generator(ucmv, catalog, schema)
 
 
+def space_data_sources(
+    metric_views: list[str], tables: list[str]
+) -> dict[str, list[dict[str, str]]]:
+    """The ``data_sources`` section of a serialized space.
+
+    Metric views and plain tables are separate sections, each sorted by identifier
+    and without repeats: the API refuses an unsorted list ("Invalid export proto:
+    data_sources.metric_views must be sorted by identifier"). An empty section is left out.
+    """
+    sections = {"tables": tables, "metric_views": metric_views}
+    return {
+        key: [{"identifier": name} for name in sorted(set(names))]
+        for key, names in sections.items()
+        if names
+    }
+
+
 def api_error_hint(detail: str, catalog: str, schema: str) -> str:
     """The fix for a Genie API refusal, when the refusal says what it is; "" otherwise."""
     if re.search(

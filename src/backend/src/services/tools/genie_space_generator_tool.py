@@ -13,6 +13,7 @@ from src.services.tools.genie_space_views import (
     NO_DATA_SOURCES,
     api_error_hint,
     genie_metric_views,
+    space_data_sources,
 )
 
 if TYPE_CHECKING:
@@ -270,16 +271,7 @@ class GenieSpaceGeneratorTool(BaseTool):
         def _new_id() -> str:
             return uuid.uuid4().hex
 
-        # ── data_sources ──────────────────────────────────────────────────────────
-        # metric views and plain tables are separate sections in the API.
-        # metric_view_tables come from ucmv_output; additional_tables are dimensions.
-        mv_data = [{"identifier": t} for t in metric_view_tables]
-        tbl_data = [{"identifier": t} for t in additional_tables]
-        data_sources: dict = {}
-        if tbl_data:
-            data_sources["tables"] = tbl_data
-        if mv_data:
-            data_sources["metric_views"] = mv_data
+        data_sources = space_data_sources(metric_view_tables, additional_tables)
 
         # ── sample questions (config section) — IDs sorted alphabetically ─────────
         sample_question_list = sorted(
