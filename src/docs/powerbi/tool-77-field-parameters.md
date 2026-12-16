@@ -52,8 +52,13 @@ See [Authentication Setup](./01-authentication-setup.md).
 | `client_secret` | Yes | SP client secret |
 | `target_catalog` | No | Target UC catalog (default: `main`) |
 | `target_schema` | No | Target UC schema (default: `default`) |
-| `output_format` | No | `sql`, `json`, or `markdown` (default: `sql`) |
-| `include_metadata_table` | No | Generate metadata DDL (default: `true`) |
+| `output_format` | No | `markdown`, `json`, or `sql` (default: `markdown`) |
+| `include_metadata_tables` | No | Generate metadata table DDL (default: `true`) |
+| `include_sql_translation` | No | Add SQL equivalents of the calculation items (default: `true`) |
+
+`workspace_id`, `dataset_id` and the credentials come only from this configuration; the agent cannot change them. `target_catalog`, `target_schema`, `output_format`, `include_metadata_tables` and `include_sql_translation` can also be passed by the agent in a call. A value the agent passes wins over the configured one, and the configured one wins over the default. See [Arguments and configuration](../TOOLS.md#arguments-and-configuration-which-value-a-call-uses).
+
+The tool reads TMDL expressions written between three backticks (Fabric writes multi-line expressions that way), so a field parameter whose `source` is fenced is found, and calculation item expressions come out without the fence.
 
 ---
 

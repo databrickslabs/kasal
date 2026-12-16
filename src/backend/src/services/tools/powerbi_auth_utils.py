@@ -13,13 +13,33 @@ Supports three authentication methods:
 import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, Optional, TypeVar
+from typing import Any, Callable, Dict, Mapping, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
 
 # Thread pool for running sync operations in async context
 _AUTH_EXECUTOR = ThreadPoolExecutor(max_workers=3)
 _T = TypeVar("_T")
+
+#: Keys of a Power BI tool's configuration that an agent argument never
+#: displaces once they are configured (``merge_tool_args(locked=...)``): the
+#: credentials, the auth method chosen in the UI and the workspace/dataset an
+#: admin pointed the tool at. None of them is in an LLM-facing schema.
+POWERBI_LOCKED_KEYS = frozenset(
+    {
+        "workspace_id",
+        "dataset_id",
+        "tenant_id",
+        "client_id",
+        "client_secret",
+        "username",
+        "password",
+        "access_token",
+        "auth_method",
+        "llm_workspace_url",
+        "llm_token",
+    }
+)
 
 
 def _run_sync_in_thread(
@@ -226,3 +246,47 @@ def validate_auth_config(config: Dict[str, Any]) -> tuple[bool, str]:
         "- tenant_id, client_id, client_secret (Service Principal)\n"
         "- tenant_id, client_id, username, password (Service Account)"
     )
+
+
+_AUTH_KEYS = (
+    "tenant_id",
+    "client_id",
+    "client_secret",
+    "username",
+    "password",
+    "auth_method",
+    "access_token",
+)
+
+
+def describe_auth_method(config: Mapping[str, object]) -> str:
+    """The auth method a config resolves to (AadService's detection order)."""
+    explicit = config.get("auth_method")
+    if explicit:
+        return str(explicit)
+    if config.get("access_token"):
+        return "user_oauth (pre-obtained token)"
+    if (
+        config.get("client_id")
+        and config.get("client_secret")
+        and config.get("tenant_id")
+    ):
+        return "service_principal (auto-detected)"
+    if (
+        config.get("username")
+        and config.get("password")
+        and config.get("client_id")
+        and config.get("tenant_id")
+    ):
+        return "service_account (auto-detected)"
+    return "UNKNOWN - insufficient credentials"
+
+
+def log_auth_summary(tag: str, config: Mapping[str, object]) -> None:
+    """Log which credentials a tool call has and the method that will apply.
+
+    Presence only, never a value (not even an id).
+    """
+    present = sorted(k for k in _AUTH_KEYS if config.get(k))
+    method = describe_auth_method(config)
+    logger.info("[%s] auth: method=%s, present=%s", tag, method, present)

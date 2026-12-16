@@ -49,6 +49,20 @@ If an entry points an endpoint at another origin (scheme, host or port), the tea
 
 The run log names each ignored or withheld key, without its value.
 
+### Arguments and configuration: which value a call uses
+
+A tool call combines what the agent passed with what the tool is configured with. For each option the value is, in order:
+
+1. the argument the agent passed in this call, unless it is empty (`null`);
+2. the value configured on the tool (the task's or agent's `tool_configs`, or the teamspace configuration), unless it is empty (`null` or `""`);
+3. the default of the tool's argument schema.
+
+An option the agent leaves out is not an argument. So a configured target catalog, `max_rows` or output format is not replaced by the schema default, which is what happened before this rule.
+
+Some keys are locked: when they are configured, the configured value is used whatever the agent passes. For the Power BI tools these are the credentials (`tenant_id`, `client_id`, `client_secret`, `username`, `password`, `access_token`), `auth_method`, and the `workspace_id` and `dataset_id` an admin pointed the tool at. For the Measure Conversion Pipeline they are the `powerbi_*` credentials, `powerbi_auth_method`, `powerbi_semantic_model_id`, `powerbi_group_id`, `inbound_connector` and `outbound_format`. None of the credentials is in an argument schema, so an agent cannot pass them at all. Options that guard a write, such as the source layer's `confirm`, follow their own stricter rule, described on the tool's page.
+
+Tool code applies the rule with `merge_tool_args` in `src/backend/src/services/tools/base.py`. `BaseTool.run` hands `_run` only the arguments the caller set.
+
 Three related rules apply when a tool runs:
 
 - If a tool's `llm_workspace_url` names a workspace other than the run's, the run's Databricks credential is not sent there. To use another workspace, give the entry its own `llm_token` for it.

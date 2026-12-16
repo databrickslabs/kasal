@@ -23,17 +23,14 @@ class TestMeasureConversionPipelineSchema:
             inbound_connector="powerbi",
             powerbi_semantic_model_id="model123",
             powerbi_group_id="workspace456",
-            powerbi_tenant_id="tenant123",
-            powerbi_client_id="client456",
-            powerbi_client_secret="secret789",
         )
 
         assert schema.inbound_connector == "powerbi"
         assert schema.powerbi_semantic_model_id == "model123"
         assert schema.powerbi_group_id == "workspace456"
-        assert schema.powerbi_tenant_id == "tenant123"
-        assert schema.powerbi_client_id == "client456"
-        assert schema.powerbi_client_secret == "secret789"
+        # credentials come from the tool configuration only, never the LLM
+        for field in ("powerbi_tenant_id", "powerbi_client_secret", "powerbi_password"):
+            assert field not in MeasureConversionPipelineSchema.model_fields
         assert schema.outbound_format is None  # Optional
         assert schema.sql_dialect == "databricks"  # default
 
@@ -53,9 +50,6 @@ class TestMeasureConversionPipelineSchema:
             inbound_connector="powerbi",
             powerbi_semantic_model_id="model123",
             powerbi_group_id="workspace456",
-            powerbi_tenant_id="tenant123",
-            powerbi_client_id="client456",
-            powerbi_client_secret="secret789",
             powerbi_info_table_name="Custom Measures",
             powerbi_include_hidden=True,
             powerbi_filter_pattern="Sales.*",
@@ -66,9 +60,6 @@ class TestMeasureConversionPipelineSchema:
             definition_name="test_conversion",
         )
 
-        assert schema.powerbi_tenant_id == "tenant123"
-        assert schema.powerbi_client_id == "client456"
-        assert schema.powerbi_client_secret == "secret789"
         assert schema.powerbi_info_table_name == "Custom Measures"
         assert schema.powerbi_include_hidden is True
         assert schema.powerbi_filter_pattern == "Sales.*"
@@ -627,17 +618,14 @@ class TestMeasureConversionPipelineTool:
         assert "Error" in result
         assert "YAML conversion failed" in result
 
-    @patch("src.services.converters.common.transformers.yaml.YAMLKPIParser")
-    def test_run_yaml_to_yaml_is_rejected_cleanly(self, mock_yaml_parser_class, tool):
-        """YAML -> YAML returns a clear error (the parser has no export_to_yaml)."""
-        mock_parser = Mock(spec=["parse_file"])
-        mock_yaml_parser_class.return_value = mock_parser
-        mock_parser.parse_file.return_value = Mock(kpis=[Mock()])
-
+    def test_yaml_is_not_an_outbound_format(self, tool):
+        """There is no YAML emitter, so the format is not advertised or accepted."""
+        assert "yaml" not in str(
+            MeasureConversionPipelineSchema.model_fields["outbound_format"].annotation
+        )
         self._set_default_config(tool, inbound_connector="yaml", outbound_format="yaml")
         result = tool._run(yaml_content="version: 0.1\nkpis: []")
-
-        assert result.startswith("Error: YAML -> YAML is not supported")
+        assert result.startswith("Error: Unsupported outbound_format 'yaml'")
 
     # ========== Format Output Tests ==========
 
@@ -878,3 +866,20 @@ class TestMeasureConversionPipelineTool:
             result = tool._run(execution_inputs={"dataset_id": "override_model"})
 
             assert "Error" not in result
+
+
+def test_unconfigured_inbound_connector_defaults_to_powerbi():
+    """A configuration holding inbound_connector=None used to fail with
+    "Unsupported inbound_connector 'None'" instead of applying the default."""
+    tool = MeasureConversionPipelineTool(
+        inbound_connector=None,
+        outbound_format=None,
+        powerbi_semantic_model_id="D",
+        powerbi_group_id="W",
+        powerbi_access_token="t",
+    )
+    with patch.object(tool._pipeline, "execute") as execute:
+        execute.return_value = {"success": False, "errors": ["stop"]}
+        result = tool.run()
+    assert "Unsupported" not in result
+    assert execute.call_args.kwargs["outbound_format"].value == "dax"

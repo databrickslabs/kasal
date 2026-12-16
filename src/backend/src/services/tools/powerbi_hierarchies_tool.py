@@ -26,7 +26,11 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.powerbi.fabric_definition import operation_location
 from src.services.powerbi.ids import semantic_model_definition_url
-from src.services.tools.base import BaseTool
+from src.services.tools.base import BaseTool, merge_tool_args
+from src.services.tools.powerbi_auth_utils import (
+    POWERBI_LOCKED_KEYS,
+    log_auth_summary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +130,7 @@ class PowerBIHierarchiesTool(BaseTool):
         execution_inputs = kwargs.get("execution_inputs", {})
 
         # Store config values
-        default_config = {
+        default_config: Dict[str, object] = {
             # Power BI Configuration
             "workspace_id": kwargs.get("workspace_id"),
             "dataset_id": kwargs.get("dataset_id"),
@@ -141,11 +145,11 @@ class PowerBIHierarchiesTool(BaseTool):
             # User OAuth token (alternative to Service Principal)
             "access_token": kwargs.get("access_token"),
             # Unity Catalog Target
-            "target_catalog": kwargs.get("target_catalog", "main"),
-            "target_schema": kwargs.get("target_schema", "default"),
-            # Output Options
-            "skip_system_tables": kwargs.get("skip_system_tables", True),
-            "include_hidden": kwargs.get("include_hidden", False),
+            "target_catalog": kwargs.get("target_catalog"),
+            "target_schema": kwargs.get("target_schema"),
+            # Output Options (defaults live in the args schema)
+            "skip_system_tables": kwargs.get("skip_system_tables"),
+            "include_hidden": kwargs.get("include_hidden"),
         }
 
         # DYNAMIC PARAMETER RESOLUTION
@@ -153,29 +157,10 @@ class PowerBIHierarchiesTool(BaseTool):
             logger.info(
                 f"[PowerBIHierarchiesTool.__init__] Instance {instance_id} - Resolving parameters from execution_inputs"
             )
-            resolved_config = {}
-            for key, value in default_config.items():
-                if isinstance(value, str) and "{" in value:
-                    import re
-
-                    placeholders = re.findall(r"\{(\w+)\}", value)
-                    if placeholders:
-                        resolved_value = value
-                        for placeholder in placeholders:
-                            if placeholder in execution_inputs:
-                                replacement = str(execution_inputs[placeholder])
-                                resolved_value = resolved_value.replace(
-                                    f"{{{placeholder}}}", replacement
-                                )
-                                logger.info(
-                                    f"[INIT RESOLUTION] Resolved {key}: {{{placeholder}}} → {replacement}"
-                                )
-                        resolved_config[key] = resolved_value
-                    else:
-                        resolved_config[key] = value
-                else:
-                    resolved_config[key] = value
-            default_config = resolved_config
+            default_config = {
+                key: self._resolve_parameter(value, execution_inputs)
+                for key, value in default_config.items()
+            }
 
         # Call parent __init__
         tool_kwargs = {k: v for k, v in kwargs.items() if k not in default_config}
@@ -255,41 +240,14 @@ class PowerBIHierarchiesTool(BaseTool):
                 if v is not None and not is_placeholder(v)
             }
 
-            # CRITICAL: Merge strategy for deterministic authentication
-            # - CREDENTIALS: Use pre-configured values (prevent agent placeholder overrides)
-            # - AUTH_METHOD: Use UI selection (deterministic, not auto-detected)
-            # - OTHER: Agent can override
-            credential_fields = [
-                "workspace_id",
-                "dataset_id",
-                "tenant_id",
-                "client_id",
-                "client_secret",
-                "username",
-                "password",
-                "access_token",
-            ]
-            selection_fields = ["auth_method"]  # User selection - must be deterministic
-
-            merged_kwargs: Dict[str, Any] = {}
-            for key in set(
-                list(self._default_config.keys()) + list(filtered_kwargs.keys())
-            ):
-                if key in credential_fields:
-                    # Credentials: use pre-configured value (protected from agent)
-                    merged_kwargs[key] = self._default_config.get(
-                        key, filtered_kwargs.get(key)
-                    )
-                elif key in selection_fields:
-                    # User selections: UI value takes precedence for deterministic behavior
-                    merged_kwargs[key] = self._default_config.get(
-                        key, filtered_kwargs.get(key)
-                    )
-                else:
-                    # Other fields: agent can override (filtered_kwargs takes precedence)
-                    merged_kwargs[key] = filtered_kwargs.get(
-                        key, self._default_config.get(key)
-                    )
+            # One precedence rule (merge_tool_args): argument > configuration >
+            # schema default; credentials and the workspace/dataset stay configured.
+            merged_kwargs = merge_tool_args(
+                filtered_kwargs,
+                self._default_config,
+                schema=self.args_schema,
+                locked=POWERBI_LOCKED_KEYS,
+            )
 
             # Dynamic parameter resolution
             if execution_inputs:
@@ -327,26 +285,7 @@ class PowerBIHierarchiesTool(BaseTool):
                 "access_token": merged_kwargs.get("access_token"),
             }
 
-            # DEBUG: Log what auth config is being used
-            logger.info("=" * 80)
-            logger.info("[PowerBIHierarchiesTool] AUTH CONFIG DEBUG")
-            logger.info("=" * 80)
-            logger.info(f"  tenant_id: {auth_config.get('tenant_id')}")
-            logger.info(f"  client_id: {auth_config.get('client_id')}")
-            logger.info(
-                f"  client_secret: {'set' if auth_config.get('client_secret') else 'None'}"
-            )
-            logger.info(f"  username set: {bool(auth_config.get('username'))}")
-            logger.info(
-                f"  password: {'set' if auth_config.get('password') else 'None'}"
-            )
-            logger.info(
-                f"  auth_method: {auth_config.get('auth_method')} (type: {type(auth_config.get('auth_method'))})"
-            )
-            logger.info(
-                f"  access_token: {'*' * 10 if auth_config.get('access_token') else 'None'}"
-            )
-            logger.info("=" * 80)
+            log_auth_summary("PowerBIHierarchiesTool", auth_config)
 
             # Validate required parameters
             if not workspace_id:

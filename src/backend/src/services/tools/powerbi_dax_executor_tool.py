@@ -17,8 +17,11 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.powerbi.http_retry import send_with_throttle_retry_async
 from src.services.powerbi.ids import execute_queries_url
-from src.services.tools.base import BaseTool
-from src.services.tools.powerbi_auth_utils import get_powerbi_access_token
+from src.services.tools.base import BaseTool, merge_tool_args
+from src.services.tools.powerbi_auth_utils import (
+    POWERBI_LOCKED_KEYS,
+    get_powerbi_access_token,
+)
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -35,6 +38,17 @@ def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
     from src.services.tools.async_bridge import DEFAULT_TIMEOUT, run_async_with_context
 
     return run_async_with_context(coro, timeout=DEFAULT_TIMEOUT)
+
+
+def _clean_column_name(column: str) -> str:
+    """The column's own name from a Power BI result header.
+
+    Headers come as ``[Table].[Column]``, ``Table[Column]`` / ``'Table'[Column]``
+    or ``[name]`` (a ROW / SUMMARIZECOLUMNS alias).
+    """
+    if column.endswith("]") and "[" in column:
+        return column[column.rindex("[") + 1 : -1]
+    return column
 
 
 class PowerBIDaxExecutorSchema(BaseModel):
@@ -107,17 +121,20 @@ class PowerBIDaxExecutorTool(BaseTool):
 
     async def _execute(self, kwargs: Dict[str, Any]) -> str:
         """Async execution: merge config, auth, execute DAX, format output."""
-        # Merge runtime kwargs with defaults (runtime kwargs take priority)
-        config = {
-            **self._default_config,
-            **{k: v for k, v in kwargs.items() if v is not None},
-        }
+        # One precedence rule (merge_tool_args): argument > configuration >
+        # schema default; credentials and the workspace/dataset stay configured.
+        config = merge_tool_args(
+            kwargs,
+            self._default_config,
+            schema=self.args_schema,
+            locked=POWERBI_LOCKED_KEYS,
+        )
 
-        workspace_id = config.get("workspace_id", "")
-        dataset_id = config.get("dataset_id", "")
-        dax_query = config.get("dax_query", "")
-        output_format = config.get("output_format", "markdown")
-        max_rows = int(config.get("max_rows", 1000))
+        workspace_id = config.get("workspace_id") or ""
+        dataset_id = config.get("dataset_id") or ""
+        dax_query = config.get("dax_query") or ""
+        output_format = config.get("output_format") or "markdown"
+        max_rows = int(config.get("max_rows") or 1000)
 
         if not workspace_id:
             return "Error: workspace_id is required."
@@ -230,16 +247,13 @@ class PowerBIDaxExecutorTool(BaseTool):
         if not columns:
             return "No columns returned."
 
-        # Clean column names (Power BI returns "[TableName].[ColumnName]" style)
-        clean_cols = [
-            c.split("].[")[-1].rstrip("]") if "].[" in c else c for c in columns
-        ]
+        clean_cols = [_clean_column_name(c) for c in columns]
 
         header = "| " + " | ".join(clean_cols) + " |"
         separator = "| " + " | ".join(["---"] * len(clean_cols)) + " |"
         data_rows = []
         for row in rows:
-            cells = [str(row.get(col, "")) for col in columns]
+            cells = ["" if row.get(col) is None else str(row[col]) for col in columns]
             data_rows.append("| " + " | ".join(cells) + " |")
 
         return "\n".join([header, separator] + data_rows)

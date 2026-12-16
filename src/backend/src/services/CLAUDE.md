@@ -61,6 +61,19 @@ old vendored `kasal_engine` package is gone), but it must not import a PATH
 package. A guardrail that imports `flow_builder` has stopped
 being usable from a chat turn, which is the whole reason these moved.
 
+**Tool arguments vs tool configuration — one rule.** `BaseTool.run` passes `_run`
+only the arguments the caller SET (`model_dump(exclude_unset=True)`); a schema
+default is not an argument. Combine arguments with the tool's stored config
+through `merge_tool_args` (`tools/base.py`): argument (not None) > configured
+value (not None) > schema default, with `locked=` keys (credentials,
+`auth_method`, the admin-configured workspace/dataset; see
+`POWERBI_LOCKED_KEYS`) keeping a configured value whatever the agent passes.
+Do not hand-roll `{**args, **config}` or `{**config, **args}`: the first let a
+config holding `report_id=None` erase the agent's report, the second let a
+schema default (`target_catalog="main"`) erase the configured target. Keep
+config defaults `None` so the schema default applies last. Rule for users:
+`src/docs/TOOLS.md` ("Arguments and configuration").
+
 ## Layering, and how it is enforced
 
     api  →  services  →  repositories  →  models

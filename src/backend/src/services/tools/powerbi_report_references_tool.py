@@ -32,7 +32,11 @@ from src.services.powerbi.visual_references import (
     visual_reference,
     visual_type_of,
 )
-from src.services.tools.base import BaseTool
+from src.services.tools.base import BaseTool, merge_tool_args
+from src.services.tools.powerbi_auth_utils import (
+    POWERBI_LOCKED_KEYS,
+    log_auth_summary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,11 +159,9 @@ class PowerBIReportReferencesTool(BaseTool):
             "auth_method": get_filtered_value("auth_method"),
             "access_token": get_filtered_value("access_token"),
             # Output options
-            "output_format": get_filtered_value("output_format", "markdown"),
-            "include_visual_details": get_filtered_value(
-                "include_visual_details", True
-            ),
-            "group_by": get_filtered_value("group_by", "page"),
+            "output_format": get_filtered_value("output_format"),
+            "include_visual_details": get_filtered_value("include_visual_details"),
+            "group_by": get_filtered_value("group_by"),
             "mode": get_filtered_value("mode", "static"),
         }
 
@@ -235,17 +237,17 @@ class PowerBIReportReferencesTool(BaseTool):
                 if v is not None and not is_placeholder(v)
             }
 
-            # Log what was filtered
-            filtered_out = {
-                k: v for k, v in kwargs.items() if v is not None and is_placeholder(v)
-            }
-            if filtered_out:
-                logger.info(
-                    f"[PowerBIReportReferencesTool] Filtered out placeholder kwargs: {list(filtered_out.keys())}"
-                )
+            if dropped := [k for k, v in kwargs.items() if is_placeholder(v)]:
+                logger.info("[PowerBIReportReferencesTool] placeholders: %s", dropped)
 
-            # Merge with defaults - IMPORTANT: default_config must be second to override agent's values
-            merged_kwargs = {**filtered_kwargs, **self._default_config}
+            # One precedence rule (merge_tool_args): argument > configuration >
+            # schema default; credentials and the workspace/dataset stay configured.
+            merged_kwargs = merge_tool_args(
+                filtered_kwargs,
+                self._default_config,
+                schema=self.args_schema,
+                locked=POWERBI_LOCKED_KEYS,
+            )
 
             # Resolve dynamic parameters
             if execution_inputs:
@@ -272,56 +274,7 @@ class PowerBIReportReferencesTool(BaseTool):
                 "access_token": merged_kwargs.get("access_token"),
             }
 
-            # DEBUG: Log auth config being used
-            logger.info("=" * 80)
-            logger.info("[PowerBIReportReferencesTool] AUTH CONFIG DEBUG")
-            logger.info("=" * 80)
-            logger.info(f"  tenant_id: {auth_config.get('tenant_id')}")
-            logger.info(f"  client_id: {auth_config.get('client_id')}")
-            logger.info(
-                f"  client_secret: {'set' if auth_config.get('client_secret') else 'None'}"
-            )
-            logger.info(f"  username set: {bool(auth_config.get('username'))}")
-            logger.info(
-                f"  password: {'set' if auth_config.get('password') else 'None'}"
-            )
-            logger.info(
-                f"  auth_method: {auth_config.get('auth_method')} (type: {type(auth_config.get('auth_method'))})"
-            )
-            logger.info(
-                f"  access_token: {'*' * 10 if auth_config.get('access_token') else 'None'}"
-            )
-            logger.info("=" * 80)
-
-            # Log which authentication method will be used (auto-detect if not specified)
-            detected_auth_method = auth_config.get("auth_method")
-            if not detected_auth_method:
-                # Replicate AadService._determine_auth_method() logic
-                if auth_config.get("access_token"):
-                    detected_auth_method = "user_oauth (pre-obtained token)"
-                elif (
-                    auth_config.get("client_id")
-                    and auth_config.get("client_secret")
-                    and auth_config.get("tenant_id")
-                ):
-                    detected_auth_method = "service_principal (auto-detected)"
-                elif (
-                    auth_config.get("username")
-                    and auth_config.get("password")
-                    and auth_config.get("client_id")
-                    and auth_config.get("tenant_id")
-                ):
-                    detected_auth_method = "service_account (auto-detected)"
-                else:
-                    detected_auth_method = "UNKNOWN - insufficient credentials"
-
-            logger.info("=" * 80)
-            logger.info(
-                "[PowerBIReportReferencesTool] 🔑 AUTHENTICATION METHOD DETECTION"
-            )
-            logger.info("=" * 80)
-            logger.info(f"  Detected auth method: {detected_auth_method}")
-            logger.info("=" * 80)
+            log_auth_summary("PowerBIReportReferencesTool", auth_config)
 
             # Helper to check for unresolved placeholders
             def has_unresolved_placeholder(value: Any) -> bool:
@@ -432,8 +385,8 @@ class PowerBIReportReferencesTool(BaseTool):
         # Step 2: Determine which reports to analyze
         reports_to_analyze: List[Dict[str, Any]] = []
 
-        if dataset_id:
-            # Discover all reports using this dataset
+        if dataset_id and not report_id:
+            # Discover all reports using this dataset (a requested report wins)
             logger.info(f"Discovering reports using dataset {dataset_id}")
             all_reports = await self._list_workspace_reports(workspace_id, token)
 
@@ -498,11 +451,8 @@ class PowerBIReportReferencesTool(BaseTool):
                     )
                     continue
 
-                # Log all paths for debugging
                 all_paths = [p.get("path", "") for p in report_parts]
-                logger.info(
-                    f"[Report {rname}] Definition has {len(report_parts)} parts: {all_paths}"
-                )
+                logger.info("[Report %s] definition parts: %s", rname, all_paths)
 
                 # Parse report structure
                 parsed_report_info = self._parse_report_info(report_parts)
@@ -588,10 +538,12 @@ class PowerBIReportReferencesTool(BaseTool):
         return f"https://app.powerbi.com/groups/{workspace_id}/reports/{report_id}"
 
     def _build_page_url(self, workspace_id: str, report_id: str, page_id: str) -> str:
-        """Build the Power BI report page URL."""
-        if page_id:
-            return f"https://app.powerbi.com/groups/{workspace_id}/reports/{report_id}/ReportSection{page_id}"
-        return f"https://app.powerbi.com/groups/{workspace_id}/reports/{report_id}"
+        """Build the Power BI report page URL (a classic page name has the prefix)."""
+        url = self._build_report_url(workspace_id, report_id)
+        if not page_id:
+            return url
+        prefix = "" if page_id.startswith("ReportSection") else "ReportSection"
+        return f"{url}/{prefix}{page_id}"
 
     async def _list_workspace_reports(
         self,
@@ -635,14 +587,20 @@ class PowerBIReportReferencesTool(BaseTool):
         """
         url = f"https://api.fabric.microsoft.com/v1/workspaces/{workspace_id}/reports/{report_id}/getDefinition"
         try:
-            parts, used_legacy = await asyncio.to_thread(fetch_report_parts, url, access_token)
+            parts, used_legacy = await asyncio.to_thread(
+                fetch_report_parts, url, access_token
+            )
         except (OSError, ValueError, RuntimeError) as e:
             logger.error("Error fetching report definition for %s: %s", report_id, e)
             return []
         if used_legacy:
-            logger.warning("Report %s: legacy definition converted to PBIR parts", report_id)
+            logger.warning(
+                "Report %s: legacy definition converted to PBIR parts", report_id
+            )
         if not parts:
-            logger.warning("Report definition returned no parts for report %s", report_id)
+            logger.warning(
+                "Report definition returned no parts for report %s", report_id
+            )
         return parts
 
     def _parse_report_info(self, report_parts: List[Dict[str, Any]]) -> Dict[str, Any]:

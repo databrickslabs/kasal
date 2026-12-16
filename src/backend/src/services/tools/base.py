@@ -18,7 +18,7 @@ import re
 import threading
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from inspect import Parameter, signature
 from typing import Any
 
@@ -101,7 +101,48 @@ def build_schema_hint(args_schema: type[BaseModel]) -> str:
     return f" Expected arguments: {', '.join(parts)}."
 
 
-def _default_cache_function(_args: Any = None, _result: Any = None) -> bool:
+#: The keyword arguments of one tool call, as ``_run`` receives them.
+ToolArgs = dict[str, Any]
+
+
+def merge_tool_args(
+    run_args: Mapping[str, object],
+    config: Mapping[str, object],
+    *,
+    schema: type[BaseModel] | None = None,
+    locked: Iterable[str] = (),
+) -> ToolArgs:
+    """The effective arguments of one tool call — the same rule for every tool.
+
+    Per key: an argument passed to this call (not None) wins, then the value
+    configured on the tool (task/tool config, not None and not ``""``: the seeded
+    configurations hold ``""`` for "not set"), then the schema default.
+    ``locked`` keys — credentials and the targets an admin configured (workspace,
+    dataset) — keep the configured value whenever one is set; an argument is used
+    for them only when nothing is configured.
+
+    ``BaseTool.run`` passes only the arguments the caller actually set, so a schema
+    default never reaches ``run_args`` and cannot displace a configured value.
+    """
+    locked_keys = set(locked)
+    configured = {k: v for k, v in config.items() if v is not None and v != ""}
+    merged: ToolArgs = {}
+    if schema is not None:
+        for name, field in schema.model_fields.items():
+            if not field.is_required():
+                merged[name] = field.get_default(call_default_factory=True)
+    for key, value in config.items():
+        if key in configured or key not in merged:
+            merged[key] = value
+    for key, value in run_args.items():
+        if value is None:
+            merged.setdefault(key, None)
+        elif key not in locked_keys or key not in configured:
+            merged[key] = value
+    return merged
+
+
+def _default_cache_function(_args: object = None, _result: object = None) -> bool:
     return True
 
 
@@ -355,10 +396,18 @@ class BaseTool(BaseModel, ABC):
         super().model_post_init(__context)
 
     def _validate_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        """Validate (and coerce) keyword arguments against args_schema."""
+        """Validate (and coerce) keyword arguments against args_schema.
+
+        Returns only the arguments the caller SET: a schema default is not an
+        argument, and passing it on would let it displace a value configured on
+        the tool (see ``merge_tool_args``). Signature defaults of ``_run`` and
+        ``merge_tool_args(schema=...)`` apply the defaults where they are read.
+        """
         if self.args_schema is not None and self.args_schema.model_fields:
             try:
-                return self.args_schema.model_validate(kwargs).model_dump()
+                return self.args_schema.model_validate(kwargs).model_dump(
+                    exclude_unset=True
+                )
             except Exception as e:
                 hint = build_schema_hint(self.args_schema)
                 raise ValueError(

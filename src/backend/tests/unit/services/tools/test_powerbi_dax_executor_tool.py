@@ -325,11 +325,36 @@ class TestDaxExecutorThrottling:
         # Only the retry module's sleep: a global asyncio.sleep patch also catches
         # unrelated awaits on a busy worker, which made assert_awaited_once flaky.
         sleep = AsyncMock()
-        with patch("httpx.AsyncClient.post", new=AsyncMock(side_effect=[throttled, ok])) as post, \
-                patch.object(http_retry, "asyncio", SimpleNamespace(sleep=sleep)):
+        with (
+            patch(
+                "httpx.AsyncClient.post", new=AsyncMock(side_effect=[throttled, ok])
+            ) as post,
+            patch.object(http_retry, "asyncio", SimpleNamespace(sleep=sleep)),
+        ):
             tool = PowerBIDaxExecutorTool()
-            result = asyncio.run(tool._execute_dax_query("ws", "ds", "tok", "EVALUATE {1}"))
+            result = asyncio.run(
+                tool._execute_dax_query("ws", "ds", "tok", "EVALUATE {1}")
+            )
 
         assert result["success"] is True
         assert post.await_count == 2
         sleep.assert_awaited_once_with(3.0)
+
+
+class TestDaxExecutorTableFormatting:
+    """Column headers come back as [T].[C], T[C] or [name]; nulls are empty cells."""
+
+    def test_headers_are_cleaned_and_nulls_are_empty(self):
+        from src.services.tools.powerbi_dax_executor_tool import PowerBIDaxExecutorTool
+
+        cols = [
+            "[tgt]",
+            "C_Dim_Geography[business_unit]",
+            "[Sales].[Amount]",
+            "'Dim X'[y]",
+        ]
+        rows = [dict(zip(cols, [None, "BU1", 3, "a"]))]
+        out = PowerBIDaxExecutorTool()._format_output(rows, cols, "markdown")
+        header, _sep, row = out.splitlines()
+        assert header == "| tgt | business_unit | Amount | y |"
+        assert row == "|  | BU1 | 3 | a |"
