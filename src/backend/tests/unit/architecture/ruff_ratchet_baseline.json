@@ -189,7 +189,7 @@
   "src/services/agent_builder/crew_preparation.py::G004": 53,
   "src/services/agent_builder/crew_preparation.py::TRY400": 2,
   "src/services/agent_builder/execution_runner.py::BLE001": 6,
-  "src/services/agent_builder/execution_runner.py::G004": 27,
+  "src/services/agent_builder/execution_runner.py::G004": 25,
   "src/services/agent_builder/execution_runner.py::S110": 2,
   "src/services/agent_builder/execution_runner.py::TRY400": 6,
   "src/services/agent_builder/process_executor.py::BLE001": 51,
