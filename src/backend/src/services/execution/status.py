@@ -157,7 +157,8 @@ class ExecutionStatusService:
                 # Prepare complete update data with all fields
                 update_data: Dict[str, Any] = {
                     "status": status,
-                    "error": message,  # Changed from "message" to "error" to match the database column
+                    # The message column is "error": a COMPLETED run has none (m3).
+                    "error": None if status.upper() == "COMPLETED" else message,
                 }
 
                 # Add result if provided - properly handle JSON serialization
@@ -230,9 +231,6 @@ class ExecutionStatusService:
                 )
 
                 # Call the repository update method using the integer record_id
-                logger.debug(
-                    f"[ExecutionStatusService] Calling repo.update_execution for record_id: {record_id} with status: {status}"
-                )
                 updated_execution = await repo.update_execution(
                     execution_id=record_id, data=update_data  # Use the integer ID here
                 )

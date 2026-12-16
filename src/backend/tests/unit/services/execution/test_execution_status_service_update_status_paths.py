@@ -39,7 +39,20 @@ async def test_update_status_not_found_returns_false(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_update_status_success_with_result_and_terminal_status(monkeypatch):
+@pytest.mark.parametrize(
+    "status, stored_error",
+    [
+        # A finished run's success text is not an error (it used to be stored
+        # as one: "CrewAI execution completed successfully").
+        ("COMPLETED", None),
+        ("FAILED", "done"),
+        # A non-terminal message ("Queued: ...") still rides in the column.
+        ("PENDING", "done"),
+    ],
+)
+async def test_update_status_success_with_result_and_terminal_status(
+    monkeypatch, status, stored_error
+):
     from src.services.execution import status as module
 
     updated_calls = {}
@@ -76,16 +89,16 @@ async def test_update_status_success_with_result_and_terminal_status(monkeypatch
     monkeypatch.setattr(module, "execute_db_operation_smart", fake_exec, raising=True)
 
     ok = await Svc.update_status(
-        job_id="jid", status="COMPLETED", message="done", result={"x": 1}
+        job_id="jid", status=status, message="done", result={"x": 1}
     )
     assert ok is True
     # Verify we passed the integer id and included result and completed_at
     eid, data = updated_calls["args"]
     assert eid == 42
-    assert data["status"] == "COMPLETED"
-    assert data["error"] == "done"
+    assert data["status"] == status
+    assert data["error"] == stored_error
     assert data["result"] == {"x": 1}
-    assert "completed_at" in data
+    assert ("completed_at" in data) is (status != "PENDING")
 
 
 @pytest.mark.asyncio
