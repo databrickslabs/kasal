@@ -15,7 +15,7 @@ Two rules, applied before the run exists:
 """
 
 import re
-from typing import Any, Dict, Iterable, List, Mapping
+from typing import Dict, Iterable, List, Mapping
 
 from src.core.exceptions import BadRequestError
 
@@ -32,8 +32,8 @@ FREE_TEXT_KEY = "request"
 
 
 def crew_placeholders(
-    agents_yaml: Mapping[str, Mapping[str, Any]],
-    tasks_yaml: Mapping[str, Mapping[str, Any]],
+    agents_yaml: Mapping[str, Mapping[str, object]],
+    tasks_yaml: Mapping[str, Mapping[str, object]],
 ) -> List[str]:
     """Every placeholder the crew's agents and tasks read, in first-seen order."""
     names: Dict[str, None] = {}
@@ -45,15 +45,16 @@ def crew_placeholders(
     return list(names)
 
 
-def _texts(entry: Mapping[str, Any], fields: Iterable[str]) -> Iterable[str]:
+def _texts(entry: Mapping[str, object], fields: Iterable[str]) -> Iterable[str]:
     if not isinstance(entry, Mapping):
         return []
-    return [entry[f] for f in fields if isinstance(entry.get(f), str)]
+    values = [entry.get(f) for f in fields]
+    return [v for v in values if isinstance(v, str)]
 
 
 def fit_inputs(
-    name: str, inputs: Mapping[str, Any], placeholders: List[str]
-) -> Dict[str, Any]:
+    name: str, inputs: Mapping[str, object], placeholders: List[str]
+) -> Dict[str, object]:
     """``inputs`` with a free-text ``request`` moved to the crew's one open placeholder.
 
     Raises ``BadRequestError`` when a placeholder is left without a value.
