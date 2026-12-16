@@ -138,9 +138,9 @@ class TestPowerBIReportReferencesToolInit:
         assert hasattr(tool, "_instance_id")
         assert len(tool._instance_id) == 8
 
-    def test_output_format_default_in_config(self):
+    def test_unconfigured_output_format_is_left_to_the_schema_default(self):
         tool = PowerBIReportReferencesTool()
-        assert tool._default_config["output_format"] == "markdown"
+        assert tool._default_config["output_format"] is None
 
 
 # ===========================================================================
