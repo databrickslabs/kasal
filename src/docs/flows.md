@@ -396,6 +396,14 @@ gate requires `checkpoint: true` on the edge. The resumed part of the flow (or,
 on a retry, the re-run crew) uses the access token of the person who answered
 the gate, when their request carries one.
 
+The resume reuses the paused run's execution id, and the status reads
+`WAITING_FOR_APPROVAL` a few seconds before the paused run's server side has
+released its run slot (it still drains the run's events and logs). An approval
+in that window — the SDK approves as soon as it sees the status, a quick user
+can too — does not fail any more: the relaunch takes the slot over, waiting up
+to two minutes for the paused run to release it, so only one process ever runs
+under the id. A checkpoint resume is a new execution and takes no one's slot.
+
 ## Conversations across turns
 
 By default a flow answers one request and forgets. A flow whose state block

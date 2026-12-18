@@ -35,6 +35,31 @@ _RECON_KEYS = ("pct_aligned", "classification", "cells_total", "periods_failing"
 def _map(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
+def _check_answer(key: str, out: dict[str, object]) -> dict[str, object]:
+    """The deployer's check of one view: its status and the measures that do not run.
+
+    The deployer's check mode answers under ``results`` (``{view key: report}``), never
+    ``check_results`` / ``deployment_results``, which the workbench read: ``results`` was
+    always null and a failing measure was only a count.
+    """
+    report = _map(_map(out.get("results")).get(key))
+    per = _map(report.get("per_measure"))
+    by_status: dict[str, list[str]] = {}
+    for name, entry in per.items():
+        by_status.setdefault(str(_map(entry).get("status")), []).append(str(name))
+    return {
+        "view": key,
+        "check": out.get("summary"),
+        "status": report.get("status") or out.get("error"),
+        "failing_measures": {
+            m: str(_map(per[m]).get("error") or "")[:300] for m in sorted(by_status.get("fail", []))
+        },
+        "not_checked_measures": sorted(by_status.get("not_checked", [])),
+        "slow_measures": sorted(by_status.get("slow", [])),
+        "results": report or None,
+    }
+
+
 _ACTIONS = (
     "overview", "gaps", "show", "set_measure", "remove_measure", "deploy", "check",
     "reconcile", "classify", "report", "export",
@@ -173,7 +198,8 @@ class UCMVWorkbenchTool(BaseTool):
         if not v.mapping.get("measures"):
             raise edits.EditError("this view has no reconciliation mapping; set pbi_measure on set_measure first")
         fqn = self._fqn(v.key)
-        mapping = edits.rebind_mapping(v.mapping, fqn)
+        model = {"dataset_id": self._cfg("dataset_id"), "workspace_id": self._cfg("workspace_id")}
+        mapping = bench.reconciliation_mapping(v.key, fqn, model)
         ctor = {dst: self._cfg(src) for src, dst in _PBI_KEYS.items() if self._cfg(src)}
         statistics_only = self._cfg("statistics_only")
         ctor["statistics_only"] = True if statistics_only is None else bool(statistics_only)
@@ -244,7 +270,7 @@ class UCMVWorkbenchTool(BaseTool):
         out = self._deploy(bench, view, mode="check" if action == "check" else None)
         v = bench.view(view)
         if action == "check":
-            return {"view": v.key, "check": out.get("summary"), "results": out.get("check_results") or out.get("deployment_results")}
+            return _check_answer(v.key, out)
         result = _map(_map(out.get("deployment_results")).get(v.key))
         status = str(result.get("status") or out.get("error") or "unknown")
         message = str(result.get("message") or "")

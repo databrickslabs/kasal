@@ -7,8 +7,12 @@ Every measure on either side ends up in exactly one bucket:
   legacy_unverified  matched, but the deployed measure predates fingerprinting —
                      handed to the (optional) semantic check, which re-labels it
                      ``possibly_changed`` or ``unchanged_llm``
-  new_in_pbi         in PBI, not in any deployed view, and its fact table maps to
-                     one of the views being monitored
+  new_in_pbi         in PBI, not in any deployed view, and its PRIMARY fact table
+                     maps to one of the views being monitored
+  recorded_untranslatable
+                     in PBI, not deployed as itself, but a monitored view records
+                     it (its ``Untranslatable:`` list, or SWITCH branch measures) —
+                     not re-translated; a DAX change to it is not detected
   unassigned         in PBI, not deployed, and no monitored view hosts its fact
   removed_from_pbi   deployed, tagged as coming from PBI, but PBI no longer has it
                      (flagged only — the baseline keeps it)
@@ -19,7 +23,10 @@ Every measure on either side ends up in exactly one bucket:
 from dataclasses import dataclass, field
 from typing import Optional
 
-from src.services.tools.metric_view_utils.drift.fingerprint import dax_fingerprint
+from src.services.tools.metric_view_utils.drift.fingerprint import (
+    dax_fingerprint,
+    dax_fingerprint_forms,
+)
 from src.services.tools.metric_view_utils.drift.matcher import (
     BaselineMeasure,
     MatchResult,
@@ -33,6 +40,7 @@ POSSIBLY_CHANGED = "possibly_changed"
 UNCHANGED_LLM = "unchanged_llm"
 NEW = "new_in_pbi"
 UNASSIGNED = "unassigned"
+RECORDED = "recorded_untranslatable"
 REMOVED = "removed_from_pbi"
 BASELINE_ONLY = "baseline_only"
 
@@ -68,20 +76,32 @@ def classify(match: MatchResult, pbi: list[PbiMeasure]) -> list[MeasureDrift]:
     for original, hits in match.matched.items():
         p = by_name[original]
         current_fp = dax_fingerprint(p.dax)
+        accepted = dax_fingerprint_forms(p.dax)
         for b in hits:
-            out.append(_matched_drift(p, b, current_fp))
+            out.append(_matched_drift(p, b, current_fp, accepted))
 
     for p in match.unmatched_pbi:
-        view = next(
-            (match.fact_to_view[f] for f in p.allocations if f in match.fact_to_view),
-            None,
-        )
+        view = match.fact_to_view.get(p.primary) if p.primary else None
+        recorded = match.recorded.get(p.original_name.lower())
+        if recorded and view in (None, recorded[0]):
+            out.append(
+                MeasureDrift(
+                    status=RECORDED,
+                    original_name=p.original_name,
+                    view=recorded[0],
+                    current_dax=p.dax,
+                    current_fingerprint=dax_fingerprint(p.dax) or None,
+                    allocations=p.allocations,
+                    note=recorded[1],
+                )
+            )
+            continue
         if not p.dax.strip():
             note = "PBI returned no DAX for this measure — cannot translate"
         elif view is None:
             note = (
                 "its fact table ("
-                + (", ".join(p.allocations) or "unknown")
+                + (p.primary or "unknown")
                 + ") is not one of the monitored metric views"
             )
         else:
@@ -119,9 +139,11 @@ def classify(match: MatchResult, pbi: list[PbiMeasure]) -> list[MeasureDrift]:
     return out
 
 
-def _matched_drift(p: PbiMeasure, b: BaselineMeasure, current_fp: str) -> MeasureDrift:
+def _matched_drift(
+    p: PbiMeasure, b: BaselineMeasure, current_fp: str, accepted: set[str]
+) -> MeasureDrift:
     if b.fingerprint:
-        status = UNCHANGED if b.fingerprint == current_fp else CHANGED
+        status = UNCHANGED if b.fingerprint in accepted else CHANGED
     else:
         status = LEGACY
     return MeasureDrift(

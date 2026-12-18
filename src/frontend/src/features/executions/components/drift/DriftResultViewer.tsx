@@ -173,6 +173,7 @@ const DriftResultViewer: React.FC<{ result: DriftResult }> = ({ result }) => {
         <Tile value={s.measures_updated} label="Updated in proposal" color="warning.main" />
         <Tile value={s.removed_from_pbi} label="Removed in PBI" color="error.main" title="Flagged only — kept in the view" />
         <Tile value={s.unassigned} label="Unassigned" title="New measures whose fact table is not monitored" />
+        <Tile value={s.recorded_untranslatable} label="Recorded, not deployed" title="Untranslatable or SWITCH-decomposed measures the view records; not re-translated" />
         <Tile value={s.unchanged} label="Unchanged" />
       </Box>
 

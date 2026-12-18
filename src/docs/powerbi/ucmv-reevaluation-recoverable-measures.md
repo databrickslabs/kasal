@@ -54,9 +54,12 @@ replaces it (and we record it going forward).
   disconnected-slicer dispatch) from *expressible* (fixed-LOD/ALLEXCEPT,
   group-then-aggregate/SUMMARIZE, top-N/TOPN, distinct-count, complex-DAX). Retry the
   expressible buckets; skip the impossible ones by default (`include_impossible` opt-in).
-- **Deterministic-first** — run `translate(..., trivial_only=True)` first; only escalate
-  to the LLM path when explicitly enabled (`use_llm`), so a scheduled sweep across many
-  datasets doesn't silently burn tokens.
+- **Deterministic only** — retry with `translate(..., trivial_only=False)`, the rule set the
+  generator uses with its LLM off. The sweep makes no LLM call, so a scheduled sweep across
+  many datasets costs no tokens. A measure only the LLM can translate is recovered by
+  re-running the UC Metric View Generator: its LLM step needs the view's columns and joins,
+  which a stored `untranslatable_items` row does not carry. (An earlier `use_llm` option was
+  removed: it never called an LLM, it only switched between the fast path and the full rules.)
 - **Impact ordering** — sort by `referenced_by` desc so high-dependency measures surface
   first.
 - **Suppression via review annotations** — the "Not transpiled" review panel already
@@ -80,7 +83,7 @@ happens through the existing UCMV routes, human-triggered.
   `_categorize_untranslatable`'s buckets.
 - `is_retryable(item, include_impossible=False)` — category + annotation suppression.
 - `reevaluate_measures(untranslatable_items, config, *, review=None,
-  include_impossible=False, use_llm=False, limit=None)` →
+  include_impossible=False, limit=None)` →
   `{newly_translatable: [...], still_failing: [...], skipped: [...], counts: {...}}`.
   Builds one `DAXTranslator(config)` from the stored `proposed_config` and calls
   `translate()` per previously-failed measure; a non-empty `sql_expr` = recovered.
@@ -121,8 +124,8 @@ existing UCMV/Validator viewers. Read-only proposal.
 
 ## Known limitations
 
-- **Cost**: escalating to the LLM path per retried measure costs tokens; that is why
-  `use_llm` is opt-in and the category gate exists.
+- **No LLM retry**: the sweep is deterministic. Measures the original run sent to the LLM
+  are recovered only if today's rules handle them; otherwise re-run the generator.
 - **Stale `proposed_config`**: if the underlying UC tables changed since the original
   run, recovered SQL may not validate — the report is a *proposal*, and re-transpiling
   through the normal route re-validates.

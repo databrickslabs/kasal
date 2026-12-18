@@ -115,21 +115,23 @@ export const useKnowledgeConfigStore = create<KnowledgeConfigState>()(
   }))
 );
 
-// Auto-refresh configuration periodically
-let refreshInterval: NodeJS.Timeout | null = null;
+// The configuration is read when something first needs it, then again when a
+// configuration screen saves one (the events below), and when the window regains
+// focus once the last read is older than FOCUS_RECHECK_MS. There is no timer: a
+// 30-second poll sent the same two GETs (/databricks/config and
+// /memory-backend/configs/effective) about 120 times an hour per open session.
+const FOCUS_RECHECK_MS = 5 * 60 * 1000;
 
-// Start auto-refresh when first subscriber connects
+let firstCheckStarted = false;
+
+// Start the first check when the flag first changes, as before; later changes
+// do not start another.
 useKnowledgeConfigStore.subscribe(
   (state) => state.isMemoryBackendConfigured,
   () => {
-    if (!refreshInterval) {
-      // Check configuration immediately
+    if (!firstCheckStarted) {
+      firstCheckStarted = true;
       useKnowledgeConfigStore.getState().checkConfiguration();
-
-      // Then check every 30 seconds
-      refreshInterval = setInterval(() => {
-        useKnowledgeConfigStore.getState().checkConfiguration();
-      }, 30000);
     }
   }
 );
@@ -147,6 +149,9 @@ if (typeof window !== 'undefined') {
 
   // Listen for focus events to refresh when user comes back to the tab
   window.addEventListener('focus', () => {
-    useKnowledgeConfigStore.getState().checkConfiguration();
+    const { lastChecked } = useKnowledgeConfigStore.getState();
+    if (Date.now() - lastChecked >= FOCUS_RECHECK_MS) {
+      useKnowledgeConfigStore.getState().checkConfiguration();
+    }
   });
 }

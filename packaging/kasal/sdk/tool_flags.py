@@ -8,7 +8,8 @@ A tool that could do its work, but not all of it, says so in its answer:
                to ``result.json`` under ``tool_warnings``.
 ``degraded``   a list of names. Inputs the tool could not read although the
                model has them (the Pipeline Config Generator names
-               ``table_sources`` when no table's Power Query could be read).
+               ``table_sources`` when no table's Power Query could be read,
+               ``model_definition`` when its TMDL kept failing).
                What the tool built from the rest is not a result of the whole
                model, so **a run with a degraded answer did not succeed**: its
                status is ``FAILED``, so the last successful outputs of its folder

@@ -77,7 +77,7 @@ export interface ConversionHistoryFilter {
   execution_id?: string;
   limit?: number;
   offset?: number;
-  /** false: rows come back without output_data (YAML/SQL/config payloads); fetch one with getHistory. */
+  /** Lean by default: rows come back without output_data. Pass true to include it. */
   include_output_data?: boolean;
 }
 
@@ -86,6 +86,20 @@ export interface ConversionHistoryListResponse {
   count: number;
   limit: number;
   offset: number;
+}
+
+/** The newest row of a run, optionally only one that carries output. */
+export interface ConversionHistoryLatestWithOutputFilter {
+  execution_id: string;
+  target_format?: string;
+  /** Top-level output keys; the newest row where any is non-empty. Omit for the newest row. */
+  has_output?: string[];
+  /** Top-level output keys to return. Omit for the whole output_data. */
+  output_fields?: string[];
+  /** false drops input_data (large measure/DAX payloads) from the row. Default true. */
+  include_input_data?: boolean;
+  /** Top-level input_data keys to return. Omit for the whole input_data. */
+  input_fields?: string[];
 }
 
 export interface ConversionStatistics {

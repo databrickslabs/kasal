@@ -6,7 +6,7 @@ and the flow_runner_service now located in the crewai engine folder.
 """
 
 import uuid
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,45 @@ from src.services.flow_builder.flow_runner_service import FlowRunnerService
 
 # Initialize flow-specific logger
 logger = LoggerManager.get_instance().flow
+
+
+def _engine_flow_config(
+    config: Mapping[str, object],
+    *,
+    flow_id: Optional[str],
+    run_name: Optional[str],
+    resume: Tuple[Optional[str], Optional[int], Optional[int]],
+) -> Dict[str, object]:
+    """The flow config handed to the engine, rebuilt from ``config``.
+
+    This is a WHITELIST — it rebuilds the config rather than forwarding it — so
+    a key not named here never reaches the flow. Two drops it caused:
+
+    * ``session_id`` and ``user_message``, what makes a run a TURN (the flow
+      derives its checkpoint lineage from the session and chooses the crew the
+      turn needs from the message): every turn restored no state and re-ran the
+      whole graph;
+    * ``run_timeout_seconds``, the run's own wall-clock limit (``timeout_minutes``
+      of a headless run): the run's deadline fell back to the server default and
+      each crew of the flow stopped at 40 minutes (``execution/run_timeout.py``).
+    """
+    flow_uuid, execution_id, crew_sequence = resume
+    return {
+        "flow_id": flow_id,
+        "run_name": run_name,
+        "nodes": config.get("nodes", []),
+        "edges": config.get("edges", []),
+        "flow_config": config.get("flow_config", {}),
+        "inputs": config.get("inputs", {}),
+        "model": config.get("model"),
+        # Checkpoint resume parameters
+        "resume_from_flow_uuid": flow_uuid,
+        "resume_from_execution_id": execution_id,
+        "resume_from_crew_sequence": crew_sequence,
+        "session_id": config.get("session_id"),
+        "user_message": config.get("user_message"),
+        "run_timeout_seconds": config.get("run_timeout_seconds"),
+    }
 
 
 class KasalFlowService:
@@ -206,34 +245,16 @@ class KasalFlowService:
             if not engine:
                 raise ValueError("Failed to get CrewAI engine")
 
-            # Prepare flow config for engine
-            flow_config = {
-                "flow_id": str(flow_id) if flow_id else None,
-                "run_name": run_name,
-                "nodes": config.get("nodes", []) if config else [],
-                "edges": config.get("edges", []) if config else [],
-                "flow_config": config.get("flow_config", {}) if config else {},
-                "inputs": config.get("inputs", {}) if config else {},
-                "model": config.get("model") if config else None,
-                # Checkpoint resume parameters
-                "resume_from_flow_uuid": resume_from_flow_uuid,
-                "resume_from_execution_id": resume_from_execution_id,
-                "resume_from_crew_sequence": resume_from_crew_sequence,
-                # What makes a run a TURN rather than a fresh start: the
-                # conversation it belongs to, and the line that opened it. The
-                # flow derives its checkpoint lineage from the session, and
-                # chooses which crew the turn needs from the message.
-                #
-                # This dict is a WHITELIST — it rebuilds the config rather than
-                # forwarding it — and both fields were missing from it. They
-                # arrived here intact (the `config keys` line logged above lists
-                # them) and were dropped one hop before the flow could read
-                # them, so every turn restored no state, selected no outcome and
-                # re-ran the whole graph. Anything else a turn needs has to be
-                # added here too; nothing reaches the flow by default.
-                "session_id": config.get("session_id") if config else None,
-                "user_message": config.get("user_message") if config else None,
-            }
+            flow_config = _engine_flow_config(
+                config or {},
+                flow_id=str(flow_id) if flow_id else None,
+                run_name=run_name,
+                resume=(
+                    resume_from_flow_uuid,
+                    resume_from_execution_id,
+                    resume_from_crew_sequence,
+                ),
+            )
 
             # Add group_context to config if provided
             if group_context:

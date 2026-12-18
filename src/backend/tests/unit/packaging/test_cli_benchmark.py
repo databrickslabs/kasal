@@ -480,14 +480,18 @@ def test_the_template_has_the_two_benchmark_runs_and_still_validates(
     assert code_of(["init", str(tmp_path / "project")]) == 0
     path = tmp_path / "project" / "kasal.yml"
 
+    # benchmark_deploy is a real deploy, so validation wants a warehouse in the scaffold.
+    path.write_text(path.read_text().replace('warehouse_id: ""', 'warehouse_id: "wh-test"'))
+
     assert code_of(["validate", "-f", str(path)]) == 0
-    assert "benchmark, benchmark_check" in capsys.readouterr().out
+    assert "benchmark, benchmark_deploy, benchmark_check" in capsys.readouterr().out
     runs = load_settings(path, env={}).runs
     generator = runs[hook.BENCHMARK_RUN].tool_configs["UC Metric View Generator"]
     assert generator["enable_reconciliation"] is True
     assert generator["max_reconciliation_cycles"] == 1
     assert generator["use_llm_fallback"] is True
     assert generator["llm_model"] == GENERATOR_DEFAULT_LLM_MODEL
+    assert runs["benchmark_deploy"].tool_configs["Metric View Deployer"]["dry_run"] is False
     deployer = runs[hook.CHECK_RUN].tool_configs["Metric View Deployer"]
     assert deployer["mode"] == "check"
     assert deployer["yaml_specs_json"] == "${output:benchmark/metric_views.json}"

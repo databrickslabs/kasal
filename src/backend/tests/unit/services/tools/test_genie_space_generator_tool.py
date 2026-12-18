@@ -15,8 +15,10 @@ from src.services.tools.genie_space_generator_tool import (
 SAMPLE_UCMV_OUTPUT = json.dumps(
     {
         "yaml": {
-            "fact_sales": "name: fact_sales_uc_metric_view\nsource: main.metrics.fact_sales\n",
-            "fact_orders": "name: fact_orders_uc_metric_view\nsource: main.metrics.fact_orders\n",
+            "fact_sales": "name: fact_sales_uc_metric_view\nsource: main.metrics.fact_sales\n"
+            "measures:\n  - name: total\n    expr: SUM(source.amount)\n",
+            "fact_orders": "name: fact_orders_uc_metric_view\nsource: main.metrics.fact_orders\n"
+            "measures:\n  - name: total\n    expr: SUM(source.amount)\n",
         },
         "sql": {
             "fact_sales": "CREATE METRIC VIEW main.metrics.fact_sales_uc_metric_view ...",
@@ -236,7 +238,7 @@ class TestAuthFailure:
         with patch.object(
             tool, "_authenticate", side_effect=RuntimeError("No credentials configured")
         ):
-            result = tool._run(warehouse_id="wh-123")
+            result = tool._run(warehouse_id="wh-123", ucmv_output=SAMPLE_UCMV_OUTPUT)
         data = json.loads(result)
         assert "error" in data
         assert "Authentication" in data["error"]
@@ -244,7 +246,7 @@ class TestAuthFailure:
     def test_auth_none_returns_error(self):
         tool = GenieSpaceGeneratorTool()
         with patch.object(tool, "_authenticate", return_value=None):
-            result = tool._run(warehouse_id="wh-123")
+            result = tool._run(warehouse_id="wh-123", ucmv_output=SAMPLE_UCMV_OUTPUT)
         data = json.loads(result)
         assert "error" in data
         assert "no auth context" in data["error"].lower()
@@ -287,6 +289,7 @@ class TestSsrfProtection:
         result = _run_tool(
             tool,
             auth=_mock_auth("https://evil.example.com"),
+            ucmv_output=SAMPLE_UCMV_OUTPUT,
             warehouse_id="wh-123",
             space_title="Test",
             catalog="main",
@@ -436,6 +439,27 @@ class TestCreateNewSpace:
         data = json.loads(result)
         assert data["question_count"] == 2
 
+    def test_without_sample_questions_they_are_written_from_the_views(self):
+        """No configured questions: each asks about a measure of a view in the space."""
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
+        result = _run_tool(
+            tool,
+            mock_requests,
+            ucmv_output=SAMPLE_UCMV_OUTPUT,
+            warehouse_id="wh-abc123",
+            space_title="Test Space",
+            catalog="main",
+            schema_name="metrics",
+        )
+        data = json.loads(result)
+        assert data["sample_questions"] == ["What is the total?"]
+        assert data["question_count"] == 1
+        space = json.loads(data["cicd_serialized_space"])
+        assert [q["question"] for q in space["config"]["sample_questions"]] == [
+            ["What is the total?"]
+        ]
+
     def test_sql_snippets_counted(self):
         tool = GenieSpaceGeneratorTool()
         mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
@@ -476,6 +500,7 @@ class TestCreateNewSpace:
         result = _run_tool(
             tool,
             mock_requests,
+            ucmv_output=SAMPLE_UCMV_OUTPUT,
             warehouse_id="wh-abc123",
             space_title="Test",
             catalog="main",
@@ -550,6 +575,7 @@ class TestUpdateExistingSpace:
         result = _run_tool(
             tool,
             mock_requests,
+            ucmv_output=SAMPLE_UCMV_OUTPUT,
             warehouse_id="wh-abc123",
             space_title="Test",
             catalog="main",
@@ -643,7 +669,8 @@ class TestUcmvOutputParsing:
         data = json.loads(result)
         assert data["metric_view_count"] == 2
 
-    def test_empty_yaml_dict_gives_zero_metric_views(self):
+    def test_empty_yaml_dict_is_refused(self):
+        """No view, no table: a space the Genie API would reject (TestNoDataSources)."""
         tool = GenieSpaceGeneratorTool()
         mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
         result = _run_tool(
@@ -656,7 +683,8 @@ class TestUcmvOutputParsing:
             schema_name="m",
         )
         data = json.loads(result)
-        assert data["metric_view_count"] == 0
+        assert "no deployed metric views" in data["error"]
+        mock_requests.post.assert_not_called()
 
     def test_no_ucmv_output_gives_zero_metric_views(self):
         tool = GenieSpaceGeneratorTool()
@@ -692,7 +720,9 @@ class TestUcmvOutputParsing:
     def test_single_metric_view_extracted(self):
         single_ucmv = json.dumps(
             {
-                "yaml": {"fact_revenue": "name: fact_revenue_uc_metric_view\n"},
+                "yaml": {
+                    "fact_revenue": "name: fact_revenue_uc_metric_view\nmeasures:\n  - name: total\n    expr: SUM(source.amount)\n"
+                },
                 "sql": {},
             }
         )
@@ -868,3 +898,99 @@ class TestJsonParsing:
         )
         data = json.loads(result)
         assert isinstance(data, dict)
+
+
+# ---------------------------------------------------------------------------
+# No data sources: refused before the Genie API is asked
+# ---------------------------------------------------------------------------
+
+
+class TestNoDataSources:
+    """A space with no table is a 400 (SPACE_CONFIG_ERROR.NO_DATA_SOURCES).
+
+    The pipeline run of 2026-12-16 sent ``"data_sources": {}`` when its config step
+    had failed and nothing was generated or deployed; the run then reported the Genie
+    400 rather than the step that failed. The tool refuses such a space itself.
+    """
+
+    def test_no_views_and_no_tables_is_refused_without_calling_the_api(self):
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock()
+        result = _run_tool(
+            tool,
+            mock_requests,
+            warehouse_id="wh-123",
+            space_title="Test",
+            catalog="main",
+            schema_name="m",
+        )
+        data = json.loads(result)
+        assert "no deployed metric views" in data["error"]
+        assert "step before" in data["error"]
+        mock_requests.post.assert_not_called()
+        mock_requests.patch.assert_not_called()
+        mock_requests.get.assert_not_called()
+
+    def test_an_answer_without_views_is_refused(self):
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock()
+        result = _run_tool(
+            tool,
+            mock_requests,
+            ucmv_output=json.dumps({"yaml": {}}),
+            warehouse_id="wh-123",
+            catalog="main",
+            schema_name="m",
+        )
+        assert "error" in json.loads(result)
+        mock_requests.post.assert_not_called()
+
+    def test_data_sources_are_sorted_by_identifier(self):
+        """The API refuses an unsorted list ("Invalid export proto: data_sources.
+        metric_views must be sorted by identifier", pipeline run of 2026-12-16): the
+        deployer names its views in deploy order, ``c_dim_calendar_daily`` first."""
+        deployed = {
+            key: {"status": "deployed", "view_name": f"main.m.{key}"}
+            for key in ("c_dim_calendar_daily", "c_dim_calendar", "ft_b", "fact_a")
+        }
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
+        _run_tool(
+            tool,
+            mock_requests,
+            ucmv_output=json.dumps({"deployment_results": deployed}),
+            additional_tables="main.raw.dim_b\nmain.raw.dim_a\nmain.raw.dim_a",
+            warehouse_id="wh-123",
+            catalog="main",
+            schema_name="m",
+        )
+        body = mock_requests.post.call_args.kwargs["json"]
+        sources = json.loads(body["serialized_space"])["data_sources"]
+        assert [v["identifier"] for v in sources["metric_views"]] == [
+            "main.m.c_dim_calendar",
+            "main.m.c_dim_calendar_daily",
+            "main.m.fact_a",
+            "main.m.ft_b",
+        ]
+        assert [t["identifier"] for t in sources["tables"]] == [
+            "main.raw.dim_a",
+            "main.raw.dim_b",
+        ]
+
+    def test_additional_tables_alone_are_a_data_source(self):
+        tool = GenieSpaceGeneratorTool()
+        mock_requests = _make_requests_mock(list_spaces=[], post_status=201)
+        result = _run_tool(
+            tool,
+            mock_requests,
+            additional_tables="main.raw.dim_customer",
+            warehouse_id="wh-123",
+            catalog="main",
+            schema_name="m",
+        )
+        assert json.loads(result)["operation"] == "created"
+        body = mock_requests.post.call_args.kwargs["json"]
+        space = json.loads(body["serialized_space"])
+        assert space["data_sources"] == {
+            "tables": [{"identifier": "main.raw.dim_customer"}]
+        }

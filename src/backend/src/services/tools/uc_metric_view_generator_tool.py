@@ -24,6 +24,7 @@ from src.services.tools.uc_metric_view_generator_utils.best_effort_step import (
 )
 from src.services.tools.uc_metric_view_generator_utils.conversion_history_writer import (
     save_dax_to_conversion_history,
+    untranslatable_record,
 )
 from src.services.tools.uc_metric_view_generator_utils.db_fallback import (
     apply_db_fallback,
@@ -67,6 +68,7 @@ from src.services.tools.uc_metric_view_generator_utils.pipeline_config_assembly 
 )
 from src.services.tools.uc_metric_view_generator_utils.pipeline_run import (
     run_pipeline,
+    source_column_inputs,
 )
 from src.services.tools.uc_metric_view_generator_utils.previous_run_pins import (
     pin_report,
@@ -864,7 +866,7 @@ class UCMetricViewGeneratorTool(BaseTool):
             unflatten_tables=unflatten,
             llm_config=llm_config,
             pins=pin_plan,
-            source_columns_json=_get_json("source_columns_json"),
+            **source_column_inputs(_get_json("source_columns_json"), kwargs),
         )
 
         # Visual usage: tag measures (direct, indirect), optional triage, then the
@@ -990,8 +992,8 @@ class UCMetricViewGeneratorTool(BaseTool):
                 }
                 for k, v in results.get("specs", {}).items()
             },
-            # UI-ready flat list of non-emitted measures for the "Not transpiled" panel.
-            "untranslatable_items": untranslatable_items,
+            # The "Not transpiled" panel's measures, and the capability that judged them.
+            **untranslatable_record(untranslatable_items),
             # How many measures got a non-empty used_in_visuals (a sanity count).
             "visual_usage_annotated_count": visual.annotated,
             # How many measures gained INDIRECT usage (backtraced sub-KPIs).

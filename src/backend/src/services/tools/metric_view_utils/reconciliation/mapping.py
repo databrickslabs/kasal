@@ -584,7 +584,17 @@ def load_mapping_dict(raw: RawMap) -> UCMVMapping:
     keys are read from whichever is present.
     """
     binding_src = as_map(raw.get("binding")) or raw
-    time_dimension = _build_time_dimension(as_map(raw["time_dimension"]))
+    td_raw = as_map(raw.get("time_dimension")) or as_map(
+        binding_src.get("time_dimension")
+    )
+    if not td_raw.get("grain"):
+        # A generator draft has none; without it no period can be compared, so say so
+        # instead of failing with a bare KeyError.
+        raise ValueError(
+            "the mapping has no time_dimension (grain, pbi_column, ucmv.name): "
+            "the comparison needs the period to group Power BI and the view by"
+        )
+    time_dimension = _build_time_dimension(td_raw)
 
     dimensions = {
         name: _build_dimension(name, as_map(d_raw))

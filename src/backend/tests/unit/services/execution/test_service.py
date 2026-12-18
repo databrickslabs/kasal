@@ -5,7 +5,6 @@ Tests the functionality of execution operations including
 flow execution, crew execution, status tracking, and execution management.
 """
 
-import concurrent.futures
 import uuid
 from datetime import datetime
 from unittest.mock import AsyncMock, patch
@@ -357,7 +356,6 @@ class TestExecutionService:
         assert execution_service.execution_name_service is not None
         assert execution_service.kasal_execution_service is not None
         assert hasattr(ExecutionService, "executions")
-        assert hasattr(ExecutionService, "_thread_pool")
 
     def test_sanitize_for_database_comprehensive(self):
         """Test comprehensive data sanitization for database storage."""
@@ -459,13 +457,6 @@ class TestExecutionService:
 
         # Clean up
         ExecutionService.executions.clear()
-
-    def test_thread_pool_initialization(self, execution_service):
-        """Test that thread pool is properly initialized."""
-        assert isinstance(
-            ExecutionService._thread_pool, concurrent.futures.ThreadPoolExecutor
-        )
-        assert ExecutionService._thread_pool._max_workers == 10
 
     def test_executions_class_attribute(self):
         """Test that executions dictionary is a class attribute."""

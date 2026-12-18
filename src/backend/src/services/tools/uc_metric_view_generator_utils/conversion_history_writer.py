@@ -15,8 +15,24 @@ from .shared_types import execution_id_for
 logger = logging.getLogger(__name__)
 
 
-def _capability_fingerprint() -> str:
-    """Current transpiler capability fingerprint (fail-open)."""
+def untranslatable_record(items: object) -> dict[str, object]:
+    """The generator answer's ``untranslatable_items`` (UI-ready flat list of the measures
+    not emitted) and the ``capability_fingerprint`` of the transpiler that judged them: the
+    re-evaluation tool reads it from the execution result and skips a run whose capability
+    is unchanged."""
+    return {
+        "untranslatable_items": items,
+        "capability_fingerprint": current_capability_fingerprint(),
+    }
+
+
+def current_capability_fingerprint() -> str:
+    """Current transpiler capability fingerprint (fail-open: ``"unknown"``).
+
+    Recorded in the generator's result AND its ConversionHistory row: the
+    re-evaluation tool reads it from the execution result to skip runs whose
+    capability has not changed.
+    """
     try:
         from src.services.tools.metric_view_utils.capability_version import (
             capability_fingerprint,
@@ -138,7 +154,7 @@ async def save_dax_to_conversion_history(
                 # Capability level that produced this result. Re-evaluation
                 # compares it against the current fingerprint to decide
                 # whether a retry can possibly gain anything.
-                "capability_fingerprint": _capability_fingerprint(),
+                "capability_fingerprint": current_capability_fingerprint(),
             },
             status="success",
             measure_count=measure_count,

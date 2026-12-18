@@ -12,9 +12,11 @@ invalidates: a DOWNSTREAM crew whose own tasks are untouched still holds a
 stale output, because the input it was computed from just changed. Its identity
 matches, so it was skipped, and the edit vanished one hop later.
 
-**Why this follows the graph and not the sequence.** Sequence is assigned in
-BUILD order — starting points in config order, then listeners in config order —
-which is not execution order. A real flow made that painfully clear: `black`
+**Why this follows the graph and not the sequence.** Sequence used to be
+assigned in BUILD order — starting points in config order, then listeners in
+config order — which is not execution order. It now follows the run order
+(``crew_sequence.assign_crew_sequences``), but the invalidation below still
+walks the edges rather than trusting numeric order. A real flow made that painfully clear: `black`
 (seq 1) → `white` (seq 3) → `green` (seq 2), because `green` was simply
 declared before `white` in the config. Treating "before in sequence" as "not
 downstream" then skipped `green` while re-running `white`, replaying an output
@@ -33,6 +35,8 @@ not-yet-computed verdict, which is the bug above wearing a different hat.
 
 import logging
 from typing import Any, Dict, Iterable, List, Optional, Set
+
+from src.services.flow_builder.crew_sequence import assign_crew_sequences
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +100,9 @@ class CrewSkipPolicy:
                 condition_type, crew_data)``.
             flow_config: For the user-facing crew names.
 
-        Sequence numbers are assigned here exactly as the build loop assigns
-        them — starting points first, then listeners, one per entry in list
-        order — because that is the handle the builder asks with.
+        Sequence numbers come from ``assign_crew_sequences``, the same call the
+        build loop numbers its crews with, because that is the handle the
+        builder asks with.
         """
         if resume_from_crew_sequence is None:
             return cls(None)
@@ -133,7 +137,7 @@ class CrewSkipPolicy:
         upstream: Dict[int, Set[int]] = {}
         changed: Set[int] = set()
         names: Dict[int, Optional[str]] = {}
-        sequence = 0
+        sequences = iter(assign_crew_sequences(starting_points, listener_crews))
 
         def note(seq: int, name: Optional[str], task_ids: Any, tasks: Any) -> None:
             names[seq] = name
@@ -143,7 +147,7 @@ class CrewSkipPolicy:
                 changed.add(seq)
 
         for method_name, task_ids, tasks, db_name, _crew_data in starting_points or []:
-            sequence += 1
+            sequence = next(sequences)
             note(
                 sequence,
                 _crew_name(db_name, sp_configs, task_ids=task_ids),
@@ -154,7 +158,7 @@ class CrewSkipPolicy:
         listens: Dict[int, List[Any]] = {}
         for entry in listener_crews or []:
             _m, crew_id, task_ids, tasks, db_name, listen_to, _c, _d = entry
-            sequence += 1
+            sequence = next(sequences)
             note(
                 sequence,
                 _crew_name(db_name, listener_configs, crew_id=crew_id),

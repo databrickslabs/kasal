@@ -52,17 +52,26 @@ class TestPerplexitySearchTool:
         tool = PerplexitySearchTool(api_key="k", result_as_answer=True)
         assert tool.result_as_answer is True
 
+    @patch("requests.post")
     @patch.dict("os.environ", {"PERPLEXITY_API_KEY": "env-test-key"})
-    def test_api_key_is_never_read_from_environment(self):
+    def test_api_key_is_never_read_from_environment(self, mock_post):
         """The shared process env is not a key source: the caller passes one."""
-        with pytest.raises(ValueError, match="Perplexity API key is required"):
-            PerplexitySearchTool()
+        with pytest.raises(ValueError, match="No Perplexity API key configured"):
+            PerplexitySearchTool()._run(query="q")
+        mock_post.assert_not_called()
 
+    @patch("requests.post")
     @patch.dict("os.environ", {}, clear=True)
-    def test_api_key_fallback(self):
-        """Test that the tool raises error when no API key is provided."""
-        with pytest.raises(ValueError, match="Perplexity API key is required"):
-            PerplexitySearchTool()
+    def test_without_a_key_the_tool_is_built_and_says_so_when_used(self, mock_post):
+        """It used to raise at construction, which the factory turns into "no tool":
+        the agent then ran without Perplexity and nothing said why. Now it is built
+        and its run fails with Serper's kind of message."""
+        tool = PerplexitySearchTool()
+        with pytest.raises(ValueError) as missing:
+            tool._run(query="q")
+        assert "PERPLEXITY_API_KEY" in str(missing.value)
+        assert "API Keys settings" in str(missing.value)
+        mock_post.assert_not_called()
 
     @patch("requests.post")
     def test_run_successful_query(self, mock_post):

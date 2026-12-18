@@ -144,6 +144,23 @@ class TestKasalErrorHandler:
         assert response.status_code == 404
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status_code, level", [(404, "WARNING"), (422, "WARNING"), (500, "ERROR")]
+)
+async def test_kasal_error_log_level_follows_the_status(caplog, status_code, level):
+    """A 4xx was logged at ERROR, so every client mistake read as a server fault."""
+    from src.core.exceptions import KasalError
+    from src.main import kasal_error_handler
+
+    with caplog.at_level("INFO"):
+        await kasal_error_handler(
+            MagicMock(), KasalError(detail="x", status_code=status_code)
+        )
+    (record,) = [r for r in caplog.records if r.getMessage().startswith("KasalError")]
+    assert record.levelname == level
+
+
 class TestValueErrorHandler:
     @pytest.mark.asyncio
     async def test_value_error_returns_400(self):

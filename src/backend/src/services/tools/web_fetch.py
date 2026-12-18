@@ -78,6 +78,11 @@ def _assert_http_scheme(url: str) -> None:
         raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
 
 
+class UnresolvedHostError(ValueError):
+    """The host has no address. Still a ValueError (the redirect check refuses the
+    hop the same way), but the fetch reports it like any unreachable site."""
+
+
 def _assert_public_target(url: str) -> str:
     """Refuse non-HTTP schemes and hosts that resolve to an address that is
     not globally routable (private, loopback, link-local, shared, reserved)
@@ -94,9 +99,9 @@ def _assert_public_target(url: str) -> str:
     try:
         infos = socket.getaddrinfo(host, None)
     except socket.gaierror as e:
-        raise ValueError(f"Cannot resolve host {host!r}: {e}") from e
+        raise UnresolvedHostError(f"Cannot resolve host {host!r}: {e}") from e
     if not infos:
-        raise ValueError(f"Cannot resolve host {host!r}")
+        raise UnresolvedHostError(f"Cannot resolve host {host!r}")
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
         if (
@@ -276,6 +281,10 @@ def _safe_fetch(
         raise RuntimeError(f"HTTP {e.code} fetching {url}: {e.reason}") from e
     except urllib.error.URLError as e:
         raise RuntimeError(f"Could not reach {url}: {e.reason}") from e
+    except UnresolvedHostError as e:
+        # Raised by the transport's address check, outside urllib's URLError: an
+        # unknown host is an unreachable site to the caller, not a bad argument.
+        raise RuntimeError(f"Could not reach {url}: {e}") from e
 
 
 class _TextExtractor(HTMLParser):

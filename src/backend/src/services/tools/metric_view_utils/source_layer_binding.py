@@ -23,7 +23,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from .data_classes import MetricViewSpec, TableInfo
+from .shared_join_aliases import split_shared_alias
 from .source_template import render
+from .source_view_columns import view_columns
 from .utils import to_snake_case
 
 SOURCE_LAYER_NAMING_MODES: tuple[str, ...] = ("src_prefix", "table_name")
@@ -328,6 +330,11 @@ class SourceLayerBinding:
     fallback_joins: dict[str, dict[str, str]] = field(default_factory=dict)
     folded_facts: list[str] = field(default_factory=list)
     untranslated_columns: list[str] = field(default_factory=list)
+    #: ``{fact: {join alias: PBI table}}``: joins added for a column only that table of a
+    #: shared alias has (``shared_join_aliases``).
+    split_joins: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: ``{fact: {alias.column: why}}``: reads through a shared alias no join could serve.
+    unresolved_shared_reads: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @classmethod
     def disabled(cls, reason: str) -> SourceLayerBinding:
@@ -346,6 +353,10 @@ class SourceLayerBinding:
             "fallback_joins": {k: dict(v) for k, v in self.fallback_joins.items()},
             "folded_facts": list(self.folded_facts),
             "untranslated_columns": list(self.untranslated_columns),
+            "split_joins": {k: dict(v) for k, v in self.split_joins.items()},
+            "unresolved_shared_reads": {
+                k: dict(v) for k, v in self.unresolved_shared_reads.items()
+            },
         }
 
 
@@ -370,6 +381,17 @@ def binding_report_lines(report: SourceLayerBinding) -> list[str]:
     for fact, aliases in sorted(report.fallback_joins.items()):
         lines += [
             f"- Joins of `{fact}` reading the raw table: {', '.join(sorted(aliases))}"
+        ]
+    for fact, added in sorted(report.split_joins.items()):
+        lines += [
+            f"- `{fact}`: join `{alias}` added for the columns only `{table}` has "
+            "(it shares its join alias with another table)"
+            for alias, table in sorted(added.items())
+        ]
+    for fact, reads in sorted(report.unresolved_shared_reads.items()):
+        lines += [
+            f"- `{fact}` reads `{ref}`, which will not resolve: {why}"
+            for ref, why in sorted(reads.items())
         ]
     if report.untranslated_columns:
         lines += [
@@ -466,6 +488,38 @@ def _flag_untranslated(
                 report.untranslated_columns.append(ref)
 
 
+def _split_shared_aliases(
+    spec: MetricViewSpec,
+    joins: list[dict],
+    alias_to_key: dict[str, str],
+    shared: Mapping[str, Mapping[str, frozenset[str]]] | None,
+    exact_columns: Mapping[str, frozenset[str]],
+    views: Mapping[str, str],
+    report: SourceLayerBinding,
+) -> tuple[MetricViewSpec, list[dict]]:
+    """A column read through a shared alias that only another table of the alias has gets a
+    join of its own over that table's view (``shared_join_aliases.split_shared_alias``).
+    A table's columns are its view's when the DDL shows them, else its ``dim_columns``.
+    """
+    for alias, target in list(alias_to_key.items()):
+        tables = (shared or {}).get(alias)
+        if not tables:
+            continue
+        candidates = {t: exact_columns.get(t, cols) for t, cols in tables.items()}
+        spec, joins, split = split_shared_alias(
+            spec, joins, alias, target, candidates, views
+        )
+        for new, table in split.added.items():
+            alias_to_key[new] = table
+            report.split_joins.setdefault(spec.fact_table_key, {})[new] = table
+            report.bound_joins.setdefault(spec.fact_table_key, []).append(new)
+        if split.unresolved:
+            report.unresolved_shared_reads.setdefault(spec.fact_table_key, {}).update(
+                split.unresolved
+            )
+    return spec, joins
+
+
 def _bind_spec(
     key: str,
     spec: MetricViewSpec,
@@ -477,9 +531,13 @@ def _bind_spec(
     report: SourceLayerBinding,
     alias_tables: Mapping[str, str] | None = None,
     shared: Mapping[str, Mapping[str, frozenset[str]]] | None = None,
+    exact_columns: Mapping[str, frozenset[str]] | None = None,
 ) -> MetricViewSpec:
     joins, alias_to_key = _rebind_joins(
         spec, views, raw_by_key, report, alias_tables, shared
+    )
+    spec, joins = _split_shared_aliases(
+        spec, joins, alias_to_key, shared, exact_columns or {}, views, report
     )
     if key not in views:
         report.fallback_facts[key] = _fallback_reason(key, source_layer)
@@ -515,6 +573,7 @@ def bind_metric_views(
     raw_by_key: Mapping[str, str],
     calc_columns: Mapping[str, frozenset[str]],
     join_key_map: Mapping[str, object] | None = None,
+    physical: Mapping[str, list[str]] | None = None,
 ) -> tuple[dict[str, MetricViewSpec], SourceLayerBinding]:
     """Rebind every metric view onto the source-layer views.
 
@@ -532,6 +591,11 @@ def bind_metric_views(
     report = SourceLayerBinding(naming=naming, views=dict(views))
     alias_tables = unique_alias_tables(join_key_map or {})
     shared = shared_alias_columns(join_key_map or {})
+    exact = {
+        key: frozenset(c.lower() for c in columns)
+        for key in usable
+        if (columns := view_columns(str(source_layer[key].get("ddl") or ""), physical))
+    }
     bound: dict[str, MetricViewSpec] = {}
     for key, spec in all_specs.items():
         bound[key] = _bind_spec(
@@ -544,5 +608,6 @@ def bind_metric_views(
             report=report,
             alias_tables=alias_tables,
             shared=shared,
+            exact_columns=exact,
         )
     return bound, report

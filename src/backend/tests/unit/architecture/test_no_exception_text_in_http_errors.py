@@ -47,7 +47,10 @@ BACKEND = pathlib.Path(__file__).resolve().parents[3]
 API = BACKEND / "src" / "api"
 BASELINE = pathlib.Path(__file__).with_name("http_exception_text_baseline.json")
 #: Packages with no ``KasalError`` built from a caught exception. No baseline.
-KASAL_ERROR_CLEAN = (BACKEND / "src" / "services" / "execution",)
+KASAL_ERROR_CLEAN = (
+    BACKEND / "src" / "services" / "execution",
+    BACKEND / "src" / "services" / "mcp",
+)
 
 
 def _mentions(node: ast.AST, names: set[str]) -> bool:

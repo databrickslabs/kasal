@@ -8,6 +8,7 @@ the row must only ever hold ciphertext for a sensitive value.
 
 import json
 import uuid
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
@@ -215,6 +216,16 @@ async def _create_crew(factory):
 
 
 class TestCrews:
+
+    @pytest.fixture(autouse=True)
+    def _referenced_rows_exist(self):
+        """The agent/task reference check has its own tests (test_references)."""
+        with (
+            patch("src.services.catalog.crews.require_agents", AsyncMock()),
+            patch("src.services.catalog.crews.require_tasks", AsyncMock()),
+        ):
+            yield
+
     async def test_every_leaf_in_nodes_is_ciphertext(self, factory):
         crew_id = await _create_crew(factory)
         nodes = await _raw(factory, "crews", "nodes", _crew_id(crew_id))

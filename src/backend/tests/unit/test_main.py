@@ -209,3 +209,63 @@ class TestLifespanContextManager:
         ctx = lifespan(test_app)
         assert hasattr(ctx, "__aenter__")
         assert hasattr(ctx, "__aexit__")
+
+
+class TestStopRuns:
+    async def test_children_stop_then_runs_drain_before_the_engines_close(
+        self, monkeypatch
+    ) -> None:
+        """The run log writes need the database, so the drain comes before the engines close."""
+        import logging
+
+        from src import main
+        from src.services.agent_builder import process_executor as crew_module
+        from src.services.execution import run_shutdown
+        from src.services.flow_builder import process_executor as flow_module
+
+        order: list[str] = []
+
+        class FakeExecutor:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def shutdown(self, wait: bool = True) -> None:
+                order.append(f"stop {self.name}")
+
+        async def drain() -> int:
+            order.append("drain")
+            return 0
+
+        async def stop_writer() -> None:
+            order.append("logs writer")
+
+        async def settle(tasks) -> None:
+            order.append(f"settle {len(list(tasks))}")
+
+        async def background() -> int:
+            order.append("background work")
+            return 0
+
+        monkeypatch.setattr(
+            run_shutdown, "begin_shutdown", lambda: order.append("begin")
+        )
+        monkeypatch.setattr(run_shutdown, "drain_runs", drain)
+        monkeypatch.setattr(run_shutdown, "stop_background_work", background)
+        monkeypatch.setattr(run_shutdown, "stop_logs_writer", stop_writer)
+        monkeypatch.setattr(run_shutdown, "settle_background", settle)
+        monkeypatch.setattr(crew_module, "process_crew_executor", FakeExecutor("crew"))
+        monkeypatch.setattr(flow_module, "process_flow_executor", FakeExecutor("flow"))
+
+        await main._stop_runs(logging.getLogger("test.stop_runs"), [None, None])
+
+        # The writer and the pollers finish before the engines close (after this).
+        assert order == [
+            "begin",
+            "stop crew",
+            "stop flow",
+            "drain",
+            # recipe mining a run started as it ended: before the database closes
+            "background work",
+            "logs writer",
+            "settle 2",
+        ]

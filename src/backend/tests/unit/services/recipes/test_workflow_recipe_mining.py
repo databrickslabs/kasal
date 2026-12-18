@@ -106,3 +106,81 @@ class TestScheduleMiningAfterRun:
         """Called from a thread with no loop: the recipe arrives on a later
         completion rather than the executor blowing up."""
         mining.schedule_mining_after_run("job-1")
+
+
+class TestMiningAtShutdown:
+    """Live round 3: mining started as the last run ended was still reading when the
+    engines closed, and logged "Cannot operate on a closed database" per run."""
+
+    @pytest.fixture(autouse=True)
+    def open_app(self, monkeypatch):
+        from src.services.execution import run_shutdown
+
+        monkeypatch.setattr(run_shutdown, "_closing", False)
+        monkeypatch.setattr(run_shutdown, "_background", set())
+        return run_shutdown
+
+    @staticmethod
+    def _sweep(monkeypatch, sweep):
+        monkeypatch.setattr(
+            "src.services.recipes.recipes.WorkflowRecipeService.sweep",
+            staticmethod(sweep),
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_teardown_waits_for_mining_that_finishes(
+        self, monkeypatch, open_app
+    ):
+        done = asyncio.Event()
+
+        async def fake_sweep():
+            await asyncio.sleep(0.01)
+            done.set()
+            return 1
+
+        self._sweep(monkeypatch, fake_sweep)
+        mining.schedule_mining_after_run("job-1")
+        assert len(open_app._background) == 1
+
+        assert await open_app.stop_background_work(grace=1) == 0
+        assert done.is_set() and not open_app._background
+
+    @pytest.mark.asyncio
+    async def test_slow_mining_is_cancelled_before_the_database_closes(
+        self, monkeypatch, open_app
+    ):
+        cancelled = asyncio.Event()
+
+        async def slow_sweep():
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return 0
+
+        self._sweep(monkeypatch, slow_sweep)
+        mining.schedule_mining_after_run("job-1")
+        await asyncio.sleep(0)
+
+        cancelled_count = await open_app.stop_background_work(
+            grace=0.01, cancel_timeout=1
+        )
+        assert cancelled_count == 1
+        assert cancelled.is_set() and not open_app._background
+
+    @pytest.mark.asyncio
+    async def test_no_mining_starts_once_the_app_is_stopping(
+        self, monkeypatch, open_app
+    ):
+        swept = []
+
+        async def fake_sweep():
+            swept.append(1)
+            return 1
+
+        self._sweep(monkeypatch, fake_sweep)
+        open_app.begin_shutdown()
+        mining.schedule_mining_after_run("job-1")
+        await asyncio.sleep(0)
+        assert not open_app._background and swept == []

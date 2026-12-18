@@ -58,6 +58,7 @@ The tables below map common goals to the tools and guide that cover them.
 - [From generated to production-ready metric views](./ucmv-production-readiness.md): scope, source layer, verify, reconcile, Genie as code, daily sync, and which crew covers each migration phase
 - [Power BI migration benchmark](./benchmark.md): public models, recorded results per run, and the regression gate
 - [Tool 95 - Databricks Dashboard Creator](./tool-95-dashboard-creator.md): rebuilds a report as an AI/BI dashboard on the deployed metric views, with a coverage report per page and per visual
+- [Tool 98 - UCMV Drift Monitor](./tool-98-ucmv-drift-monitor.md): compares deployed metric views with today's Power BI model and proposes a patch for the measures that changed
 - [Tool 99 - Genie Space Sync](./tool-99-genie-space-sync.md)
 - [Tool 100 - UCMV Source Layer Manager](./tool-100-ucmv-source-layer-manager.md)
 - [Tool 101 - UCMV Workbench](./tool-101-ucmv-workbench.md): finish generated metric views to 100 % reconciled (crew "4 · Finish Metric Views to 100 %")

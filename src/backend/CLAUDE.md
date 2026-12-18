@@ -226,8 +226,13 @@ Rules that are easy to get wrong:
 - **Databricks Vector Search memory is retired.** A `databricks` backend row
   degrades to the local store; the knowledge/documentation indexes still read
   their workspace and endpoint from it, so the row must keep parsing.
-- **The "Disabled Configuration"** (all memory types off) is honoured as "no
-  memory" — the run proceeds without recall or persistence.
+- **The "Disabled Configuration" does NOT turn memory off today.**
+  `switch-to-disabled` leaves one inactive `DEFAULT` row; `get_active_config`
+  skips inactive rows, so the run finds no active config and falls back to the
+  local store (the UI shows it as "Local"), and recall and persistence still
+  happen. `check_memory_disabled_by_backend_config` only refuses a config that
+  reaches it with `is_active=False` or `backend_type="disabled"`, which this
+  lookup never returns.
 - **Graph memory is a second kind of memory object, not a second system.**
   With Memory Tuning `graph_memory` on, `CrewMemoryService` builds
   `engine.GraphMemory` (facts in `storage/*_graph.py`) instead of `Memory`. It

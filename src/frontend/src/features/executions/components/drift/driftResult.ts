@@ -11,6 +11,7 @@ export type DriftStatus =
   | 'legacy_unverified'
   | 'new_in_pbi'
   | 'unassigned'
+  | 'recorded_untranslatable'
   | 'removed_from_pbi'
   | 'baseline_only';
 
@@ -56,6 +57,7 @@ export interface DriftSummary {
   legacy_unverified?: number;
   new_in_pbi?: number;
   unassigned?: number;
+  recorded_untranslatable?: number;
   removed_from_pbi?: number;
   baseline_only?: number;
   measures_added?: number;
@@ -106,6 +108,8 @@ export function describeMeasure(m: DriftMeasure): { label: string; color: ChipCo
       return { label: 'Removed in PBI', color: 'error', title: 'No longer in Power BI; kept in the metric view (flag only)' };
     case 'unassigned':
       return { label: 'Unassigned', color: 'default', title: 'New in Power BI but its fact table is not among the monitored views' };
+    case 'recorded_untranslatable':
+      return { label: 'Recorded, not deployed', color: 'default', title: 'The view records this measure as untranslatable or SWITCH-decomposed; not re-translated (a DAX change to it is not detected)' };
     case 'legacy_unverified':
       return { label: 'Unverified', color: 'default', title: 'Deployed before DAX fingerprinting and not LLM-checked' };
     case 'unchanged_llm':

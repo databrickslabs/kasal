@@ -118,9 +118,8 @@ class MCPService:
             )
             if enabled_only and not effective_enabled:
                 continue
-            resp = MCPServerResponse.model_validate(server)
+            resp = self._masked_response(server)
             resp.enabled = effective_enabled
-            resp.api_key = ""  # do not include in list; blanks the key out of the response — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
             server_responses.append(resp)
         return MCPServerListResponse(
             servers=server_responses, count=len(server_responses)
@@ -140,10 +139,7 @@ class MCPService:
         server_responses = []
 
         for server in servers:
-            server_response = MCPServerResponse.model_validate(server)
-            # Don't include API key in list response
-            server_response.api_key = ""  # blanks the key out of the response — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-            server_responses.append(server_response)
+            server_responses.append(self._masked_response(server))
 
         return MCPServerListResponse(servers=server_responses, count=len(servers))
 
@@ -161,10 +157,7 @@ class MCPService:
         server_responses = []
 
         for server in servers:
-            server_response = MCPServerResponse.model_validate(server)
-            # Don't include API key in list response
-            server_response.api_key = ""  # blanks the key out of the response — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-            server_responses.append(server_response)
+            server_responses.append(self._masked_response(server))
 
         return MCPServerListResponse(servers=server_responses, count=len(servers))
 
@@ -345,9 +338,7 @@ class MCPService:
         servers = await self.server_repository.find_all_base()
         server_responses: List[MCPServerResponse] = []
         for server in servers:
-            resp = MCPServerResponse.model_validate(server)
-            resp.api_key = ""  # never include in list responses; blanks the key out of the response — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-            server_responses.append(resp)
+            server_responses.append(self._masked_response(server))
         return MCPServerListResponse(
             servers=server_responses, count=len(server_responses)
         )
@@ -475,18 +466,13 @@ class MCPService:
             # Create server
             server = await self.server_repository.create(server_dict)
 
-            # Prepare response
-            server_response = MCPServerResponse.model_validate(server)
-            server_response.api_key = (
-                server_data.api_key
-            )  # Include the original API key in the response
-
-            return server_response
+            # Keys are write-only: say one is stored, never what it is.
+            return self._masked_response(server)
         except KasalError:
             raise
-        except Exception as e:
-            logger.error(f"Failed to create MCP server: {str(e)}")
-            raise KasalError(detail=f"Failed to create MCP server: {str(e)}")
+        except Exception:
+            logger.exception("Failed to create MCP server")
+            raise KasalError(detail="Failed to create MCP server")
 
     async def update_server(
         self, server_id: int, server_data: MCPServerUpdate, group_context: Any
@@ -523,9 +509,11 @@ class MCPService:
             # Update server
             updated_server = await self.server_repository.update(server_id, update_data)
             return self._masked_response(updated_server)
-        except Exception as e:
-            logger.error(f"Failed to update MCP server: {str(e)}")
-            raise KasalError(detail=f"Failed to update MCP server: {str(e)}")
+        except KasalError:
+            raise
+        except Exception:
+            logger.exception("Failed to update MCP server")
+            raise KasalError(detail="Failed to update MCP server")
 
     async def delete_server(self, server_id: int, group_context: Any) -> bool:
         """
@@ -562,9 +550,9 @@ class MCPService:
                         f"Cascade-deleted {removed} workspace override(s) for global MCP server '{server_name}'"
                     )
             return True
-        except Exception as e:
-            logger.error(f"Failed to delete MCP server: {str(e)}")
-            raise KasalError(detail=f"Failed to delete MCP server: {str(e)}")
+        except Exception:
+            logger.exception("Failed to delete MCP server")
+            raise KasalError(detail="Failed to delete MCP server")
 
     async def toggle_server_enabled(
         self, server_id: int, group_context: Any
@@ -595,9 +583,9 @@ class MCPService:
             )
         except KasalError:
             raise
-        except Exception as e:
-            logger.error(f"Failed to toggle MCP server: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle MCP server: {str(e)}")
+        except Exception:
+            logger.exception("Failed to toggle MCP server")
+            raise KasalError(detail="Failed to toggle MCP server")
 
     async def toggle_server_global_enabled(
         self, server_id: int, group_context: Any
@@ -633,11 +621,9 @@ class MCPService:
             )
         except KasalError:
             raise
-        except Exception as e:
-            logger.error(f"Failed to toggle MCP server global status: {str(e)}")
-            raise KasalError(
-                detail=f"Failed to toggle MCP server global status: {str(e)}"
-            )
+        except Exception:
+            logger.exception("Failed to toggle MCP server global status")
+            raise KasalError(detail="Failed to toggle MCP server global status")
 
     async def test_connection(
         self, test_data: MCPTestConnectionRequest
@@ -898,9 +884,9 @@ class MCPService:
         try:
             settings = await self.settings_repository.get_settings()
             return MCPSettingsResponse.model_validate(settings)
-        except Exception as e:
-            logger.error(f"Error getting MCP settings: {str(e)}")
-            raise KasalError(detail=f"Error getting MCP settings: {str(e)}")
+        except Exception:
+            logger.exception("Error getting MCP settings")
+            raise KasalError(detail="Error getting MCP settings")
 
     async def update_settings(
         self, settings_data: MCPSettingsUpdate
@@ -925,6 +911,6 @@ class MCPService:
             )
 
             return MCPSettingsResponse.model_validate(updated_settings)
-        except Exception as e:
-            logger.error(f"Error updating MCP settings: {str(e)}")
-            raise KasalError(detail=f"Error updating MCP settings: {str(e)}")
+        except Exception:
+            logger.exception("Error updating MCP settings")
+            raise KasalError(detail="Error updating MCP settings")

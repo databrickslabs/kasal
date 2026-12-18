@@ -7,10 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.powerbi.fabric_definition import ModelDefinition
 from src.services.tools.pipeline_config_generator_tool import (
     PipelineConfigGeneratorSchema,
     PipelineConfigGeneratorTool,
 )
+
+_NO_TMDL = ModelDefinition(None, "HTTP 403")  # a workspace that is not Fabric-enabled
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -499,12 +502,9 @@ class TestAdminScannerFallbackTrigger:
 
         def _tmdl(*a, **k):
             calls["tmdl"] = True
-            return [
-                {
-                    "path": "definition/tables/T.tmdl",
-                    "payload": base64.b64encode(b"table T\n\tcolumn c\n").decode(),
-                }
-            ]
+            part = {"path": "definition/tables/T.tmdl"}
+            part["payload"] = base64.b64encode(b"table T\n\tcolumn c\n").decode()
+            return ModelDefinition([part])
 
         with (
             patch.object(
@@ -514,7 +514,7 @@ class TestAdminScannerFallbackTrigger:
             patch.object(gen, "extract_measures", return_value=[]),
             patch.object(gen, "trigger_admin_scan", side_effect=_boom_scan),
             patch.object(gen, "get_fabric_token", side_effect=_fabric),
-            patch.object(gen, "fetch_tmdl_parts", side_effect=_tmdl),
+            patch.object(gen, "fetch_tmdl", side_effect=_tmdl),
         ):
             result = tool._run(**_make_sa_kwargs())
 
@@ -568,7 +568,7 @@ class TestServicePrincipalLastResortFallback:
                 },
             ),
             patch.object(gen, "get_fabric_token", return_value="fab"),
-            patch.object(gen, "fetch_tmdl_parts", return_value=None),
+            patch.object(gen, "fetch_tmdl", return_value=_NO_TMDL),
         ):  # TMDL unavailable
             result = tool._run(**kwargs)
 
@@ -598,7 +598,7 @@ class TestServicePrincipalLastResortFallback:
                 gen, "trigger_admin_scan", side_effect=RuntimeError("HTTP 401: ")
             ),
             patch.object(gen, "get_fabric_token", return_value="fab"),
-            patch.object(gen, "fetch_tmdl_parts", return_value=None),
+            patch.object(gen, "fetch_tmdl", return_value=_NO_TMDL),
         ):
             tool._run(**_make_sa_kwargs())  # no admin_client_secret
 
@@ -637,7 +637,7 @@ class TestMeasureDaxSpFallback:
             patch.object(gen, "trigger_admin_scan", return_value={"workspaces": []}),
             patch.object(gen, "parse_admin_tables", return_value={}),
             patch.object(gen, "get_fabric_token", return_value="fab"),
-            patch.object(gen, "fetch_tmdl_parts", return_value=None),
+            patch.object(gen, "fetch_tmdl", return_value=_NO_TMDL),
         ):
             tool._run(**kwargs)
 
@@ -663,7 +663,7 @@ class TestMeasureDaxSpFallback:
             patch.object(gen, "trigger_admin_scan", return_value={"workspaces": []}),
             patch.object(gen, "parse_admin_tables", return_value={}),
             patch.object(gen, "get_fabric_token", return_value="fab"),
-            patch.object(gen, "fetch_tmdl_parts", return_value=None),
+            patch.object(gen, "fetch_tmdl", return_value=_NO_TMDL),
         ):
             tool._run(**_make_sa_kwargs())  # no client_secret
 

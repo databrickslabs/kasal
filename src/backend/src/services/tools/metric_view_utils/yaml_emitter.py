@@ -17,19 +17,16 @@ import logging
 import re
 
 from .data_classes import MetricViewSpec, TranslationResult
+from .join_alias_collisions import unshadow_join_aliases
 from .join_columns import missing_join_columns
+from .measure_column_binding import bind_measure_columns, rewrite_cross_table_refs
 from .metadata_generator import MetadataGenerator
 from .placeholder_sql import placeholder_reason
+from .slicer_parameter_yaml import insert_parameter_block
 from .source_columns import rebind_dropped_join_columns
-from .yaml_measure_references import (
-    drop_dangling_measure_refs,
-    drop_undeclared_alias_measures,
-    spell_spec_columns,
-)
 from .sql_guard import SIDE_EFFECT_FUNCTIONS
 from .utils import spark_sql_compat
 from .yaml_annotations import _MAX_EXPLANATION as _MAX_EXPLANATION
-from .slicer_parameter_yaml import insert_parameter_block
 from .yaml_annotations import _categorize_untranslatable as _categorize_untranslatable
 from .yaml_annotations import (
     _indirect_visual_usage_suffix as _indirect_visual_usage_suffix,
@@ -37,14 +34,16 @@ from .yaml_annotations import (
 from .yaml_annotations import _provenance_suffix as _provenance_suffix
 from .yaml_annotations import _usage_suffix as _usage_suffix
 from .yaml_annotations import _visual_usage_suffix as _visual_usage_suffix
-from .measure_column_binding import bind_measure_columns, rewrite_cross_table_refs
-from .yaml_known_columns import drop_phantom_dimensions, unknown_column_refs
+from .yaml_known_columns import drop_phantom_dimensions
 from .yaml_known_columns import known_source_columns as _known_source_columns
+from .yaml_known_columns import unknown_column_refs
+from .yaml_measure_references import (
+    drop_dangling_measure_refs,
+    drop_undeclared_alias_measures,
+    spell_spec_columns,
+)
 from .yaml_measure_render import (
-    render_base_measures,
-    render_dax_measures,
-    render_implicit_measures,
-    render_switch_measures,
+    render_measure_sections,
     render_untranslatable_comments,
 )
 from .yaml_scalars import _yaml_needs_quoting as _yaml_needs_quoting
@@ -245,9 +244,11 @@ def _drop_unusable_joins(spec: MetricViewSpec, known_missing: set) -> None:
             continue
         missing = missing_join_columns(
             str(j.get("join_on") or j.get("on") or ""),
-            [*spec.fact_columns, *spec.derived_source_columns]
-            if spec.fact_columns
-            else [],
+            (
+                [*spec.fact_columns, *spec.derived_source_columns]
+                if spec.fact_columns
+                else []
+            ),
         )
         if missing:
             dropped.add(j["name"])
@@ -286,6 +287,16 @@ def _drop_unusable_joins(spec: MetricViewSpec, known_missing: set) -> None:
         ]
 
 
+def _settle_joins(
+    spec: MetricViewSpec, known_missing: set, fact_join_map: dict
+) -> dict:
+    """The joins that deploy (``_drop_unusable_joins``), none of them named like a dimension
+    (``join_alias_collisions``). Returns the fact-join map under the joins' final names.
+    """
+    _drop_unusable_joins(spec, known_missing)
+    return unshadow_join_aliases(spec, fact_join_map)
+
+
 def _drop_unknown_filter_columns(
     spec: MetricViewSpec,
     measure_lists: tuple[list[TranslationResult], ...],
@@ -303,9 +314,7 @@ def _drop_unknown_filter_columns(
         drop_idx = []
         for i, m in enumerate(measure_list):
             if m.sql_expr and "FILTER" in m.sql_expr:
-                for fc_m in re.finditer(
-                    r"FILTER\s*\(WHERE\s+([^)]+)\)", m.sql_expr
-                ):
+                for fc_m in re.finditer(r"FILTER\s*\(WHERE\s+([^)]+)\)", m.sql_expr):
                     filter_body = fc_m.group(1)
                     bare_in_filter = set(
                         re.findall(
@@ -348,7 +357,8 @@ def _drop_unemittable_measures(
 ) -> None:
     """Move to the untranslated list each measure whose SQL must not be emitted: a dangerous
     pattern (security), or a placeholder ("TODO: ...", "/* UNRESOLVED */", placeholder_sql),
-    which is a gap and never part of a view. The MEASURE() cascade drops what reads them."""
+    which is a gap and never part of a view. The MEASURE() cascade drops what reads them.
+    """
     for measure_list in measure_lists:
         for m in list(measure_list):
             if not m.sql_expr:
@@ -424,7 +434,7 @@ def emit_yaml(
         )
         spec.source_sql = ""
 
-    _drop_unusable_joins(spec, _KNOWN_MISSING_TABLES)
+    _FACT_JOIN_MAP = _settle_joins(spec, _KNOWN_MISSING_TABLES, _FACT_JOIN_MAP)
 
     lines: list[str] = []
     lines.append("version: '1.1'")
@@ -441,7 +451,9 @@ def emit_yaml(
     lines.append("comment: |-")
     for comment_line in _fit_comment(spec.comment).split("\n"):
         lines.append(f"  {comment_line}")
-    parameters_at = len(lines)  # the block is set in after the measures (slicer_parameter_yaml)
+    parameters_at = len(
+        lines
+    )  # the block is set in after the measures (slicer_parameter_yaml)
 
     # Build calculated-column expansion map: source.<calc_name> -> actual expression
     # e.g. source.plant_workcenter_key -> CONCAT(source.plant, '/', source.workcenter)
@@ -688,34 +700,26 @@ def emit_yaml(
 
     lines.append("")
 
-    _mm = measure_metadata or {}
-    if base_measures:
-        render_base_measures(lines, base_measures, _mm, _meta_gen)
-    else:
-        lines.append("measures:")
-
-    if dax_measures:
-        render_dax_measures(
-            lines,
-            dax_measures,
-            _mm,
-            _meta_gen,
-            budget_suffix,
-            percentage_multiplier_patterns,
-            spec,
-            findings,
-        )
-    if switch_measures:
-        render_switch_measures(lines, switch_measures, _meta_gen)
-    if implicit_measures:
-        render_implicit_measures(lines, implicit_measures, _meta_gen)
+    render_measure_sections(
+        lines,
+        spec,
+        (base_measures, dax_measures, switch_measures, implicit_measures),
+        measure_metadata or {},
+        _meta_gen,
+        budget_suffix,
+        percentage_multiplier_patterns,
+        findings,
+    )
 
     # Untranslatable measures as comments (see render_untranslatable_comments).
     if spec.untranslatable:
         render_untranslatable_comments(lines, spec)
 
     insert_parameter_block(
-        lines, parameters_at, spec, base_measures + dax_measures + switch_measures + implicit_measures
+        lines,
+        parameters_at,
+        spec,
+        base_measures + dax_measures + switch_measures + implicit_measures,
     )
 
     _record_dropped(spec, dropped)

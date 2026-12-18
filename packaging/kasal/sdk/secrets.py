@@ -288,6 +288,9 @@ class Resolver:
         # for the whole command (a model's resolver shares them with this one).
         self._stale_seen: set[Path] = set()
         self._stale_pending: list[str] = []
+        # ``${output:RUN/FILE}`` files this command reads from elsewhere: the usual path
+        # -> the file read instead (``redirect_output``). Shared with a model's resolver.
+        self._redirects: dict[Path, Path] = {}
 
     def __repr__(self) -> str:
         return f"Resolver({str(self._settings.path)!r})"
@@ -350,8 +353,21 @@ class Resolver:
         run, file = output_target(reference)
         return self._output_dir / run / file
 
+    def redirect_output(self, run: str, file: str, path: Path) -> Path:
+        """Read ``${output:RUN/FILE}`` from ``path`` for the rest of this command.
+
+        For a file a run that did not succeed left in ``.failed/`` that a later run of
+        the same command is still given on purpose (the views a deploy created in
+        part, ``kasal.sdk.partial_deploy``). The run's folder is not changed: its last
+        good outputs stay what ``--resume`` and the next command read. Returns the
+        usual path, which reads ``path`` from now on.
+        """
+        usual = self.output_path(Reference("output", f"{run}/{file}"))
+        self._redirects[usual] = Path(path)
+        return usual
+
     def note_output(self, reference: Reference) -> None:
-        """Note, once per command, that the outputs a reference reads are older
+        """Note, once per run, that the outputs a reference reads are older
         than a failed run of the same folder. Only a warning: nothing is blocked.
         """
         folder = self.output_path(reference).parent
@@ -366,10 +382,14 @@ class Resolver:
         self._stale_pending.append(str(scrub(note, sorted(self.sensitive_values()))))
 
     def take_stale_notes(self) -> list[str]:
-        """The notes found since the last call, each returned once."""
+        """The notes found since the last call, each returned once.
+
+        Called once per run, so every run that reads a folder's stale outputs is told,
+        not only the first (``benchmark`` after ``generate`` read the same config)."""
         notes = list(self._stale_pending)
-        # Cleared in place: a model's resolver shares this list.
+        # Cleared in place: a model's resolver shares these.
         self._stale_pending.clear()
+        self._stale_seen.clear()
         return notes
 
     @staticmethod
@@ -467,8 +487,12 @@ class Resolver:
         if reference.kind == "file":
             return self._read(reference, self._file_path(reference.name))
         if reference.kind == "output":
-            self.note_output(reference)
-            path = self.output_path(reference)
+            usual = self.output_path(reference)
+            path = self._redirects.get(usual)
+            if path is None:
+                # A redirected file is the one wanted: no "last run failed" warning.
+                self.note_output(reference)
+                path = usual
             return self._read(reference, path, withheld_note(path))
         return self._secret(reference.name)
 

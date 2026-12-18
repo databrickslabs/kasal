@@ -372,18 +372,33 @@ async def run_flow_in_process(
                 f"[run_flow_in_process] Skipping status update for {execution_id} - execution was stopped (preserving current status)"
             )
 
-        # Remove from running jobs
-        if execution_id in running_jobs:
-            running_jobs.pop(execution_id)
-            logger.info(
-                f"[run_flow_in_process] Removed {execution_id} from running_jobs"
-            )
-
+        _forget_running_job(running_jobs, execution_id)
         logger.info(
             f"[run_flow_in_process] *** FUNCTION EXITING *** execution_id: {execution_id}, final_status: {final_status}"
         )
 
     return ExecutionOutcome(final_status, final_message, final_result, update_success)
+
+
+def _forget_running_job(running_jobs: Dict, execution_id: str) -> None:
+    """Drop this run's running-jobs entry, unless it is no longer this run's.
+
+    A HITL approval relaunches the same id while the paused run is still
+    finishing, and the relaunch registers its own task first; removing that
+    entry would leave the resumed run unstoppable.
+    """
+    job_info = running_jobs.get(execution_id)
+    if job_info is None:
+        return
+    task = job_info.get("task") if isinstance(job_info, dict) else None
+    if (
+        isinstance(task, asyncio.Task)
+        and task is not asyncio.current_task()
+        and not task.done()
+    ):
+        return
+    running_jobs.pop(execution_id, None)
+    logger.info(f"[run_flow_in_process] Removed {execution_id} from running_jobs")
 
 
 async def run_flow(

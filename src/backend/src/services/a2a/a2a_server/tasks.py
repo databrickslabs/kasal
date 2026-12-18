@@ -14,6 +14,7 @@ through ``respond_to_run``.
 import logging
 from typing import Any, List, Optional
 
+from src.core.exceptions import BadRequestError
 from src.schemas.a2a import Message, Task
 from src.services.a2a.a2a_server import render
 from src.services.external import artifacts as canonical_artifacts
@@ -40,6 +41,14 @@ class UnknownTaskError(Exception):
     """The caller named a task it may not see, or that does not exist."""
 
 
+class SkillRequiredError(BadRequestError):
+    """No skill named, and the card has more than one (or none) to pick from.
+
+    A 400, not the 404 of a skill that does not exist: the request is incomplete,
+    and the message lists the skills the caller may name.
+    """
+
+
 async def send_message(
     caller: ExternalCaller,
     message: Message,
@@ -62,12 +71,10 @@ async def send_message(
     if task_id:
         return await _continue_task(caller, task_id, text, session=session)
 
-    if not skill_id:
-        raise UnknownSkillError(
-            "Name a skill from the agent card, or supply taskId to continue a task."
-        )
-
     service = PublicationService(session)
+    if not skill_id:
+        skill_id = await _only_skill(caller, service)
+
     publication = await service.resolve_capability(caller, skill_id)
     if publication is None:
         # Covers "no such skill" and "another tenant's skill" identically — the
@@ -81,6 +88,26 @@ async def send_message(
         session=session,
     )
     return render.to_task(result)
+
+
+async def _only_skill(caller: ExternalCaller, service: PublicationService) -> str:
+    """The skill to start when the message names none: the card's only one.
+
+    With several (or none) there is nothing to choose by, so the caller is told
+    which names it may send.
+    """
+    skills = [cap.name for cap in await service.list_capabilities(caller)]
+    if len(skills) == 1:
+        return skills[0]
+    if not skills:
+        raise SkillRequiredError(
+            "This agent publishes no skills to you, so there is nothing to start; "
+            "supply taskId to continue a task."
+        )
+    raise SkillRequiredError(
+        "Name a skill from the agent card (skillId), or supply taskId to continue "
+        f"a task. Skills: {', '.join(sorted(skills))}."
+    )
 
 
 async def _continue_task(

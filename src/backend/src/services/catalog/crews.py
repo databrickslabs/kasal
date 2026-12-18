@@ -5,10 +5,11 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.exceptions import ConflictError
+from src.core.exceptions import ConflictError, KasalError
 from src.models.crew import Crew
 from src.repositories.crew_repository import CrewRepository
 from src.schemas.crew import CrewCreate, CrewUpdate
+from src.services.catalog.references import require_agents, require_tasks
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
@@ -409,6 +410,10 @@ class CrewService:
                 str(agent_id) for agent_id in crew_data["agent_ids"]
             ]
             crew_data["task_ids"] = [str(task_id) for task_id in crew_data["task_ids"]]
+            # A crew naming agents/tasks that do not exist would save and then
+            # fail at run time: refuse it now, as a 422.
+            await require_agents(self.session, crew_data["agent_ids"], group_context)
+            await require_tasks(self.session, crew_data["task_ids"], group_context)
 
             if existing:
                 # Overwrite: replace the existing crew's definition, preserving its
@@ -425,6 +430,8 @@ class CrewService:
             crew = await self.repository.create(crew_data)
             await self._sync_task_rows_from_nodes(crew, group_context)
             return crew
+        except KasalError:
+            raise  # a refusal for the client (409, 422), not a server error
         except Exception as e:
             logger.error("Error creating crew with group: %s", e)
             raise

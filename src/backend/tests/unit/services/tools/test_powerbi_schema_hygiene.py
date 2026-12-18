@@ -43,7 +43,11 @@ FORBIDDEN_SCHEMA_FIELDS = {
 def _powerbi_schema_classes():
     """Yield (module_name, schema_class) for every PBI tool args schema."""
     for modinfo in pkgutil.iter_modules(tools_pkg.__path__):
-        if not (modinfo.name.startswith("powerbi") or modinfo.name.startswith("pbi_")):
+        if not (
+            modinfo.name.startswith("powerbi")
+            or modinfo.name.startswith("pbi_")
+            or modinfo.name == "measure_conversion_pipeline_tool"
+        ):
             continue
         try:
             module = importlib.import_module(f"{tools_pkg.__name__}.{modinfo.name}")
@@ -72,7 +76,9 @@ def test_discovers_powerbi_schemas():
     ids=lambda v: v if isinstance(v, str) else getattr(v, "__name__", str(v)),
 )
 def test_schema_has_no_auth_or_plumbing_fields(module_name, schema_cls):
-    leaked = set(schema_cls.model_fields) & FORBIDDEN_SCHEMA_FIELDS
+    # the measure conversion pipeline prefixes its Power BI options: powerbi_*
+    names = {n.removeprefix("powerbi_") for n in schema_cls.model_fields}
+    leaked = names & FORBIDDEN_SCHEMA_FIELDS
     assert not leaked, (
         f"{module_name}.{schema_cls.__name__} exposes plumbing/credential "
         f"fields to the LLM: {sorted(leaked)} — inject these via tool_configs "

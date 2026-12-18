@@ -20,12 +20,13 @@ CONFIG_CREW = EXAMPLES / "crew_ucmv_pipeline_config_generator.json"
 GENERATOR_CREW = EXAMPLES / "crew_uc_metric_view_generator.json"
 VALIDATOR_CREW = EXAMPLES / "crew_ucmv_quality_validator.json"
 GENIE_CREW = EXAMPLES / "crew_genie_space_generator.json"
+DEPLOYER_CREW = EXAMPLES / "crew_metric_view_deployer.json"
 PIPELINE_CREW = EXAMPLES / "crew_ucmv_deploy_genie_space_pipeline.json"
 FULL_FLOW = EXAMPLES / "flow_ucmv_full_pipeline.json"
 VALIDATION_FLOW = EXAMPLES / "flow_ucmv_plus_validation.json"
 DASHBOARD_FLOW = EXAMPLES / "flow_pbi_to_dashboard_pipeline.json"
 FLOW_CREWS = {
-    FULL_FLOW: [CONFIG_CREW, GENERATOR_CREW, VALIDATOR_CREW, GENIE_CREW],
+    FULL_FLOW: [CONFIG_CREW, GENERATOR_CREW, VALIDATOR_CREW, DEPLOYER_CREW, GENIE_CREW],
     VALIDATION_FLOW: [CONFIG_CREW, GENERATOR_CREW, VALIDATOR_CREW],
     DASHBOARD_FLOW: [
         EXAMPLES / "crew_pbi_report_references.json",

@@ -1,6 +1,6 @@
 # Tool 82 - Power BI DAX executor
 
-**What it is:** Executes a pre-written DAX `EVALUATE` statement directly against a Power BI semantic model and returns the results. No LLM, no retries.
+**What it is:** Executes a pre-written DAX `EVALUATE` statement directly against a Power BI semantic model and returns the results. No LLM.
 
 ---
 
@@ -31,7 +31,7 @@ Execute query
 Return results in chosen format
 ```
 
-Simple. No generation, no retries, no hallucination detection.
+Simple. No generation and no hallucination detection. Throttling (HTTP 429) and transient failures (HTTP 502/503/504, timeouts, dropped connections) are retried with the shared Power BI retry policy: up to 5 attempts when throttled, honouring `Retry-After` (at most 240 seconds of waiting in total), and up to 3 attempts on a transient failure. An error in the query itself is not retried.
 
 ---
 
@@ -56,7 +56,7 @@ See [Authentication Setup](./01-authentication-setup.md).
 | `workspace_id` | Yes | Power BI Workspace GUID |
 | `dataset_id` | Yes | Semantic Model / Dataset GUID |
 | `dax_query` | Yes | Full `EVALUATE` DAX statement |
-| `auth_method` | Yes | `service_principal`, `service_account`, or `user_oauth` |
+| `auth_method` | No | `service_principal`, `service_account`, or `user_oauth`; detected from the credentials when empty |
 | `tenant_id` | SP/SA | Azure AD tenant ID |
 | `client_id` | SP | SP application client ID |
 | `client_secret` | SP | SP client secret |
@@ -64,6 +64,7 @@ See [Authentication Setup](./01-authentication-setup.md).
 | `password` | SA | Password |
 | `access_token` | OAuth | Pre-obtained Bearer token |
 | `output_format` | No | `markdown` (default), `json`, or `table` |
+| `max_rows` | No | Rows returned at most (default: `1000`); the answer says when it was truncated |
 
 ---
 
@@ -133,7 +134,9 @@ CALCULATETABLE(
 ## Notes
 
 - The DAX query must be a complete `EVALUATE` statement; partial expressions like `[Total Revenue]` will fail
-- No retry on failure: if the query errors, fix it and re-run
+- A query error is not retried: fix the query and re-run. Throttling and transient failures are retried (see How it works)
+- The agent can pass `dax_query`, `output_format` and `max_rows` in a call. A value the agent passes wins over the configured one, and the configured one wins over the default. The workspace, dataset and credentials come only from the configuration. See [Arguments and configuration](../TOOLS.md#arguments-and-configuration-which-value-a-call-uses)
+- In the table formats a column header is the column's own name (`Sales[Amount]` and `[Sales].[Amount]` both show `Amount`; a `ROW` alias `[tgt]` shows `tgt`), and an empty (null) value is an empty cell
 - Results are bounded by Power BI's default row limit for Execute Queries API
 
 ## See also

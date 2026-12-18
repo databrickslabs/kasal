@@ -289,7 +289,11 @@ class TestCreateExecution:
             patch.object(ExecutionService, "_generate_run_name_async", AsyncMock()),
         ):
             result = await service.create_execution(
-                CrewConfig(model="m", agents_yaml={"a": {"role": "r"}}),
+                CrewConfig(
+                    model="m",
+                    agents_yaml={"a": {"role": "r"}},
+                    tasks_yaml={"t": {"description": "d", "agent": "a"}},
+                ),
                 group_context=None,
             )
         select.assert_not_called()

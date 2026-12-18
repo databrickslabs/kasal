@@ -10,12 +10,23 @@ Matching keys, strongest first:
 A PBI measure allocated to several fact tables legitimately matches several views.
 
 Which view a NEW measure belongs to is decided by allocation voting: every matched
-measure says "fact table <T> (per today's allocation) lives in view <V>". A new
-measure allocated to <T> goes to the view <T> voted for. When a fact has no matched
+measure says "its PRIMARY fact table <T> (per today's allocation) lives in view
+<V>". A new measure whose primary fact is <T> goes to the view <T> voted for. Only
+the primary votes and places: a measure's secondary allocations are the tables its
+filters touch (the calendar, a mapping table), so letting them vote mapped
+``C_Dim_calendar`` to whichever fact view had the most calendar-filtered measures,
+and every calendar-allocated measure then read as new in that view. When a fact has no matched
 measures yet, the view whose name or source table equals the fact's snake name is
 used. Anything still unresolved is reported as unassigned — never guessed.
+
+A PBI measure no view deploys may still be KNOWN to a view: the generator lists the
+measures it could not translate under ``Untranslatable:`` in the view comment, and a
+SWITCH it decomposed is deployed as branch measures whose comment names it
+(``Plant branch of geo-selector SWITCH [<name>]``). Those are ``recorded`` — not
+new, and not sent back to the generator on every run.
 """
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Optional
@@ -48,6 +59,11 @@ class PbiMeasure:
     allocations: list[str]  # fact tables, primary first
     raw: dict = field(default_factory=dict)
 
+    @property
+    def primary(self) -> Optional[str]:
+        """The fact table the measure is allocated to (``proposed_allocation``)."""
+        return self.allocations[0] if self.allocations else None
+
 
 @dataclass
 class MatchResult:
@@ -58,6 +74,38 @@ class MatchResult:
     unclaimed_baseline: list[BaselineMeasure]
     # fact table -> full view name
     fact_to_view: dict[str, str]
+    # lower-cased PBI name -> (full view name, why it is not deployed as itself)
+    recorded: dict[str, tuple[str, str]] = field(default_factory=dict)
+
+
+_UNTRANSLATABLE_HEADER = "\nUntranslatable:"
+_SWITCH_BRANCH_RE = re.compile(r"branch of (?:geo-selector )?SWITCH \[([^\]]+)\]")
+
+
+def recorded_measures(view: BaselineView) -> dict[str, str]:
+    """PBI names the view records without deploying them as one measure → why.
+
+    Read from what the generator writes: the ``Untranslatable:`` list of the view
+    comment (``  <name> — <reason>``) and the SWITCH branch measures' comments.
+    """
+    out: dict[str, str] = {}
+    _, mark, tail = str(view.spec.get("comment") or "").partition(
+        _UNTRANSLATABLE_HEADER
+    )
+    for line in tail.splitlines() if mark else []:
+        name, sep, reason = line.strip().partition(" — ")
+        if sep and name:
+            out[name.lower()] = f"recorded as untranslatable in the view: {reason}"
+    for m in view.spec.get("measures") or []:
+        if not isinstance(m, dict):
+            continue
+        found = _SWITCH_BRANCH_RE.search(str(m.get("comment") or ""))
+        if found:
+            out.setdefault(
+                found.group(1).strip().lower(),
+                "deployed as SWITCH branch measures (decomposed)",
+            )
+    return out
 
 
 def index_baseline(view: BaselineView) -> list[BaselineMeasure]:
@@ -98,8 +146,8 @@ def to_pbi_measures(measures_json: list) -> list[PbiMeasure]:
             if isinstance(a, dict) and a.get("table")
         ]
         primary = m.get("proposed_allocation")
-        if primary and primary != "__unassigned__" and primary not in allocs:
-            allocs.insert(0, str(primary))
+        if primary and primary != "__unassigned__":
+            allocs = [str(primary)] + [a for a in allocs if a != str(primary)]
         out.append(
             PbiMeasure(
                 original_name=original,
@@ -153,7 +201,12 @@ def match_measures(views: list[BaselineView], pbi: list[PbiMeasure]) -> MatchRes
 
     unclaimed = [b for b in baseline if (b.view, b.index) not in claimed]
     fact_to_view = _vote_fact_views(views, pbi, matched)
-    return MatchResult(matched, unmatched, unclaimed, fact_to_view)
+    recorded: dict[str, tuple[str, str]] = {}
+    for v in views:
+        if v.ok:
+            for name, why in recorded_measures(v).items():
+                recorded.setdefault(name, (v.full_name, why))
+    return MatchResult(matched, unmatched, unclaimed, fact_to_view, recorded)
 
 
 def _vote_fact_views(
@@ -163,13 +216,14 @@ def _vote_fact_views(
 ) -> dict[str, str]:
     votes: dict[str, Counter] = defaultdict(Counter)
     for p in pbi:
+        if p.primary is None:
+            continue
         for b in matched.get(p.original_name, []):
-            for fact in p.allocations:
-                votes[fact][b.view] += 1
+            votes[p.primary][b.view] += 1
     fact_to_view = {fact: c.most_common(1)[0][0] for fact, c in votes.items() if c}
 
     # Facts no matched measure voted for: fall back to name / source equality.
-    all_facts = {f for p in pbi for f in p.allocations}
+    all_facts = {p.primary for p in pbi if p.primary}
     for fact in all_facts - set(fact_to_view):
         snake = to_snake_case(fact)
         for v in views:

@@ -226,6 +226,7 @@ The built-in skill `powerbi-to-metric-views` (Configuration → Skills) describe
 - [Tool 90 - pipeline config generator](./tool-90-pipeline-config-generator.md)
 - [Tool 86 - UC Metric View generator](./tool-86-uc-metric-view-generator.md)
 - [Tool 88 - metric view deployer](./tool-88-metric-view-deployer.md)
+- [Tool 98 - UCMV Drift Monitor](./tool-98-ucmv-drift-monitor.md)
 - [Tool 99 - Genie Space Sync](./tool-99-genie-space-sync.md)
 - [Tool 100 - UCMV Source Layer Manager](./tool-100-ucmv-source-layer-manager.md)
 

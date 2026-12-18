@@ -7,7 +7,8 @@ This service manages execution status operations:
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,27 @@ if TYPE_CHECKING:
     from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+
+async def _on_private_connection(
+    operation: Callable[[AsyncSession], Awaitable[_T]],
+) -> _T:
+    """Run ``operation`` on a session whose connection no other session shares.
+
+    The deferred run name is written by a background task, after an LLM call, while the run
+    itself starts and is polled. On SQLite every other session shares one connection
+    (StaticPool); a write there runs with RETURNING, and the adapter reads its rows in a
+    second step after executing it. A commit that lands between the two fails with "cannot
+    commit transaction - SQL statements in progress" (seen in a live run).
+    ``get_isolated_db_session`` gives this write its own connection there (it waits for the
+    other write's lock instead), and the same database as the reads on Lakebase.
+    """
+    from src.db.session import get_isolated_db_session
+
+    async with get_isolated_db_session() as session:
+        return await operation(session)
+
 
 #: Statuses a finalization write must not replace (``update_status`` with
 #: ``preserve_terminal``). Shared with ``finalization.settled_status`` so the
@@ -135,7 +157,8 @@ class ExecutionStatusService:
                 # Prepare complete update data with all fields
                 update_data: Dict[str, Any] = {
                     "status": status,
-                    "error": message,  # Changed from "message" to "error" to match the database column
+                    # The message column is "error": a COMPLETED run has none (m3).
+                    "error": None if status.upper() == "COMPLETED" else message,
                 }
 
                 # Add result if provided - properly handle JSON serialization
@@ -208,9 +231,6 @@ class ExecutionStatusService:
                 )
 
                 # Call the repository update method using the integer record_id
-                logger.debug(
-                    f"[ExecutionStatusService] Calling repo.update_execution for record_id: {record_id} with status: {status}"
-                )
                 updated_execution = await repo.update_execution(
                     execution_id=record_id, data=update_data  # Use the integer ID here
                 )
@@ -553,7 +573,7 @@ class ExecutionStatusService:
 
             if session is not None:
                 return await _update_name_operation(session)
-            return await execute_db_operation_smart(_update_name_operation)
+            return await _on_private_connection(_update_name_operation)
 
         except Exception as e:
             logger.error(

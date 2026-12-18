@@ -7,6 +7,7 @@ queue survives transient database failures, but not a restart of this process.
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Dict, cast
 
@@ -115,3 +116,30 @@ async def retry_pending_outcomes() -> int:
         result = await persist_execution_outcome(execution_id, outcome, max_attempts=1)
         recovered += int(result.persisted)
     return recovered
+
+
+async def log_failed_result(
+    execution_id: str, result: Mapping[str, object], log: logging.Logger
+) -> None:
+    """Log a process result that says FAILED: at ERROR, unless the run is already COMPLETED.
+
+    A crew announces COMPLETED ahead of its teardown. An app that stops right after (the
+    SDK has seen COMPLETED) terminates the child during that teardown: its SIGTERM handler
+    exits with code 1 before the result reaches the queue, and the parent reads "Process
+    exited with code 1". The stored COMPLETED stands (``PRESERVED_STATUSES``), so that is
+    no execution failure; it is logged as a warning with the exit code."""
+    message = result.get("error", "Process execution failed")
+    if await settled_status(execution_id) == "COMPLETED":
+        log.warning(
+            "Process for %s ended after the run was already COMPLETED (exit code %s: %s); "
+            "the run stays COMPLETED",
+            execution_id,
+            result.get("exit_code", "unknown"),
+            message,
+        )
+        return
+    log.error("Process execution failed for %s: %s", execution_id, message)
+    # The subprocess ships its full traceback in the result: without it a failure is a
+    # bare one-line message with no frame information anywhere in the logs.
+    if result.get("traceback"):
+        log.error("Subprocess traceback for %s:\n%s", execution_id, result["traceback"])

@@ -29,7 +29,7 @@ Set on the tool (its settings, or `kasal.yml`). The first group can also be pass
 | Option | Default | Meaning |
 |---|---|---|
 | `visual_mappings_json` | from the flow | Output of tool 94 |
-| `dashboard_title`, `catalog`, `schema_name`, `warehouse_id`, `parent_path`, `databricks_host` | | Where the dashboard goes |
+| `dashboard_title`, `catalog`, `schema_name`, `warehouse_id`, `parent_path`, `databricks_host` | | Where the dashboard goes. A `parent_path` folder that does not exist is created (workspace `mkdirs`) when the create answers that the path does not exist, and the create is sent again; a folder the caller may not create is named in the error |
 | `publish_dashboard` | `true` | Publish after creating |
 | `dataset_mode` | `metric_view` | `metric_view`: datasets are the metric views, filters work. `sql`: one grouped SQL dataset per visual, no filters |
 | `report_definition_json` | none | The report definition (PBIR parts), see below |
@@ -199,6 +199,8 @@ The coverage report is this tool's own deliverable. It is not part of the migrat
 - The Dashboard Creator is never handed that report. It receives the mapper's output only (`visual_mappings`, `dashboard_title`, `catalog`, `schema_name`, `slicers`, `skipped_visuals`, `view_dimensions`, `summary`); the mapper reads the generator's output and does not pass it on.
 
 In the app, the result dialog of a run offers the report as a file: **Dashboard coverage report** downloads `<dashboard title>_dashboard_coverage.md`, next to **Dashboard YAML**. The button is there when the Dashboard Creator's output is the result of the run: a run of the Dashboard Creator crew, or a flow that ends with it. A flow that ends with another crew shows that crew's result; read `coverage_report` in the Dashboard Creator task's output in the run's trace instead.
+
+Headless (`kasal run … deploy` with `dashboard: true`), the coverage is written to `out/dashboard_publish/coverage.md`. When the deploy created only part of the metric views, the dashboard is still built from those, and the SDK appends a section **Metric views not deployed** to that file: each view the deploy did not create, with the deployer's reason. The tool itself is unchanged and is not told about them; a visual that reads only a missing view comes out of the mapper unmapped, as in the app. See [build the dashboard in the same command](./03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command).
 
 The same section can be added to a migration report in code. `metric_view_utils/report_emitter.py` renders the coverage as a "Dashboard Rebuild Coverage" section (per page, per visual, bookmarks and drill-through, screenshot differences), and `emit_migration_report(..., dashboard=<this tool's output>)` appends it. No tool calls it that way today.
 

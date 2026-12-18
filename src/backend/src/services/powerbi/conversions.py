@@ -259,6 +259,62 @@ class ConverterService:
             offset=filter_params.offset,
         )
 
+    async def get_latest_history_with_output(
+        self,
+        execution_id: str,
+        target_format: Optional[str] = None,
+        has_output: Optional[List[str]] = None,
+        output_fields: Optional[List[str]] = None,
+        include_input_data: bool = True,
+        input_fields: Optional[List[str]] = None,
+    ) -> Optional[ConversionHistoryResponse]:
+        """
+        Newest history row of a run that carries output, in one call.
+
+        Args:
+            execution_id: Execution whose rows are searched
+            target_format: Optional target format filter
+            has_output: Top-level output keys; the newest row where any is
+                non-empty is returned. Omit to return the newest row.
+            output_fields: Top-level output keys to return. Omit for all.
+            include_input_data: False drops input_data from the row.
+            input_fields: Top-level input_data keys to return. Omit for all.
+
+        Returns:
+            The row with output_data and input_data projected, or None
+        """
+        group_id = self._primary_group_id()
+        if not group_id:
+            return None  # no tenant, no rows (matches list_history)
+
+        row = await self.history_repo.find_newest_with_output(
+            execution_id,
+            group_id=group_id,
+            target_format=target_format,
+            has_output=has_output,
+        )
+        if row is None:
+            return None
+
+        response = ConversionHistoryResponse.model_validate(row)
+        if output_fields is not None and response.output_data is not None:
+            wanted = set(output_fields)
+            response.output_data = {
+                key: value
+                for key, value in response.output_data.items()
+                if key in wanted
+            }
+        if not include_input_data:
+            response.input_data = None
+        elif input_fields is not None and isinstance(response.input_data, dict):
+            wanted_inputs = set(input_fields)
+            response.input_data = {
+                key: value
+                for key, value in response.input_data.items()
+                if key in wanted_inputs
+            }
+        return response
+
     async def get_statistics(self, days: int = 30) -> ConversionStatistics:
         """
         Get conversion statistics.

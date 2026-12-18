@@ -80,7 +80,9 @@ The four parent-side subprocess modules, shared by both subprocess paths:
   `claim_start()` (called right before `process.start()`, no `await` between)
   refuses it. An engine-config write applies the new limit at once
   (`apply_limit`), and a raised limit admits queued runs immediately. A second
-  `acquire` for an id that holds or awaits a slot raises `DuplicateRunError`.
+  `acquire` for an id that holds or awaits a slot raises `DuplicateRunError`,
+  except a HITL relaunch of the same id (`slot(..., takes_over=True)`), which
+  waits for the paused run's parent to release the slot first.
 - `run_wait.py`: `collect_result()` drains the result queue WHILE the child
   runs (a result bigger than the pipe buffer deadlocks a join-then-read), holds
   one `RUN_WAIT_EXECUTOR` thread per run, and polls the exit on the loop.

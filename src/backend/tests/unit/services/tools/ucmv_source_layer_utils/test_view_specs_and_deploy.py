@@ -158,3 +158,54 @@ def test_deploy_order_detects_cycles():
     }
     with pytest.raises(ValueError, match="circular"):
         deploy_order(views)
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["Selector_Abs_VS_VS%", "Selector_Act_UC_%age", "Dim Country", "C_Dim_Plant"],
+)
+def test_view_names_are_the_generators_names(table):
+    """The tool named ``Selector_Act_UC_%age`` src_selector_act_uc_age; the generator's
+    source_layer_ddl names it src_selector_act_uc_pctage. One function now names both.
+    """
+    from src.services.tools.metric_view_utils.source_layer_binding import (
+        source_layer_leaf_name,
+    )
+
+    out = emit_source_layer(
+        entries_json=f'[{{"table": "{table}", "source_table": "raw.s.t"}}]',
+        catalog="cat",
+        schema="sch",
+        row_filters_json=None,
+        materialized=True,
+        scope_json=None,
+    )
+    leaf = source_layer_leaf_name(table, "src_prefix")
+    assert out["views"][table]["target"] == f"`cat`.`sch`.`{leaf}`"
+
+
+def test_percent_tables_get_the_pct_names():
+    out = emit_source_layer(
+        entries_json='[{"table": "Selector_Abs_VS_VS%", "source_table": "raw.s.t"},'
+        ' {"table": "Selector_Act_UC_%age", "source_table": "raw.s.u"}]',
+        catalog="cat",
+        schema="sch",
+        row_filters_json=None,
+        materialized=True,
+        scope_json=None,
+    )
+    targets = {t: v["target"] for t, v in out["views"].items()}
+    assert targets["Selector_Abs_VS_VS%"].endswith("`src_selector_abs_vs_vs_pct`")
+    assert targets["Selector_Act_UC_%age"].endswith("`src_selector_act_uc_pctage`")
+
+
+def test_a_table_with_no_usable_name_is_refused():
+    with pytest.raises(ValueError, match="no usable name"):
+        emit_source_layer(
+            entries_json='[{"table": "!!!", "source_table": "raw.s.t"}]',
+            catalog="cat",
+            schema="sch",
+            row_filters_json=None,
+            materialized=True,
+            scope_json=None,
+        )

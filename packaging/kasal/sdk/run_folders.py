@@ -15,6 +15,7 @@ neither can be taken for a run or a model.
 
 import datetime
 import json
+import re
 from pathlib import Path
 
 __all__ = ["FAILED_FOLDER", "STAGING_FOLDER", "stale_note"]
@@ -26,17 +27,24 @@ FAILED_FOLDER = ".failed"
 
 
 def _stamp(value: object, fallback: float) -> str:
-    """A run's time as ``YYYY-MM-DD HH:MM`` (local time), from its record or the file's time."""
+    """A run's time as ``YYYY-MM-DD HH:MM ZONE`` in local time, from its record or the file's
+    time. A record's time without a zone is UTC (the server stores UTC), so it is converted;
+    shown as it was, it read an hour or more off the local clock."""
+    moment: datetime.datetime | None = None
     if isinstance(value, str) and value:
         try:
             moment = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             moment = None
-        if moment is not None:
-            if moment.tzinfo is not None:
-                moment = moment.astimezone()
-            return moment.strftime("%Y-%m-%d %H:%M")
-    return datetime.datetime.fromtimestamp(fallback).strftime("%Y-%m-%d %H:%M")
+        if moment is not None and moment.tzinfo is None:
+            moment = moment.replace(tzinfo=datetime.timezone.utc)
+    if moment is None:
+        moment = datetime.datetime.fromtimestamp(fallback, tz=datetime.timezone.utc)
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M %Z").strip()
+
+
+#: What the server writes as a finished run's ``error``: says nothing about why it failed.
+_GENERIC_ERROR = re.compile(r"^\s*(?:crew|flow)?\s*execution completed\.?\s*$", re.I)
 
 
 def _first_line(text: str, limit: int = 160) -> str:
@@ -70,11 +78,21 @@ def stale_note(folder: Path, label: str) -> str | None:
         failed_record = {}
     if not isinstance(good_record, dict):
         good_record = {}
-    errors = [str(failed_record.get("error") or "")]
+    # The tool's own error first: the run's error of a crew that ran to its end is the
+    # generic "Crew execution completed", which hid the reason.
+    errors: list[str] = []
     tool_errors = failed_record.get("tool_errors")
     if isinstance(tool_errors, list):
         errors += [str(error) for error in tool_errors]
-    reason = next((_first_line(error) for error in errors if error.strip()), "")
+    errors.append(str(failed_record.get("error") or ""))
+    reason = next(
+        (
+            _first_line(error)
+            for error in errors
+            if error.strip() and not _GENERIC_ERROR.match(error)
+        ),
+        "",
+    )
     failed_at = _stamp(
         failed_record.get("completed_at") or failed_record.get("created_at"),
         failed_mtime,

@@ -126,8 +126,8 @@ def test_a_key_left_in_the_environment_is_never_used(monkeypatch):
         tool._make_api_request("q", "search")
 
     monkeypatch.setenv("PERPLEXITY_API_KEY", "someone-elses-key")
-    with pytest.raises(ValueError, match="Perplexity API key is required"):
-        PerplexitySearchTool()
+    with pytest.raises(ValueError, match="No Perplexity API key configured"):
+        PerplexitySearchTool()._run(query="q")
 
     monkeypatch.setenv("OPENAI_API_KEY", "someone-elses-key")
     assert "No API key configured" in ImageGenerationTool()._run(

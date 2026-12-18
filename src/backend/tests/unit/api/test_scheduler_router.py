@@ -484,21 +484,19 @@ class TestToggleSchedule:
 class TestGetAllJobs:
     """Test cases for get all jobs endpoint."""
 
-    def test_get_all_jobs_endpoint_broken_routing(self, client):
-        """Test that /jobs endpoint has broken routing due to /{schedule_id} coming first.
+    def test_get_all_jobs_endpoint_is_reachable(self, client, mock_scheduler_service):
+        """/jobs is declared before /{schedule_id}, so it is not parsed as an id.
 
-        This test documents the actual behavior - the route doesn't work because
-        /{schedule_id} is defined before /jobs, so 'jobs' gets parsed as schedule_id.
-        Tests the actual broken behavior that exists in the code.
+        It used to be declared after it and answered 422 (int_parsing on
+        schedule_id="jobs").
         """
+        mock_scheduler_service.get_all_jobs_for_group.return_value = []
+
         response = client.get("/schedules/jobs")
 
-        # This should be 422 because 'jobs' cannot be parsed as an integer for schedule_id
-        assert response.status_code == 422
-        error_detail = response.json()["detail"][0]
-        assert error_detail["type"] == "int_parsing"
-        assert error_detail["loc"] == ["path", "schedule_id"]
-        assert error_detail["input"] == "jobs"
+        assert response.status_code == 200
+        assert response.json() == []
+        mock_scheduler_service.get_all_jobs_for_group.assert_awaited_once()
 
     def test_get_all_jobs_function_direct(self, mock_group_context):
         """Test get_all_jobs function directly for success path."""

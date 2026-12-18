@@ -324,3 +324,34 @@ async def test_generate_execution_name_none_session_end_to_end(monkeypatch):
     fake_template.get_template_content.assert_awaited_once_with(
         "generate_job_name", group_context=None
     )
+
+
+@pytest.mark.asyncio
+async def test_no_model_names_by_timestamp_without_an_error_or_traceback(
+    monkeypatch, caplog
+):
+    """A run with no model (a headless flow) is named by timestamp.
+
+    That is an expected case, not a failure: it must not log an ERROR with a
+    traceback, call the LLM, or read the name template.
+    """
+    import logging
+
+    from src.services.execution import naming as module
+
+    template_service = MagicMock()
+    template_service.get_template_content = AsyncMock(return_value="tpl")
+    fake_llm = MagicMock()
+    fake_llm.completion = AsyncMock(return_value="unused")
+    monkeypatch.setattr(module, "LLMManager", fake_llm, raising=True)
+
+    svc = Svc(log_service=MagicMock(), template_service=template_service)
+    req = ExecutionNameGenerationRequest(model="", agents_yaml={}, tasks_yaml={})
+    with caplog.at_level(logging.DEBUG, logger=module.logger.name):
+        out = await svc.generate_execution_name(req)
+
+    assert out.name.startswith("Execution-")
+    fake_llm.completion.assert_not_awaited()
+    template_service.get_template_content.assert_not_awaited()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert "Traceback" not in caplog.text

@@ -15,7 +15,7 @@ import ReevaluationResultViewer, {
 
 const withRecovery: ReevaluationResult = {
   capability: { fingerprint: 'abc123def4567890', pattern_count: 24, skill_file_count: 10 },
-  settings: { use_llm: false },
+  settings: { include_impossible: false },
   datasets: [
     {
       dataset_id: 'ds-old',

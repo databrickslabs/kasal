@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from src.schemas.execution import known_execution_type
 from src.utils.cron_utils import load_timezone
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
@@ -70,6 +71,7 @@ class ScheduleBase(BaseModel):
     timezone: Optional[str] = Field(None, description=TIMEZONE_DESCRIPTION)
 
     _check_timezone = field_validator("timezone")(_known_timezone)
+    _check_execution_type = field_validator("execution_type")(known_execution_type)
 
     @model_validator(mode="after")
     def validate_execution_type_requirements(self) -> "ScheduleBase":

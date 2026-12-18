@@ -724,12 +724,18 @@ def write_run_outputs(
         for tool in unreadable
     ]
 
-    found = tool_errors(result)
-    for other in answers:
-        found += tool_errors(other)
-    errors = shown(dict.fromkeys(found))
+    # In run order: the trace's answers first, the result (a flow's LAST crew) after
+    # them, so the reason names the failure that came first, not what it left behind.
+    found = [error for other in answers for error in tool_errors(other)]
+    errors = shown(dict.fromkeys(found + tool_errors(result)))
     warnings, degraded = shown(flags.warnings), shown(flags.degraded)
     record["tool_errors"] = errors
+    if errors and str(record.get("status") or "").upper() == "COMPLETED":
+        # ``status`` is the server's: it ran the crew to its end ("Crew execution completed").
+        # A tool failed, so the command's verdict is FAILED; said here too, with the reason,
+        # so the record alone does not read as a success.
+        record["outcome"] = "FAILED"
+        record["outcome_reason"] = f"a tool reported an error: {errors[0]}"
     record["tool_warnings"] = warnings
     record["degraded"] = degraded
     record["withheld"] = withheld

@@ -115,6 +115,15 @@ class DatabricksDashboardCreatorSchema(BaseModel):
     )
 
 
+def _folder_missing(status_code: int, body: dict) -> bool:
+    """Whether a dashboard create was refused because its ``parent_path`` folder is missing
+    (HTTP 404, ``Path (...) doesn't exist``)."""
+    if status_code != 404:
+        return False
+    message = str(body.get("message") or "") if isinstance(body, dict) else ""
+    return "doesn't exist" in message or "does not exist" in message
+
+
 class DatabricksDashboardCreatorTool(BaseTool):
     """Create Databricks AI/BI (Lakeview) dashboards from PBI visual-to-UCMV mappings."""
 
@@ -403,6 +412,13 @@ class DatabricksDashboardCreatorTool(BaseTool):
             op = "updated"
         else:
             status_code, body = self._api_request("POST", list_url, headers, payload)
+            if _folder_missing(status_code, body):
+                # The folder is created first, as the workspace UI does, and the create
+                # is sent once more. mkdirs is idempotent and creates the parents too.
+                self._make_folder(workspace_url, headers, parent_path)
+                status_code, body = self._api_request(
+                    "POST", list_url, headers, payload
+                )
             op = "created"
 
         if status_code not in (200, 201):
@@ -415,6 +431,17 @@ class DatabricksDashboardCreatorTool(BaseTool):
         )
         dashboard_url = f"{workspace_url}/sql/dashboardsv3/{dashboard_id}"
         return dashboard_id, dashboard_url, op
+
+    def _make_folder(self, workspace_url: str, headers: dict, path: str) -> None:
+        """Create the workspace folder ``path`` (and its parents). Raises when refused."""
+        status_code, body = self._api_request(
+            "POST", f"{workspace_url}/api/2.0/workspace/mkdirs", headers, {"path": path}
+        )
+        if status_code not in (200, 201):
+            raise RuntimeError(
+                f"the folder {path} does not exist and could not be created: "
+                f"HTTP {status_code}: {json.dumps(body)[:300]}"
+            )
 
     def _publish_dashboard(
         self,

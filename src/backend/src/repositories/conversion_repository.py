@@ -4,7 +4,7 @@ Repository pattern implementations for converter models
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Sequence, cast
 
 from sqlalchemy import ColumnElement, and_, desc, func, or_, select, update
 from sqlalchemy.engine import CursorResult
@@ -16,6 +16,9 @@ from src.models.conversion import (
     ConversionJob,
     SavedConverterConfiguration,
 )
+
+# Rows read per page when scanning a run's history for a row with output.
+_OUTPUT_SCAN_PAGE_SIZE = 5
 
 
 class ConversionHistoryRepository(BaseRepository[ConversionHistory]):
@@ -92,6 +95,58 @@ class ConversionHistoryRepository(BaseRepository[ConversionHistory]):
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    async def find_newest_with_output(
+        self,
+        execution_id: str,
+        group_id: str,
+        target_format: Optional[str] = None,
+        has_output: Optional[Sequence[str]] = None,
+    ) -> Optional[ConversionHistory]:
+        """
+        Newest row of one run whose output_data has a non-empty value under any
+        of ``has_output``. Without ``has_output`` the newest row qualifies.
+
+        Rows are read newest first in small pages, so only the rows it passes
+        over are loaded with their output_data; the scan stops at the first match.
+
+        Args:
+            execution_id: Execution whose rows are searched
+            group_id: Tenant boundary; always applied
+            target_format: Optional target format filter
+            has_output: Top-level output_data keys; any non-empty one qualifies
+
+        Returns:
+            The matching row, or None
+        """
+        conditions = [
+            self.model.execution_id == execution_id,
+            self.model.group_id == group_id,
+        ]
+        if target_format:
+            conditions.append(self.model.target_format == target_format)
+        keys = tuple(has_output or ())
+
+        offset = 0
+        while True:
+            query = (
+                select(self.model)
+                .where(and_(*conditions))
+                .order_by(desc(self.model.created_at), desc(self.model.id))
+                .limit(_OUTPUT_SCAN_PAGE_SIZE)
+                .offset(offset)
+            )
+            result = await self.session.execute(query)
+            page = list(result.scalars().all())
+            for row in page:
+                if not keys:
+                    return row
+                output = row.output_data if isinstance(row.output_data, dict) else {}
+                if any(output.get(key) for key in keys):
+                    return row
+            if len(page) < _OUTPUT_SCAN_PAGE_SIZE:
+                return None
+            offset += _OUTPUT_SCAN_PAGE_SIZE
 
     async def find_by_formats(
         self,

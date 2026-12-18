@@ -115,6 +115,43 @@ def test_an_order_on_a_fact_column_leaves_the_measure_as_it_is():
     assert py.sql_expr == "SUM(source.amount)" and not py.stated_difference
 
 
+def test_a_filtered_measure_reference_is_written_out_with_its_filter_inside():
+    """``MEASURE(m) FILTER (WHERE c)`` written out as ``(m) FILTER (WHERE c)`` is a FILTER on a
+    parenthesis, which Unity Catalog refuses (PARSE_SYNTAX_ERROR: ``ai_actual_py`` of the
+    e2e run). The clause goes onto each aggregate of ``m`` instead."""
+    from src.services.tools.metric_view_utils.sql_filter_clause import (
+        misplaced_filter,
+    )
+
+    total = _measure("total", "SUM(source.kbi_value) FILTER (WHERE source.f = 'A')")
+    py = _measure(
+        "ai_py",
+        "MEASURE(total) FILTER (WHERE source.kbi = 'K5') "
+        "- MEASURE(total) FILTER (WHERE source.kbi = 'K6')",
+        PY,
+    )
+    spec = _spec([total, py])
+    assert limit_to_matched_rows(spec, py, "cal.day")
+    assert misplaced_filter(py.sql_expr) is None, py.sql_expr
+    assert ") FILTER" not in py.sql_expr.replace(") FILTER (WHERE (", "")
+    assert py.sql_expr == (
+        "(SUM(source.kbi_value) FILTER (WHERE ((source.f = 'A') AND (source.kbi = 'K5')) "
+        "AND (cal.day IS NOT NULL))) - "
+        "(SUM(source.kbi_value) FILTER (WHERE ((source.f = 'A') AND (source.kbi = 'K6')) "
+        "AND (cal.day IS NOT NULL)))"
+    )
+
+
+def test_a_filtered_reference_to_several_aggregates_filters_each_of_them():
+    ratio = _measure("ratio", "SUM(source.a) / NULLIF(SUM(source.b), 0)")
+    py = _measure("ratio_py", "MEASURE(ratio) FILTER (WHERE source.k = 1)", PY)
+    assert limit_to_matched_rows(_spec([ratio, py]), py, "cal.day")
+    assert py.sql_expr == (
+        "(SUM(source.a) FILTER (WHERE (source.k = 1) AND (cal.day IS NOT NULL)) / "
+        "NULLIF(SUM(source.b) FILTER (WHERE (source.k = 1) AND (cal.day IS NOT NULL)), 0))"
+    )
+
+
 def test_the_limit_is_taken_out_again_in_every_form_it_is_written():
     plain, kept = "SUM(source.amount)", "SUM(source.cost) FILTER (WHERE x = 1)"
     for sql in (plain, kept, f"COUNT(*) + {kept}"):

@@ -114,6 +114,42 @@ SELECT
 
 Data should survive app restarts and redeployments.
 
+## Running a local backend on a shared schema
+
+Apps on one database share the schema `kasal_shared` by acting as the NOLOGIN
+owner role `kasal_owner` (see [Databricks App installation](./databricks-app-installation.md)).
+A backend you run on your machine can use that same schema, provided it acts as
+the same role:
+
+1. Have an administrator of `kasal_owner` make your login a member, once:
+
+   ```sql
+   GRANT kasal_owner TO "<your-login>" WITH INHERIT TRUE, SET TRUE;
+   ```
+
+2. Export the role and the schema before starting the backend (`run.sh` or
+   `uvicorn`), with the Lakebase connection variables you already use:
+
+   ```bash
+   export DATABASE_TYPE=postgres
+   export KASAL_DB_ROLE=kasal_owner        # every connection runs SET ROLE to it
+   export KASAL_DB_SCHEMA=kasal_shared     # the schema the apps use
+   ```
+
+Every connection then runs `SET ROLE kasal_owner`, so tables you create or alter
+are owned by the shared role, as the apps' are. If your login is not a member,
+the first connection fails with the `GRANT` above in its message.
+
+A local run never reassigns anything: the `REASSIGN OWNED` that moves a login's
+objects to the owner role runs only inside Databricks Apps. Objects your login
+owns for itself (a pgvector extension installed by you, say) stay where they are.
+
+A local backend also needs an identity the shared database knows. Requests that
+carry no identity header run as `dev@localhost`, which is only persisted in a
+local SQLite file; on a shared schema, send your own address (for example set
+`VITE_DEV_USER_EMAIL` for the dev frontend) so you do not add a `dev@localhost`
+user to the apps' user list.
+
 ## Related
 
 - [Crew export and deployment](./crew-export-deployment.md): deploy a crew as a Databricks App

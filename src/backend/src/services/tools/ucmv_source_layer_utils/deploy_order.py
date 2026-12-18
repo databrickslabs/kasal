@@ -12,18 +12,26 @@ def _object_name(target: str) -> str:
     return target.rsplit(".", 1)[-1].strip("`")
 
 
-def deploy_order(views: dict[str, tuple[str, str]]) -> list[str]:
-    """Table names in creation order. ``views``: {table: (target, ddl)}.
-
-    Raises ValueError when two views depend on each other.
-    """
+def view_dependencies(views: dict[str, tuple[str, str]]) -> dict[str, set[str]]:
+    """The views of the same run each view reads. ``views``: {table: (target, ddl)}."""
     names = {table: _object_name(target) for table, (target, _) in views.items()}
     deps: dict[str, set[str]] = {table: set() for table in views}
     for table, (_, ddl) in views.items():
         for other, name in names.items():
             if other != table and f"`{name}`" in ddl:
                 deps[table].add(other)
-    order: list[str] = []
+    return deps
+
+
+def deploy_levels(views: dict[str, tuple[str, str]]) -> list[list[str]]:
+    """Table names by dependency level: a view's level comes after every level holding a view
+    it reads, so the views of one level do not read each other and can be created side by
+    side. ``views``: {table: (target, ddl)}.
+
+    Raises ValueError when two views depend on each other.
+    """
+    deps = view_dependencies(views)
+    levels: list[list[str]] = []
     remaining = {table: set(d) for table, d in deps.items()}
     while remaining:
         ready = sorted(t for t, d in remaining.items() if not d)
@@ -32,9 +40,17 @@ def deploy_order(views: dict[str, tuple[str, str]]) -> list[str]:
                 "circular dependency between source-layer views: "
                 + ", ".join(sorted(remaining))
             )
+        levels.append(ready)
         for table in ready:
-            order.append(table)
             del remaining[table]
         for pending in remaining.values():
             pending.difference_update(ready)
-    return order
+    return levels
+
+
+def deploy_order(views: dict[str, tuple[str, str]]) -> list[str]:
+    """Table names in creation order. ``views``: {table: (target, ddl)}.
+
+    Raises ValueError when two views depend on each other.
+    """
+    return [table for level in deploy_levels(views) for table in level]

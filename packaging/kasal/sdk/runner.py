@@ -51,10 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 
-from kasal.sdk.artifacts import (
-    OutputError,
-    write_run_outputs,
-)
+from kasal.sdk.artifacts import OutputError, write_run_outputs
 from kasal.sdk.client import (
     ApprovalRequired,
     ExistsError,
@@ -93,6 +90,7 @@ from kasal.sdk.outcomes import (
     RunOutcome,
     run_metrics,
 )
+from kasal.sdk.partial_deploy import PartialDashboards
 from kasal.sdk.readback import log_hint, read_run, why_not_done
 from kasal.sdk.redaction import CREDENTIAL_VARIABLES, environment_secrets, scrub
 from kasal.sdk.secrets import (
@@ -121,6 +119,7 @@ from kasal.sdk.staging import (
     rebased,
 )
 from kasal.sdk.summary import Summary
+from kasal.sdk.tool_calls import no_tool_call
 from kasal.sdk.tool_errors import trace_tool_answers
 from kasal.sdk.transport import TransportError
 from kasal.sdk.validation import Problem, select_runs, trust_problems, validate
@@ -346,10 +345,16 @@ async def _run_all(
     context = dataclasses.replace(context, interrupted=summary.record)
     contexts = {model.name: context.for_model(model) for model in spread.models}
 
-    async def one(model: ModelSpec | None, spec: RunSpec) -> RunOutcome:
-        return await _run_one(context if model is None else contexts[model.name], spec)
+    # A deploy that created part of the views: its dashboard steps still run.
+    partial = PartialDashboards(
+        emit, lambda model: (contexts[model] if model else context).resolver
+    )
 
-    outcomes = await fan_out(specs, spread, one, summary, emit)
+    async def one(model: ModelSpec | None, spec: RunSpec) -> RunOutcome:
+        own = context if model is None else contexts[model.name]
+        return await partial.finished(await _run_one(own, spec))
+
+    outcomes = await fan_out(specs, spread, one, summary, emit, partial.rescue)
     for problem in summary.problems:
         emit(problem)
     return outcomes
@@ -405,7 +410,9 @@ async def _attempt(context: _Context, spec: RunSpec) -> RunOutcome:
         emit(f"{name}: not started — {message}")
         return RunOutcome(spec.name, "", NOT_STARTED, message, ())
     emit(f"{name}: started as {execution_id}")
-    return await _finish(context, spec, definition, execution_id, folder, secrets)
+    return await _finish(
+        context, spec, definition, execution_id, folder, secrets, crews
+    )
 
 
 def _refusal_text(refusal: BaseException) -> str:
@@ -643,6 +650,7 @@ async def _finish(
     execution_id: str,
     folder: Path,
     own: Sequence[str],
+    crews: Sequence[Definition] = (),
 ) -> RunOutcome:
     """Wait for the run, write its output, and say how it ended.
 
@@ -735,11 +743,14 @@ async def _finish(
             own_failures.append(f"the output was not written: {refused}")
         else:
             written = result.files
-            flagged = (result.tool_warnings, result.degraded)
-            for warning in result.tool_warnings:
+            silent, uncalled = no_tool_call(definition, crews, read.traces)
+            flagged = ((*result.tool_warnings, *silent), result.degraded)
+            for warning in flagged[0]:
                 emit(f"warning: {name}: {warning}")
             if result.tool_errors or result.skipped or result.degraded:
                 tool_failures.append(why_not_done(result))
+            elif uncalled and status == COMPLETED:
+                tool_failures.append(uncalled)
             elif spec.name in DASHBOARD_STEPS and status == COMPLETED:
                 tool_failures += step_failures(
                     required_tool_ids(definition),

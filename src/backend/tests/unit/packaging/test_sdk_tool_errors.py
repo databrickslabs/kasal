@@ -169,6 +169,58 @@ def test_tool_errors_recognises_what_the_tools_return(answer, expected):
         assert tool_errors({"content": json.dumps(answer)}) == expected
 
 
+# The Genie space generator's answer when the API refuses the space (live round 3: the run
+# ended COMPLETED, exit 0, with no space created).
+GENIE_HTTP_ERROR = {
+    "error": "Genie API returned HTTP 403",
+    "detail": '{"error_code":"PERMISSION_DENIED","message":"Table x does not exist."}',
+    "payload_sent": {"title": "Sales", "serialized_space": "{}"},
+}
+GENIE_OK = {
+    "space_id": "01ef",
+    "url": "https://example.com/genie/rooms/01ef",
+    "operation": "created",
+    "table_count": 2,
+}
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        (
+            GENIE_HTTP_ERROR,
+            [
+                "Genie API returned HTTP 403: "
+                '{"error_code":"PERMISSION_DENIED","message":"Table x does not exist."}'
+            ],
+        ),
+        (
+            {"success": False, "error": "warehouse_id is required for SQL checks"},
+            ["warehouse_id is required for SQL checks"],
+        ),
+        (
+            {"ok": False, "error": "boom", "message": "the view is gone"},
+            ["boom: the view is gone"],
+        ),
+        (
+            {"error": "HTTP 403", "hint": "deploy them first", "detail": "no table"},
+            ["HTTP 403 (deploy them first): no table"],
+        ),
+        (GENIE_OK, []),
+        # an answer that merely carries an "error" field is not a failure
+        ({**GENIE_OK, "error": None}, []),
+        ({"success": True, "error": "a retried call failed first"}, []),
+        ({"error": "drift found", "summary": {"views": 2}, "views": []}, []),
+        ({"error": "", "detail": "x"}, []),
+        # a nested error with explanation is a part of an answer, not the answer
+        ({"steps": [{"error": "x", "detail": "y"}], "space_id": "01ef"}, []),
+    ],
+)
+def test_an_error_answer_with_its_explanation_is_a_failure(answer, expected):
+    assert tool_errors(answer) == expected
+    assert tool_errors({"content": json.dumps(answer)}) == expected
+
+
 def test_a_best_effort_draft_is_not_an_empty_generation():
     drafted = {**GENERATOR_NO_VIEWS, "yaml": {"draft": "a: 1"}}
     assert tool_errors(drafted) == []

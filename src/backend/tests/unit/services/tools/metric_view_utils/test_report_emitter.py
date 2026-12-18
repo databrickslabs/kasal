@@ -53,6 +53,11 @@ class TestReportEmitter:
         assert "# UC Metric View Migration Report" in report
         assert "0" in report  # zero totals
 
+    def test_the_title_and_date_appear_once(self):
+        report = emit_migration_report({}, {})
+        assert report.count("# UC Metric View Migration Report") == 1
+        assert report.count("Generated: ") == 1
+
     def test_report_includes_untranslatable(self):
         spec = MetricViewSpec(
             fact_table_key="fact",

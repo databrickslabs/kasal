@@ -7,6 +7,7 @@ the execution lifecycle.
 
 import asyncio
 import logging
+import traceback
 from typing import Any, Dict, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from src.models.execution_status import ExecutionStatus
 from src.services.agent_builder.process_executor import process_crew_executor
 from src.services.execution.finalization import (
     ExecutionOutcome,
+    log_failed_result,
     persist_execution_outcome,
     settled_status,
 )
@@ -118,8 +120,6 @@ async def run_crew_in_process(
         # Write to file directly as fallback
         with open(f"/tmp/run_crew_error_{execution_id[:8]}.log", "w") as f:
             f.write(f"Error at start of run_crew_in_process: {e}\n")
-            import traceback
-
             f.write(traceback.format_exc())
 
     # Ensure status is RUNNING. API-created records are born RUNNING, so this
@@ -308,18 +308,8 @@ async def run_crew_in_process(
         else:
             final_status = ExecutionStatus.FAILED.value
             final_message = result.get("error", "Process execution failed")
-            logger.error(
-                f"Process execution failed for {execution_id}: {final_message}"
-            )
-            # The subprocess ships its full traceback in the result — without
-            # logging it here, failures surface as a bare one-line message
-            # (e.g. "'Agent' object has no attribute 'i18n'") with no frame
-            # information anywhere in the logs.
-            subprocess_tb = result.get("traceback")
-            if subprocess_tb:
-                logger.error(
-                    f"Subprocess traceback for {execution_id}:\n{subprocess_tb}"
-                )
+            # At ERROR with the traceback, unless the run is already COMPLETED.
+            await log_failed_result(execution_id, result, logger)
 
     except asyncio.CancelledError:
         # Shutdown teardown cancels every task still in flight, including one

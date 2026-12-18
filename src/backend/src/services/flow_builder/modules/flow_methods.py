@@ -8,16 +8,20 @@ import asyncio
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from src.services.execution.run_timeout import flow_crew_kickoff_timeout
 from src.core.llm.output_cap import output_cap
 from src.core.logger import LoggerManager
 from src.services.execution.harnesses import active_harness
+from src.services.execution.run_timeout import flow_crew_kickoff_timeout
 from src.services.flow_builder.modules.handoff_json import (
     PIPELINE_CONFIG_KEYS,
     UCMV_HANDOFF_KEYS,
     extract_first_json_object,
     handoff_config,
+    keyed_handoff,
+    ucmv_output_payload,
+    wants_ucmv_output,
 )
+from src.services.flow_builder.modules.skip_placeholder import skip_placeholder
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
     tasks_for_review,
@@ -1618,43 +1622,25 @@ class FlowMethodFactory:
 
                                 # UCMV output (has 'yaml' key) → ucmv_output
                                 if "ucmv_output" in cfg and "yaml" in prev_data:
-                                    has_manual_yaml = bool(
-                                        cfg.get("yaml_specs_json")
-                                        and cfg["yaml_specs_json"]
-                                        not in ("{}", None, "")
-                                    )
-                                    if not has_manual_yaml and (
-                                        not cfg.get("ucmv_output")
-                                        or cfg["ucmv_output"] in (None, "null", "")
-                                    ):
-                                        cfg["ucmv_output"] = _json.dumps(prev_data)
+                                    if wants_ucmv_output(cfg):
+                                        _ucmv = ucmv_output_payload(
+                                            prev_data, all_outputs
+                                        )
+                                        cfg["ucmv_output"] = _json.dumps(_ucmv)
                                         injected_count += 1
                                         logger.info(
-                                            f"📥 Injected UCMV output from {source_label} ({len(_json.dumps(prev_data)):,} chars) into {tool_name}.ucmv_output"
+                                            f"📥 Injected UCMV output from {source_label} ({len(cfg['ucmv_output']):,} chars) into {tool_name}.ucmv_output"
                                         )
                                     continue
 
-                                # Visual mappings (has 'visual_mappings' or 'visual_mappings_json') → visual_mappings_json
-                                if "visual_mappings_json" in cfg and (
-                                    "visual_mappings" in prev_data
-                                    or "visual_mappings_json" in prev_data
-                                ):
-                                    if not cfg.get("visual_mappings_json") or cfg[
-                                        "visual_mappings_json"
-                                    ] in (None, "null", ""):
-                                        raw_mappings = prev_data.get(
-                                            "visual_mappings_json"
-                                        ) or _json.dumps(
-                                            prev_data.get("visual_mappings", [])
-                                        )
-                                        cfg["visual_mappings_json"] = (
-                                            raw_mappings
-                                            if isinstance(raw_mappings, str)
-                                            else _json.dumps(raw_mappings)
-                                        )
-                                        injected_count += 1
+                                # Visual mappings → visual_mappings_json; report
+                                # references ('reports') → report_references_json.
+                                matched, keys = keyed_handoff(cfg, prev_data)
+                                if matched:
+                                    injected_count += len(keys)
+                                    for _key in keys:
                                         logger.info(
-                                            f"📥 Injected visual_mappings_json from {source_label} into {tool_name}"
+                                            f"📥 Injected {_key} from {source_label} into {tool_name}"
                                         )
                                     continue
 
@@ -1965,12 +1951,8 @@ class FlowMethodFactory:
                         logger.warning(
                             "  ⚠️ No checkpoint output found, returning placeholder"
                         )
-                        # Create a placeholder output to allow flow to continue
-                        result_output = {
-                            "status": "skipped",
-                            "crew_name": crew_name,
-                            "message": f"Crew '{crew_name}' was skipped during checkpoint resume",
-                        }
+                        # A placeholder lets the flow continue; it is no answer.
+                        result_output = skip_placeholder(crew_name)
 
                 # Store in state for downstream propagation
                 if hasattr(self, "state"):
@@ -2028,12 +2010,8 @@ class FlowMethodFactory:
                         logger.warning(
                             "  ⚠️ No checkpoint output found and no previous_output, returning placeholder"
                         )
-                        # Create a placeholder output to allow flow to continue
-                        result_output = {
-                            "status": "skipped",
-                            "crew_name": crew_name,
-                            "message": f"Crew '{crew_name}' was skipped during checkpoint resume",
-                        }
+                        # A placeholder lets the flow continue; it is no answer.
+                        result_output = skip_placeholder(crew_name)
                 # Store in state to propagate to downstream crews
                 if hasattr(self, "state"):
                     self.state[method_name] = result_output

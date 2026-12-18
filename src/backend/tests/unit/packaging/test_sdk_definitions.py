@@ -142,6 +142,8 @@ def test_full_flow_example():
         "d294f4ef-8666-4f97-afbe-8b665f71b527",
         "3a7c247d-5412-4902-9453-c3fe6afa6823",
         "76ccfc9c-7afa-4cc0-b7c6-26cfad608491",
+        # A Genie space reads only views that exist: the flow deploys them first.
+        "metric-view-deployer-crew",
         "genie-space-gen-crew-001",
     ]
     assert flow_gates(defn) == 2

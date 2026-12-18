@@ -6,13 +6,18 @@ import logging
 import time
 from datetime import datetime
 from typing import Any, ClassVar, Coroutine, Dict, List, Optional, Type, TypeVar, Union
-from urllib.parse import urlencode
 
 import aiohttp
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from src.services.databricks.workspace.host_guard import normalize_workspace_host
 from src.services.tools.base import BaseTool
+from src.services.tools.databricks_jobs_utils import (
+    JobListing,
+    collect_jobs,
+    encode_query,
+    fetch_run_outputs,
+)
 from src.services.tools.databricks_tool_utils import assert_tool_host
 from src.utils.telemetry import KasalProduct, get_user_agent_header
 
@@ -76,6 +81,15 @@ def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
     from src.services.tools.async_bridge import DEFAULT_TIMEOUT, run_async_with_context
 
     return run_async_with_context(coro, timeout=DEFAULT_TIMEOUT)
+
+
+def _partial_scan_note(listing: JobListing) -> str:
+    if listing.complete:
+        return ""
+    return (
+        f"\nNote: searched the first {listing.scanned} jobs of the workspace; "
+        "more exist. Narrow name_filter to find others.\n"
+    )
 
 
 class DatabricksJobsToolSchema(BaseModel):
@@ -557,12 +571,10 @@ class DatabricksJobsTool(BaseTool):
             json_body = data
 
         # Append query parameters to URL
-        if params:
-            filtered_params = {k: v for k, v in params.items() if v is not None}
-            if filtered_params:
-                query_string = urlencode(filtered_params)
-                separator = "&" if "?" in url else "?"
-                url = f"{url}{separator}{query_string}"
+        query_string = encode_query(params or {})
+        if query_string:
+            separator = "&" if "?" in url else "?"
+            url = f"{url}{separator}{query_string}"
 
         # The token is the group's PAT or the auth context's credential: only the
         # workspace it belongs to may receive it, never a configured host (M4).
@@ -958,65 +970,29 @@ class DatabricksJobsTool(BaseTool):
         return output
 
     async def _list_jobs(self, limit: int, name_filter: Optional[str] = None) -> str:
-        """List all jobs in the workspace with optional name/id filtering and pagination."""
+        """List jobs in the workspace, optionally by a name or ID substring."""
         start_time = time.time()
         logger.info(f"[list_jobs] Starting with limit={limit}, filter='{name_filter}'")
 
         try:
-            all_jobs = []
-            page_token = None
-            remaining = limit
+            listing = await collect_jobs(
+                self._make_api_call, limit=limit, name_filter=name_filter
+            )
+            all_jobs = listing.jobs
+            logger.info(
+                f"[list_jobs] {len(all_jobs)} of {listing.scanned} jobs read match"
+            )
 
-            # Paginate through results
-            while remaining > 0:
-                params: Dict[str, Any] = {
-                    "limit": min(remaining, 25),
-                    "expand_tasks": True,
-                }
-                if name_filter:
-                    params["name"] = name_filter
-                if page_token:
-                    params["page_token"] = page_token
-
-                response = await self._make_api_call(
-                    "GET", "/api/2.2/jobs/list", params=params
-                )
-
-                jobs = response.get("jobs", [])
-                all_jobs.extend(jobs)
-                remaining -= len(jobs)
-
-                # Check for more pages
-                if not response.get("has_more", False) or not response.get(
-                    "next_page_token"
-                ):
-                    break
-                page_token = response["next_page_token"]
-
-            logger.info(f"[list_jobs] Retrieved {len(all_jobs)} jobs from API")
-
-            # Apply client-side ID filter if name_filter looks like an ID
-            if name_filter and all_jobs:
-                filtered_jobs = []
-                filter_lower = name_filter.lower()
-                for job in all_jobs:
-                    job_name = job.get("settings", {}).get("name", "").lower()
-                    job_id_str = str(job.get("job_id", ""))
-                    if filter_lower in job_name or filter_lower in job_id_str:
-                        filtered_jobs.append(job)
-                all_jobs = filtered_jobs
-                logger.info(
-                    f"[list_jobs] Filtered to {len(all_jobs)} jobs matching '{name_filter}'"
-                )
-
-            # Format output
             if not all_jobs:
                 filter_msg = f" matching '{name_filter}'" if name_filter else ""
-                return f"No jobs found{filter_msg} in workspace."
+                return f"No jobs found{filter_msg} in workspace." + _partial_scan_note(
+                    listing
+                )
 
             output = f"Found {len(all_jobs)} jobs:\n"
             output += "=" * 80 + "\n"
             output += self._format_job_list(all_jobs, include_creator=True)
+            output += _partial_scan_note(listing)
 
             execution_time = time.time() - start_time
             logger.info(f"[list_jobs] Completed in {execution_time:.3f}s")
@@ -1037,7 +1013,6 @@ class DatabricksJobsTool(BaseTool):
         )
 
         try:
-            # First get current user info
             current_user = None
             try:
                 user_response = await self._make_api_call(
@@ -1052,71 +1027,27 @@ class DatabricksJobsTool(BaseTool):
                     f"[list_my_jobs] Could not determine current user: {user_err}, showing all jobs"
                 )
 
-            # Paginate through all jobs
-            all_jobs = []
-            page_token = None
-            remaining = limit
+            # Filter while paging: the first ``limit`` jobs of the workspace are
+            # rarely the caller's.
+            listing = await collect_jobs(
+                self._make_api_call,
+                limit=limit,
+                name_filter=name_filter,
+                creator=current_user,
+            )
+            all_jobs = listing.jobs
+            logger.info(
+                f"[list_my_jobs] {len(all_jobs)} of {listing.scanned} jobs read match"
+            )
 
-            while remaining > 0:
-                params: Dict[str, Any] = {
-                    "limit": min(remaining, 25),
-                    "expand_tasks": True,
-                }
-                if name_filter:
-                    params["name"] = name_filter
-                if page_token:
-                    params["page_token"] = page_token
-
-                response = await self._make_api_call(
-                    "GET", "/api/2.2/jobs/list", params=params
-                )
-
-                jobs = response.get("jobs", [])
-                all_jobs.extend(jobs)
-                remaining -= len(jobs)
-
-                if not response.get("has_more", False) or not response.get(
-                    "next_page_token"
-                ):
-                    break
-                page_token = response["next_page_token"]
-
-            logger.info(f"[list_my_jobs] Retrieved {len(all_jobs)} total jobs")
-
-            # Filter by current user if we have user info
-            if current_user:
-                my_jobs = [
-                    j
-                    for j in all_jobs
-                    if j.get("creator_user_name", "") == current_user
-                ]
-                all_jobs = my_jobs
-                logger.info(
-                    f"[list_my_jobs] Filtered to {len(all_jobs)} jobs created by {current_user}"
-                )
-
-            # Apply client-side ID filter if name_filter looks like an ID
-            if name_filter and all_jobs:
-                filtered_jobs = []
-                filter_lower = name_filter.lower()
-                for job in all_jobs:
-                    job_name = job.get("settings", {}).get("name", "").lower()
-                    job_id_str = str(job.get("job_id", ""))
-                    if filter_lower in job_name or filter_lower in job_id_str:
-                        filtered_jobs.append(job)
-                all_jobs = filtered_jobs
-                logger.info(
-                    f"[list_my_jobs] Further filtered to {len(all_jobs)} jobs matching '{name_filter}'"
-                )
-
-            # Format output
             user_info = f" created by {current_user}" if current_user else ""
             if not all_jobs:
-                return f"No jobs found{user_info}."
+                return f"No jobs found{user_info}." + _partial_scan_note(listing)
 
             output = f"Found {len(all_jobs)} jobs{user_info}:\n"
             output += "=" * 80 + "\n"
             output += self._format_job_list(all_jobs, include_creator=False)
+            output += _partial_scan_note(listing)
 
             execution_time = time.time() - start_time
             logger.info(f"[list_my_jobs] Completed in {execution_time:.3f}s")
@@ -1788,88 +1719,95 @@ class DatabricksJobsTool(BaseTool):
             else:
                 return f"Error creating job: {error_msg}"
 
+    @staticmethod
+    def _format_run_output(response: Dict[str, Any]) -> str:
+        """One task run's ``runs/get-output`` body as readable text."""
+        output = ""
+        # Notebook output
+        notebook_output = response.get("notebook_output")
+        if notebook_output:
+            result = notebook_output.get("result", "")
+            truncated = notebook_output.get("truncated", False)
+            output += "\n📔 Notebook Output:\n"
+            if result:
+                output += f"   Result: {result}\n"
+            else:
+                output += "   Result: (empty)\n"
+            if truncated:
+                output += "   ⚠️ Output was truncated\n"
+
+        # Error information
+        error = response.get("error")
+        error_trace = response.get("error_trace")
+        if error:
+            output += f"\n❌ Error: {error}\n"
+        if error_trace:
+            output += f"\n📋 Error Trace:\n{error_trace[:2000]}\n"
+            if len(error_trace) > 2000:
+                output += (
+                    f"   ... (truncated, full trace is {len(error_trace)} chars)\n"
+                )
+
+        # SQL output
+        sql_output = response.get("sql_output")
+        if sql_output:
+            output += "\n📊 SQL Output:\n"
+            if "query_output" in sql_output:
+                query_out = sql_output["query_output"]
+                output += f"   Query: {query_out.get('query_text', 'N/A')}\n"
+                output += f"   Warehouse: {query_out.get('warehouse_id', 'N/A')}\n"
+                if query_out.get("output_link"):
+                    output += f"   Output Link: {query_out['output_link']}\n"
+            if "dashboard_output" in sql_output:
+                dash_out = sql_output["dashboard_output"]
+                widgets = dash_out.get("widgets", [])
+                output += f"   Dashboard Widgets: {len(widgets)}\n"
+            if "alert_output" in sql_output:
+                alert_out = sql_output["alert_output"]
+                output += f"   Alert State: {alert_out.get('alert_state', 'N/A')}\n"
+
+        # Run job output (for run_job_task)
+        run_job_output = response.get("run_job_output")
+        if run_job_output:
+            output += "\n🔗 Run Job Output:\n"
+            output += f"   Triggered Run ID: {run_job_output.get('run_id', 'N/A')}\n"
+
+        # Metadata
+        metadata = response.get("metadata", {})
+        if metadata:
+            state = metadata.get("state", {})
+            if state:
+                output += f"\nRun State: {state.get('life_cycle_state', 'Unknown')}"
+                if state.get("result_state"):
+                    output += f" ({state['result_state']})"
+                output += "\n"
+                if state.get("state_message"):
+                    output += f"Message: {state['state_message']}\n"
+
+        # If no output sections found
+        if not any([notebook_output, error, sql_output, run_job_output]):
+            output += "\nNo output data available for this run.\n"
+            output += "The run may still be in progress or may not produce output.\n"
+
+        return output
+
     async def _get_run_output(self, run_id: int) -> str:
         """Get the output of a completed job run."""
         start_time = time.time()
         logger.info(f"[get_run_output] Getting output for run {run_id}")
 
         try:
-            response = await self._make_api_call(
-                "GET", "/api/2.2/jobs/runs/get-output", params={"run_id": run_id}
-            )
+            outputs = await fetch_run_outputs(self._make_api_call, run_id)
 
             output = f"Run Output for {run_id}:\n"
             output += "=" * 80 + "\n"
-
-            # Notebook output
-            notebook_output = response.get("notebook_output")
-            if notebook_output:
-                result = notebook_output.get("result", "")
-                truncated = notebook_output.get("truncated", False)
-                output += "\n📔 Notebook Output:\n"
-                if result:
-                    output += f"   Result: {result}\n"
+            for task_key, task_run_id, task_output in outputs:
+                if task_key:
+                    output += f"\n── Task {task_key} (run {task_run_id}) ──\n"
+                if isinstance(task_output, str):
+                    output += f"❌ Could not get this task's output: {task_output}\n"
                 else:
-                    output += "   Result: (empty)\n"
-                if truncated:
-                    output += "   ⚠️ Output was truncated\n"
-
-            # Error information
-            error = response.get("error")
-            error_trace = response.get("error_trace")
-            if error:
-                output += f"\n❌ Error: {error}\n"
-            if error_trace:
-                output += f"\n📋 Error Trace:\n{error_trace[:2000]}\n"
-                if len(error_trace) > 2000:
-                    output += (
-                        f"   ... (truncated, full trace is {len(error_trace)} chars)\n"
-                    )
-
-            # SQL output
-            sql_output = response.get("sql_output")
-            if sql_output:
-                output += "\n📊 SQL Output:\n"
-                if "query_output" in sql_output:
-                    query_out = sql_output["query_output"]
-                    output += f"   Query: {query_out.get('query_text', 'N/A')}\n"
-                    output += f"   Warehouse: {query_out.get('warehouse_id', 'N/A')}\n"
-                    if query_out.get("output_link"):
-                        output += f"   Output Link: {query_out['output_link']}\n"
-                if "dashboard_output" in sql_output:
-                    dash_out = sql_output["dashboard_output"]
-                    widgets = dash_out.get("widgets", [])
-                    output += f"   Dashboard Widgets: {len(widgets)}\n"
-                if "alert_output" in sql_output:
-                    alert_out = sql_output["alert_output"]
-                    output += f"   Alert State: {alert_out.get('alert_state', 'N/A')}\n"
-
-            # Run job output (for run_job_task)
-            run_job_output = response.get("run_job_output")
-            if run_job_output:
-                output += "\n🔗 Run Job Output:\n"
-                output += (
-                    f"   Triggered Run ID: {run_job_output.get('run_id', 'N/A')}\n"
-                )
-
-            # Metadata
-            metadata = response.get("metadata", {})
-            if metadata:
-                state = metadata.get("state", {})
-                if state:
-                    output += f"\nRun State: {state.get('life_cycle_state', 'Unknown')}"
-                    if state.get("result_state"):
-                        output += f" ({state['result_state']})"
-                    output += "\n"
-                    if state.get("state_message"):
-                        output += f"Message: {state['state_message']}\n"
-
-            # If no output sections found
-            if not any([notebook_output, error, sql_output, run_job_output]):
-                output += "\nNo output data available for this run.\n"
-                output += (
-                    "The run may still be in progress or may not produce output.\n"
-                )
+                    output += self._format_run_output(task_output)
 
             execution_time = time.time() - start_time
             logger.info(f"[get_run_output] Completed in {execution_time:.3f}s")

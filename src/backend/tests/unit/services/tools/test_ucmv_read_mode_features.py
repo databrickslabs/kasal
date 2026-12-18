@@ -92,6 +92,13 @@ def source_views(calendar_filter: str = "") -> sqlite3.Connection:
     return db
 
 
+def _day_join(view: dict) -> dict:
+    """The join of the calendar ``Day``. Named ``day_table``: the view has the dimension
+    ``day`` (the calendar's column), which would hide a join named ``day``
+    (join_alias_collisions)."""
+    return next(j for j in view["joins"] if j["source"].endswith(".src_day"))
+
+
 def by_month(
     db: sqlite3.Connection, view: dict, measures: dict, names: list[str]
 ) -> dict:
@@ -99,12 +106,13 @@ def by_month(
     source = view["source"].replace("cat.out.", "").replace("cat.sch.", "")
     if " " not in source:
         source = f"SELECT * FROM {source}"
-    join = next(j for j in view["joins"] if j["name"] == "day")
+    join = _day_join(view)
+    alias = join["name"]
     exprs = ", ".join(measures[n]["expr"] for n in names)
     table = join["source"].split(".")[-1]
     sql = (
-        f"SELECT day.month, {exprs} FROM ({source}) source "
-        f"LEFT JOIN {table} day ON {join['on']} GROUP BY 1 ORDER BY 1"
+        f"SELECT {alias}.month, {exprs} FROM ({source}) source "
+        f"LEFT JOIN {table} {alias} ON {join['on']} GROUP BY 1 ORDER BY 1"
     )
     return {row[0]: row[1:] for row in db.execute(sql)}
 
@@ -120,9 +128,11 @@ def test_read_mode_adds_the_calendar_rows_over_the_source_views():
     assert "FROM cat.out.src_day _cr_cs" in view["source"]
     # Nothing in the source reads a raw table.
     assert "cat.sch." not in view["source"]
-    join = next(j for j in view["joins"] if j["name"] == "day")
+    join = _day_join(view)
     assert join["source"] == "cat.out.src_day"
-    assert join["on"] == "source._kasal_calendar_key = day.day"
+    assert join["name"] == "day_table"
+    assert "day" in {d["name"] for d in view["dimensions"]}
+    assert join["on"] == "source._kasal_calendar_key = day_table.day"
     # The source views' real columns are known: the derived columns are not taken for gaps.
     assert "source_column_gaps" not in answer["limitations"]
     assert "kasal_fact_row" in {d["name"] for d in view["dimensions"]}

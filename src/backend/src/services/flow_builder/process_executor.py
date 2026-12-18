@@ -91,16 +91,21 @@ from src.services.execution.process_tree import (
 from src.services.execution.run_admission import (
     RunCancelledWhileQueued,
     queue_status_callbacks,
+    relaunches_same_execution,
     run_admission,
     stopped_while_queued,
 )
+from src.services.execution.run_shutdown import track_current_task
 from src.services.execution.run_wait import (
     collect_result,
     flush_queues_before_exit,
     run_deadline,
 )
 from src.services.flow_builder.checkpoint_adapter import FlowCrewCheckpointRecorder
-from src.services.flow_builder.completion_payload import is_paused_for_approval
+from src.services.flow_builder.completion_payload import (
+    is_paused_for_approval,
+    settle_outcome,
+)
 from src.services.flow_builder.run_outcome import (
     early_announcement,
     failure_message,
@@ -1287,6 +1292,7 @@ class ProcessFlowExecutor:
             "active_executions": 0,
             "completed_executions": 0,
             "failed_executions": 0,
+            "paused_executions": 0,
             "terminated_executions": 0,
         }
 
@@ -1366,7 +1372,8 @@ class ProcessFlowExecutor:
 
         Waits for a run slot first (``run_admission``). While queued the run
         is PENDING and holds no thread; a stop request removes it from the
-        queue. ``timeout`` counts from when the subprocess starts.
+        queue. ``timeout`` counts from when the subprocess starts. A HITL
+        relaunch of this id takes over the slot its paused run still releases.
 
         Args:
             execution_id: Unique identifier for the execution
@@ -1378,12 +1385,16 @@ class ProcessFlowExecutor:
         Returns:
             Dictionary with execution results
         """
-        logger.info(
-            f"[ProcessFlowExecutor] run_flow_isolated called for {execution_id}"
-        )
+        logger.info(f"[ProcessFlowExecutor] run_flow_isolated for {execution_id}")
+        # The teardown waits for this run's own log write before the database closes.
+        track_current_task()
+        takes_over = relaunches_same_execution(flow_config, execution_id)
         try:
             async with run_admission.slot(
-                execution_id, "flow", **queue_status_callbacks(execution_id)
+                execution_id,
+                "flow",
+                takes_over=takes_over,
+                **queue_status_callbacks(execution_id),
             ):
                 return await self._run_admitted(
                     execution_id, flow_config, group_context, inputs, timeout
@@ -1434,19 +1445,9 @@ class ProcessFlowExecutor:
                         "[ProcessFlowExecutor] Added user_token to flow_config for OBO authentication"
                     )
 
-                # Add execution_id for memory session scoping
-                # This is CRITICAL for short-term memory to only return results from the current run
-                flow_config["execution_id"] = execution_id
-                logger.info(
-                    f"[ProcessFlowExecutor] Added execution_id to flow_config: {execution_id}"
-                )
-
-        # Also add execution_id outside of group_context block to ensure it's always available
-        if isinstance(flow_config, dict) and "execution_id" not in flow_config:
+        # execution_id scopes short-term memory to this run: CRITICAL, always set.
+        if isinstance(flow_config, dict):
             flow_config["execution_id"] = execution_id
-            logger.info(
-                f"[ProcessFlowExecutor] Added execution_id to flow_config (fallback): {execution_id}"
-            )
 
         # CRITICAL: Set KASAL_EXECUTION_ID in parent BEFORE spawning
         # This ensures the child process inherits it and psutil can see it
@@ -1511,11 +1512,13 @@ class ProcessFlowExecutor:
             relay_execution_events(log_queue, execution_id, group_context)
         )
 
+        settled = False  # counted once the result is read, before the log write
         try:
             # Read the result while the child runs, then wait for its exit;
             # never join first (see services/execution/run_wait.py).
             drained = await collect_result(process, result_queue, deadline)
             result = drained[0] if drained else self._no_result(execution_id, process)
+            settled = settle_outcome(self._metrics, result)  # a gate pause: paused
 
             # The child has exited; append a parent-side EOF so the relay
             # drains the final frames and stops deterministically.
@@ -1531,16 +1534,8 @@ class ProcessFlowExecutor:
                 except asyncio.CancelledError:
                     pass
 
-            # Process logs from flow.log file and write to database
-            # This reads the flow.log file after execution to capture ALL logs
+            # Reads the run's lines from flow.log and writes them to the database.
             await self._process_log_queue(log_queue, execution_id, group_context)
-
-            # Update metrics
-            if result.get("status") == "COMPLETED":
-                self._metrics["completed_executions"] += 1
-            else:
-                self._metrics["failed_executions"] += 1
-
             return result
 
         except asyncio.TimeoutError:
@@ -1554,11 +1549,10 @@ class ProcessFlowExecutor:
             }
         except Exception as e:
             logger.error(f"Error waiting for flow execution {execution_id}: {e}")
-            self._metrics["failed_executions"] += 1
+            self._metrics["failed_executions"] += 0 if settled else 1
             return {"status": "FAILED", "execution_id": execution_id, "error": str(e)}
         finally:
-            # The relay must be finished before log_queue is closed below —
-            # error paths (timeout/exception) skip the graceful drain above.
+            # The relay must finish before log_queue closes (error paths skip the drain).
             if not relay_task.done():
                 relay_task.cancel()
                 try:
@@ -1568,7 +1562,8 @@ class ProcessFlowExecutor:
                 except Exception:
                     pass
 
-            self._metrics["active_executions"] -= 1
+            if not settled:
+                self._metrics["active_executions"] -= 1
             # Clean up tracking; a timed-out or failed run may still be alive.
             tracked = self._running_processes.pop(execution_id, None)
             if tracked is not None and tracked.is_alive():
@@ -1715,28 +1710,19 @@ class ProcessFlowExecutor:
             f"[ProcessFlowExecutor] Processing logs from flow.log for {execution_id}"
         )
 
-        try:
-            from pathlib import Path
+        from pathlib import Path
 
-            from src.services.execution.logs.file_ingestion import ingest_execution_log
+        from src.services.execution.run_shutdown import ingest_run_logs
 
-            await ingest_execution_log(
-                execution_id,
-                filename="flow.log",
-                default_log_dir=Path(__file__).parent.parent.parent / "logs",
-                group_context=group_context,
-                logger=logger,
-                executor_name="ProcessFlowExecutor",
-            )
-
-        except Exception as e:
-            # Log the error but don't fail the execution - this is a non-critical operation
-            logger.warning(
-                f"[ProcessFlowExecutor] Failed to write logs to database (non-critical): {e}"
-            )
-            logger.info(
-                "[ProcessFlowExecutor] Logs are still available in flow.log file"
-            )
+        await ingest_run_logs(
+            execution_id,
+            filename="flow.log",
+            default_log_dir=Path(__file__).parent.parent.parent / "logs",
+            group_context=group_context,
+            logger_for_run=logger,
+            executor_name="ProcessFlowExecutor",
+            failure_level=logging.WARNING,
+        )
 
     def get_metrics(self) -> Dict[str, int]:
         """Get executor metrics."""

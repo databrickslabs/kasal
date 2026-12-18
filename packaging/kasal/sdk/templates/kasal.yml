@@ -11,7 +11,7 @@
 #   kasal run pipeline          config -> generate -> validate -> Genie space as ONE flow run
 #   kasal run config generate --models models.csv
 #                               the same runs once per Power BI model of a list (see `models` below)
-#   kasal run config benchmark benchmark_check --results results --var benchmark_model=NAME
+#   kasal run config benchmark benchmark_deploy benchmark_check --results results --var benchmark_model=NAME
 #                               measure what is translated and how much agrees with Power BI
 #                               (see the `benchmark` run below)
 #
@@ -148,7 +148,9 @@ runs:
   #    here instead:
   #        config_json: ${file:pipeline_config.reviewed.json}
   #
-  #    Two keys of that pipeline config are not set by this file and are read from the copy:
+  #    Two keys of that pipeline config are not set by this run and are read from the copy
+  #    (`config` rewrites its own file each time, so a switch has nowhere else to stay here;
+  #    the `pipeline` run below sets them itself, in its flow):
   #    read_from_source_layer (default false): true makes each metric view read a source-layer
   #    view of its Power BI table, which applies the table's Power Query (renamed columns,
   #    filters, native SQL). Without it a renamed column is refused on deploy (UNRESOLVED_COLUMN).
@@ -209,10 +211,15 @@ runs:
   #    are written to out/deploy/deployed_views.json, which the dashboard steps read.
   deploy:
     definition: crews/crew_metric_view_deployer.json
-    timeout_minutes: 30
+    # In read mode the source layer is created first: a materialized view takes the
+    # warehouse 30-40 s, four are created at once, and a model has dozens.
+    timeout_minutes: 120
     # After a real deploy, the same command builds the AI/BI dashboard of the report: the
     # runs dashboard_report, dashboard_mapping and dashboard_publish below follow this one,
     # as the product's Import BI does in one action. A dry run builds none (and says so).
+    # When only some views deploy, this run is FAILED (exit 1) but the dashboard is still
+    # built from the views that did; coverage.md names the views that did not, and why.
+    # With no view deployed there is no dashboard.
     # They have no approval gate; to review the mapping first, set this to false and run
     # the `dashboard` flow at the end of this file.
     dashboard: true
@@ -279,9 +286,10 @@ runs:
   # Benchmark: how many measures of a model are translated, and how many agree with Power BI.
   # `benchmark` is `generate` with the comparison switched on: the generator creates the views
   # in the schema below (use a scratch schema), compares every measure with Power BI and
-  # reports the cells that agree. `benchmark_check` then reads each measure of the created
-  # views once. Both need warehouse_id. Run them with the flags that record the result:
-  #     kasal run config benchmark benchmark_check --results results \
+  # reports the cells that agree. `benchmark_deploy` creates those views for real, and
+  # `benchmark_check` then reads each measure of the created views once. All three need
+  # warehouse_id. Run them with the flags that record the result:
+  #     kasal run config benchmark benchmark_deploy benchmark_check --results results \
   #         --var benchmark_model=NAME [--compare-to results/<date>_<commit>] [--margin 2]
   # --results writes results/<date>_<commit>/<model>.json and summary.md; --compare-to fails
   # the command (exit 1) when the result is worse than that earlier one. With a model list
@@ -320,6 +328,23 @@ runs:
         admin_client_id: ${secret:admin_client_id}
         admin_client_secret: ${secret:admin_client_secret}
 
+  # The views the benchmark generated are created for real in the scratch schema, so that
+  # benchmark_check can read them and `python -m kasal.sdk.benchmark compare-reference`
+  # can compare them with the model's reference SQL (its --deploy-dir is out/benchmark_deploy).
+  # Use a scratch schema: this run replaces the views of the same names in it. Needs
+  # warehouse_id, like benchmark. Run it between benchmark and benchmark_check:
+  #     kasal run config benchmark benchmark_deploy benchmark_check --results results ...
+  benchmark_deploy:
+    definition: crews/crew_metric_view_deployer.json
+    timeout_minutes: 120       # the source layer first, as for deploy
+    tool_configs:
+      Metric View Deployer:
+        yaml_specs_json: ${output:benchmark/metric_views.json}
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        dry_run: false
+
   benchmark_check:
     definition: crews/crew_metric_view_deployer.json
     timeout_minutes: 45
@@ -334,20 +359,26 @@ runs:
         # does not ask for the warehouse of a deploy before warehouse_id is filled in.
         dry_run: true
 
-  # The same pipeline as ONE run: a flow of four crews, each handing its result to the next
-  # (config -> metric views -> validation -> Genie space). `crews` lists the crew files the
-  # flow is built from; the flow file names them by id.
+  # The same pipeline as ONE run: a flow of five crews, each handing its result to the next
+  # (config -> metric views -> validation -> deploy -> Genie space). `crews` lists the crew
+  # files the flow is built from; the flow file names them by id. A Genie space reads only
+  # views that exist, so the deploy step creates them (and, in read mode, the source-layer
+  # views they read) in the schema below first. With dry_run: true it creates nothing and
+  # the Genie step stops with the reason. Unlike `generate`, this run reads the source layer
+  # without a reviewed copy (see config_json below): one command that ends in a Genie space
+  # needs views that deploy.
   #
   # This flow stops twice for a person: after the metric views are generated and after they
-  # are validated. With auto_approve: false the run ends at the first stop and tells you so
-  # (on a deployed Kasal the step can then be approved in the UI). auto_approve: true passes
-  # both stops unattended; use it once you trust the output.
+  # are validated (before anything is deployed). With auto_approve: false the run ends at the
+  # first stop and tells you so (on a deployed Kasal the step can then be approved in the UI).
+  # auto_approve: true passes both stops unattended; use it once you trust the output.
   pipeline:
     definition: flows/flow_ucmv_full_pipeline.json
     crews:
       - crews/crew_ucmv_pipeline_config_generator.json
       - crews/crew_uc_metric_view_generator.json
       - crews/crew_ucmv_quality_validator.json
+      - crews/crew_metric_view_deployer.json
       - crews/crew_genie_space_generator.json
     auto_approve: false
     timeout_minutes: 240
@@ -364,10 +395,16 @@ runs:
         admin_client_id: ${secret:admin_client_id}
         admin_client_secret: ${secret:admin_client_secret}
       UC Metric View Generator:
-        # Empty on purpose. The flow hands the first crew's pipeline config to this one, and
-        # it only does so when the crew brings no pipeline config of its own. The example
-        # crew file carries a sample one, which this line clears.
-        config_json: "{}"
+        # Switches only, on purpose. The flow hands the first crew's pipeline config to this
+        # one and keeps these switches on top; a pipeline config of the crew's own (the
+        # example crew file carries a sample one, which this line replaces) would stop the
+        # handoff. read_from_source_layer: each metric view reads a source-layer view of its
+        # Power BI table (its Power Query: renamed columns, filters, native SQL), which the
+        # deploy step creates first; without it the views read the raw tables and most are
+        # refused on deploy (UNRESOLVED_COLUMN). multi_fact_views: conformed adds a combined
+        # view for measures over several facts. The same two keys as the reviewed config of
+        # the benchmark. Use "{}" for the raw tables.
+        config_json: '{"read_from_source_layer": true, "multi_fact_views": "conformed"}'
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         catalog: ${var:catalog}
@@ -377,6 +414,12 @@ runs:
         client_secret: ${secret:client_secret}
         admin_client_id: ${secret:admin_client_id}
         admin_client_secret: ${secret:admin_client_secret}
+      Metric View Deployer:
+        # The views and the source layer come from the generator step through the flow.
+        catalog: ${var:catalog}
+        schema_name: ${var:schema_name}
+        warehouse_id: ${var:warehouse_id}
+        dry_run: false
       Genie Space Generator:
         space_title: Example metrics
         catalog: ${var:catalog}
@@ -384,11 +427,15 @@ runs:
         warehouse_id: ${var:warehouse_id}
 
   # The dashboard as a flow, for a review before it is made: report visuals -> mapping to
-  # metric views -> AI/BI dashboard. It maps the visuals to the metric views of the latest
-  # `generate` (or `pipeline`) run in this project's data folder, so run one of those first:
-  # on its own the mapping step answers "No ucmv_output available". It stops twice for
-  # approval (after the report is read, and after the mapping); with auto_approve: false an
-  # in-process run ends at the first stop. Use it with `dashboard: false` on `deploy`.
+  # metric views -> AI/BI dashboard. The report step answers with the tool's JSON
+  # (result_as_answer), which the flow hands to the mapper as report_references_json. The
+  # mapper takes the metric views from the latest UC Metric View Generator answer stored in
+  # this project's data folder (.kasal/): whichever run last generated them (`generate`,
+  # `pipeline`, `plus_validation`), so run one of those first; with none the mapping step
+  # answers "No ucmv_output available". It names the views in `catalog`.`schema_name` below,
+  # so point those at the schema they were deployed to. It stops twice for approval (after
+  # the report is read, and after the mapping); with auto_approve: false an in-process run
+  # ends at the first stop. Use it with `dashboard: false` on `deploy`.
   dashboard:
     definition: flows/flow_pbi_to_dashboard_pipeline.json
     crews:
@@ -399,6 +446,8 @@ runs:
     timeout_minutes: 45
     tool_configs:
       Power BI Report References Tool:
+        result_as_answer: true
+        output_format: json
         workspace_id: ${var:workspace_id}
         dataset_id: ${var:dataset_id}
         report_id: ${var:report_id}

@@ -1,4 +1,6 @@
+import asyncio
 import os
+from collections.abc import Sequence
 from typing import AsyncIterator, Dict, Optional
 
 # CRITICAL: Set USE_NULLPOOL BEFORE any database imports to prevent asyncpg connection pool issues
@@ -149,6 +151,75 @@ async def _heal_activated_lakebase(
         system_logger.info("Lakebase schema self-heal complete")
 
 
+def _stop_broadcast_pollers(
+    system_logger: logging.Logger, *, trace: bool, execution: bool
+) -> list[Optional[asyncio.Task]]:
+    """Cancel the trace and execution broadcast pollers that were started; returns their
+    tasks, which ``_stop_runs`` awaits before the engines close."""
+    from src.services.execution.broadcast import execution_broadcast_service
+    from src.services.trace import trace_broadcast_service
+
+    cancelled: list[Optional[asyncio.Task]] = []
+    for started, name, service in (
+        (trace, "trace", trace_broadcast_service),
+        (execution, "execution", execution_broadcast_service),
+    ):
+        if not started:
+            continue
+        try:
+            cancelled.append(service.stop())
+            system_logger.info("%s broadcast service stopped.", name.title())
+        except Exception as e:  # noqa: BLE001 — shutdown goes on whatever a poller does
+            system_logger.error("Error stopping %s broadcast service: %s", name, e)
+    return cancelled
+
+
+async def _stop_runs(
+    system_logger: logging.Logger,
+    cancelled_pollers: Sequence[Optional[asyncio.Task]] = (),
+) -> None:
+    """Stop the crew and flow runs in flight, in the order their writes need.
+
+    1. ``begin_shutdown``: a run's log write that fails from now on is debug, not error.
+    2. The per-execution process executors terminate their children, and release
+       their multiprocessing queue semaphores so the resource_tracker does not
+       report leaked semaphore objects at interpreter shutdown.
+    3. ``drain_runs`` lets each run finish its own log write and final status
+       while the database is still open; those still running are cancelled. Then
+       the background work the runs started (recipe mining) finishes or is cancelled.
+    4. The queued-logs writer is stopped and the cancelled broadcast pollers are
+       awaited, so none of them still holds a connection when the engines close.
+    """
+    from src.services.execution.run_shutdown import (
+        begin_shutdown,
+        drain_runs,
+        settle_background,
+        stop_background_work,
+        stop_logs_writer,
+    )
+
+    begin_shutdown()
+    try:
+        from src.services.agent_builder.process_executor import process_crew_executor
+        from src.services.flow_builder.process_executor import process_flow_executor
+
+        process_crew_executor.shutdown(wait=True)
+        process_flow_executor.shutdown(wait=True)
+        system_logger.info("Process executors shut down successfully.")
+    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the executors do
+        system_logger.warning("Error during process executor shutdown: %s", e)
+    try:
+        cancelled = await drain_runs()
+        if cancelled:
+            system_logger.info("Cancelled %d run(s) at shutdown", cancelled)
+    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the runs do
+        system_logger.warning("Error draining runs at shutdown: %s", e)
+    # What the runs started as they ended (recipe mining), before the database closes.
+    await stop_background_work()
+    await stop_logs_writer()
+    await settle_background(cancelled_pollers)
+
+
 async def _release_shared_resources(system_logger: logging.Logger) -> None:
     """Dispose the database engines, then close the shared aiohttp sessions (embeddings,
     Vector Search), both on the loop that opened them. Left open, the sessions are reported
@@ -166,6 +237,48 @@ async def _release_shared_resources(system_logger: logging.Logger) -> None:
         await close_shared_sessions()
     except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the sessions do
         system_logger.warning("Error closing shared HTTP sessions: %s", e)
+
+
+async def _start_seeding(
+    app: FastAPI, *, installed_database: bool, system_logger: logging.Logger
+) -> None:
+    """Seed the database: awaited on a fresh Lakebase installation, else in background.
+
+    The seeders write through the session factory as it is when they run, so this
+    is called only once the Lakebase swap has happened (in the lifespan, after the
+    activation block). Started earlier, a background seeder wrote to SQLite and
+    then to Lakebase within one run.
+
+    Whether a seeding failure blocks startup is decided per path:
+    - a fresh Lakebase installation awaits seeding and REFUSES to start when an
+      essential seeder (models, tools, prompts) failed; it has nothing to fall
+      back on (seeds/installation.py);
+    - everywhere else seeding runs in the background and a failure is logged as
+      an ERROR naming the failed seeders while the server keeps serving: seeding
+      upserts shipped defaults, and a failed demo-crew seed must not take the dev
+      server or an existing install down (seeds/startup.py).
+    """
+    should_seed = settings.AUTO_SEED_DATABASE
+    system_logger.info(f"AUTO_SEED_DATABASE setting: {settings.AUTO_SEED_DATABASE}")
+
+    if should_seed and installed_database:
+        from src.seeds.installation import seed_installed_database
+
+        await seed_installed_database()
+    elif should_seed:
+        import asyncio
+
+        from src.seeds.startup import run_seeders_in_background
+
+        # KEEP A REFERENCE: the loop holds tasks weakly, and an
+        # unreferenced one can be garbage-collected before it finishes
+        # (issue #9).
+        app.state.seeder_task = asyncio.create_task(run_seeders_in_background())
+        system_logger.info(
+            "Seeders started in background, application startup continues..."
+        )
+    else:
+        system_logger.info("Database seeding skipped (AUTO_SEED_DATABASE is False)")
 
 
 @asynccontextmanager
@@ -416,41 +529,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "[WorkflowRecipes] Mining on run completion; back-filling history once"
         )
 
-    # Run database seeders after DB initialization.
-    #
-    # Whether a seeding failure blocks startup is decided per path:
-    # - a fresh Lakebase installation awaits seeding and REFUSES to start when
-    #   an essential seeder (models, tools, prompts) failed — it has nothing to
-    #   fall back on (seeds/installation.py);
-    # - everywhere else seeding runs in the background and a failure is logged
-    #   as an ERROR naming the failed seeders while the server keeps serving:
-    #   seeding upserts shipped defaults, and a failed demo-crew seed must not
-    #   take the dev server or an existing install down (seeds/startup.py).
-    if db_initialized:
-        should_seed = settings.AUTO_SEED_DATABASE
-        system_logger.info(f"AUTO_SEED_DATABASE setting: {settings.AUTO_SEED_DATABASE}")
-
-        if should_seed and installed_database:
-            from src.seeds.installation import seed_installed_database
-
-            await seed_installed_database()
-        elif should_seed:
-            import asyncio
-
-            from src.seeds.startup import run_seeders_in_background
-
-            # KEEP A REFERENCE: the loop holds tasks weakly, and an
-            # unreferenced one can be garbage-collected before it finishes
-            # (issue #9).
-            app.state.seeder_task = asyncio.create_task(run_seeders_in_background())
-            system_logger.info(
-                "Seeders started in background, application startup continues..."
-            )
-        else:
-            system_logger.info("Database seeding skipped (AUTO_SEED_DATABASE is False)")
-    else:
-        system_logger.warning("Skipping seeding as database is not initialized.")
-
     # ── Activate OTel App Telemetry if enabled in EngineConfig (system-level) ──
     if db_initialized:
         try:
@@ -500,6 +578,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await _heal_activated_lakebase(lb_session_factory, system_logger)
         except Exception as e:
             system_logger.warning(f"Lakebase activation skipped: {e}")
+
+    # Seeders run after DB initialization and the Lakebase swap above (see
+    # _start_seeding for why that order matters).
+    if db_initialized:
+        await _start_seeding(
+            app,
+            installed_database=installed_database,
+            system_logger=system_logger,
+        )
+    else:
+        system_logger.warning("Skipping seeding as database is not initialized.")
 
     # Initialize scheduler on startup only if database is initialized
     if db_initialized:
@@ -643,29 +732,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as e:
                 system_logger.error(f"Error cleaning up jobs during shutdown: {e}")
 
-        # Stop trace broadcast service if it was started
-        if "trace_broadcast_started" in locals() and trace_broadcast_started:
-            system_logger.info("Stopping trace broadcast service...")
-            try:
-                from src.services.trace import trace_broadcast_service
-
-                trace_broadcast_service.stop()
-                system_logger.info("Trace broadcast service stopped successfully.")
-            except Exception as e:
-                system_logger.error(f"Error stopping trace broadcast service: {e}")
-
-        # Stop execution broadcast service if it was started
-        if "execution_broadcast_started" in locals() and execution_broadcast_started:
-            system_logger.info("Stopping execution broadcast service...")
-            try:
-                from src.services.execution.broadcast import (
-                    execution_broadcast_service,
-                )
-
-                execution_broadcast_service.stop()
-                system_logger.info("Execution broadcast service stopped successfully.")
-            except Exception as e:
-                system_logger.error(f"Error stopping execution broadcast service: {e}")
+        # The broadcast pollers, if started; awaited before the engines close (_stop_runs).
+        cancelled_pollers = _stop_broadcast_pollers(
+            system_logger,
+            trace="trace_broadcast_started" in locals() and trace_broadcast_started,
+            execution="execution_broadcast_started" in locals()
+            and execution_broadcast_started,
+        )
 
         # Stop HITL timeout service if it was started
         if "hitl_timeout_started" in locals() and hitl_timeout_started:
@@ -700,21 +773,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             except Exception as e:
                 system_logger.error(f"Error during scheduler shutdown: {e}")
 
-        # Shut down the per-execution process executors. This terminates any
-        # lingering crew/flow subprocesses and releases their multiprocessing
-        # queue semaphores so the resource_tracker does not report leaked
-        # semaphore objects at interpreter shutdown.
-        try:
-            from src.services.agent_builder.process_executor import (
-                process_crew_executor,
-            )
-            from src.services.flow_builder.process_executor import process_flow_executor
-
-            process_crew_executor.shutdown(wait=True)
-            process_flow_executor.shutdown(wait=True)
-            system_logger.info("Process executors shut down successfully.")
-        except Exception as e:
-            system_logger.warning(f"Error during process executor shutdown: {e}")
+        # Stop the runs: children first, then their own writes, before the database closes.
+        await _stop_runs(system_logger, cancelled_pollers)
 
         # Shutdown OTel App Telemetry provider (flush pending logs)
         try:
@@ -878,7 +938,10 @@ from src.core.exceptions import KasalError  # noqa: E402
 
 @app.exception_handler(KasalError)
 async def kasal_error_handler(request: Request, exc: KasalError) -> JSONResponse:
-    logger.error("KasalError [%s]: %s", exc.status_code, exc.detail)
+    # A 4xx is the client's mistake answered as designed (a 404 for a gone
+    # run, a 422 for a bad reference): a WARNING, not an ERROR that pages.
+    level = logging.ERROR if exc.status_code >= 500 else logging.WARNING
+    logger.log(level, "KasalError [%s]: %s", exc.status_code, exc.detail)
     return JSONResponse(
         status_code=exc.status_code,
         content={"detail": exc.detail},

@@ -50,6 +50,15 @@ run under one slot (the first release frees it while the second still runs),
 and overwriting the entry, as the gate used to, did the same while also
 leaving the first run unstoppable once the executor's handle was replaced.
 
+The one exception is a TAKEOVER (``slot(..., takes_over=True)``): an approved
+or retried HITL gate relaunches the SAME execution id. The paused run has
+already published ``WAITING_FOR_APPROVAL`` from its child, but its parent still
+holds the slot while it drains logs, so a fast approver (the SDK approves the
+moment it sees the status) used to be refused. A takeover waits, up to
+``TAKEOVER_WAIT_SECONDS``, for that slot to be released and then acquires it
+normally; a holder that never lets go still gets ``DuplicateRunError``. Only
+one process ever runs under the slot.
+
 The gate lives in the parent process and is per server process, like the pool
 it protects.
 """
@@ -90,6 +99,10 @@ DEFAULT_MAX_CONCURRENT_RUNS = MAX_CONCURRENT_RUNS_CEILING
 # The configured value is re-read at most this often: one DB read per run start
 # is cheap, but a burst of scheduled runs should not become a burst of reads.
 _LIMIT_CACHE_SECONDS = 30.0
+
+# How long a HITL relaunch waits for the paused run of the same execution to
+# release its slot. The paused parent only drains its relay and logs (seconds).
+TAKEOVER_WAIT_SECONDS = 120.0
 
 LimitProvider = Callable[[], Awaitable[Optional[int]]]
 QueuedCallback = Callable[[int, int], Awaitable[None]]
@@ -179,6 +192,8 @@ class RunAdmission:
         # and admitted runs a stop reached before that claim.
         self._started: Set[str] = set()
         self._stop_requested: Set[str] = set()
+        # Set when the id's slot is released; awaited by a takeover.
+        self._released: Dict[str, asyncio.Event] = {}
 
     # -- observation -------------------------------------------------------
 
@@ -256,13 +271,21 @@ class RunAdmission:
         kind: str,
         on_queued: Optional[QueuedCallback] = None,
         on_admitted_after_queue: Optional[Callable[[], Awaitable[None]]] = None,
+        takes_over: bool = False,
     ) -> AsyncIterator[None]:
         """Hold one run slot for the body of the ``async with``.
+
+        ``takes_over``: this run relaunches an execution whose previous run
+        may still hold the slot (a HITL resume); wait for that release first.
 
         Raises:
             RunCancelledWhileQueued: a stop request removed the run from the
                 queue before it was admitted.
+            DuplicateRunError: the id holds or awaits a slot (for a takeover:
+                still, after ``TAKEOVER_WAIT_SECONDS``).
         """
+        if takes_over:
+            await self._wait_for_release(execution_id)
         queued = await self.acquire(execution_id, kind, on_queued=on_queued)
         try:
             if queued and on_admitted_after_queue is not None:
@@ -339,10 +362,32 @@ class RunAdmission:
                 f"Execution {execution_id} already holds or awaits a run slot"
             )
 
+    async def _wait_for_release(self, execution_id: str) -> None:
+        """Wait until ``execution_id`` holds no slot (bounded; see takeover)."""
+        if execution_id not in self._active:
+            return
+        logger.info(
+            "[run_admission] run %s waits for its previous run to release the slot",
+            execution_id,
+        )
+        released = self._released.setdefault(execution_id, asyncio.Event())
+        try:
+            await asyncio.wait_for(released.wait(), TAKEOVER_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[run_admission] previous run of %s kept its slot for %.0fs",
+                execution_id,
+                TAKEOVER_WAIT_SECONDS,
+            )
+            # acquire() below refuses it with DuplicateRunError.
+
     def release(self, execution_id: str) -> None:
         self._started.discard(execution_id)
         self._stop_requested.discard(execution_id)
         if self._active.pop(execution_id, None) is not None:
+            released = self._released.pop(execution_id, None)
+            if released is not None:
+                released.set()
             self._admit_waiters()
 
     def claim_start(self, execution_id: str) -> None:
@@ -437,6 +482,20 @@ def queue_status_callbacks(execution_id: str) -> Dict[str, Any]:
         )
 
     return {"on_queued": on_queued, "on_admitted_after_queue": on_admitted}
+
+
+def relaunches_same_execution(
+    config: Optional[Dict[str, object]], execution_id: str
+) -> bool:
+    """True when ``config`` relaunches ``execution_id`` itself (a slot takeover).
+
+    A HITL approve or retry reuses the paused run's id and sets
+    ``resume_from_execution_id`` to it; a checkpoint resume creates a NEW
+    execution, so its id differs and it takes no one's slot.
+    """
+    if not config:
+        return False
+    return config.get("resume_from_execution_id") == execution_id
 
 
 def stopped_while_queued(execution_id: str) -> Dict[str, Any]:

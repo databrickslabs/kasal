@@ -194,16 +194,13 @@ const ValidatorResultViewer: React.FC<{ result: ValidatorResult; jobId?: string 
     let cancelled = false;
     (async () => {
       try {
-        const resp = await ConverterService.listHistory({
+        const rec = await ConverterService.getLatestHistoryWithOutput({
           execution_id: jobId,
           target_format: 'uc_metrics',
-          limit: 5,
-          include_output_data: false,
+          has_output: ['yaml'],
+          output_fields: ['yaml', 'sql'],
+          include_input_data: false,
         });
-        const rec = await ConverterService.firstHistoryWithOutput(
-          resp.history || [],
-          (output) => Boolean(output.yaml) && Object.keys(output.yaml).length > 0,
-        );
         if (!cancelled && rec?.output_data) {
           setFetchedYaml(rec.output_data.yaml as Record<string, string>);
           setFetchedSql((rec.output_data.sql as Record<string, string>) ?? null);

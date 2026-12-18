@@ -15,7 +15,6 @@ Date: 2026
 """
 
 import asyncio
-import base64
 import json
 import logging
 import re
@@ -26,7 +25,16 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.powerbi.fabric_definition import operation_location
 from src.services.powerbi.ids import semantic_model_definition_url
-from src.services.tools.base import BaseTool
+from src.services.tools.base import BaseTool, merge_tool_args
+from src.services.tools.powerbi_auth_utils import (
+    POWERBI_LOCKED_KEYS,
+    log_auth_summary,
+)
+from src.services.tools.powerbi_tmdl_objects import (
+    parse_all_measures,
+    parse_calculation_groups,
+    parse_field_parameters,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -65,12 +73,6 @@ class PowerBIFieldParametersCalculationGroupsSchema(BaseModel):
     target_schema: str = Field(
         "default",
         description="[Target] Unity Catalog schema name for generated SQL (default: 'default').",
-    )
-
-    # ===== MEASURE TRANSLATION OPTIONS =====
-    translate_measures: bool = Field(
-        True,
-        description="[LLM] Whether to translate referenced DAX measures to SQL (default: True).",
     )
 
     # ===== OUTPUT OPTIONS =====
@@ -178,8 +180,8 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             "auth_method": get_filtered_value("auth_method"),
             "access_token": get_filtered_value("access_token"),
             # Target configuration
-            "target_catalog": get_filtered_value("target_catalog", "main"),
-            "target_schema": get_filtered_value("target_schema", "default"),
+            "target_catalog": get_filtered_value("target_catalog"),
+            "target_schema": get_filtered_value("target_schema"),
             # LLM configuration
             "llm_workspace_url": get_filtered_value("llm_workspace_url"),
             "llm_token": get_filtered_value("llm_token"),
@@ -187,15 +189,10 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
                 "llm_model", "databricks-claude-sonnet-4-5"
             ),
             # Feature flags
-            "translate_measures": get_filtered_value("translate_measures", True),
-            "include_sql_translation": get_filtered_value(
-                "include_sql_translation", True
-            ),
-            "include_metadata_tables": get_filtered_value(
-                "include_metadata_tables", True
-            ),
+            "include_sql_translation": get_filtered_value("include_sql_translation"),
+            "include_metadata_tables": get_filtered_value("include_metadata_tables"),
             # Output options
-            "output_format": get_filtered_value("output_format", "markdown"),
+            "output_format": get_filtered_value("output_format"),
             "mode": get_filtered_value(
                 "mode", "static"
             ),  # Also store mode for debugging
@@ -286,8 +283,14 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
                     f"[PowerBIFieldParametersCalculationGroupsTool] Filtered out placeholder kwargs: {list(filtered_out.keys())}"
                 )
 
-            # Merge with defaults - IMPORTANT: default_config must be second to override agent's values
-            merged_kwargs = {**filtered_kwargs, **self._default_config}
+            # One precedence rule (merge_tool_args): argument > configuration >
+            # schema default; credentials and the workspace/dataset stay configured.
+            merged_kwargs = merge_tool_args(
+                filtered_kwargs,
+                self._default_config,
+                schema=self.args_schema,
+                locked=POWERBI_LOCKED_KEYS,
+            )
 
             # Resolve dynamic parameters
             if execution_inputs:
@@ -313,58 +316,7 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
                 "access_token": merged_kwargs.get("access_token"),
             }
 
-            # DEBUG: Log auth config being used
-            logger.info("=" * 80)
-            logger.info(
-                "[PowerBIFieldParametersCalculationGroupsTool] AUTH CONFIG DEBUG"
-            )
-            logger.info("=" * 80)
-            logger.info(f"  tenant_id: {auth_config.get('tenant_id')}")
-            logger.info(f"  client_id: {auth_config.get('client_id')}")
-            logger.info(
-                f"  client_secret: {'set' if auth_config.get('client_secret') else 'None'}"
-            )
-            logger.info(f"  username set: {bool(auth_config.get('username'))}")
-            logger.info(
-                f"  password: {'set' if auth_config.get('password') else 'None'}"
-            )
-            logger.info(
-                f"  auth_method: {auth_config.get('auth_method')} (type: {type(auth_config.get('auth_method'))})"
-            )
-            logger.info(
-                f"  access_token: {'*' * 10 if auth_config.get('access_token') else 'None'}"
-            )
-            logger.info("=" * 80)
-
-            # Log which authentication method will be used (auto-detect if not specified)
-            detected_auth_method = auth_config.get("auth_method")
-            if not detected_auth_method:
-                # Replicate AadService._determine_auth_method() logic
-                if auth_config.get("access_token"):
-                    detected_auth_method = "user_oauth (pre-obtained token)"
-                elif (
-                    auth_config.get("client_id")
-                    and auth_config.get("client_secret")
-                    and auth_config.get("tenant_id")
-                ):
-                    detected_auth_method = "service_principal (auto-detected)"
-                elif (
-                    auth_config.get("username")
-                    and auth_config.get("password")
-                    and auth_config.get("client_id")
-                    and auth_config.get("tenant_id")
-                ):
-                    detected_auth_method = "service_account (auto-detected)"
-                else:
-                    detected_auth_method = "UNKNOWN - insufficient credentials"
-
-            logger.info("=" * 80)
-            logger.info(
-                "[PowerBIFieldParametersCalculationGroupsTool] 🔑 AUTHENTICATION METHOD DETECTION"
-            )
-            logger.info("=" * 80)
-            logger.info(f"  Detected auth method: {detected_auth_method}")
-            logger.info("=" * 80)
+            log_auth_summary("PowerBIFieldParametersCalculationGroupsTool", auth_config)
 
             # Helper to check for unresolved placeholders
             def has_unresolved_placeholder(value: Any) -> bool:
@@ -634,241 +586,19 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
         self, tmdl_parts: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """Parse TMDL parts to extract field parameters."""
-        field_parameters = []
-
-        for part in tmdl_parts:
-            path = part.get("path", "")
-            payload = part.get("payload", "")
-
-            if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
-                continue
-
-            try:
-                tmdl_content = base64.b64decode(payload).decode("utf-8")
-
-                # Check for field parameter signature: NAMEOF in partition source
-                if "NAMEOF(" not in tmdl_content:
-                    continue
-
-                # Extract table name
-                table_match = re.match(
-                    r"table\s+(?:'([^']+)'|(\w+))", tmdl_content.strip()
-                )
-                if not table_match:
-                    continue
-                table_name = table_match.group(1) or table_match.group(2)
-
-                # Parse partition source to extract field parameter items
-                partition_match = re.search(
-                    r"partition\s+['\"]?[^'\"=]+['\"]?\s*=\s*calculated.*?source\s*=\s*\{([^}]+)\}",
-                    tmdl_content,
-                    re.DOTALL | re.IGNORECASE,
-                )
-
-                if not partition_match:
-                    continue
-
-                source_content = partition_match.group(1)
-
-                # Parse tuples: ("Label", NAMEOF('table'[measure]), ordinal)
-                tuple_pattern = re.compile(
-                    r'\(\s*"([^"]+)"\s*,\s*NAMEOF\s*\(\s*\'([^\']+)\'\s*\[([^\]]+)\]\s*\)\s*,\s*(\d+)\s*\)',
-                    re.IGNORECASE,
-                )
-
-                items = []
-                for match in tuple_pattern.finditer(source_content):
-                    items.append(
-                        {
-                            "label": match.group(1),
-                            "source_table": match.group(2),
-                            "source_measure": match.group(3),
-                            "ordinal": int(match.group(4)),
-                        }
-                    )
-
-                if not items:
-                    continue
-
-                # Extract associated measure if exists
-                measure_match = re.search(
-                    r"measure\s+['\"]?([^'\"\\n=]+)['\"]?\s*=\s*([\\s\\S]*?)(?=\\n\\s*column|\\n\\t[^\\t]|$)",
-                    tmdl_content,
-                )
-
-                associated_measure = None
-                measure_expression = None
-                if measure_match:
-                    associated_measure = measure_match.group(1).strip()
-                    measure_expression = measure_match.group(2).strip()
-
-                field_parameters.append(
-                    {
-                        "type": "Field Parameter",
-                        "name": table_name,
-                        "items": sorted(items, key=lambda x: x["ordinal"]),
-                        "associated_measure": associated_measure,
-                        "measure_expression": measure_expression,
-                        "raw_tmdl": tmdl_content,
-                    }
-                )
-
-                logger.info(
-                    f"Found field parameter: {table_name} with {len(items)} items"
-                )
-
-            except Exception as e:
-                logger.warning(f"Error parsing {path}: {e}")
-
-        return field_parameters
+        return parse_field_parameters(tmdl_parts)
 
     def _parse_calculation_groups(
         self, tmdl_parts: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
         """Parse TMDL parts to extract calculation groups."""
-        calculation_groups = []
-
-        for part in tmdl_parts:
-            path = part.get("path", "")
-            payload = part.get("payload", "")
-
-            if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
-                continue
-
-            try:
-                tmdl_content = base64.b64decode(payload).decode("utf-8")
-
-                # Check for calculation group signature
-                if "calculationGroup" not in tmdl_content:
-                    continue
-
-                # Extract table name
-                table_match = re.match(
-                    r"table\s+(?:'([^']+)'|(\w+))", tmdl_content.strip()
-                )
-                if not table_match:
-                    continue
-                table_name = table_match.group(1) or table_match.group(2)
-
-                # Extract precedence
-                precedence_match = re.search(r"precedence:\s*(\d+)", tmdl_content)
-                precedence = int(precedence_match.group(1)) if precedence_match else 0
-
-                # Parse calculation items
-                items = []
-
-                # Split by calculationItem to get each item
-                item_blocks = re.split(r"\n\s*calculationItem\s+", tmdl_content)
-
-                for i, block in enumerate(
-                    item_blocks[1:], 1
-                ):  # Skip first split (before first item)
-                    # Extract item name and expression
-                    item_match = re.match(
-                        r"(?:'([^']+)'|(\w+))\s*=\s*([\s\S]*?)(?=\n\s*calculationItem|\n\s*column|\Z)",
-                        block.strip(),
-                    )
-
-                    if item_match:
-                        item_name = item_match.group(1) or item_match.group(2)
-                        expression = item_match.group(3).strip()
-
-                        # Clean expression - remove trailing metadata
-                        clean_lines = []
-                        for line in expression.split("\n"):
-                            stripped = line.strip()
-                            if stripped.startswith(
-                                ("lineageTag:", "formatString:", "annotation")
-                            ):
-                                break
-                            clean_lines.append(line)
-
-                        clean_expression = "\n".join(clean_lines).strip()
-
-                        items.append(
-                            {
-                                "name": item_name,
-                                "expression": clean_expression,
-                                "ordinal": i - 1,
-                            }
-                        )
-
-                if not items:
-                    continue
-
-                calculation_groups.append(
-                    {
-                        "type": "Calculation Group",
-                        "name": table_name,
-                        "precedence": precedence,
-                        "items": items,
-                        "raw_tmdl": tmdl_content,
-                    }
-                )
-
-                logger.info(
-                    f"Found calculation group: {table_name} with {len(items)} items"
-                )
-
-            except Exception as e:
-                logger.warning(f"Error parsing {path}: {e}")
-
-        return calculation_groups
+        return parse_calculation_groups(tmdl_parts)
 
     def _parse_all_measures(
         self, tmdl_parts: List[Dict[str, Any]]
     ) -> Dict[str, Dict[str, Any]]:
         """Parse all measures from TMDL parts."""
-        measures = {}
-
-        for part in tmdl_parts:
-            path = part.get("path", "")
-            payload = part.get("payload", "")
-
-            if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
-                continue
-
-            try:
-                tmdl_content = base64.b64decode(payload).decode("utf-8")
-
-                # Extract table name
-                table_match = re.match(
-                    r"table\s+(?:'([^']+)'|(\w+))", tmdl_content.strip()
-                )
-                if not table_match:
-                    continue
-                table_name = table_match.group(1) or table_match.group(2)
-
-                # Find all measures in this table
-                measure_pattern = re.compile(
-                    r"measure\s+(?:'([^']+)'|(\w+))\s*=\s*([\s\S]*?)(?=\n\s*measure|\n\s*column|\n\t[^\t]|\Z)",
-                    re.MULTILINE,
-                )
-
-                for match in measure_pattern.finditer(tmdl_content):
-                    measure_name = match.group(1) or match.group(2)
-                    expression = match.group(3).strip()
-
-                    # Clean expression
-                    clean_lines = []
-                    for line in expression.split("\n"):
-                        stripped = line.strip()
-                        if stripped.startswith(
-                            ("lineageTag:", "formatString:", "annotation")
-                        ):
-                            break
-                        clean_lines.append(line)
-
-                    measures[measure_name] = {
-                        "name": measure_name,
-                        "table": table_name,
-                        "expression": "\n".join(clean_lines).strip(),
-                    }
-
-            except Exception as e:
-                logger.warning(f"Error parsing measures from {path}: {e}")
-
-        return measures
+        return parse_all_measures(tmdl_parts)
 
     def _get_referenced_measures(
         self,

@@ -187,6 +187,11 @@ class ExecutionNameService:
         Returns:
             Response containing the generated name
         """
+        if not request.model:
+            # Expected for a headless flow run that names no model: not a
+            # failure, so no ERROR and no traceback, and no template read.
+            logger.info("No model for the execution name; naming it by timestamp")
+            return _timestamp_name()
         try:
             # Get the template for name generation (opens its own session when none
             # was injected — the chat auto-execute path builds this service with
@@ -229,8 +234,6 @@ Tasks: {", ".join(task_names)}"""
             from src.utils.telemetry import KasalProduct, get_user_agent_header
 
             model = request.model
-            if not model:  # handled below like any failed call: a timestamp name
-                raise ValueError("No model to generate the execution name with")
             name = await LLMManager.completion(
                 messages=messages,
                 model=model,
@@ -265,8 +268,12 @@ Tasks: {", ".join(task_names)}"""
         except Exception as e:
             logger.error(f"Error generating execution name: {str(e)}")
             logger.error(f"Traceback: {traceback.format_exc()}")
-            # Return a default name with timestamp
-            from datetime import datetime
+            return _timestamp_name()
 
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            return ExecutionNameGenerationResponse(name=f"Execution-{timestamp}")
+
+def _timestamp_name() -> ExecutionNameGenerationResponse:
+    """The default name when no model names the run: ``Execution-<timestamp>``."""
+    from datetime import datetime
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return ExecutionNameGenerationResponse(name=f"Execution-{timestamp}")

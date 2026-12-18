@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Mapping
 from types import ModuleType
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 import requests
@@ -190,6 +191,70 @@ def post_definition(
             f"{label} HTTP {response.status_code}: {_error_text(response)}"
         )
     return response
+
+
+#: Calls of a semantic model's getDefinition (each with its own throttling retry and operation poll).
+MODEL_DEFINITION_ATTEMPTS = 3
+_MODEL_RETRY_WAIT_S = 10.0
+#: What may succeed when asked again: a throttled or failing service, an operation that failed or
+#: did not finish (a second getDefinition of the same model running at the same time, say).
+_TRANSIENT_FAILURE = re.compile(
+    r"HTTP (?:429|5\d\d)\b|operation failed|did not finish", re.IGNORECASE
+)
+
+
+class ModelDefinition(NamedTuple):
+    """A semantic model's TMDL parts, or why there are none.
+
+    ``transient``: the call kept failing in a way that may pass (a degraded read, to be reported
+    as such); False with a ``reason`` when the definition is not available to this caller at all
+    (the workspace is not Fabric-enabled, no permission, no such model). A NamedTuple, not a
+    dataclass: the standalone CLI loads this file by path, outside ``sys.modules``."""
+
+    parts: list[dict[str, object]] | None
+    reason: str = ""
+    transient: bool = False
+
+
+def fetch_model_tmdl(token: str, workspace_id: str, dataset_id: str) -> ModelDefinition:
+    """The TMDL definition parts of a semantic model, asked up to ``MODEL_DEFINITION_ATTEMPTS``
+    times when the failure is transient (``_TRANSIENT_FAILURE``, a dropped connection), with a
+    growing wait between. The ids must be validated by the caller (``post_definition`` refuses a
+    URL that is not one item's getDefinition)."""
+    url = (
+        f"https://api.fabric.microsoft.com/v1/workspaces/{workspace_id}"
+        f"/semanticModels/{dataset_id}/getDefinition?format=TMDL"
+    )
+    label = "TMDL getDefinition"
+    reason = ""
+    for attempt in range(1, MODEL_DEFINITION_ATTEMPTS + 1):
+        try:
+            response = post_definition(url, token, label, poll_timeout=60)
+            return ModelDefinition(_definition_parts(response))
+        except FabricDefinitionError as error:
+            reason = str(error)
+            if not _TRANSIENT_FAILURE.search(reason):
+                return ModelDefinition(None, reason)
+        except requests.RequestException as error:
+            reason = f"{label}: {type(error).__name__}"
+        except ValueError as error:
+            # A URL that is not one item's getDefinition, or an answer that is no JSON.
+            return ModelDefinition(None, f"{label}: {error}"[:_ERROR_TEXT_CHARS])
+        except Exception as error:  # noqa: BLE001 — reported, never raised
+            logger.debug("%s failed", label, exc_info=True)
+            return ModelDefinition(None, f"{label}: {type(error).__name__}")
+        if attempt < MODEL_DEFINITION_ATTEMPTS:
+            wait = _MODEL_RETRY_WAIT_S * attempt
+            logger.warning(
+                "%s: attempt %d of %d failed (%s); trying again in %.0fs",
+                label,
+                attempt,
+                MODEL_DEFINITION_ATTEMPTS,
+                reason[:_ERROR_TEXT_CHARS],
+                wait,
+            )
+            time.sleep(wait)
+    return ModelDefinition(None, reason, transient=True)
 
 
 def fetch_report_parts(

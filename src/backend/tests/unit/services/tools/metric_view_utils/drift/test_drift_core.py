@@ -386,7 +386,7 @@ def _fake_generator(calls):
         "Segment Sales": "SUM(source.amount) FILTER (WHERE segment.name = 'B2B')",
     }
 
-    def _gen(measures):
+    def _gen(measures, overrides=None):
         calls.append([m["original_name"] for m in measures])
         entries = [
             {

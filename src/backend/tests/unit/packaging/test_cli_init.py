@@ -1,13 +1,14 @@
 """`kasal init`: the scaffold it writes, and that the scaffold is a valid start."""
 
+import json
 from pathlib import Path
 
 import pytest
 import yaml
+
 from kasal import cli
 from kasal.sdk import validation
-from kasal.sdk.definitions import (TOOL_OPTIONS, load_definition,
-                                   referenced_crew_ids)
+from kasal.sdk.definitions import TOOL_OPTIONS, load_definition, referenced_crew_ids
 from kasal.sdk.handoff import HANDOFF_FILES
 from kasal.sdk.secrets import output_references
 from kasal.sdk.settings import literal_secrets, load_settings
@@ -25,6 +26,18 @@ def code_of(argv: list[str]) -> int:
 def scaffold(tmp_path: Path) -> Path:
     assert code_of(["init", str(tmp_path / "project")]) == 0
     return tmp_path / "project"
+
+
+def fill_warehouse(project: Path) -> None:
+    """A real deploy (benchmark_deploy: dry_run: false) is valid only with a warehouse.
+
+    The fresh scaffold leaves warehouse_id empty, so validation names the block;
+    these tests check the rest of the scaffold, so they fill it in first.
+    """
+    path = project / "kasal.yml"
+    text = path.read_text()
+    assert text.count('warehouse_id: ""') == 1
+    path.write_text(text.replace('warehouse_id: ""', 'warehouse_id: "wh-test"'))
 
 
 def test_examples_come_from_the_checkout_when_no_wheel_carries_them() -> None:
@@ -57,6 +70,12 @@ def test_init_writes_the_settings_file_and_the_examples(
     assert sorted(p.name for p in (scaffold / "flows").iterdir()) == sorted(
         p.name for p in examples.glob("flow_*.json")
     )
+    # The sample data an example crew names (the Genie configuration of the
+    # IOM004 example) is copied too, beside the definitions.
+    assert sorted(p.name for p in (scaffold / cli.REFERENCE_FOLDER).iterdir()) == [
+        "genie_space_config_example_iom004.json",
+        "pbi_report_references_pe002_demo.json",
+    ]
     assert ".kasal/" in (scaffold / ".gitignore").read_text()
     out = capsys.readouterr().out
     assert "kasal validate" in out and "kasal run config" in out
@@ -183,6 +202,7 @@ def test_the_template_names_only_files_that_init_writes(scaffold: Path) -> None:
         "dashboard_mapping",
         "dashboard_publish",
         "benchmark",
+        "benchmark_deploy",
         "benchmark_check",
         "pipeline",
         "dashboard",
@@ -207,15 +227,26 @@ def test_a_flow_run_lists_exactly_the_crews_its_flow_names(
     assert listed == referenced_crew_ids(load_definition(spec.definition))
 
 
-def test_the_pipeline_run_clears_the_sample_config_of_the_generator_crew(
-    scaffold: Path,
-) -> None:
-    """A flow hands the pipeline config on only to a crew that has none of its
-    own, and the example generator crew ships a sample one."""
+def test_the_pipeline_run_reads_the_source_layer(scaffold: Path) -> None:
+    """The generator crew's sample config is replaced by switches only: the flow
+    hands the first crew's pipeline config on and keeps the switches on top
+    (handoff_json.handoff_config), so the views read the source layer, as in the
+    reviewed config of the benchmark. Without it a fresh run deployed 1 of 25."""
     spec = load_settings(scaffold / "kasal.yml", env={}).runs["pipeline"]
 
-    assert spec.tool_configs["UC Metric View Generator"]["config_json"] == "{}"
+    switches = json.loads(spec.tool_configs["UC Metric View Generator"]["config_json"])
+    assert switches == {"read_from_source_layer": True, "multi_fact_views": "conformed"}
     assert spec.auto_approve is False
+
+
+def test_the_standalone_runs_read_the_config_run_as_it_is(scaffold: Path) -> None:
+    """generate and benchmark read the config run's file unchanged: read mode there
+    comes from a reviewed copy (03-migration-without-the-ui.md), not this file."""
+    runs = load_settings(scaffold / "kasal.yml", env={}).runs
+
+    for name in ("generate", "benchmark"):
+        options = runs[name].tool_configs["UC Metric View Generator"]
+        assert options["config_json"] == "${output:config/pipeline_config.json}"
 
 
 def test_the_template_holds_no_credential_and_no_customer_value(
@@ -292,6 +323,7 @@ def test_the_fresh_scaffold_can_run_and_says_what_is_still_an_example(
     """Fresh from `init` nothing blocks: secrets are named under `secrets.keys`
     and each file a run reads is written by the run before it. What is left is
     advice, and it names what the user has not made theirs yet."""
+    fill_warehouse(scaffold)
     settings = load_settings(scaffold / "kasal.yml", env={})
 
     problems = validation.validate(settings)
@@ -355,11 +387,12 @@ def test_a_run_on_its_own_needs_the_file_of_the_run_before_it(scaffold: Path) ->
 def test_the_cli_accepts_the_scaffold(
     scaffold: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    fill_warehouse(scaffold)
     assert code_of(["validate", "-f", str(scaffold / "kasal.yml")]) == 0
     captured = capsys.readouterr()
     assert (
         "OK: config, generate, deploy, dashboard_report, dashboard_mapping, "
-        "dashboard_publish, benchmark, benchmark_check, pipeline, dashboard"
+        "dashboard_publish, benchmark, benchmark_deploy, benchmark_check, pipeline, dashboard"
         in captured.out
     )
     assert "warning: " in captured.err
@@ -372,6 +405,7 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
         .replace("    client_secret: client-secret\n", "")
     )
     (scaffold / "kasal.yml").write_text(text)
+    fill_warehouse(scaffold)
     settings = load_settings(scaffold / "kasal.yml", env={})
 
     problems = [p for p in validation.validate(settings) if p.blocking]
@@ -385,3 +419,31 @@ def test_an_unnamed_secret_is_a_problem(scaffold: Path) -> None:
         "pipeline",
         "dashboard",
     }
+
+
+def test_a_fresh_scaffold_blocks_only_the_real_deploys(scaffold: Path) -> None:
+    """benchmark_deploy and the pipeline flow's deploy step create views (dry_run: false),
+    so with no warehouse they block."""
+    settings = load_settings(scaffold / "kasal.yml", env={})
+
+    blocking = [p for p in validation.validate(settings) if p.blocking]
+
+    assert [p.run for p in blocking] == ["benchmark_deploy", "pipeline"]
+    assert all("warehouse_id is empty" in p.message for p in blocking)
+
+
+def test_benchmark_deploy_creates_the_generated_views_in_the_scratch_schema(
+    scaffold: Path,
+) -> None:
+    """compare-reference reads out/benchmark_deploy, so the run must really deploy
+    the views the benchmark generated, not the pipeline's."""
+    text = yaml.safe_load((scaffold / "kasal.yml").read_text())
+    run = text["runs"]["benchmark_deploy"]
+
+    assert run["definition"] == "crews/crew_metric_view_deployer.json"
+    options = run["tool_configs"]["Metric View Deployer"]
+    assert options["yaml_specs_json"] == "${output:benchmark/metric_views.json}"
+    assert options["dry_run"] is False
+    assert options["catalog"] == "${var:catalog}"
+    assert options["schema_name"] == "${var:schema_name}"
+    assert options["warehouse_id"] == "${var:warehouse_id}"

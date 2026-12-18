@@ -13,11 +13,13 @@ import pytest
 import requests
 
 from src.services.powerbi import http_retry
+from src.services.powerbi.fabric_definition import ModelDefinition
 from src.services.tools.pipeline_config_generator_tool import (
     PipelineConfigGeneratorTool,
 )
 from src.services.tools.pipeline_config_generator_utils.extraction_outcome import (
     MEASURES,
+    MODEL_DEFINITION,
     RELATIONSHIPS,
     TABLE_SOURCES,
     degraded_inputs,
@@ -187,8 +189,9 @@ class TestExtractionError:
         assert degraded_inputs(_TABLES) == []
 
 
-def _run_tool(*, relationships, measures, scan=None, tables=None):
-    """One ``_run`` with the Power BI library's calls replaced; returns (answer, persist)."""
+def _run_tool(*, relationships, measures, scan=None, tables=None, tmdl=None):
+    """One ``_run`` with the Power BI library's calls replaced; returns (answer, persist).
+    ``tmdl``: what the model definition fetch answers (default: not available)."""
     tool = PipelineConfigGeneratorTool()
     gen = tool._import_generate_config()
 
@@ -207,6 +210,11 @@ def _run_tool(*, relationships, measures, scan=None, tables=None):
         patch.object(gen, "parse_admin_expressions", return_value={}),
         patch.object(gen, "get_fabric_token", return_value="fabric"),
         patch.object(gen, "fetch_tmdl_parts", return_value=None),
+        patch.object(
+            gen,
+            "fetch_tmdl",
+            return_value=tmdl or ModelDefinition(None, "TMDL getDefinition HTTP 403"),
+        ),
         patch.object(gen, "discover_report_id", return_value=None),
         # Anything not replaced above must not reach the network.
         patch("requests.post", side_effect=RuntimeError("no network in tests")),
@@ -274,6 +282,32 @@ class TestToolAnswer:
         assert answer["degraded"] == []
         assert any("API 2 (Measures) failed" in w for w in answer["warnings"])
         assert answer["summary"]["measures_extracted"] == 1
+
+    def test_a_model_definition_that_kept_failing_is_a_degraded_answer(self):
+        """The live config run of 2026-12-15: the TMDL fetch failed once and the config had
+        no fiscal calendar and no measure description, and looked complete."""
+        failed = ModelDefinition(
+            None, "TMDL getDefinition HTTP 500: busy", transient=True
+        )
+        answer, _ = _run_tool(
+            relationships=_RELATIONSHIPS,
+            measures=_MEASURES,
+            tables=_TABLES,
+            tmdl=failed,
+        )
+
+        assert "error" not in answer
+        assert answer["degraded"] == [MODEL_DEFINITION]
+        warning = next(w for w in answer["warnings"] if "definition (TMDL)" in w)
+        assert "HTTP 500" in warning and "run it again" in warning
+
+    def test_a_model_definition_not_available_is_a_warning_not_degraded(self):
+        answer, _ = _run_tool(
+            relationships=_RELATIONSHIPS, measures=_MEASURES, tables=_TABLES
+        )
+
+        assert answer["degraded"] == []
+        assert any("definition (TMDL)" in w for w in answer["warnings"])
 
     def test_measures_that_no_source_gave_end_the_run_with_an_error(self):
         def _rejected(*_args, **_kwargs):

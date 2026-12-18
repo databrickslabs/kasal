@@ -190,6 +190,13 @@ class AgentBase(BaseModel):
 
 
 # Properties to receive on agent creation
+def _positive_max_iter(value: Optional[int]) -> Optional[int]:
+    """An agent gets at least one iteration; 0 or less can only fail the run."""
+    if value is not None and value < 1:
+        raise ValueError("max_iter must be at least 1")
+    return value
+
+
 class AgentCreate(AgentBase):
     """Pydantic model for creating an agent."""
 
@@ -197,6 +204,10 @@ class AgentCreate(AgentBase):
     @classmethod
     def effort_defaults(cls, value: Any) -> Any:
         return agent_effort_defaults(value) if isinstance(value, dict) else value
+
+    # On the write schemas only: a stored row is read back through AgentBase,
+    # and one saved before this check must still load.
+    _check_max_iter = field_validator("max_iter")(_positive_max_iter)
 
 
 # Properties to receive on agent update
@@ -295,6 +306,8 @@ class AgentUpdate(BaseModel):
             )
             return False
         return v  # Return None if None, False if False
+
+    _check_max_iter = field_validator("max_iter")(_positive_max_iter)
 
 
 # Properties to receive on agent limited update

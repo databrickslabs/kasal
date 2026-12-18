@@ -10,6 +10,13 @@ Answer                                 Returned by
 ``{"error": "<text>"}`` and nothing    pipeline config generator, metric view
 else, as the whole answer or under     generator, deployer, validator (whole
 a name                                 answer, or one view's entry)
+the whole answer ``{"error": "<text>",  Genie space generator (``detail``,
+...}`` whose other keys only explain   ``payload_sent``), Genie space sync and
+the failure (``detail``, ``details``,  the tools answering ``success: false``
+``message``, ``hint``,
+``payload_sent``, ``http_status``,
+``status_code``) or say it failed
+(``success`` / ``ok`` false)
 an entry of ``deployment_results``     deployer, per view: the statement failed,
 or ``results`` whose ``status`` is     the deployed view exposes none of its
 ``error``, ``failed``, ``fail``,       measures, or its grants were not put back
@@ -39,7 +46,10 @@ counts. An answer that the trace holds only in part cannot be read, and
 ``trace_tool_answers`` says so instead of passing over it.
 
 A failure is only detectable when the tool's answer arrives as JSON. An agent
-that paraphrases its tool's answer into prose leaves nothing to recognise.
+that paraphrases its tool's answer into prose leaves nothing to recognise. A
+run that called no tool at all leaves no answer either; ``tool_calls`` reads
+that from the trace (a warning, and a failure for a crew whose only task
+answers with its tool's result).
 """
 
 from __future__ import annotations
@@ -115,6 +125,44 @@ def _only_error(value: Mapping[str, Any]) -> str | None:
         return None
     text = value["error"]
     return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+#: Keys an error answer carries besides ``error`` to explain the failure. An answer with any
+#: other key is a result that mentions an error (a step's log, a check), not a failure.
+_ERROR_DETAIL_KEYS = frozenset(
+    {
+        "detail",
+        "details",
+        "message",
+        "hint",
+        "payload_sent",
+        "http_status",
+        "status_code",
+    }
+)
+#: Flags an error answer may carry; they must say the call failed.
+_ERROR_FLAGS = ("success", "ok")
+
+
+def _error_answer(value: Mapping[str, Any]) -> str | None:
+    """The text of a whole answer that reports its failure with explanation beside it:
+    ``{"error": "<text>", "detail": ..., "payload_sent": ...}``, ``{"success": false,
+    "error": "<text>"}``. Only the whole answer is read this way, never a part of one.
+    """
+    text = value.get("error")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if any(value.get(flag) for flag in _ERROR_FLAGS):
+        return None
+    if not set(value) - {"error", *_ERROR_FLAGS} <= _ERROR_DETAIL_KEYS:
+        return None
+    detail = value.get("detail") or value.get("details") or value.get("message")
+    detail = str(detail).strip()[:300] if detail else ""
+    hint = value.get("hint")
+    message = text.strip()
+    if isinstance(hint, str) and hint.strip():
+        message += f" ({hint.strip()})"
+    return f"{message}: {detail}" if detail else message
 
 
 def _status(entry: Any) -> str:
@@ -210,7 +258,11 @@ def tool_errors(result: Any) -> list[str]:
     tools' own text and can quote a request; scrub them before showing them.
     """
     found: list[str] = []
-    _collect(unwrapped(result), "", 0, found)
+    answer = unwrapped(result)
+    whole = _error_answer(answer) if isinstance(answer, Mapping) else None
+    if whole is not None:
+        return [whole]
+    _collect(answer, "", 0, found)
     return list(dict.fromkeys(found))
 
 

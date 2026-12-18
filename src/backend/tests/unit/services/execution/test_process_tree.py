@@ -120,6 +120,25 @@ class TestOwnershipIsByProcessTree:
         proc.return_value.children.assert_not_called()
         handle.terminate.assert_called_once_with()
 
+    def test_child_reaped_by_the_fallback_is_not_signalled(self, caplog):
+        """The flow stop's untracked fallback reaps a crew run's child with
+        psutil; the crew executor then stops the same handle, whose
+        ``is_alive()`` stays True forever. That must read as stopped — no
+        SIGTERM/SIGKILL to a pid that may be reused, no ERROR, no grace wait."""
+        import multiprocessing as mp
+
+        process = mp.get_context("spawn").Process(target=time.sleep, args=(60,))
+        process.start()
+        psutil.Process(process.pid).kill()
+        psutil.Process(process.pid).wait(timeout=10)  # reaped behind the handle
+        assert process.is_alive()  # the handle cannot see it
+
+        started = time.monotonic()
+        with caplog.at_level("INFO", logger="src.services.execution.process_tree"):
+            assert terminate_process_tree(process, grace_timeout=2) is True
+        assert time.monotonic() - started < 1
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
     def test_nothing_scans_the_host(self, execution_id):
         with patch("psutil.process_iter", side_effect=AssertionError("host scan")):
             terminate_owned_processes(execution_id)

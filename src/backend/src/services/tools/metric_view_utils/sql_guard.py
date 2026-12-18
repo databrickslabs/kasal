@@ -62,23 +62,35 @@ _WRITING_VERBS = re.compile(
 )
 
 
-def _without_literals(sql: str) -> str:
-    """``sql`` with string literals, quoted identifiers and comments blanked, so a keyword
-    check sees only what the parser reads as SQL (``WHERE status = 'Update'`` is a value).
+def _scan(sql: str, *, keep_literals: bool, backslash_escapes: bool) -> str:
+    """``sql`` with every comment blanked, and its string literals and quoted identifiers
+    blanked too unless ``keep_literals``.
+
+    ``--`` ends at a line break (``\\n`` or ``\\r``, as the Spark lexer reads it); ``/* */``
+    ends at the first ``*/``. Spark nests block comments, so its comment is never SHORTER
+    than this one: what is blanked here is a comment for the warehouse too. A comment
+    opener inside a literal is part of the literal (``'--'`` is a value).
+
+    ``backslash_escapes`` says whether ``\\'`` stays inside a literal. Databricks reads it
+    that way by default, but a session may not (``spark.sql.parser.escapedStringLiterals``),
+    so a guard scans both ways: text it blanks under one reading may be code under the other.
     """
     out: list[str] = []
     i, n = 0, len(sql)
     while i < n:
         ch = sql[i]
         if ch in "'\"`":
+            start = i
             i += 1
             while i < n and sql[i] != ch:
-                i += 2 if sql[i] == "\\" and ch != "`" else 1
+                escaped = backslash_escapes and sql[i] == "\\" and ch != "`"
+                i += 2 if escaped else 1
             i += 1
-            out.append(" ")
+            out.append(sql[start:i] if keep_literals else " ")
         elif sql.startswith("--", i):
-            end = sql.find("\n", i)
-            i = n if end < 0 else end
+            ends = [e for e in (sql.find("\n", i), sql.find("\r", i)) if e >= 0]
+            i = min(ends) if ends else n
+            out.append(" ")
         elif sql.startswith("/*", i):
             end = sql.find("*/", i + 2)
             i = n if end < 0 else end + 2
@@ -89,19 +101,35 @@ def _without_literals(sql: str) -> str:
     return "".join(out)
 
 
+def _without_literals(sql: str, backslash_escapes: bool = True) -> str:
+    """``sql`` with string literals, quoted identifiers and comments blanked, so a keyword
+    check sees only what the parser reads as SQL (``WHERE status = 'Update'`` is a value).
+    """
+    return _scan(sql, keep_literals=False, backslash_escapes=backslash_escapes)
+
+
 def has_no_side_effects(sql: str) -> bool:
     """Whether model- or LLM-derived SQL is free of what a view must never carry: a second
     statement, a dollar quote, a writing verb, or a function that reaches outside the query.
 
-    ``;`` and ``$$`` are refused anywhere in the text, literals included: how a literal ends
-    depends on the warehouse's escape setting, and neither has a use in a view body.
+    Comments are removed first, so a ``;`` in ``-- TODO: x; y`` is prose, not a statement
+    separator. Every other ``;`` is refused, inside a string literal too: how a literal
+    ends depends on the warehouse's escape setting, and a ``;`` has no use in a view body.
+    ``$$`` is refused anywhere, comments included. Both readings of a backslash are
+    checked (see ``_scan``), so a comment or literal under one reading cannot hide code
+    under the other.
     """
     if not sql or not isinstance(sql, str):
         return False
-    text = sql.strip().rstrip(";")
-    if ";" in text or "$$" in text:
+    if "$$" in sql:
         return False
-    return not _WRITING_VERBS.search(_without_literals(text))
+    for backslash_escapes in (True, False):
+        code = _scan(sql, keep_literals=True, backslash_escapes=backslash_escapes)
+        if ";" in code.strip().rstrip(";"):
+            return False
+        if _WRITING_VERBS.search(_without_literals(sql, backslash_escapes)):
+            return False
+    return True
 
 
 def is_read_only_view_body(sql: str) -> bool:

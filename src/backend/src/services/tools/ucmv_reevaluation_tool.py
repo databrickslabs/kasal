@@ -16,7 +16,9 @@ Hard rules:
     normal UCMV route, human-triggered.
 
 Cost controls (a scheduled sweep must not quietly burn tokens):
-  * ``use_llm`` defaults to False → deterministic regex fast-path only, zero tokens.
+  * No LLM call: measures are retried with the deterministic rule set the generator
+    uses with its LLM off. A measure only the LLM could translate is recovered by
+    re-running the generator, not by this sweep.
   * Permanent-limitation categories (display artifacts, slicer scalars, prior-year…)
     are skipped unless ``include_impossible``.
   * Reviewer-dismissed measures (``wont_fix``/``hand_written``) are suppressed.
@@ -65,13 +67,6 @@ class UCMVReevaluationSchema(BaseModel):
             "Default: false."
         ),
     )
-    use_llm: Optional[bool] = Field(
-        None,
-        description=(
-            "Allow the LLM-first translation path (COSTS TOKENS per measure). "
-            "Default False = deterministic regex fast-path only."
-        ),
-    )
     max_measures_per_dataset: Optional[int] = Field(
         None,
         description=(
@@ -104,7 +99,7 @@ class UCMVReevaluationTool(BaseTool):
         "transpiler. Reports which measures are NOW recoverable, with their new SQL, "
         "the reason they failed before, and how many other measures depend on them. "
         "Read-only: it proposes re-transpilation candidates and never modifies "
-        "metric views. Deterministic by default (no LLM tokens) unless use_llm=true."
+        "metric views. Deterministic: it makes no LLM call and costs no tokens."
     )
     args_schema: Type[BaseModel] = UCMVReevaluationSchema
     _default_config: dict = PrivateAttr(default_factory=dict)
@@ -116,7 +111,6 @@ class UCMVReevaluationTool(BaseTool):
             "dataset_ids",
             "group_id",
             "include_impossible",
-            "use_llm",
             "max_measures_per_dataset",
             "max_datasets",
             "force",
@@ -303,19 +297,17 @@ class UCMVReevaluationTool(BaseTool):
         dataset_ids = self._parse_dataset_ids(_get("dataset_ids"))
         group_id = _get("group_id")
         include_impossible = bool(_get("include_impossible", False))
-        use_llm = bool(_get("use_llm", False))
         max_per_ds = int(_get("max_measures_per_dataset", 200) or 200)
         max_datasets = int(_get("max_datasets", 50) or 50)
         force = bool(_get("force", False))
 
         capability = capability_summary()
         logger.info(
-            "[UCMVReeval] capability=%s patterns=%s datasets=%s group=%s use_llm=%s",
+            "[UCMVReeval] capability=%s patterns=%s datasets=%s group=%s",
             capability.get("fingerprint"),
             capability.get("pattern_count"),
             dataset_ids or "ALL",
             group_id,
-            use_llm,
         )
 
         # PRIMARY source: execution results (the full tool output the UI renders —
@@ -372,7 +364,6 @@ class UCMVReevaluationTool(BaseTool):
                 ex.get("config") or {},
                 review=None,
                 include_impossible=include_impossible,
-                use_llm=use_llm,
                 limit=max_per_ds,
             )
             counts = result.get("counts", {})
@@ -394,10 +385,10 @@ class UCMVReevaluationTool(BaseTool):
                     "gain cannot be ruled out, not because the transpiler is known to "
                     "have changed"
                 )
-            if not counts.get("recovered") and not use_llm:
+            if not counts.get("recovered"):
                 entry["note"] = (
-                    "deterministic fast-path only (use_llm=false). Measures previously "
-                    "routed to the LLM cannot be recovered without use_llm=true."
+                    "deterministic rules only (no LLM call). A measure only the LLM "
+                    "could translate is recovered by re-running the generator."
                 )
             datasets_report.append(entry)
 
@@ -405,7 +396,6 @@ class UCMVReevaluationTool(BaseTool):
             "capability": capability,
             "settings": {
                 "include_impossible": include_impossible,
-                "use_llm": use_llm,
                 "max_measures_per_dataset": max_per_ds,
                 "max_datasets": max_datasets,
                 "force": force,

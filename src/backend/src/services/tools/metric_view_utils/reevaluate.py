@@ -16,9 +16,10 @@ Cost / noise controls:
   * CATEGORY GATE — some skip reasons are permanent (a display artifact or a
     slicer-driven scalar will never become an aggregatable measure). Retrying those
     forever is wasted compute, so they are skipped unless ``include_impossible``.
-  * DETERMINISTIC-FIRST — ``trivial_only=True`` by default: only the regex fast-path
-    runs, so a sweep over many datasets burns no LLM tokens. ``use_llm=True`` opts
-    into the full (LLM-capable) path.
+  * DETERMINISTIC — the full rule set the generator uses with its LLM off
+    (``trivial_only=False``); no LLM call, so a sweep over many datasets burns no
+    tokens. (``DaxTranslator.translate`` never calls an LLM: the generator's LLM is a
+    separate step that needs the view's columns and joins, which a stored row lacks.)
   * SUPPRESSION — measures a human already dismissed in the review panel
     (``untranslatable_review`` status ``wont_fix`` / ``hand_written``) are skipped, so
     the sweep stops re-proposing settled items.
@@ -176,7 +177,6 @@ def reevaluate_measures(
     *,
     review: Optional[dict] = None,
     include_impossible: bool = False,
-    use_llm: bool = False,
     limit: Optional[int] = None,
 ) -> dict:
     """Re-run the transpiler over previously-failed measures only.
@@ -187,8 +187,6 @@ def reevaluate_measures(
             fact_join_map, …) so the retry sees the same context as the original run.
         review: persisted ``untranslatable_review`` map — dismissed measures are skipped.
         include_impossible: also retry the permanent-limitation categories.
-        use_llm: allow the LLM-first path (costs tokens). Default False = regex
-            fast-path only, so a scheduled sweep is free.
         limit: cap how many measures are retried (cost guard).
 
     Returns:
@@ -248,7 +246,7 @@ def reevaluate_measures(
             table_key = item.get("table_key") or item.get("view_name") or ""
             try:
                 result = translator.translate(
-                    _measure_payload(item), table_key, trivial_only=not use_llm
+                    _measure_payload(item), table_key, trivial_only=False
                 )
             except Exception as exc:  # one bad measure must not kill the sweep
                 logger.debug("[reevaluate] %s raised: %s", name, exc)

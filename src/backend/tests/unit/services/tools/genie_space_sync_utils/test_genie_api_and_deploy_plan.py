@@ -11,30 +11,14 @@ from src.services.tools.genie_space_sync_utils.genie_api import (
     GenieApiError,
     create_space,
     get_space,
-    list_spaces,
     requests_http,
     space_url,
     update_space,
 )
-from src.services.tools.genie_space_sync_utils.space_files import SpaceFilesError
 
 from ._fakes import SPACE_ID, FakeGenie
 
 ROOT = "/api/2.0/genie/spaces"
-
-
-def test_list_spaces_follows_page_tokens():
-    pages = {
-        None: {"spaces": [{"space_id": "1", "title": "A"}], "next_page_token": "p2"},
-        "p2": {"spaces": [{"space_id": "2", "title": "B"}]},
-    }
-    http = FakeGenie(
-        {("GET", ""): lambda params, body: pages[(params or {}).get("page_token")]}
-    )
-    spaces = list_spaces(http)
-
-    assert [space["space_id"] for space in spaces] == ["1", "2"]
-    assert http.calls[1][2] is None
 
 
 def test_get_space_returns_none_only_for_404():
@@ -132,46 +116,30 @@ def test_requests_http_turns_network_failures_into_genie_api_error(monkeypatch):
 
 def test_resolve_target_prefers_a_header_id_that_still_exists():
     http = FakeGenie({("GET", f"/{SPACE_ID}"): {"space_id": SPACE_ID}})
-    target = resolve_target(http, SPACE_ID, "Sales")
+    target = resolve_target(http, SPACE_ID)
     assert (target.operation, target.space_id) == ("update", SPACE_ID)
     assert http.methods() == ["GET"]
 
 
-def test_resolve_target_falls_back_to_a_unique_title_match():
+def test_a_first_deploy_creates_without_listing_spaces():
+    """No space_id: create. Listing every space by title does not scale to a
+    large workspace and could match somebody else's space of the same name."""
+    http = FakeGenie({})
+    target = resolve_target(http, "")
+    assert (target.operation, target.space_id) == ("create", "")
+    assert http.calls == []
+
+
+def test_a_header_id_that_is_gone_creates_and_never_matches_by_title():
     http = FakeGenie(
         {
             ("GET", f"/{SPACE_ID}"): GenieApiError(404, "gone"),
-            ("GET", ""): {
-                "spaces": [
-                    {"space_id": "other", "title": "Other"},
-                    {"space_id": "found", "title": "Sales"},
-                ]
-            },
+            ("GET", ""): {"spaces": [{"space_id": "found", "title": "Sales"}]},
         }
     )
-    target = resolve_target(http, SPACE_ID, "Sales")
-    assert (target.operation, target.space_id) == ("update", "found")
-
-
-def test_resolve_target_creates_when_nothing_matches():
-    http = FakeGenie({("GET", ""): {"spaces": []}})
-    target = resolve_target(http, "", "Sales")
+    target = resolve_target(http, SPACE_ID)
     assert (target.operation, target.space_id) == ("create", "")
-
-
-def test_resolve_target_refuses_an_ambiguous_title():
-    http = FakeGenie(
-        {
-            ("GET", ""): {
-                "spaces": [
-                    {"space_id": "one", "title": "Sales"},
-                    {"space_id": "two", "title": "Sales"},
-                ]
-            }
-        }
-    )
-    with pytest.raises(SpaceFilesError):
-        resolve_target(http, "", "Sales")
+    assert [call[1] for call in http.calls] == [f"/{SPACE_ID}"]
 
 
 def test_build_payload_carries_the_warehouse_and_the_serialized_space():

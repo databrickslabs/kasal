@@ -12,10 +12,27 @@ from src.services.converters.base.connectors import ConnectorType
 
 # Import converters
 from src.services.converters.pipeline import ConversionPipeline, OutboundFormat
-from src.services.tools.base import BaseTool
+from src.services.tools.base import BaseTool, merge_tool_args
 from src.utils.sensitive_data_utils import mask_sensitive_fields
 
 logger = logging.getLogger(__name__)
+
+#: Configured values an agent argument never displaces (``merge_tool_args``).
+_LOCKED_KEYS = frozenset(
+    {
+        "powerbi_tenant_id",
+        "powerbi_client_id",
+        "powerbi_client_secret",
+        "powerbi_username",
+        "powerbi_password",
+        "powerbi_access_token",
+        "powerbi_auth_method",
+        "powerbi_semantic_model_id",
+        "powerbi_group_id",
+        "inbound_connector",
+        "outbound_format",
+    }
+)
 
 
 class MeasureConversionPipelineSchema(BaseModel):
@@ -37,39 +54,9 @@ class MeasureConversionPipelineSchema(BaseModel):
         description="[Power BI] Workspace ID (required if inbound_connector='powerbi')",
     )
 
-    # Service Principal authentication (required for Power BI)
-    powerbi_tenant_id: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Azure AD tenant ID (required for Service Principal or Service Account auth)",
-    )
-    powerbi_client_id: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Application/Client ID (required for Service Principal or Service Account auth)",
-    )
-    powerbi_client_secret: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Client secret (required for Service Principal auth)",
-    )
-
-    # Service Account authentication (alternative to Service Principal)
-    powerbi_username: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Service account username/UPN (for Service Account authentication)",
-    )
-    powerbi_password: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Service account password (for Service Account authentication)",
-    )
-    powerbi_auth_method: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Authentication method: 'service_principal', 'service_account', or auto-detect",
-    )
-
-    # User OAuth token (alternative to Service Principal/Service Account)
-    powerbi_access_token: Optional[str] = Field(
-        None,
-        description="[Power BI Auth] Pre-obtained OAuth access token (alternative to SP/Service Account credentials).",
-    )
+    # NOTE: Power BI credentials and auth_method are deliberately NOT part of
+    # this schema: they come from the tool configuration (__init__) only, so
+    # the model is never invited to fill or echo them.
 
     # Other Power BI settings
     powerbi_info_table_name: str = Field(
@@ -94,9 +81,9 @@ class MeasureConversionPipelineSchema(BaseModel):
     )
 
     # ===== OUTBOUND FORMAT SELECTION =====
-    outbound_format: Optional[Literal["dax", "sql", "uc_metrics", "yaml"]] = Field(
+    outbound_format: Optional[Literal["dax", "sql", "uc_metrics"]] = Field(
         None,
-        description="[OPTIONAL - Pre-configured] Target output format: 'dax' (Power BI), 'sql' (SQL dialects), 'uc_metrics' (Databricks UC Metrics), 'yaml' (YAML definition). Leave empty to use pre-configured value.",
+        description="[OPTIONAL - Pre-configured] Target output format: 'dax' (Power BI), 'sql' (SQL dialects), 'uc_metrics' (Databricks UC Metrics). Leave empty to use pre-configured value.",
     )
 
     # ===== OUTBOUND: SQL CONFIGURATION =====
@@ -152,7 +139,6 @@ class MeasureConversionPipelineTool(BaseTool):
     - **DAX**: Power BI / Analysis Services measures
     - **SQL**: Multiple SQL dialects (Databricks, PostgreSQL, MySQL, etc.)
     - **UC Metrics**: Databricks Unity Catalog Metrics Store
-    - **YAML**: Portable YAML definition format
 
     **Example Workflows**:
     1. Power BI → SQL: Migrate Power BI measures to Databricks
@@ -174,7 +160,7 @@ class MeasureConversionPipelineTool(BaseTool):
         "This tool has been configured with source and target formats. "
         "Simply call this tool WITHOUT any parameters to execute the conversion. "
         "The tool will convert measures from the configured source format to the configured target format. "
-        "Returns formatted output in the target format (DAX, SQL, UC Metrics, or YAML)."
+        "Returns formatted output in the target format (DAX, SQL, or UC Metrics)."
     )
     args_schema: Type[BaseModel] = MeasureConversionPipelineSchema
 
@@ -217,7 +203,7 @@ class MeasureConversionPipelineTool(BaseTool):
         execution_inputs = kwargs.get("execution_inputs", {})
 
         # Store config values temporarily
-        default_config = {
+        default_config: Dict[str, object] = {
             # Inbound connector
             "inbound_connector": kwargs.get("inbound_connector"),
             # Power BI params
@@ -234,10 +220,8 @@ class MeasureConversionPipelineTool(BaseTool):
             # Power BI User OAuth token (alternative to Service Principal/Service Account)
             "powerbi_access_token": kwargs.get("powerbi_access_token"),
             # Power BI other settings
-            "powerbi_info_table_name": kwargs.get(
-                "powerbi_info_table_name", "Info Measures"
-            ),
-            "powerbi_include_hidden": kwargs.get("powerbi_include_hidden", False),
+            "powerbi_info_table_name": kwargs.get("powerbi_info_table_name"),
+            "powerbi_include_hidden": kwargs.get("powerbi_include_hidden"),
             "powerbi_filter_pattern": kwargs.get("powerbi_filter_pattern"),
             # YAML params
             "yaml_content": kwargs.get("yaml_content"),
@@ -245,15 +229,15 @@ class MeasureConversionPipelineTool(BaseTool):
             # Outbound format
             "outbound_format": kwargs.get("outbound_format"),
             # SQL params
-            "sql_dialect": kwargs.get("sql_dialect", "databricks"),
-            "sql_include_comments": kwargs.get("sql_include_comments", True),
-            "sql_process_structures": kwargs.get("sql_process_structures", True),
+            "sql_dialect": kwargs.get("sql_dialect"),
+            "sql_include_comments": kwargs.get("sql_include_comments"),
+            "sql_process_structures": kwargs.get("sql_process_structures"),
             # UC Metrics params
-            "uc_catalog": kwargs.get("uc_catalog", "main"),
-            "uc_schema": kwargs.get("uc_schema", "default"),
-            "uc_process_structures": kwargs.get("uc_process_structures", True),
+            "uc_catalog": kwargs.get("uc_catalog"),
+            "uc_schema": kwargs.get("uc_schema"),
+            "uc_process_structures": kwargs.get("uc_process_structures"),
             # DAX params
-            "dax_process_structures": kwargs.get("dax_process_structures", True),
+            "dax_process_structures": kwargs.get("dax_process_structures"),
             # General
             "definition_name": kwargs.get("definition_name"),
         }
@@ -263,30 +247,10 @@ class MeasureConversionPipelineTool(BaseTool):
             logger.info(
                 f"[MeasureConversionPipelineTool.__init__] Instance {instance_id} - Resolving parameters from execution_inputs: {list(execution_inputs.keys())}"
             )
-            resolved_config = {}
-            for key, value in default_config.items():
-                if isinstance(value, str) and "{" in value:
-                    # Resolve placeholder
-                    import re
-
-                    placeholders = re.findall(r"\{(\w+)\}", value)
-                    if placeholders:
-                        resolved_value = value
-                        for placeholder in placeholders:
-                            if placeholder in execution_inputs:
-                                replacement = str(execution_inputs[placeholder])
-                                resolved_value = resolved_value.replace(
-                                    f"{{{placeholder}}}", replacement
-                                )
-                                logger.info(
-                                    f"[INIT RESOLUTION] Resolved {key}: {{{placeholder}}} → {replacement}"
-                                )
-                        resolved_config[key] = resolved_value
-                    else:
-                        resolved_config[key] = value
-                else:
-                    resolved_config[key] = value
-            default_config = resolved_config
+            default_config = {
+                key: self._resolve_parameter(value, execution_inputs)
+                for key, value in default_config.items()
+            }
 
         # Call parent __init__ with filtered kwargs (remove our custom config params)
         # BaseTool expects certain parameters like 'result_as_answer'
@@ -353,7 +317,7 @@ class MeasureConversionPipelineTool(BaseTool):
 
         Args:
             inbound_connector: Source type ('powerbi', 'yaml')
-            outbound_format: Target format ('dax', 'sql', 'uc_metrics', 'yaml')
+            outbound_format: Target format ('dax', 'sql', 'uc_metrics')
             execution_inputs: Dictionary of dynamic parameter values (for external app integration)
             [source-specific parameters]
             [target-specific parameters]
@@ -449,55 +413,15 @@ class MeasureConversionPipelineTool(BaseTool):
                 f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_auth_method value: {kwargs.get('powerbi_auth_method')}"
             )
 
-            # CRITICAL: Merge strategy to prevent agent placeholder overrides while respecting UI selections
-            #
-            # For CREDENTIALS (tenant_id, client_id, etc.): Use pre-configured values
-            #   -> Prevents agent from passing placeholder values that override real credentials
-            #
-            # For AUTH_METHOD: Use UI-provided value if present, otherwise pre-configured
-            #   -> Allows user to explicitly select auth method in UI
-            #   -> Makes authentication DETERMINISTIC, not probabilistic
-            #
-            # For CONFIG (semantic_model_id, etc.): Use pre-configured values
-            #   -> Prevents agent from changing configured dataset/workspace IDs
-
-            credential_fields = [
-                "powerbi_tenant_id",
-                "powerbi_client_id",
-                "powerbi_client_secret",
-                "powerbi_username",
-                "powerbi_password",
-                "powerbi_access_token",
-            ]
-            config_fields = [
-                "powerbi_semantic_model_id",
-                "powerbi_group_id",
-                "inbound_connector",
-                "outbound_format",
-            ]
-            selection_fields = [
-                "powerbi_auth_method"  # User selection in UI - must be deterministic
-            ]
-
-            merged_kwargs = {}
-            for key in set(
-                list(self._default_config.keys()) + list(filtered_kwargs.keys())
-            ):
-                if key in credential_fields or key in config_fields:
-                    # Credentials and config: use pre-configured value (protected from agent)
-                    merged_kwargs[key] = self._default_config.get(
-                        key, filtered_kwargs.get(key)
-                    )
-                elif key in selection_fields:
-                    # User selections: UI value takes precedence for deterministic behavior
-                    merged_kwargs[key] = self._default_config.get(
-                        key, filtered_kwargs.get(key)
-                    )
-                else:
-                    # Other fields: agent can override (filtered_kwargs takes precedence)
-                    merged_kwargs[key] = filtered_kwargs.get(
-                        key, self._default_config.get(key)
-                    )
+            # One precedence rule (merge_tool_args): argument > configuration >
+            # schema default. Credentials, the auth method, the source model and
+            # the configured connector/format stay as configured.
+            merged_kwargs = merge_tool_args(
+                filtered_kwargs,
+                self._default_config,
+                schema=self.args_schema,
+                locked=_LOCKED_KEYS,
+            )
 
             # DEBUG: Log merged auth values
             logger.info(
@@ -542,8 +466,9 @@ class MeasureConversionPipelineTool(BaseTool):
                 )
 
             # Extract common parameters from merged config
-            inbound_connector = merged_kwargs.get("inbound_connector", "powerbi")
-            outbound_format = merged_kwargs.get("outbound_format", "dax")
+            # A key configured as None is "not configured": use the default.
+            inbound_connector = merged_kwargs.get("inbound_connector") or "powerbi"
+            outbound_format = merged_kwargs.get("outbound_format") or "dax"
             definition_name = merged_kwargs.get("definition_name")
 
             logger.info(
@@ -555,8 +480,8 @@ class MeasureConversionPipelineTool(BaseTool):
                 return f"Error: Unsupported inbound_connector '{inbound_connector}'. Must be: powerbi, yaml"
 
             # Validate outbound format
-            if outbound_format not in ["dax", "sql", "uc_metrics", "yaml"]:
-                return f"Error: Unsupported outbound_format '{outbound_format}'. Must be: dax, sql, uc_metrics, yaml"
+            if outbound_format not in ["dax", "sql", "uc_metrics"]:
+                return f"Error: Unsupported outbound_format '{outbound_format}'. Must be: dax, sql, uc_metrics"
 
             logger.info(
                 f"Executing conversion: {inbound_connector} → {outbound_format}"
@@ -703,7 +628,6 @@ class MeasureConversionPipelineTool(BaseTool):
                 "dax": OutboundFormat.DAX,
                 "sql": OutboundFormat.SQL,
                 "uc_metrics": OutboundFormat.UC_METRICS,
-                "yaml": OutboundFormat.YAML,
             }
             outbound_format_enum = format_map[outbound_format]
 
@@ -904,13 +828,6 @@ class MeasureConversionPipelineTool(BaseTool):
                     definition.kpis, metadata
                 )
                 output = uc_generator.format_consolidated_uc_metrics_yaml(uc_metrics)
-
-            elif outbound_format == "yaml":
-                # YAMLKPIParser has no export_to_yaml (YAML export was removed from
-                # the converters); this branch used to fail with an AttributeError.
-                return (
-                    "Error: YAML -> YAML is not supported; use dax, sql or uc_metrics"
-                )
 
             return self._format_output(
                 output=output,

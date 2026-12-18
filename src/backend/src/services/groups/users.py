@@ -52,6 +52,18 @@ async def _lock_for_email(email: str) -> asyncio.Lock:
         return lock
 
 
+def _is_local_sqlite(session: AsyncSession) -> bool:
+    """Whether this session writes to a local SQLite file.
+
+    Judged by the engine the session is bound to, which is where a row written
+    through it actually lands: Lakebase and PostgreSQL sessions say otherwise.
+    """
+    bind = getattr(session, "bind", None)
+    dialect = getattr(bind, "dialect", None)
+    name = getattr(dialect, "name", None)
+    return name == "sqlite"
+
+
 class UserService:
     """Service for user management operations"""
 
@@ -273,6 +285,22 @@ class UserService:
             User: The existing or newly created user
         """
         logger.debug(f"get_or_create_user_by_email called for email: {email}")
+
+        # The development fallback identity (dev@localhost, what a request without
+        # an identity header runs as under LOCAL_DEV_AUTH) belongs to a local
+        # SQLite file only. In a shared database it would be a real user in the
+        # apps' admin list, and as the first user it would be made system admin.
+        if (
+            email
+            and email.endswith("@localhost")
+            and not _is_local_sqlite(self.session)
+        ):
+            logger.warning(
+                "Not creating the development identity %s: it is kept only in a "
+                "local SQLite database, not in a shared one",
+                email,
+            )
+            return None
 
         # Reject partial/invalid emails to prevent junk records from
         # incremental header processing (e.g. "user@", "user@d", etc.)

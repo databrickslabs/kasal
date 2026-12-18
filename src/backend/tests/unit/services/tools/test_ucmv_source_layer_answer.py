@@ -39,10 +39,30 @@ def test_read_mode_off_is_reported_as_false():
     )
 
 
-def test_answer_keys_are_the_four_the_generator_returns():
+def test_answer_keys_are_the_five_the_generator_returns():
     assert set(SourceLayerOutputs().answer()) == {
         "source_layer_ddl",
         "source_layer_read_mode",
+        "source_column_check",
         "pbi_only_ingestion_tasks",
         "pbi_validation",
     }
+
+
+def test_the_column_check_runs_in_read_mode_only():
+    from src.services.tools.uc_metric_view_generator_utils.source_layer_steps import (
+        checked_references,
+    )
+
+    ddl = {
+        "T": {
+            "ddl": "CREATE VIEW `c`.`s`.`src_t`\nAS\nSELECT a FROM x",
+            "error": None,
+        }
+    }
+    yaml_text = "version: '1.1'\nsource: c.s.src_t\nmeasures:\n  - name: m\n    expr: SUM(source.b)\n"
+    report = checked_references({"T": yaml_text}, ddl)
+    assert report["problems"] == {
+        "T": ["measure m reads source.b, which src_t does not have"]
+    }
+    assert _build({}).answer()["source_column_check"] == {}

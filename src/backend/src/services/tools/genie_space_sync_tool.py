@@ -357,7 +357,7 @@ def _deploy(get: Callable[[str], object], session: _Session) -> dict[str, object
         _space_id(header_space_id)
 
     populated, assigned = ensure_ids(serialized)
-    target = resolve_target(session.http, header_space_id, title)
+    target = resolve_target(session.http, header_space_id)
     payload = build_payload(header, populated, warehouse_id)
     counts = summarize_definition(populated)
     if not _as_bool(get("confirm_deploy"), False):

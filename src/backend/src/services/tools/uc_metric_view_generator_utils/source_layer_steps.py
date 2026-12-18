@@ -9,6 +9,7 @@ fail-open step so an error here never costs the views themselves.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,9 @@ from src.services.tools.metric_view_utils.source_layer_binding import (
 if TYPE_CHECKING:
     from src.services.tools.metric_view_utils.data_classes import TableInfo
     from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
+    from src.services.tools.metric_view_utils.source_layer_check import (
+        SourceColumnCheck,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -33,15 +37,47 @@ class SourceLayerOutputs:
     # True when the metric views read the layer. The DDL is emitted in every run (the
     # reconciliation loop's probe uses it), but the deployer creates it only in read mode.
     read_mode: bool = False
+    # Read mode: every metric-view reference checked against the columns the layer's DDL
+    # declares (``source_layer_check``); {} otherwise.
+    source_column_check: Mapping[str, object] = field(default_factory=dict)
 
     def answer(self) -> dict:
         """The generator's answer keys this step builds."""
         return {
             "source_layer_ddl": self.source_layer_ddl,
             "source_layer_read_mode": self.read_mode,
+            "source_column_check": self.source_column_check,
             "pbi_only_ingestion_tasks": self.pbi_only_ingestion_tasks,
             "pbi_validation": self.pbi_validation,
         }
+
+
+def checked_references(
+    yaml_output: dict, ddl: dict, config: Mapping[str, object] | None = None
+) -> SourceColumnCheck:
+    """``check_source_layer_references`` of the emitted views, logged per view with a problem.
+    ``config``: its ``source_table_columns`` resolve a ``*`` over a listed table."""
+    from src.services.tools.metric_view_utils.source_layer_check import (
+        check_source_layer_references,
+    )
+    from src.services.tools.metric_view_utils.source_view_columns import (
+        physical_columns,
+    )
+
+    report = check_source_layer_references(
+        yaml_output or {}, ddl or {}, physical_columns(config)
+    )
+    for view, problems in report["problems"].items():
+        logger.warning(
+            "[UCMVGenerator] %s reads %d column(s) its source views do not have "
+            "(it fails on deploy): %s",
+            view,
+            len(problems),
+            "; ".join(problems[:3]),
+        )
+    for problem in report["source_layer"]:
+        logger.warning("[UCMVGenerator] %s", problem)
+    return report
 
 
 def build_source_layer_outputs(
@@ -83,6 +119,10 @@ def build_source_layer_outputs(
                 mquery_expressions=mq_exprs,
             )
         )
+        if outputs.read_mode:
+            outputs.source_column_check = checked_references(
+                yaml_output, outputs.source_layer_ddl, config
+            )
         outputs.pbi_only_ingestion_tasks = detect_pbi_only_tables(
             mq_exprs, catalog, schema
         )

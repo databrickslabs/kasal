@@ -8,6 +8,13 @@ from typing import TYPE_CHECKING, Any, Optional, Type
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.tools.base import BaseTool
+from src.services.tools.genie_space_questions import sample_questions_for
+from src.services.tools.genie_space_views import (
+    NO_DATA_SOURCES,
+    api_error_hint,
+    genie_metric_views,
+    space_data_sources,
+)
 
 if TYPE_CHECKING:
     from src.utils.databricks_auth import AuthContext
@@ -67,6 +74,19 @@ class GenieSpaceGeneratorSchema(BaseModel):
     example_sqls_json: Optional[str] = Field(
         None, description="JSON array of {question, sql} example SQL queries"
     )
+
+
+def _configured_questions(raw: str) -> list[str]:
+    """The questions set on the tool: a JSON array, else one per line."""
+    text = raw.strip()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(q) for q in parsed]
+    return [q.strip() for q in text.splitlines() if q.strip()]
 
 
 class GenieSpaceGeneratorTool(BaseTool):
@@ -162,37 +182,22 @@ class GenieSpaceGeneratorTool(BaseTool):
 
         # ── 1. Parse metric views from ucmv_output ──────────────────────────────
         metric_view_tables: list[str] = []
+        ucmv: object = None
         if ucmv_raw:
             try:
                 ucmv = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-                import re as _re
-
-                # Prefer actual deployed view names from deployment_results
-                # (these have the exact names used when deploying, no suffix guessing needed)
-                deployment_results = ucmv.get("deployment_results", {})
-                if isinstance(deployment_results, dict):
-                    for result in deployment_results.values():
-                        view_name = result.get("view_name", "")
-                        if view_name and view_name.count(".") == 2:
-                            metric_view_tables.append(view_name)
-                    if metric_view_tables:
-                        logger.info(
-                            f"[GenieSpace] Using {len(metric_view_tables)} view names from deployment_results"
-                        )
-
-                # Fallback: derive from yaml dict keys (legacy path)
-                if not metric_view_tables:
-                    yaml_dict = ucmv.get("yaml", {})
-                    if isinstance(yaml_dict, dict):
-                        for table_key in sorted(yaml_dict.keys()):
-                            safe_key = _re.sub(r"[^a-zA-Z0-9_]", "_", table_key.lower())
-                            safe_cat = _re.sub(r"[^a-zA-Z0-9_]", "_", catalog)
-                            safe_sch = _re.sub(r"[^a-zA-Z0-9_]", "_", schema)
-                            # Don't append _uc_metric_view — Deployer now omits this suffix
-                            fqn = f"{safe_cat}.{safe_sch}.{safe_key}"
-                            metric_view_tables.append(fqn)
+                views = genie_metric_views(ucmv, catalog, schema)
             except (json.JSONDecodeError, AttributeError) as e:
                 logger.warning(f"[GenieSpace] Could not parse ucmv_output: {e}")
+            else:
+                if views.refusal:
+                    return json.dumps({"error": views.refusal})
+                metric_view_tables = views.names
+                logger.info(
+                    "[GenieSpace] %d metric view(s) from %s",
+                    len(metric_view_tables),
+                    views.origin,
+                )
 
         # ── 2. Parse additional_tables ───────────────────────────────────────────
         additional_tables: list[str] = []
@@ -202,6 +207,8 @@ class GenieSpaceGeneratorTool(BaseTool):
                 additional_tables.append(stripped)
 
         all_tables = metric_view_tables + additional_tables
+        if not all_tables:
+            return json.dumps({"error": NO_DATA_SOURCES})
 
         # ── 3. Parse JSON fields ─────────────────────────────────────────────────
         def _parse_json_list(raw: str, field_name: str) -> list:
@@ -220,22 +227,10 @@ class GenieSpaceGeneratorTool(BaseTool):
         sql_filters = _parse_json_list(sql_filters_raw, "sql_filters_json")
         example_sqls = _parse_json_list(example_sqls_raw, "example_sqls_json")
 
-        # Parse sample questions (newline-sep or JSON array)
-        sample_questions: list[str] = []
-        if sample_questions_raw.strip():
-            if sample_questions_raw.strip().startswith("["):
-                try:
-                    sample_questions = json.loads(sample_questions_raw)
-                except json.JSONDecodeError:
-                    sample_questions = [
-                        q.strip()
-                        for q in sample_questions_raw.splitlines()
-                        if q.strip()
-                    ]
-            else:
-                sample_questions = [
-                    q.strip() for q in sample_questions_raw.splitlines() if q.strip()
-                ]
+        # Configured (newline-separated or a JSON array), else written from the views.
+        sample_questions = _configured_questions(
+            sample_questions_raw
+        ) or sample_questions_for(ucmv, metric_view_tables, catalog, schema)
 
         # ── 4. Authenticate ──────────────────────────────────────────────────────
         try:
@@ -276,21 +271,7 @@ class GenieSpaceGeneratorTool(BaseTool):
         def _new_id() -> str:
             return uuid.uuid4().hex
 
-        # ── data_sources ──────────────────────────────────────────────────────────
-        # metric views and plain tables are separate sections in the API.
-        # metric_view_tables come from ucmv_output; additional_tables are dimensions.
-        mv_data = [{"identifier": t} for t in metric_view_tables]
-        tbl_data = [{"identifier": t} for t in additional_tables]
-
-        # Fallback: if there was no ucmv_output, treat all tables as plain tables.
-        if not mv_data and not tbl_data:
-            tbl_data = [{"identifier": t} for t in all_tables]
-
-        data_sources: dict = {}
-        if tbl_data:
-            data_sources["tables"] = tbl_data
-        if mv_data:
-            data_sources["metric_views"] = mv_data
+        data_sources = space_data_sources(metric_view_tables, additional_tables)
 
         # ── sample questions (config section) — IDs sorted alphabetically ─────────
         sample_question_list = sorted(
@@ -436,13 +417,15 @@ class GenieSpaceGeneratorTool(BaseTool):
                 operation = "created"
 
             if resp.status_code not in (200, 201):
-                return json.dumps(
-                    {
-                        "error": f"Genie API returned HTTP {resp.status_code}",
-                        "detail": resp.text[:500],
-                        "payload_sent": space_payload,
-                    }
-                )
+                refused: dict[str, object] = {
+                    "error": f"Genie API returned HTTP {resp.status_code}",
+                    "detail": resp.text[:500],
+                    "payload_sent": space_payload,
+                }
+                hint = api_error_hint(resp.text, catalog, schema)
+                if hint:
+                    refused["hint"] = hint
+                return json.dumps(refused)
 
             resp_data = resp.json()
             space_id = (
@@ -462,6 +445,7 @@ class GenieSpaceGeneratorTool(BaseTool):
                     "metric_view_count": len(metric_view_tables),
                     "additional_table_count": len(additional_tables),
                     "question_count": len(sample_questions),
+                    "sample_questions": sample_questions,
                     "sql_snippet_count": len(expressions_list)
                     + len(measures_list)
                     + len(filters_list),

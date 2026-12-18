@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.session import async_session_factory
 from src.models.group_tool import GroupTool
@@ -36,7 +37,7 @@ tools_data = [
     (
         26,
         "ScrapeWebsiteTool",
-        "A comprehensive web scraping tool for extracting entire website content and converting it into structured, usable data. It handles various website complexities including JavaScript rendering, authentication, and cookie management to ensure complete content extraction. Ideal for content aggregation, data collection for analysis, competitive research, and building searchable archives of web content.",
+        "Reads one public web page over HTTP(S) and returns its visible text (scripts and styles removed), truncated to a per-read limit. It does not run JavaScript, so pages that render their content in the browser come back mostly empty, and it does not log in: a cookie or headers set in the tool configuration are sent only to the configured site. Private and internal addresses are refused, on the first URL and on every redirect. Use it to read articles, documentation and other server-rendered pages.",
         "web",
     ),
     (
@@ -60,7 +61,7 @@ tools_data = [
     (
         36,
         "DatabricksKnowledgeSearchTool",
-        "A powerful knowledge search tool that enables semantic search across documents uploaded to Databricks Vector Search. It provides RAG (Retrieval-Augmented Generation) capabilities by searching through indexed documents based on vector similarity. This tool allows agents to access and retrieve relevant information from uploaded knowledge files including PDFs, Word documents, text files, and other document formats. Essential for building context-aware AI applications with access to custom knowledge bases.",
+        "A knowledge search tool for semantic search across documents uploaded to Kasal. The documents are embedded into Kasal's own vector store (pgvector in Lakebase or the app database, not Databricks Vector Search) and searched by vector similarity within the workspace, giving agents RAG (Retrieval-Augmented Generation) over them. This tool allows agents to access and retrieve relevant information from uploaded knowledge files including PDFs, Word documents, text files, and other document formats. Essential for building context-aware AI applications with access to custom knowledge bases.",
         "search",
     ),
     (
@@ -78,7 +79,7 @@ tools_data = [
     (
         70,
         "DatabricksJobsTool",
-        "A comprehensive Databricks Jobs management tool using REST API 2.2 for optimal performance. IMPORTANT WORKFLOW: Always use 'get_notebook' action FIRST to analyze job notebooks and understand required parameters before running any job with custom parameters. Available actions: (1) 'list' - List all jobs with optional name/ID filtering and pagination, (2) 'list_my_jobs' - List only jobs created by current user, (3) 'get' - Get detailed job configuration and recent run history, (4) 'get_notebook' - Analyze notebook content to understand parameters and widgets, (5) 'run' - Trigger job execution with custom parameters (dict for notebook/SQL, list for Python), (6) 'monitor' - Track real-time execution status, (7) 'create' - Create new jobs, (8) 'get_output' - Get output/results of a completed run, (9) 'submit' - Submit a one-time run without creating a persistent job. Supports PAT token authentication (note: Jobs API does NOT support OBO scopes). All operations use direct REST API 2.2 calls for fast execution. Destructive actions (delete, cancel, update) are excluded for agent safety.",
+        "A comprehensive Databricks Jobs management tool using REST API 2.2 for optimal performance. IMPORTANT WORKFLOW: Always use 'get_notebook' action FIRST to analyze job notebooks and understand required parameters before running any job with custom parameters. Available actions: (1) 'list' - List jobs, optionally filtered by a name or ID substring, (2) 'list_my_jobs' - List only jobs created by current user, (3) 'get' - Get detailed job configuration and recent run history, (4) 'get_notebook' - Analyze notebook content to understand parameters and widgets, (5) 'run' - Trigger job execution with custom parameters (dict for notebook/SQL, list for Python), (6) 'monitor' - Track real-time execution status, (7) 'get_output' - Get output/results of a completed run (every task of a multi-task run). Supports PAT token authentication (note: Jobs API does NOT support OBO scopes). All operations use direct REST API 2.2 calls for fast execution. Creating jobs and submitting one-time runs are disabled (they would run arbitrary code), and destructive actions (delete, cancel, update) are excluded for agent safety.",
         "database",
     ),
     (
@@ -138,7 +139,7 @@ tools_data = [
     (
         92,
         "Genie Space Generator",
-        "Creates or updates a Databricks Genie Space from deployed UC Metric Views. Configures instructions, join specs, sample questions, and SQL snippets. Idempotent — patches existing space or creates new one. Designed as the final step in the UCMV pipeline: Config Generator → UCMV Generator → UCMV Validator → Genie Space Generator.",
+        "Creates or updates a Databricks Genie Space from deployed UC Metric Views. Configures instructions, join specs, sample questions, and SQL snippets. Idempotent — patches existing space or creates new one. Designed as the final step in the UCMV pipeline: Config Generator → UCMV Generator → UCMV Validator → Metric View Deployer → Genie Space Generator. It reads only views that exist: the deployer's deployed views, or, without a deploy step, the generator's views with measures (refused by the Genie API when they are not deployed).",
         "database",
     ),
     (
@@ -172,7 +173,7 @@ tools_data = [
     (
         97,
         "UCMV Re-evaluation",
-        "Finds previously-untranslatable DAX measures that TODAY's improved transpiler can now recover. Replays stored conversion history (no PowerBI API call): for each dataset it compares the capability fingerprint of the original run against the current one, and re-tries ONLY the measures that failed back then. Reports which are now recoverable with their new SQL, the reason they failed before, and how many other measures depend on them. Read-only — proposes re-transpilation candidates, never modifies metric views. Deterministic by default (no LLM tokens); set use_llm=true to also try the LLM-first path. Skips permanent-limitation categories (display artifacts, slicer scalars, prior-year) and measures a reviewer already dismissed. Schedule it or trigger manually after shipping transpiler improvements.",
+        "Finds previously-untranslatable DAX measures that TODAY's improved transpiler can now recover. Replays stored conversion history (no PowerBI API call): for each dataset it compares the capability fingerprint of the original run against the current one, and re-tries ONLY the measures that failed back then. Reports which are now recoverable with their new SQL, the reason they failed before, and how many other measures depend on them. Read-only — proposes re-transpilation candidates, never modifies metric views. Deterministic: retries with the rules the generator uses with its LLM off, makes no LLM call and costs no tokens. Skips permanent-limitation categories (display artifacts, slicer scalars, prior-year) and measures a reviewer already dismissed. Schedule it or trigger manually after shipping transpiler improvements.",
         "database",
     ),
     (
@@ -361,7 +362,7 @@ def get_tool_configs() -> Dict[str, Dict[str, Any]]:
             "result_as_answer": True,
             "mode": "static",  # Configuration mode: "static" (UI-configured) or "dynamic" (runtime inputs)
             "inbound_connector": "powerbi",  # Source: "powerbi" or "yaml"
-            "outbound_format": "uc_metrics",  # Target: "dax", "sql", "uc_metrics", "yaml"
+            "outbound_format": "uc_metrics",  # Target: "dax", "sql", "uc_metrics"
             # Power BI inbound configuration
             "powerbi_semantic_model_id": "",
             "powerbi_group_id": "",
@@ -590,14 +591,30 @@ def _refresh_global_tool(
     tool.updated_at = datetime.now().replace(tzinfo=None)
 
 
+def _seed_session() -> AsyncSession:
+    """A session of the factory as it is now, on a connection of its own on local SQLite.
+
+    The seeders run in the background while the server (or the in-process SDK) serves. On
+    local SQLite every session shares one connection (StaticPool); a write there runs with
+    RETURNING, and the adapter reads its rows in a step after executing it. This seeder's
+    commit landing between the two failed with "cannot commit transaction - SQL statements in
+    progress" (2 of 29 tools in a live run). A Lakebase-swapped factory hands out private connections already, and is used
+    as it is: the session still follows the factory as it stands when the row is written.
+    """
+    from src.config.settings import settings
+
+    factory = async_session_factory
+    local = getattr(factory, "is_lakebase", None) is False
+    if local and str(settings.DATABASE_URI).startswith("sqlite"):
+        from src.db.session import _get_isolated_sqlite_session_factory
+
+        return _get_isolated_sqlite_session_factory()()
+    return factory()
+
+
 async def seed_async() -> None:
     """Seed the global tools (``group_id IS NULL``); workspace rows are never touched."""
     logger.info("Seeding tools table (async)...")
-
-    # Get existing tool IDs to avoid duplicates
-    async with async_session_factory() as session:
-        id_result = await session.execute(select(Tool.id))
-        existing_ids = set(id_result.scalars().all())
 
     tools_added = 0
     tools_updated = 0
@@ -606,8 +623,15 @@ async def seed_async() -> None:
 
     for tool_id, title, description, icon in tools_data:
         try:
-            async with async_session_factory() as session:
-                if tool_id not in existing_ids:
+            # The row is looked up in the same session that writes it. A list of
+            # existing ids read up front came from whichever database the factory
+            # pointed at then: at startup that can be SQLite, while the writes go
+            # to Lakebase once it is swapped in, and every insert then collides
+            # with the row already there.
+            async with _seed_session() as session:
+                result = await session.execute(select(Tool).filter(Tool.id == tool_id))
+                existing_tool = result.scalars().first()
+                if existing_tool is None:
                     # Add new tool - all tools in the list are enabled by default
                     tool = Tool(
                         id=tool_id,
@@ -622,29 +646,24 @@ async def seed_async() -> None:
                     )
                     session.add(tool)
                     tools_added += 1
-                else:
-                    result = await session.execute(
-                        select(Tool).filter(Tool.id == tool_id)
+                elif existing_tool.group_id is not None:
+                    # A workspace row created before non-seeded ids started
+                    # at ToolRepository's TOOL_ID_FLOOR holds this id. It is
+                    # theirs: never rewrite it or make it global, and never
+                    # fail startup over it.
+                    logger.warning(
+                        "Tool id %s (%r) is a workspace row; the global tool "
+                        "was not seeded",
+                        tool_id,
+                        title,
                     )
-                    existing_tool = result.scalars().first()
-                    if existing_tool and existing_tool.group_id is not None:
-                        # A workspace row created before non-seeded ids started
-                        # at ToolRepository's TOOL_ID_FLOOR holds this id. It is
-                        # theirs: never rewrite it or make it global, and never
-                        # fail startup over it.
-                        logger.warning(
-                            "Tool id %s (%r) is a workspace row; the global tool "
-                            "was not seeded",
-                            tool_id,
-                            title,
-                        )
-                        tools_skipped += 1
-                        continue
-                    if existing_tool:
-                        _refresh_global_tool(
-                            existing_tool, title, description, icon, tool_id
-                        )
-                        tools_updated += 1
+                    tools_skipped += 1
+                    continue
+                else:
+                    _refresh_global_tool(
+                        existing_tool, title, description, icon, tool_id
+                    )
+                    tools_updated += 1
 
                 try:
                     await session.commit()
@@ -666,7 +685,7 @@ async def seed_async() -> None:
     # list, so without the group filter every one was deleted on each startup.
     # Nor are ids at or above TOOL_ID_FLOOR: those rows were made at runtime.
     seeded_ids = {row[0] for row in tools_data}
-    async with async_session_factory() as session:
+    async with _seed_session() as session:
         not_seeded = (Tool.id.notin_(seeded_ids), Tool.id < TOOL_ID_FLOOR)
         result = await session.execute(
             select(Tool).filter(*not_seeded, Tool.group_id.is_(None))

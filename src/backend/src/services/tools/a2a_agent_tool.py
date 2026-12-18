@@ -45,7 +45,8 @@ class A2AAgentToolSchema(BaseModel):
     skill_id: Optional[str] = Field(
         default=None,
         description=(
-            "Which of the remote's skills to use. Omit to let the remote choose."
+            "Which of the remote's skills to use (an id from this tool's "
+            "description). May be omitted only when the remote has one skill."
         ),
     )
     task_id: Optional[str] = Field(
@@ -112,6 +113,12 @@ class A2AAgentTool(BaseTool):
         )
         return f"{base} Available skills — {listed}."
 
+    def _only_skill(self) -> Optional[str]:
+        """The card's only skill id, sent when the model names none. A remote with
+        several skills gets no guess; Kasal answers that with the list to pick from."""
+        ids = [str(s.get("id")) for s in self.skills if s.get("id")]
+        return ids[0] if len(ids) == 1 else None
+
     def _run(self, **kwargs: Any) -> str:
         request = kwargs.get("request")
         if not request:
@@ -120,12 +127,12 @@ class A2AAgentTool(BaseTool):
             return f"Error: remote agent '{self.agent_name}' is not configured."
 
         try:
+            task_id = kwargs.get("task_id")
+            skill_id = kwargs.get("skill_id") or (
+                None if task_id else self._only_skill()
+            )
             return run_async_with_context(
-                self._delegate(
-                    str(request),
-                    kwargs.get("skill_id"),
-                    kwargs.get("task_id"),
-                ),
+                self._delegate(str(request), skill_id, task_id),
                 timeout=self.timeout_seconds + 30,
             )
         except Exception as exc:  # noqa: BLE001

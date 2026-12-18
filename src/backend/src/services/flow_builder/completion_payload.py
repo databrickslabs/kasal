@@ -49,6 +49,30 @@ def is_paused_for_approval(result: Any) -> bool:
     return result.get("status") == "WAITING_FOR_APPROVAL"
 
 
+def outcome_metric(result: object) -> str:
+    """The executor metric a flow process's result counts under.
+
+    A pause at an approval gate is not a failure: the run waits and is relaunched
+    when the gate is answered. It counted as ``failed_executions``, so a run that
+    stopped at its two gates on the way to COMPLETED ended with "failed: 2"."""
+    if is_paused_for_approval(result):
+        return "paused_executions"
+    if isinstance(result, dict) and result.get("status") == "COMPLETED":
+        return "completed_executions"
+    return "failed_executions"
+
+
+def settle_outcome(metrics: dict[str, int], result: object) -> bool:
+    """Count a run's outcome and take it off ``active_executions``; True: it is settled.
+
+    Called as soon as the child's result is read, before the run's logs are written:
+    an app that stops during that write (the SDK has seen the stored status) logged a
+    finished run as still active, with "completed_executions: 0"."""
+    metrics[outcome_metric(result)] += 1
+    metrics["active_executions"] -= 1
+    return True
+
+
 def answer_from_result(result: Any) -> Optional[Any]:
     """The answer inside a flow's completion payload, or None.
 

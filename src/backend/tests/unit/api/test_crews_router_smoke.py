@@ -94,6 +94,55 @@ def test_crew_to_response_carries_execution_config():
     assert bare.reasoning_config is None and bare.reasoning is False
 
 
+def test_crew_to_response_carries_group_and_creator():
+    """Regression: the POST /crews response showed group_id and created_by_email
+    as null although the row had both. The response now carries them."""
+    from src.api.crews_router import _crew_to_response
+
+    crew = make_crew()
+    crew.group_id = "group-alpha"
+    crew.created_by_email = "creator@example.com"
+
+    resp = _crew_to_response(crew)
+
+    assert resp.group_id == "group-alpha"
+    assert resp.created_by_email == "creator@example.com"
+    body = resp.model_dump(mode="json")
+    assert body["group_id"] == "group-alpha"
+    assert body["created_by_email"] == "creator@example.com"
+
+
+@pytest.mark.asyncio
+async def test_create_crew_response_names_the_group_and_creator():
+    """The service returns the crew it inserted; the handler's response carries
+    the group and creator that insert wrote."""
+    svc = AsyncMock()
+    crew = make_crew()
+    crew.group_id = "g1"
+    crew.created_by_email = "u@x"
+    svc.create_with_group = AsyncMock(return_value=crew)
+
+    out = await create_crew(
+        CrewCreate(name="C", agent_ids=["a1"], task_ids=["t1"], nodes=[], edges=[]),
+        service=svc,
+        group_context=gc("editor"),
+    )
+
+    assert out.group_id == "g1"
+    assert out.created_by_email == "u@x"
+
+
+def test_crew_response_without_ownership_stays_null_not_missing():
+    """A crew without an owner (created before ownership was recorded) still
+    serializes, with the fields present and null."""
+    from src.api.crews_router import _crew_to_response
+
+    body = _crew_to_response(make_crew()).model_dump(mode="json")
+
+    assert "group_id" in body and body["group_id"] is None
+    assert "created_by_email" in body and body["created_by_email"] is None
+
+
 @pytest.mark.asyncio
 async def test_list_get_create_paths():
     svc = AsyncMock()

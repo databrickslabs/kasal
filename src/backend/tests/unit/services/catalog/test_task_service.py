@@ -411,6 +411,12 @@ class TestTaskServiceDeleteAll:
 class TestTaskServiceCreateWithGroup:
     """Test cases for create_with_group method."""
 
+    @pytest.fixture(autouse=True)
+    def _referenced_agent_exists(self):
+        """The agent reference check has its own tests (test_references)."""
+        with patch("src.services.catalog.tasks.require_agents", AsyncMock()):
+            yield
+
     @pytest.mark.asyncio
     async def test_create_with_group_success(
         self, task_service, mock_repository, sample_task_create, sample_group_context

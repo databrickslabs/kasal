@@ -129,11 +129,22 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
         ``group_ids`` is required and an empty scope returns None: this read used
         to span every tenant, so one workspace's run picked up another's output
         (audit V3-1). Typed constructs, not ``output::text`` (Postgres-only).
+
+        A crew or flow run writes a finished tool call as a ``kasal.tool.complete``
+        span whose ``event_context`` is ``tool:<tool name>``; only the chat path
+        names its span after the tool. Matching ``span_name`` alone found no
+        crew or flow tool call at all, so the dashboard flow's mapper never
+        found the metric views a ``pipeline`` run in the same data folder had
+        generated ("No ucmv_output available").
         """
         if not group_ids:
             return None
+        bridge_row = and_(
+            ExecutionTrace.span_name == "kasal.tool.complete",
+            ExecutionTrace.event_context.like(f"tool:{prefix}%"),
+        )
         stmt = select(ExecutionTrace.output).where(
-            ExecutionTrace.span_name.like(f"{prefix}%"),
+            or_(ExecutionTrace.span_name.like(f"{prefix}%"), bridge_row),
             ExecutionTrace.group_id.in_(list(group_ids)),
         )
         if job_id is not None:

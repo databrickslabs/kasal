@@ -129,9 +129,11 @@ class TestPowerBIFieldParametersCalculationGroupsSchema:
         schema = PowerBIFieldParametersCalculationGroupsSchema()
         assert schema.target_schema == "default"
 
-    def test_translate_measures_default(self):
-        schema = PowerBIFieldParametersCalculationGroupsSchema()
-        assert schema.translate_measures is True
+    def test_no_translate_measures_option(self):
+        # It was accepted but never used: the tool has no measure translation.
+        assert "translate_measures" not in (
+            PowerBIFieldParametersCalculationGroupsSchema.model_fields
+        )
 
     def test_include_sql_translation_default(self):
         schema = PowerBIFieldParametersCalculationGroupsSchema()
@@ -177,13 +179,11 @@ class TestFieldParamsToolInit:
         )
         assert tool._default_config["workspace_id"] is None
 
-    def test_target_catalog_default(self):
+    def test_unconfigured_target_is_left_to_the_schema_default(self):
+        # The schema carries "main"/"default"; the config holds only what was set.
         tool = PowerBIFieldParametersCalculationGroupsTool()
-        assert tool._default_config["target_catalog"] == "main"
-
-    def test_target_schema_default(self):
-        tool = PowerBIFieldParametersCalculationGroupsTool()
-        assert tool._default_config["target_schema"] == "default"
+        assert tool._default_config["target_catalog"] is None
+        assert tool._default_config["target_schema"] is None
 
     def test_instance_id_assigned(self):
         tool = PowerBIFieldParametersCalculationGroupsTool()

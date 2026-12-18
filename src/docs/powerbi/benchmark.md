@@ -197,7 +197,7 @@ If a run fails, read `.kasal/logs/crew.log` and `.kasal/logs/llm.log` in the pro
 
 ## Run it live
 
-A live run is three runs of a `kasal.yml` project for each model: propose the config, generate the views with the comparison switched on (the generator deploys them to the scratch schema and compares every measure with Power BI), then check that every measure of the deployed views executes. The `kasal init` template has the last two as `benchmark` and `benchmark_check`.
+A live run is three runs of a `kasal.yml` project for each model: propose the config, generate the views with the comparison switched on (the generator deploys them to the scratch schema and compares every measure with Power BI), then deploy the generated views to the scratch schema, then check that every measure of the deployed views executes. The `kasal init` template has the last three as `benchmark`, `benchmark_deploy` and `benchmark_check`. `benchmark_deploy` creates the generated views for real in the scratch schema (`dry_run: false`), so that `benchmark_check` and `compare-reference` read them; it needs `warehouse_id`.
 
 1. Create the source tables of the model: run its `source_tables.sql` on your warehouse.
 2. Publish a Power BI semantic model built from the model's definition, and note its workspace id and dataset id.
@@ -205,7 +205,7 @@ A live run is three runs of a `kasal.yml` project for each model: propose the co
 4. Run the three runs, record the result and gate it:
 
     ```bash
-    kasal run config benchmark benchmark_check \
+    kasal run config benchmark benchmark_deploy benchmark_check \
       --var benchmark_model=example_sales \
       --var benchmark_inventory=<repo>/src/backend/tests/benchmark/models/example_sales/inventory.json \
       --results <results folder> \
@@ -219,7 +219,7 @@ The `benchmark` run of the template sets `max_reconciliation_cycles: 1`, which r
 
 With a model list (`models:` in `kasal.yml`), each run writes to `out/<run>/<model>/`, the command records one result per model, and `benchmark_model` is not needed. Give each model its `benchmark_inventory` under its `variables`.
 
-To build a record from run folders without running anything, use `python -m kasal.sdk.benchmark record out --model <name> --generate-run benchmark --reconcile-run benchmark --check-run benchmark_check --results <results folder>`.
+To build a record from run folders without running anything, use `python -m kasal.sdk.benchmark record out --model <name> --generate-run benchmark --reconcile-run benchmark --deploy-run benchmark_deploy --check-run benchmark_check --results <results folder>`.
 
 ## What the setting changes
 

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .data_classes import TableInfo, TranslationResult
+from .shared_join_aliases import join_table, tables_by_alias
 from .utils import col_to_readable
 
 if TYPE_CHECKING:
@@ -123,6 +124,8 @@ def build_table_structure(
     # 3c. Add enrichment joins (domain-specific lookups not in DAX).
     enrichment_cfg = enrichment_joins.get(table_key, [])
     detected_aliases = {j["name"] for j in joins}
+    shared = tables_by_alias(join_detector.join_key_map)
+    raw_sources = {k: t.source_table for k, t in mquery_tables.items()}
     for ej in enrichment_cfg:
         if ej["name"] in detected_aliases:
             continue  # DAX detector already added this join
@@ -133,6 +136,12 @@ def build_table_structure(
         }
         if ej.get("_pbi_table"):
             enrichment_join["_pbi_table"] = ej["_pbi_table"]
+        elif len(shared.get(str(ej["name"]).lower(), ())) > 1:
+            # Several tables share the alias: say which one this join reads, so its
+            # dimensions and its source view are that table's (shared_join_aliases).
+            enrichment_join["_pbi_table"] = join_table(
+                enrichment_join, join_detector.join_key_map, raw_sources
+            )
         joins.append(enrichment_join)
         detected_aliases.add(ej["name"])
         for col in ej.get("dim_columns", []):

@@ -5,13 +5,13 @@ Tests the core execution workflow components including
 service methods, status management, and execution logic.
 """
 
-import asyncio
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.core.exceptions import BadRequestError
 from src.schemas.execution import CrewConfig, ExecutionStatus
 from src.services.execution.kasal_service import KasalExecutionService
 from src.services.execution.naming import ExecutionNameService
@@ -444,33 +444,15 @@ class TestExecutionService:
     async def test_run_crew_execution_other_type(
         self, sample_crew_config, mock_group_context
     ):
-        """Test crew execution with other execution type."""
-        execution_id = "test-other-exec"
-
-        result = await ExecutionService.run_crew_execution(
-            execution_id, sample_crew_config, "other", mock_group_context
-        )
-
-        assert result["execution_id"] == execution_id
-        assert result["status"] == ExecutionStatus.RUNNING.value
-        assert "execution started" in result["message"]
-
-        # run_crew_execution schedules the real work as a background task and
-        # returns immediately, so this test would otherwise end with that task
-        # still pending. It completed during whichever test happened to run
-        # next: in test_run_crew_execution_with_error_handling — which patches
-        # ExecutionStatusService.update_status — the stray task called the patched
-        # method with job_id='test-other-exec', and assert_called_once failed on a
-        # call that had nothing to do with it. Whether the task got its turn
-        # before this test ended came down to event-loop scheduling, so it only
-        # showed up under parallel load and read as flakiness.
-        pending = ExecutionService.executions.get(execution_id, {}).get("task")
-        if pending is not None:
-            pending.cancel()
-            try:
-                await pending
-            except (asyncio.CancelledError, Exception):
-                pass
+        """An unknown execution type fails the run instead of a stub 'completing'."""
+        with patch(
+            "src.services.execution.service.ExecutionStatusService.update_status",
+            AsyncMock(return_value=True),
+        ):
+            with pytest.raises(BadRequestError):
+                await ExecutionService.run_crew_execution(
+                    "test-other-exec", sample_crew_config, "other", mock_group_context
+                )
 
     @pytest.mark.asyncio
     async def test_run_crew_execution_with_error_handling(
@@ -810,58 +792,6 @@ class TestExecutionService:
 
         # Cleanup
         ExecutionService.executions.clear()
-
-    def test_execute_crew_sync_method(self, sample_crew_config):
-        """Test synchronous crew execution method."""
-        execution_id = "test-sync-exec"
-        execution_type = "crew"
-
-        with patch(
-            "src.services.execution.service.create_and_run_loop"
-        ) as mock_create_loop:
-            mock_create_loop.return_value = None
-
-            # Test crew execution
-            ExecutionService._execute_crew(
-                execution_id, sample_crew_config, execution_type
-            )
-
-            # Verify the loop was created for status update
-            mock_create_loop.assert_called_once()
-
-    def test_execute_crew_sync_flow_type(self, sample_flow_config):
-        """Test synchronous flow execution method."""
-        execution_id = "test-sync-flow"
-        execution_type = "flow"
-
-        with patch(
-            "src.services.execution.service.create_and_run_loop"
-        ) as mock_create_loop:
-            mock_create_loop.return_value = None
-
-            ExecutionService._execute_crew(
-                execution_id, sample_flow_config, execution_type
-            )
-
-            mock_create_loop.assert_called_once()
-
-    def test_execute_crew_sync_with_error(self, sample_crew_config):
-        """Test synchronous crew execution with error in loop creation."""
-        execution_id = "test-sync-error"
-        execution_type = "crew"
-
-        with patch(
-            "src.services.execution.service.create_and_run_loop"
-        ) as mock_create_loop:
-            # create_and_run_loop raises - should be handled gracefully
-            mock_create_loop.side_effect = Exception("Loop error")
-
-            # Should not raise exception, should handle gracefully
-            ExecutionService._execute_crew(
-                execution_id, sample_crew_config, execution_type
-            )
-
-            mock_create_loop.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_update_execution_status_method(self):

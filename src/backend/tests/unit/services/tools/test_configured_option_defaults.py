@@ -1,7 +1,10 @@
 """An option a tool can be configured with has no default in its argument schema.
 
-``BaseTool.run`` validates the agent's arguments against the tool's schema and
-passes the result on WITH the schema's defaults filled in. A tool that reads
+``BaseTool.run`` now passes only the arguments the caller set, and
+``merge_tool_args`` applies one precedence rule (see
+``test_tool_argument_precedence``), so this guard is defence in depth. It was
+written when ``run`` passed the result on WITH the schema's defaults filled in,
+and a tool that reads
 "the argument, else the configured value" then sees the schema's default as an
 argument the agent passed, and the value configured on the tool (its settings
 in the UI, or ``kasal.yml``) never applies. That is how a Metric View Deployer

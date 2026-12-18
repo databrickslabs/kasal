@@ -9,10 +9,14 @@ fails when the copy drifts, so a key a flow gains is not left behind by the
 two-command path.
 """
 
+import json
 import sys
 from pathlib import Path
 
-from src.services.flow_builder.modules.handoff_json import UCMV_HANDOFF_KEYS
+from src.services.flow_builder.modules.handoff_json import (
+    UCMV_HANDOFF_KEYS,
+    handoff_config,
+)
 
 _PACKAGING = Path(__file__).resolve().parents[7] / "packaging"
 if str(_PACKAGING) not in sys.path:
@@ -20,6 +24,7 @@ if str(_PACKAGING) not in sys.path:
 
 from kasal.sdk.definitions import TOOL_OPTIONS  # noqa: E402
 from kasal.sdk.handoff import HANDOFF_FILES, HANDOFF_KEYS  # noqa: E402
+from kasal.sdk.settings import load_settings  # noqa: E402
 
 
 def test_the_sdk_hands_over_what_a_flow_hands_over() -> None:
@@ -31,3 +36,18 @@ def test_every_key_is_an_option_of_the_generator_and_has_a_file() -> None:
 
     assert set(HANDOFF_KEYS) <= options
     assert list(HANDOFF_FILES) == list(HANDOFF_KEYS)
+
+
+def test_the_scaffold_pipeline_run_turns_read_mode_on_over_the_handoff() -> None:
+    """The template's pipeline run gives the generator switches only; the flow keeps
+    them on top of the handed-off pipeline config instead of dropping either."""
+    template = _PACKAGING / "kasal" / "sdk" / "templates" / "kasal.yml"
+    spec = load_settings(template, env={}).runs["pipeline"]
+    own = spec.tool_configs["UC Metric View Generator"]["config_json"]
+    handed = {"join_key_map": {"dim_cal": "fiscper"}, "measure_resolutions": {}}
+
+    merged = json.loads(handoff_config(own, handed))
+
+    assert merged["join_key_map"] == handed["join_key_map"]
+    assert merged["read_from_source_layer"] is True
+    assert merged["multi_fact_views"] == "conformed"

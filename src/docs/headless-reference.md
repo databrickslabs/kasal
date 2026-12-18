@@ -242,7 +242,7 @@ A run name starts with a letter or digit and holds only letters, digits, `.`, `_
 | `model` | Text | Empty | The run-level model of this run; wins over the top-level `model` |
 | `auto_approve` | `true` or `false` | `false` | Flow only: approve each approval gate as it is reached |
 | `timeout_minutes` | Whole number above zero | `120` | After this the server is asked to stop the run and the run ends as `TIMED_OUT` |
-| `dashboard` | `true` or `false` | `false` | On the run of the Metric View Deployer: when it deploys for real (`dry_run` not true), the runs `dashboard_report`, `dashboard_mapping` and `dashboard_publish` of the file follow it in the same command, unless the command line names them itself. A dry run adds none and prints why. The scaffold's `deploy` sets `true`. See [build the dashboard in the same command](./powerbi/03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command) |
+| `dashboard` | `true` or `false` | `false` | On the run of the Metric View Deployer: when it deploys for real (`dry_run` not true), the runs `dashboard_report`, `dashboard_mapping` and `dashboard_publish` of the file follow it in the same command, unless the command line names them itself. A dry run adds none and prints why. A deploy that creates part of the views stays `FAILED` (exit code 1), and the three runs still follow it, given the views it did create (`.failed/deployed_views.json`, for this command only); `coverage.md` and the dashboard line name the views not deployed. When it created none, or timed out before the deployer answered, they are skipped and the command says why. The scaffold's `deploy` sets `true`. See [build the dashboard in the same command](./powerbi/03-migration-without-the-ui.md#build-the-dashboard-in-the-same-command) |
 
 The rules for `tool_configs` are:
 
@@ -434,6 +434,7 @@ The tools answer a failure as text and the run still ends `COMPLETED`, so the st
 | Answer | Returned by |
 |---|---|
 | An object that is only `{"error": "<text>"}`, as the whole answer or as one entry | Pipeline config generator, metric view generator, deployer, validator |
+| The whole answer `{"error": "<text>", …}` whose other keys only explain the failure (`detail`, `details`, `message`, `hint`, `payload_sent`, `http_status`, `status_code`) or say it failed (`success` / `ok` false). An answer with any other key, an empty `error`, or `success: true` is a result | Genie space generator (`Genie API returned HTTP 403` with `detail` and `payload_sent`), Genie space sync. Before 2026-12-16 the generator's refusal ended the `pipeline` flow `COMPLETED` with exit code 0 and no space |
 | An entry of `deployment_results` or `results` whose `status` is `error`, `failed`, `fail`, `deployed_incomplete` or `deployed_grants_incomplete` | Deployer, per view: the statement failed, the deployed view exposes none of its measures, or its grants were not put back |
 | `deployment_results` with entries, none of them `validated` or `deployed…` | Deployer: every view was skipped (its definition is empty or its source is still a TODO), so nothing was deployed |
 | `zero_view_diagnosis` filled and no view in `yaml` | Metric view generator: nothing could be generated; the diagnosis says why. The catch-all `none_allocated_measures` does not count as a view |
@@ -444,6 +445,8 @@ A crew's result is its tool's answer. A flow's result is the answer of its last 
 
 A run with a tool error, a partial read or a held-back file is reported as `FAILED` and the command exits with code 1. A tool error, a warning or a partial read can only be found when the tool's answer arrives as JSON. An agent that rewrites the answer in its own words hides it.
 
+A run in which no tool was called has no answer to read. When its traces show the agents at work and no tool call, while its crews list tools, the command prints `warning: <run>: no tool was called: …` and carries it into `--json` and the summary row. A crew run whose only task answers with its tool's result (`result_as_answer`) exists to call that tool, so there it is a failure: the run is `FAILED` with `no tool was called` as the reason. The standalone validator once ended `COMPLETED` with the agent's request for its inputs as the answer.
+
 ### Warnings and a partial read
 
 A tool that did its work, but not all of it, says so in its answer. Both fields are read where the errors are read: in the run's result, then in the answers of the tool calls in its traces.
@@ -451,7 +454,7 @@ A tool that did its work, but not all of it, says so in its answer. Both fields 
 | Field of the answer | Meaning | What the command does |
 |---|---|---|
 | `warnings`, a list of texts | Something to know: a fallback was used, an optional source was not available | Prints each as `warning: <run>: <text>` to standard error when the run ends, writes them to `result.json` as `tool_warnings`, and carries them into `--json` and the summary row. The status and the exit code do not change |
-| `degraded`, a list of names | The tool could not read an input although the model has it. The Pipeline Config Generator names `table_sources` when no table's Power Query could be read | The run is `FAILED`, the message names what is missing and says to run it again, and the command exits with code 1 before the next run starts. `pipeline_config.json` and the hand-off files are not written; `result.json` names them under `withheld` |
+| `degraded`, a list of names | The tool could not read an input although the model has it. The Pipeline Config Generator names `table_sources` when no table's Power Query could be read, and `model_definition` when the model's TMDL kept failing after it was asked again | The run is `FAILED`, the message names what is missing and says to run it again, and the command exits with code 1 before the next run starts. `pipeline_config.json` and the hand-off files are not written; `result.json` names them under `withheld` |
 
 The files are withheld so that a later command cannot build on a partly read model without being told. `kasal run generate` after a degraded `config` run is refused: the message names the missing files and says that the last `config` run read the model only in part. Run `kasal run config generate` again. What the tool answered is still in `result.json` under `result`, to read.
 
@@ -479,7 +482,7 @@ For a failed in-process run the message ends with the log file to read: `<data_d
 
 ## Output files
 
-A run writes to `<output folder>/<run name>/`. The files there are the outputs of the last run of that name that **succeeded**. A run that did not succeed leaves them in place, so a downstream `${output:...}` still reads the last good result; the failed run's `result.json`, `traces.jsonl` and any partial files are kept in `<output folder>/<run name>/.failed/` (the latest failed run only, removed by the next successful one), and the command prints where. A successful run replaces the files this command writes: the files of the table below and, inside `metric_views/`, `sql/` and `mappings/`, the files with the endings the command gives them. Anything else in the folder is yours and stays. A file exists only when the run has its content. A model list keeps the same rule in `<output folder>/<run name>/<model>/`. A run that reads an output from a folder whose last run failed is warned, once per command (`warning: config: the last run failed at … (<first line of its error>); using the outputs of …`), and is not blocked; `kasal validate` shows the same warning. The warning is gone once a later run of that folder succeeds.
+A run writes to `<output folder>/<run name>/`. The files there are the outputs of the last run of that name that **succeeded**. A run that did not succeed leaves them in place, so a downstream `${output:...}` still reads the last good result; the failed run's `result.json`, `traces.jsonl` and any partial files are kept in `<output folder>/<run name>/.failed/` (the latest failed run only, removed by the next successful one), and the command prints where. A successful run replaces the files this command writes: the files of the table below and, inside `metric_views/`, `sql/` and `mappings/`, the files with the endings the command gives them. Anything else in the folder is yours and stays. A file exists only when the run has its content. A model list keeps the same rule in `<output folder>/<run name>/<model>/`. Every run that reads an output from a folder whose last run failed is warned (`warning: config: the last run failed at <local time and zone> (<first line of its first tool error, else of its error>); using the outputs of …`), and is not blocked; `kasal validate` shows the same warning. The warning is gone once a later run of that folder succeeds.
 
 | File | Content | Source |
 |---|---|---|
@@ -499,7 +502,7 @@ A run writes to `<output folder>/<run name>/`. The files there are the outputs o
 | `report.md` | The migration report | The generator's live answer |
 | `review.csv` | One row per measure with status and reason | The generator's live answer |
 | `scope.csv` | The report-scope decision per object | The generator's live answer |
-| `deployed_views.json` | The views a real deploy created: `deployment_results` (each with its full `view_name`) and `yaml`, for the views whose status is `deployed` or `deployed_grants_incomplete`. Not written for a dry run. Feeds `ucmv_output` of the PBI Visual-UCMV Mapper | The Metric View Deployer's answer |
+| `deployed_views.json` | The views a real deploy created: `deployment_results` (each with its full `view_name`) and `yaml`, for the views whose status is `deployed` or `deployed_grants_incomplete`. Not written for a dry run. Feeds `ucmv_output` of the PBI Visual-UCMV Mapper. A deploy that failed with some views created writes it to `.failed/`, and the dashboard runs of the same command read it from there | The Metric View Deployer's answer |
 | `report_references.json` | The report's pages and visuals. Feeds `report_references_json` of the mapper | The Power BI Report References Tool's answer with `output_format: json` |
 | `visual_mappings.json` | Each visual and the view it maps to (`ucmv_view` null: maps to none). Feeds `visual_mappings_json` of the Databricks Dashboard Creator | The mapper's answer |
 | `dashboard.json` | The dashboard: id, URL, name, `parent_path`, `path`, whether it was published, and the coverage per visual and page | The creator's answer |

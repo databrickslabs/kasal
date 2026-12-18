@@ -212,3 +212,45 @@ def test_an_argument_can_hold_back_what_the_configuration_applies():
 
 def test_with_nothing_configured_the_argument_decides_apply_suspected_changes():
     assert _as_an_agent({}, apply_suspected_changes=True)["apply_suspected_changes"]
+
+
+def test_the_generator_call_reads_like_the_deployed_views():
+    """Read mode, the layer namespace and the views columns override the extraction."""
+    captured = {}
+
+    class _Generator:
+        def __init__(self, **cfg):
+            captured.update(cfg)
+
+        def _run(self):
+            return "{}"
+
+    extraction = {
+        "proposed_config": {"join_key_map": {}, "read_from_source_layer": False}
+    }
+    overrides = {
+        "config": {"read_from_source_layer": True, "source_layer_naming": "src_prefix"},
+        "catalog": "layer_cat",
+        "schema_name": "layer_schema",
+        "source_columns_json": '{"FT_QSE": []}',
+    }
+    with patch(
+        "src.services.tools.uc_metric_view_generator_tool.UCMetricViewGeneratorTool",
+        _Generator,
+    ):
+        gen = _tool()._generate_fn(lambda key: None, extraction, "c", "s")
+        gen([], overrides)
+
+        config = json.loads(captured["config_json"])
+        assert config["read_from_source_layer"] is True
+        assert config["join_key_map"] == {}
+        assert (captured["catalog"], captured["schema_name"]) == (
+            "layer_cat",
+            "layer_schema",
+        )
+        assert captured["source_columns_json"] == '{"FT_QSE": []}'
+
+        captured.clear()
+        gen([], {})
+        assert (captured["catalog"], captured["schema_name"]) == ("c", "s")
+        assert "source_columns_json" not in captured

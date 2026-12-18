@@ -50,7 +50,9 @@ __all__ = [
     "DEPLOYED_VIEWS_FILE",
     "dashboard_info",
     "dashboard_texts",
+    "deploy_answer",
     "step_failures",
+    "views_not_deployed",
 ]
 
 DEPLOYED_VIEWS_FILE = "deployed_views.json"
@@ -86,6 +88,20 @@ _MAX_QUOTED = 200
 
 Wanted = Callable[[Mapping[str, Any]], bool]
 
+#: Inputs a tool was handed and may echo in its answer (the UCMV Genie Config
+#: Generator answers with its ``ucmv_output``). What is under them is the answer
+#: of an earlier step, not of this run: a Genie config run once wrote the
+#: deployer's views as its own ``deployed_views.json``.
+_ECHOED_INPUTS = frozenset(
+    {
+        "ucmv_output",
+        "yaml_specs_json",
+        "report_references_json",
+        "report_references_override",
+        "visual_mappings_json",
+    }
+)
+
 
 def _find(value: Any, wanted: Wanted, depth: int = 0) -> Mapping[str, Any] | None:
     if depth > _MAX_JSON_DEPTH:
@@ -96,7 +112,9 @@ def _find(value: Any, wanted: Wanted, depth: int = 0) -> Mapping[str, Any] | Non
     if isinstance(value, Mapping):
         if wanted(value):
             return value
-        children: Iterable[Any] = value.values()
+        children: Iterable[Any] = [
+            child for key, child in value.items() if key not in _ECHOED_INPUTS
+        ]
     elif isinstance(value, (list, tuple)):
         children = value
     else:
@@ -158,6 +176,35 @@ def _deployed_views(answer: Mapping[str, Any]) -> dict[str, Any] | None:
         "deployment_results": created,
         "yaml": {key: definitions.get(key) for key in created if key in definitions},
     }
+
+
+def deploy_answer(
+    result: Any, answers: Sequence[Mapping[str, Any]] = ()
+) -> Mapping[str, Any] | None:
+    """The Metric View Deployer's answer of a run, or None when it has none."""
+    return _answer(result, answers, _is_deploy)
+
+
+def views_not_deployed(answer: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Each view of a deployer's answer that it did not create, with the reason.
+
+    The views ``deployed_views.json`` leaves out: failed, skipped, or deployed with
+    no view name. The reason is the tool's own message, else the view's status.
+    """
+    created = _deployed_views(answer) or {"deployment_results": {}}
+    missing: list[tuple[str, str]] = []
+    for key, entry in answer["deployment_results"].items():
+        if str(key) in created["deployment_results"]:
+            continue
+        entry = entry if isinstance(entry, Mapping) else {}
+        status = str(entry.get("status") or "").lower() or "no status"
+        detail = " ".join(str(entry.get("message") or entry.get("error") or "").split())
+        if status == "skipped":
+            reason = f"skipped — {detail}" if detail else "skipped"
+        else:
+            reason = detail or status
+        missing.append((str(key), reason))
+    return missing
 
 
 def _json(value: Any) -> str:
