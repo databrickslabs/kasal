@@ -5,7 +5,7 @@ These schemas define the request and response models for group-related endpoints
 """
 
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from pydantic import (
     BaseModel,
@@ -200,6 +200,9 @@ class GroupStatsResponse(BaseModel):
     manual_groups: int = Field(..., description="Number of manually created groups")
     total_users: int = Field(..., description="Total number of group users")
     active_users: int = Field(..., description="Number of active group users")
+    groups_by_status: Dict[str, int] = Field(
+        default_factory=dict, description="Number of groups per status"
+    )
 
     model_config = ConfigDict(from_attributes=True)
 

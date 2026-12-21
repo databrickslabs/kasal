@@ -68,8 +68,12 @@ class TestGroupRepository:
         total_result.scalar.return_value = 10
         active_result = MagicMock()
         active_result.scalar.return_value = 7
+        auto_result = MagicMock()
+        auto_result.scalar.return_value = 2
         users_result = MagicMock()
         users_result.scalar.return_value = 25
+        active_users_result = MagicMock()
+        active_users_result.scalar.return_value = 20
         status_result = MagicMock()
         status_result.__iter__ = MagicMock(
             return_value=iter([("ACTIVE", 7), ("INACTIVE", 3)])
@@ -78,7 +82,9 @@ class TestGroupRepository:
         mock_session.execute.side_effect = [
             total_result,
             active_result,
+            auto_result,
             users_result,
+            active_users_result,
             status_result,
         ]
 
@@ -87,6 +93,9 @@ class TestGroupRepository:
         assert result["total_groups"] == 10
         assert result["active_groups"] == 7
         assert result["total_users"] == 25
+        assert result["auto_created_groups"] == 2
+        assert result["manual_groups"] == 8
+        assert result["active_users"] == 20
         assert result["groups_by_status"]["ACTIVE"] == 7
 
 
