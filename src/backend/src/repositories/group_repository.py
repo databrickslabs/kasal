@@ -94,7 +94,10 @@ class GroupRepository(BaseRepository[Group]):
 
         # Active groups
         active_query = select(func.count(self.model.id)).where(
-            self.model.status == "ACTIVE"
+            # Case-insensitive: GroupStatus stores "active", the column default
+            # is "ACTIVE", and both exist in real databases.
+            func.lower(self.model.status)
+            == "active"
         )
         active_result = await self.session.execute(active_query)
         active_groups = active_result.scalar()
@@ -110,7 +113,7 @@ class GroupRepository(BaseRepository[Group]):
         users_result = await self.session.execute(users_query)
         total_users = users_result.scalar()
         active_users_query = select(func.count(GroupUser.id)).where(
-            GroupUser.status == "ACTIVE"
+            func.lower(GroupUser.status) == "active"
         )
         active_users = (await self.session.execute(active_users_query)).scalar() or 0
 
