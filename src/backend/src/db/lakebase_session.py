@@ -31,9 +31,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from src.core.databricks_app import database_role
 from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
 from src.core.logger import LoggerManager
-from src.core.databricks_app import database_role
 from src.db.installation_schema import act_as, installation_search_path
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
 
@@ -658,9 +658,13 @@ class LakebaseSessionFactory:
                     await self.create_engine()
                     # Re-raise so the caller can retry with a fresh session
                     raise
+                # A connection the server closed is handled by the caller (flow
+                # soft-complete, dispose-and-retry): a warning, not an ERROR line.
+                if _is_disposed_connection_error(e):
+                    logger.warning("Error in Lakebase session: %s", e)
                 else:
-                    logger.error(f"Error in Lakebase session: {e}")
-                    raise
+                    logger.error("Error in Lakebase session: %s", e)
+                raise
         finally:
             try:
                 await session.close()
