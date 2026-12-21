@@ -10,6 +10,7 @@ Strategy:
 - All external I/O (DB, env, event loop) is mocked.
 """
 
+import asyncio
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -395,6 +396,8 @@ class TestGetApiKeyAsync:
         mock_svc.find_by_name = AsyncMock(return_value=key_obj)
 
         f = _make_factory(api_keys_service=mock_svc)
+        # create() records the loop the service's session belongs to.
+        f._service_loop = asyncio.get_running_loop()
 
         with patch(
             "src.services.tools.tool_factory.EncryptionUtils.decrypt_value",

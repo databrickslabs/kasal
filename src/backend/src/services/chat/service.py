@@ -341,13 +341,13 @@ class LightAgentService:
                 link_run_row(td, execution_id)  # under the run's Auto decision
                 return td
 
-            # ── Build the ToolFactory (DB-backed API keys), then the agent, then
-            # kickoff — all within one DB session so MCP/tool resources stay live.
+            # One session for factory, agent and kickoff keeps MCP/tool resources live.
+            from src.services.chat.tool_session import chat_tool_session
             from src.services.settings.api_keys import ApiKeysService
             from src.services.tools.tool_factory import ToolFactory
 
             _factory_group = group_id if group_id != "default" else None
-            async with routed_scoped_session() as db_session:
+            async with chat_tool_session(execution_id) as db_session:
                 try:
                     api_keys_service = ApiKeysService(
                         db_session, group_id=_factory_group

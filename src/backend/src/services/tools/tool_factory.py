@@ -93,6 +93,8 @@ class ToolFactory:
         """
         self.config = config
         self.api_keys_service = api_keys_service
+        # The loop api_keys_service's session belongs to; set by create().
+        self._service_loop: Optional[asyncio.AbstractEventLoop] = None
         self.user_token = user_token
         # Store tools by both ID and title for easy lookup
         self._available_tools: Dict[str, ToolResponse] = {}
@@ -260,6 +262,7 @@ class ToolFactory:
             Initialized ToolFactory instance
         """
         instance = cls(config, api_keys_service, user_token)
+        instance._service_loop = asyncio.get_running_loop()
         await instance.initialize()
         return instance
 
@@ -392,10 +395,15 @@ class ToolFactory:
         return tool
 
     async def _get_api_key_async(self, key_name: str) -> Optional[str]:
-        """Get an API key asynchronously through the service"""
+        """Get an API key: through the shared service on its own loop, else on a
+        private session. The sync builders call this on a throwaway loop in a
+        worker thread (_run_in_new_loop); querying the shared session there binds
+        its asyncpg connection to a loop closed a moment later, and the owner's
+        commit then fails "another operation is in progress" (a chat turn that
+        had answered ended FAILED)."""
         try:
-            if self.api_keys_service:
-                # Use the provided API keys service properly through its methods
+            on_service_loop = self._service_loop in (None, asyncio.get_running_loop())
+            if self.api_keys_service and on_service_loop:
                 try:
                     api_key = await self.api_keys_service.find_by_name(key_name)
                     if api_key and api_key.encrypted_value:
@@ -477,34 +485,15 @@ class ToolFactory:
             return None
 
     def _get_api_key(self, key_name: str) -> Optional[str]:
-        """
-        Get an API key through the service layer synchronously
-        Only use this method when not in an async context
+        """Get an API key from sync code, with or without a running loop.
+
+        Runs on a private loop with the caller's ContextVars; see
+        _get_api_key_async for why the shared service is not queried there.
         """
         try:
-            # Check if we're already in an event loop
-            try:
-                loop = asyncio.get_running_loop()
-                # If we're here, we're already in an event loop
-                logger.warning(
-                    "Already in event loop, creating new thread for API key retrieval"
-                )
-                # Create a new thread to run a new event loop
-                import concurrent.futures
+            from src.services.tools.async_bridge import run_async_with_context
 
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    future = pool.submit(
-                        self._run_in_new_loop, self._get_api_key_async, key_name
-                    )
-                    return future.result()
-            except RuntimeError:
-                # No running event loop, safe to create a new one
-                loop = asyncio.new_event_loop()
-                try:
-                    asyncio.set_event_loop(loop)
-                    return loop.run_until_complete(self._get_api_key_async(key_name))
-                finally:
-                    loop.close()
+            return run_async_with_context(self._get_api_key_async(key_name))
         except Exception as e:
             logger.error(f"Error getting {key_name} from service: {str(e)}")
             import traceback
