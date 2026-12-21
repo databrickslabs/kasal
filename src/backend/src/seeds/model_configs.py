@@ -936,6 +936,22 @@ def _global_row(key: str) -> Select[Tuple[ModelConfig]]:
     )
 
 
+def _enabled_by_default(model_data: dict) -> bool:
+    """Whether a newly seeded model starts enabled.
+
+    Databricks-provider models do, except the ones Databricks serves only
+    through Unity Gateway (their ``name`` is the ``system.ai.*`` model service
+    name). Those need ``DatabricksConfig.ai_gateway_enabled``, which is off by
+    default; enabled without it, every call fails with a fatal 4xx and
+    DatabricksRetryLLM quietly falls back to another model, so a run "on"
+    such a model is answered by a different one. An admin enables them after
+    turning the gateway on. Existing rows keep the admin's choice.
+    """
+    if model_data.get("provider") != "databricks":
+        return False
+    return not str(model_data.get("name", "")).startswith("system.ai.")
+
+
 async def seed_async() -> None:
     """Seed model configurations into the database using async session."""
     logger.info("Seeding model_configs table (async)...")
@@ -1058,9 +1074,7 @@ async def seed_async() -> None:
                             ),
                             params=model_data.get("params"),
                             unsupported_params=model_data.get("unsupported_params"),
-                            enabled=(
-                                model_data.get("provider") == "databricks"
-                            ),  # Enable only Databricks-provider models by default
+                            enabled=_enabled_by_default(model_data),
                             created_at=datetime.now().replace(tzinfo=None),
                             updated_at=datetime.now().replace(tzinfo=None),
                         )

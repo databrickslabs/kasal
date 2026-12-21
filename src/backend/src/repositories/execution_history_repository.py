@@ -362,7 +362,8 @@ class ExecutionHistoryRepository:
         report a RUNNING status; this selects every scalar column the polling
         responses need and none of the blobs. Returns a Row (or None) with
         ``.id``, ``.job_id``, ``.group_id``, ``.status``, ``.run_name``,
-        ``.error``, ``.created_at``, ``.completed_at`` and the mlflow fields.
+        ``.error``, ``.created_at``, ``.completed_at``, ``.execution_type``,
+        ``.trigger_type`` and the mlflow fields.
         """
         if not self.session:
             raise RuntimeError("ExecutionHistoryRepository requires a session")
@@ -381,6 +382,7 @@ class ExecutionHistoryRepository:
             ExecutionHistory.created_at,
             ExecutionHistory.completed_at,
             ExecutionHistory.execution_type,
+            ExecutionHistory.trigger_type,
             ExecutionHistory.mlflow_trace_id,
             ExecutionHistory.mlflow_experiment_name,
             ExecutionHistory.mlflow_evaluation_run_id,

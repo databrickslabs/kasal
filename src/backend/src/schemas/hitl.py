@@ -8,7 +8,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from src.utils.url_security import UnsafeUrlError, check_url_structure
 
@@ -188,8 +188,14 @@ class HITLApproveRequest(BaseModel):
 class HITLRejectRequest(BaseModel):
     """Schema for rejecting an HITL gate."""
 
+    # ``comment`` is accepted too, so approve and reject take the same field
+    # name; ``reason`` stays the canonical one the UI sends.
     reason: str = Field(
-        ..., min_length=1, max_length=2000, description="Reason for rejection"
+        ...,
+        min_length=1,
+        max_length=2000,
+        description="Reason for rejection (also accepted as ``comment``)",
+        validation_alias=AliasChoices("reason", "comment"),
     )
     action: HITLRejectionActionEnum = Field(
         default=HITLRejectionActionEnum.REJECT,

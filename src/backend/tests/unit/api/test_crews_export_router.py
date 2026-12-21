@@ -123,7 +123,12 @@ class TestExportCrew:
 
         assert result.crew_id == crew_id
         assert result.crew_name == "Test Crew"
-        assert f"/api/crews/{crew_id}/export/download" in result.download_url
+        # Under the API prefix and with the format's wire value; the old URL
+        # (no /v1, "ExportFormat.DATABRICKS_APP") answered 404.
+        assert result.download_url.startswith(
+            f"/api/v1/crews/{crew_id}/export/download?format=databricks_app"
+        )
+        assert "ExportFormat." not in result.download_url
 
     @pytest.mark.asyncio
     async def test_the_download_url_carries_the_runtime_that_was_exported(
