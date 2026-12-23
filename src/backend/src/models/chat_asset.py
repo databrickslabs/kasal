@@ -15,7 +15,7 @@ from typing import Optional
 from sqlalchemy import DateTime, Integer, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 def generate_uuid() -> str:

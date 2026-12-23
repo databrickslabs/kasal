@@ -12,8 +12,8 @@ from sqlalchemy import ColumnElement, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from src.core.base_repository import BaseRepository
 from src.models.execution_history import ExecutionHistory
+from src.repositories.base_repository import BaseRepository
 from src.repositories.execution_history_repository import execution_summary_columns
 from src.schemas.execution import ExecutionStatus
 

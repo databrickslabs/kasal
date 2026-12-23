@@ -4,8 +4,8 @@ from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.ui_config import UIConfig
+from src.repositories.base_repository import BaseRepository
 
 logger = logging.getLogger(__name__)
 

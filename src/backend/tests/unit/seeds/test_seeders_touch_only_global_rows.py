@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.group_tool import GroupTool
 from src.models.model_config import ModelConfig
 from src.models.template import PromptTemplate

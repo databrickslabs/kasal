@@ -5,7 +5,7 @@ from sqlalchemy import JSON, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.schema import Index, UniqueConstraint
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class PowerBIBusinessMapping(Base):

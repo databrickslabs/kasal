@@ -28,8 +28,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import src.models  # noqa: F401  registers all ORM models on Base.metadata
-from src.db.base import Base
 from src.models.agent import Agent
+from src.models.base import Base
 from src.models.task import Task
 from src.services.catalog.agents import AgentService
 

@@ -26,7 +26,7 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-import src.db.all_models  # noqa: F401 — register every table on Base.metadata
+import src.models.all_models  # noqa: F401 — register every table on Base.metadata
 from src.db.installation_schema import (
     InstallationSchemaError,
     choose_installation_schema,

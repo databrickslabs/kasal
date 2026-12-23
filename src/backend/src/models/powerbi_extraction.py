@@ -19,7 +19,7 @@ from typing import Any, Optional
 from sqlalchemy import JSON, DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class PowerBIExtraction(Base):

@@ -9,10 +9,10 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from src.db.base import Base
 from src.db.self_heal.dialect import _conn_is_sqlite, _pg_columns
 from src.db.self_heal.report import run_isolated
 from src.db.self_heal.tables import ensure_index
+from src.models.base import Base
 
 logger = logging.getLogger(__name__)
 

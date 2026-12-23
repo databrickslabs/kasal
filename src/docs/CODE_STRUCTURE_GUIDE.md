@@ -40,7 +40,7 @@ Paths in this section are relative to `src/backend/src/`.
 | `services/` | Domain operations and orchestration, grouped by domain |
 | `repositories/` | Database and external storage access |
 | `models/`, `schemas/` | SQLAlchemy entities and Pydantic contracts |
-| `db/session.py`, `db/all_models.py` | Sessions and model registration |
+| `db/session.py`, `models/all_models.py` | Sessions and model registration |
 | `db/self_heal/` | Deployed startup schema compatibility repairs |
 | `db/lakebase_ddl.py` | Lakebase role/extension setup with savepoint isolation |
 | `config/` | Runtime settings and logging configuration |

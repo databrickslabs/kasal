@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-import src.db.all_models  # noqa: F401 — register every table on Base.metadata
+import src.models.all_models  # noqa: F401 — register every table on Base.metadata
 from src.core.databricks_app import SHARED_DATABASE_SCHEMA, LakebaseAppResource
 from src.db.installation_schema import (
     InstallationSchemaError,

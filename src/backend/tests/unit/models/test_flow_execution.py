@@ -9,7 +9,7 @@ from datetime import datetime
 from sqlalchemy import JSON, Column, DateTime, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.flow_execution import FlowExecution, FlowNodeExecution
 
 

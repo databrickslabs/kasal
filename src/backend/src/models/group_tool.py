@@ -12,8 +12,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from src.db.base import Base
-from src.db.sensitive_json import SensitiveJSON
+from src.models.base import Base
+from src.models.sensitive_json import SensitiveJSON
 
 
 class GroupTool(Base):

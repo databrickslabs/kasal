@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from src.core.exceptions import BadRequestError, NotFoundError
-from src.db.base import Base
 from src.models.agent import Agent
+from src.models.base import Base
 from src.models.crew import Crew
 from src.models.task import Task
 from src.services.execution.saved_crew_run import (

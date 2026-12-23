@@ -7,7 +7,7 @@ Tests SQLAlchemy model attributes, Vector type behavior, and database operations
 import json
 from unittest.mock import Mock
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.documentation_embedding import DocumentationEmbedding, Vector
 
 

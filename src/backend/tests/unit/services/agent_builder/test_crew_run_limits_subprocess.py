@@ -33,8 +33,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-import src.db.all_models  # noqa: F401  (registers every table on Base)
-from src.db.base import Base
+import src.models.all_models  # noqa: F401  (registers every table on Base)
+from src.models.base import Base
 from src.models.execution_history import ExecutionHistory
 
 # Imported here so a broken child entry fails as an import error, not as an

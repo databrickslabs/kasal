@@ -8,7 +8,7 @@ from sqlalchemy import delete, insert, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import src.db.all_models  # noqa: F401 -- register ORM relationships
+import src.models.all_models  # noqa: F401 -- register ORM relationships
 from src.models.billing import LLMUsageBilling
 from src.models.execution_history import ExecutionHistory
 from src.repositories.billing_repository import BillingRepository

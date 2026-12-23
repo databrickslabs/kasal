@@ -10,7 +10,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.db.base import Base
+from src.models.base import Base
 from src.models.conversion import (
     ConversionHistory,
     ConversionJob,

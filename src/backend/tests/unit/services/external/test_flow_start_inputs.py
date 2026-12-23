@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 import src.models  # noqa: F401  registers every ORM model on Base.metadata
 from src.core.exceptions import UnprocessableEntityError
-from src.db.base import Base
+from src.models.base import Base
 from src.models.flow import Flow
 from src.schemas.a2a import Message, Part
 from src.schemas.crew_publication import CrewPublicationCreate

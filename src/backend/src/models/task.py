@@ -5,8 +5,8 @@ from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
-from src.db.sensitive_json import SensitiveJSON
+from src.models.base import Base
+from src.models.sensitive_json import SensitiveJSON
 
 
 def generate_uuid() -> str:

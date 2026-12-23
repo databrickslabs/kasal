@@ -4,8 +4,8 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.core.base_repository import BaseRepository
 from src.models.skill import Skill, SkillFile
+from src.repositories.base_repository import BaseRepository
 
 
 class SkillRepository(BaseRepository[Skill]):

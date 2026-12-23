@@ -6,7 +6,7 @@ Credentials never enter execution payloads.
 from sqlalchemy import Boolean, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class DecisionConfig(Base):

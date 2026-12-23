@@ -225,8 +225,8 @@ def test_generation_scope_persists_live_requests_and_final_answers(
 
     from src.core.events.bus import event_bus
     from src.core.events.types import LLMCallCompletedEvent, LLMCallStartedEvent
-    from src.db import all_models  # noqa: F401 -- resolve ORM relationships
     from src.db import session as sessions
+    from src.models import all_models  # noqa: F401 -- resolve ORM relationships
     from src.models.execution_trace import ExecutionTrace
     from src.services.otel_tracing.generation_scope import generation_trace
 

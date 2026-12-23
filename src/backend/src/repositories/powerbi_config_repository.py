@@ -5,8 +5,8 @@ from typing import Optional
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.powerbi_config import PowerBIConfig
+from src.repositories.base_repository import BaseRepository
 
 # Set up logger
 logger = logging.getLogger(__name__)

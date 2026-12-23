@@ -8,8 +8,8 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.flow import Flow
+from src.repositories.base_repository import BaseRepository
 
 logger = logging.getLogger(__name__)
 

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from src.core.cache import model_config_cache
-from src.db.base import Base
+from src.models.base import Base
 from src.models.model_config import ModelConfig
 from src.services.settings.models import ModelConfigService
 

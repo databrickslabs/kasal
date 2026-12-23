@@ -10,12 +10,12 @@ from sqlalchemy import ColumnElement, and_, desc, func, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.conversion import (
     ConversionHistory,
     ConversionJob,
     SavedConverterConfiguration,
 )
+from src.repositories.base_repository import BaseRepository
 
 # Rows read per page when scanning a run's history for a row with output.
 _OUTPUT_SCAN_PAGE_SIZE = 5

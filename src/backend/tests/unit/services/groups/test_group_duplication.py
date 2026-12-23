@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from src.core.exceptions import BadRequestError, NotFoundError
-from src.db.base import Base
 from src.models.agent import Agent
+from src.models.base import Base
 from src.models.group import Group, GroupUser
 from src.models.group_tool import GroupTool
 from src.models.skill import Skill, SkillFile

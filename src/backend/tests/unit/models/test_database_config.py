@@ -6,7 +6,7 @@ Tests the LakebaseConfig SQLAlchemy model.
 
 from sqlalchemy import JSON, Column, DateTime, String
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.database_config import LakebaseConfig
 
 

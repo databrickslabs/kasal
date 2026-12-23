@@ -13,7 +13,6 @@ from sqlalchemy import delete, desc, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.trigger_queue import (
     STATUS_CLAIMED,
     STATUS_DEAD,
@@ -22,6 +21,7 @@ from src.models.trigger_queue import (
     STATUS_PENDING,
     TriggerQueue,
 )
+from src.repositories.base_repository import BaseRepository
 
 
 class TriggerQueueRepository(BaseRepository[TriggerQueue]):

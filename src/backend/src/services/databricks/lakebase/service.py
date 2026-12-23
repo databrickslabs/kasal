@@ -41,7 +41,6 @@ except ImportError:
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from src.config.settings import settings  # noqa: E402
-from src.core.base_service import BaseService  # noqa: E402
 from src.core.databricks_app import (  # noqa: E402
     database_schema,
     lakebase_instance_from_config,
@@ -54,6 +53,7 @@ from src.models.database_config import LakebaseConfig  # noqa: E402
 from src.repositories.database_config_repository import (  # noqa: E402
     DatabaseConfigRepository,
 )
+from src.services.base import BaseService  # noqa: E402
 from src.services.databricks.lakebase.connection import (  # noqa: E402
     LakebaseConnectionService,
 )

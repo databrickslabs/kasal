@@ -3,8 +3,8 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.tool import Tool
+from src.repositories.base_repository import BaseRepository
 
 #: Ids below this are reserved for the tools ``seeds/tools.py`` ships, which it
 #: writes with explicit ids. Every other row (a workspace's copy, credentials

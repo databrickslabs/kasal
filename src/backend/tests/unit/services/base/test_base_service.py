@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.core.base_service import BaseService
+from src.services.base import BaseService
 
 
 # Mock model class

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 import src.models  # noqa: F401  registers every ORM model on Base.metadata
-from src.db.base import Base
+from src.models.base import Base
 from src.models.execution_history import ExecutionHistory
 from src.models.hitl_approval import (
     HITLApproval,

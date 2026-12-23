@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.template import PromptTemplate
 from src.services.catalog.templates import TemplateService
 from src.utils.user_context import GroupContext

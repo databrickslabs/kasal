@@ -11,8 +11,8 @@ from typing import List, Optional
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.powerbi_extraction import PowerBIExtraction
+from src.repositories.base_repository import BaseRepository
 
 
 class PowerBIExtractionRepository(BaseRepository[PowerBIExtraction]):

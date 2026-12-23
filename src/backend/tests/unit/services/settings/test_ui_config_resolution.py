@@ -38,9 +38,9 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import src.db.all_models  # noqa: F401  (register every model)
-from src.db.base import Base
+import src.models.all_models  # noqa: F401  (register every model)
 from src.db.self_heal.columns import _ensure_ui_config_columns
+from src.models.base import Base
 from src.schemas.ui_config import UIConfigUpdate
 from src.services.settings.ui import UIConfigService
 

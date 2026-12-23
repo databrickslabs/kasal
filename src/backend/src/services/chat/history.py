@@ -7,11 +7,11 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_service import BaseService
 from src.models.chat_history import ChatHistory
 from src.models.chat_session import ChatSession
 from src.repositories.chat_history_repository import ChatHistoryRepository
 from src.schemas.chat_history import ChatHistoryCreate, ChatHistoryResponse
+from src.services.base import BaseService
 from src.services.chat.message_preview import (
     preview_generation_result,
     preview_message,

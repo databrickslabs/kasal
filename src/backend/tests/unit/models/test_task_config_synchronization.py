@@ -8,8 +8,8 @@ from uuid import UUID
 
 from sqlalchemy import JSON, Boolean, Column, DateTime, String
 
-from src.db.base import Base
-from src.db.sensitive_json import SensitiveJSON
+from src.models.base import Base
+from src.models.sensitive_json import SensitiveJSON
 from src.models.task import Task, generate_uuid
 
 

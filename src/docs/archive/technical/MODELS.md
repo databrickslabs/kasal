@@ -65,7 +65,7 @@ backend/src/models/
 All Kasal models inherit from a common `Base` class which provides consistent behavior:
 
 ```python
-# backend/src/db/base.py
+# backend/src/models/base.py
 from typing import Any
 from sqlalchemy.ext.declarative import declared_attr
 from sqlalchemy.orm import DeclarativeBase
@@ -382,7 +382,7 @@ from typing import Optional
 from sqlalchemy import DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class Item(Base):
@@ -411,7 +411,7 @@ from typing import List, Optional
 from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class User(Base):
@@ -482,7 +482,7 @@ from typing import Optional
 from sqlalchemy import Enum, Date, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class SubscriptionType(enum.Enum):

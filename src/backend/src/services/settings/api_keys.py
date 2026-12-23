@@ -11,10 +11,10 @@ from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from src.core.base_service import BaseService
 from src.models.api_key import ApiKey
 from src.repositories.api_key_repository import ApiKeyRepository
 from src.schemas.api_key import ApiKeyCreate, ApiKeyUpdate
+from src.services.base import BaseService
 from src.utils.encryption_utils import EncryptionUtils
 
 # Initialize logger

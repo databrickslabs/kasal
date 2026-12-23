@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, DateTime, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 def generate_uuid() -> str:

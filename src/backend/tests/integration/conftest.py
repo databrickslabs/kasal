@@ -7,9 +7,9 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from src.db.base import Base
 from src.db.database_router import get_smart_db_session
 from src.main import app
+from src.models.base import Base
 from src.utils.user_context import GroupContext
 
 

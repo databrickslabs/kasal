@@ -15,11 +15,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from src.core.base_repository import BaseRepository
 from src.core.logger import LoggerManager
 from src.core.process_role import in_run_subprocess
 from src.models.execution_history import ExecutionHistory
 from src.models.execution_trace import ExecutionTrace
+from src.repositories.base_repository import BaseRepository
 
 # Get logger from the centralized logging system
 logger = LoggerManager.get_instance().system

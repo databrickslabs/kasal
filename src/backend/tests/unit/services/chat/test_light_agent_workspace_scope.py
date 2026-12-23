@@ -21,9 +21,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import src.db.all_models  # noqa: F401  (registers every table on Base)
-from src.db.base import Base
+import src.models.all_models  # noqa: F401  (registers every table on Base)
 from src.models.agent import Agent
+from src.models.base import Base
 from src.models.execution_status import ExecutionStatus
 from src.schemas.execution import CrewConfig
 from src.services.chat.service import LightAgentService, run_light_agent

@@ -6,7 +6,7 @@ Tests all aspects of the DatabricksConfig model including table structure and co
 
 from sqlalchemy import Boolean, Column, DateTime, Integer, String
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.databricks_config import DatabricksConfig
 
 

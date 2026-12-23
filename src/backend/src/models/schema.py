@@ -5,7 +5,7 @@ from typing import Any, Dict
 from sqlalchemy import JSON, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class Schema(Base):

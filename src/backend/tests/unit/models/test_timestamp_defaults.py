@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session
 
 import src.models
-from src.db.base import Base
+from src.models.base import Base
 from src.models.databricks_config import DatabricksConfig
 
 for _module in pkgutil.iter_modules(src.models.__path__):

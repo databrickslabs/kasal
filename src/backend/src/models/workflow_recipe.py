@@ -24,7 +24,7 @@ from sqlalchemy import JSON, DateTime, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from src.db.base import Base
+from src.models.base import Base
 
 # Reuse the pgvector column with its SQLite fallback rather than redefining it —
 # one definition, so dev (SQLite, JSON-encoded) and Lakebase (real pgvector)

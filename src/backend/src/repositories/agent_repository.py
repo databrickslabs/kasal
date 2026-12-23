@@ -3,9 +3,9 @@ from typing import List, Optional
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.agent import Agent
 from src.models.task import Task
+from src.repositories.base_repository import BaseRepository
 
 
 class AgentRepository(BaseRepository[Agent, str]):

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.api.mcp_router import get_databricks_mcp_options, migrate_external_mcp_urls
 from src.core.exceptions import ForbiddenError
-from src.db.base import Base
+from src.models.base import Base
 from src.models.mcp_server import MCPServer
 from src.services.mcp.mcp_client.legacy_urls import (
     MCPLegacyUrlService,

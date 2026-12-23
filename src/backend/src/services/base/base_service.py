@@ -3,7 +3,7 @@ from typing import Any, Callable, Generic, List, Optional, Type, TypeVar
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository, ModelType
+from src.repositories.base_repository import BaseRepository, ModelType
 
 # Define type for schema input
 SchemaType = TypeVar("SchemaType", bound=BaseModel)

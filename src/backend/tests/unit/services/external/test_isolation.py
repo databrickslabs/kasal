@@ -15,7 +15,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.crew_publication import CrewPublication
 from src.repositories.crew_publication_repository import CrewPublicationRepository
 from src.schemas.crew_publication import CrewPublicationCreate

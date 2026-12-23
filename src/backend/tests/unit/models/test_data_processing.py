@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.data_processing import DataProcessing
 
 

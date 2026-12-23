@@ -4,8 +4,8 @@ from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.model_config import ModelConfig
+from src.repositories.base_repository import BaseRepository
 
 
 class ModelConfigRepository(BaseRepository[ModelConfig]):

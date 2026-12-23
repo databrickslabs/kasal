@@ -3,8 +3,8 @@ from typing import List, Optional
 
 from sqlalchemy import ColumnElement, func, or_, select, update
 
-from src.core.base_repository import BaseRepository
 from src.models.user import User
+from src.repositories.base_repository import BaseRepository
 
 
 class UserRepository(BaseRepository[User]):

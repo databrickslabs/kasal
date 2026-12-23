@@ -502,8 +502,8 @@ async def initialize_installation_tables(
     (:func:`search_path_setting`): the schema repair emits unqualified DDL.
     Returns the repair steps that did not apply.
     """
-    from src.db.all_models import Base
     from src.db.session import run_schema_self_heal
+    from src.models.all_models import Base
 
     # Replicas of one installation start together: one at a time builds the
     # schema. Held until the caller's transaction ends.

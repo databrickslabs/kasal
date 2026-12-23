@@ -4,8 +4,8 @@ from uuid import UUID
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.crew import Crew
+from src.repositories.base_repository import BaseRepository
 
 
 class CrewRepository(BaseRepository[Crew]):

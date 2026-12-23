@@ -21,7 +21,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing_extensions import TypeVar as DefaultedTypeVar
 
-from src.db.base import Base
+from src.models.base import Base
 
 # Define generic type for models
 ModelType = TypeVar("ModelType", bound=Base)

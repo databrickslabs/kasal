@@ -26,8 +26,8 @@ from sqlalchemy.pool import StaticPool
 
 from src.api.execution_history_router import router as history_router
 from src.api.executions_router import router as executions_router
-from src.db.base import Base
 from src.dependencies.providers import get_group_context, get_smart_db_session
+from src.models.base import Base
 from src.models.execution_history import ExecutionHistory
 from src.schemas.execution import CrewConfig
 from src.services.execution.service import ExecutionService

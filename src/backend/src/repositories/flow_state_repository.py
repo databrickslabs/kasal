@@ -3,8 +3,8 @@ from typing import Any, List, Optional, Tuple, TypeVar
 from sqlalchemy import Select, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.flow_state import FlowState
+from src.repositories.base_repository import BaseRepository
 
 _RowT = TypeVar("_RowT", bound=Tuple[Any, ...])
 

@@ -11,13 +11,13 @@ import pytest
 from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
-from src.core.base_service import BaseService
 from src.dependencies.providers import (
     get_group_context,
     get_repository,
     get_service,
 )
+from src.repositories.base_repository import BaseRepository
+from src.services.base import BaseService
 from src.utils.user_context import GroupContext
 
 

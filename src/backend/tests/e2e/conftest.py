@@ -12,9 +12,9 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.db.base import Base
 from src.db.database_router import get_smart_db_session
 from src.main import app
+from src.models.base import Base
 
 # Override test database URL
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL", "sqlite+aiosqlite:///:memory:")

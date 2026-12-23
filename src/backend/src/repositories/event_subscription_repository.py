@@ -11,8 +11,8 @@ from typing import Any, List, Optional
 from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.event_subscription import EmitRule, EventSubscription
+from src.repositories.base_repository import BaseRepository
 
 
 class EventSubscriptionRepository(BaseRepository[EventSubscription]):

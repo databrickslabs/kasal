@@ -7,7 +7,7 @@ Tests SQLAlchemy model attributes, enum values, utility functions, and methods.
 from datetime import datetime
 from uuid import UUID
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.memory_backend import (
     MemoryBackend,
     MemoryBackendTypeEnum,

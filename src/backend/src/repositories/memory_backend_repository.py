@@ -9,9 +9,9 @@ from typing import List, Optional
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.core.logger import LoggerManager
 from src.models.memory_backend import MemoryBackend, MemoryBackendTypeEnum
+from src.repositories.base_repository import BaseRepository
 
 logger = LoggerManager.get_instance().system
 

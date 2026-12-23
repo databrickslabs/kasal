@@ -3,8 +3,8 @@ from typing import List, Optional
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.task import Task
+from src.repositories.base_repository import BaseRepository
 
 # This repository RECEIVES its session and never opens one. Naming any session
 # factory or engine here is a hard failure — NEVER_ACQUIRE_PREFIXES in

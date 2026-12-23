@@ -357,8 +357,8 @@ def test_the_draft_trace_is_persisted_for_its_workspace_only(tmp_path, monkeypat
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from sqlalchemy.pool import NullPool
 
-    from src.db import all_models  # noqa: F401 -- resolve ORM relationships
     from src.db import session as sessions
+    from src.models import all_models  # noqa: F401 -- resolve ORM relationships
     from src.models.execution_trace import ExecutionTrace
 
     engine = create_async_engine(

@@ -21,7 +21,7 @@ from typing import Any, Optional
 from sqlalchemy import JSON, DateTime, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 # Status lifecycle (free string, like execution_history.trigger_type):
 #   pending -> claimed -> dispatched | failed | dead

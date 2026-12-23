@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.tool import Tool
 from src.repositories.tool_repository import TOOL_ID_FLOOR, ToolRepository
 

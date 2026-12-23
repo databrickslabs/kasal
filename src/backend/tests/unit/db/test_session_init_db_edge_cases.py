@@ -136,7 +136,7 @@ class TestInitDb:
             mock_engine.begin = MagicMock(return_value=_make_async_cm(mock_inner_conn))
             mock_engine.dispose = AsyncMock()
 
-            import src.db.all_models as _all_models_mod
+            import src.models.all_models as _all_models_mod
 
             with (
                 patch("src.db.session.settings") as mock_settings,
@@ -177,7 +177,7 @@ class TestInitDb:
             conn.commit()
             conn.close()
 
-            import src.db.all_models as _all_models_mod2
+            import src.models.all_models as _all_models_mod2
 
             with (
                 patch("src.db.session.settings") as mock_settings,
@@ -227,7 +227,7 @@ class TestInitDb:
 
             with (
                 patch("src.db.session.settings") as mock_settings,
-                patch("src.db.all_models"),
+                patch("src.models.all_models"),
                 patch("importlib.reload"),
                 patch("src.db.session.create_async_engine", return_value=mock_engine),
                 patch("sqlite3.connect") as mock_sqlite_connect,
@@ -263,7 +263,7 @@ class TestInitDb:
         with (
             patch("src.db.session.settings") as mock_settings,
             patch("importlib.reload"),
-            patch("src.db.all_models"),
+            patch("src.models.all_models"),
             patch("asyncpg.connect", new_callable=AsyncMock) as mock_pg_connect,
             patch("src.db.session.create_async_engine", return_value=mock_engine),
             patch("src.db.session.NullPool"),

@@ -7,8 +7,8 @@ from typing import Any, Dict, Optional, Type
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.database_config import LakebaseConfig
+from src.repositories.base_repository import BaseRepository
 
 
 class DatabaseConfigRepository(BaseRepository[LakebaseConfig, str]):

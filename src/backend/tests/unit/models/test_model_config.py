@@ -6,7 +6,7 @@ Tests the SQLAlchemy model attributes, defaults, table name, and column definiti
 
 from sqlalchemy import Boolean, Column, DateTime, Float, Integer, String
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.model_config import ModelConfig
 
 

@@ -29,8 +29,8 @@ import pytest
 # Registering every model is required: these helpers read Base.metadata, and
 # workflow_recipes is absent from it unless its module has been imported. That is
 # also why the stale literal was never caught by a metadata-driven check.
-import src.db.all_models  # noqa: F401
-from src.db.base import Base
+import src.models.all_models  # noqa: F401
+from src.models.base import Base
 from src.services.databricks.lakebase.schema import (
     create_table_without_vector_sql,
     vector_column_tables,

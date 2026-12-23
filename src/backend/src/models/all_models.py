@@ -2,12 +2,12 @@
 Collection of all database models for easy import.
 """
 
-# Import base for direct access
-from src.db.base import Base
-
 # Import all models to register them with SQLAlchemy
 from src.models.agent import Agent
 from src.models.api_key import ApiKey
+
+# Import base for direct access
+from src.models.base import Base
 
 # Billing models
 from src.models.billing import BillingAlert, BillingPeriod, LLMUsageBilling

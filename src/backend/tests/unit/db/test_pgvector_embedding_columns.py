@@ -30,7 +30,7 @@ import pytest
 # nothing else in this file imports, and an unregistered model is invisible to the
 # metadata-derived table list — which would make this suite pass while the real
 # app still missed the column.
-import src.db.all_models  # noqa: F401
+import src.models.all_models  # noqa: F401
 from src.db.self_heal.vectors import (
     _ensure_pgvector_embedding_columns,
     _vector_embedding_tables,
@@ -113,7 +113,7 @@ class TestWithPgvectorAvailable:
         workflow_recipes.embedding does not exist". Third time a hand-maintained
         list of models has drifted in this codebase.
         """
-        from src.db.base import Base
+        from src.models.base import Base
         from src.models.documentation_embedding import Vector
 
         expected = {

@@ -830,10 +830,10 @@ async def init_db() -> None:
         # Import all models to ensure they're registered
         import importlib
 
-        import src.db.all_models
+        import src.models.all_models
 
-        importlib.reload(src.db.all_models)  # Ensure models are freshly loaded
-        from src.db.all_models import Base
+        importlib.reload(src.models.all_models)  # Ensure models are freshly loaded
+        from src.models.all_models import Base
 
         sqlite_db_path: str = settings.SQLITE_DB_PATH or ""  # has a default
         # For PostgreSQL, check if database exists and create if not

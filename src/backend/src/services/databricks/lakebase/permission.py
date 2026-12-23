@@ -11,8 +11,8 @@ import re
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from src.core.base_service import BaseService
 from src.core.databricks_app import database_schema
+from src.services.base import BaseService
 
 logger = logging.getLogger(__name__)
 

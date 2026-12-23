@@ -52,7 +52,7 @@ def _expected_schema() -> Dict[str, Set[str]]:
     shared ``Base.metadata`` before we read it.
     """
     import src.models  # noqa: F401 — registers all models on Base.metadata
-    from src.db.base import Base
+    from src.models.base import Base
 
     return {
         table.name: {c.name for c in table.columns}

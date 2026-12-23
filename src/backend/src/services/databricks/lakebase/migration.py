@@ -16,9 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.core.base_service import BaseService
 from src.core.databricks_app import database_schema
-from src.db.base import Base
+from src.models.base import Base
+from src.services.base import BaseService
 from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 logger = logging.getLogger(__name__)

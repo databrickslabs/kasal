@@ -12,12 +12,12 @@ import pytest
 from sqlalchemy import create_engine, text, update
 from sqlalchemy.orm import Session
 
-import src.db.all_models  # noqa: F401  registers every table on Base
-from src.db.base import Base
-from src.db.sensitive_json import SensitiveJSON
+import src.models.all_models  # noqa: F401  registers every table on Base
 from src.models.agent import Agent
+from src.models.base import Base
 from src.models.crew import Crew
 from src.models.group_tool import GroupTool
+from src.models.sensitive_json import SensitiveJSON
 from src.models.task import Task
 from src.models.tool import Tool
 from src.utils.encryption_utils import EncryptionUtils

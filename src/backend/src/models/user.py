@@ -8,7 +8,7 @@ from sqlalchemy import Enum as SQLAlchemyEnum
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.enums import UserRole, UserStatus
 
 

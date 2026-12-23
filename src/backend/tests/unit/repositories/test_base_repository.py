@@ -13,8 +13,8 @@ from sqlalchemy import Column, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
-from src.db.base import Base
+from src.models.base import Base
+from src.repositories.base_repository import BaseRepository
 
 
 # Mock model for testing

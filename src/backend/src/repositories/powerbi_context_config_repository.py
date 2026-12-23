@@ -5,11 +5,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.powerbi_context_config import (
     PowerBIBusinessMapping,
     PowerBIFieldSynonym,
 )
+from src.repositories.base_repository import BaseRepository
 
 # Set up logger
 logger = logging.getLogger(__name__)

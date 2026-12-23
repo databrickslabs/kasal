@@ -71,7 +71,7 @@ Set `DATABASE_TYPE=postgres` (plus `POSTGRES_*`) for PostgreSQL, or
 ```
 src/
 ├── api/             # FastAPI route handlers (see api/CLAUDE.md)
-├── core/            # Dependencies, base repo/service, permissions, exceptions
+├── core/            # Dependencies, permissions, exceptions, LLM plumbing
 ├── models/          # SQLAlchemy database models
 ├── schemas/         # Pydantic validation schemas
 ├── services/        # Business logic layer (see services/CLAUDE.md)

@@ -39,7 +39,7 @@ For most schema changes, you can use Alembic's automatic migration generation. T
        result_as_answer = Column(Boolean, default=False)
    ```
 
-2. Make sure your model is imported in `src/db/all_models.py` so Alembic can detect it.
+2. Make sure your model is imported in `src/models/all_models.py` so Alembic can detect it.
 
 3. Generate a migration script:
    ```bash
@@ -160,7 +160,7 @@ Here's a complete example of adding a new field to an existing model:
    - You may need to manually fix the alembic_version table in your database
 
 2. **Auto-generation is not detecting changes**
-   - Ensure your models are imported in `src/db/all_models.py`
+   - Ensure your models are imported in `src/models/all_models.py`
    - Check that the model is properly configured with `__tablename__`
    - Verify that the Base class is the same one imported in the Alembic environment
 

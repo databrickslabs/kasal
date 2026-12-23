@@ -30,7 +30,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
 
-import src.db.all_models  # noqa: F401  (register every model)
+import src.models.all_models  # noqa: F401  (register every model)
 from src.models.documentation_embedding import DocumentationEmbedding, Vector
 from src.models.workflow_recipe import WorkflowRecipe
 

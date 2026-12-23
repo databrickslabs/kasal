@@ -5,9 +5,9 @@ from sqlalchemy import delete, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.billing import LLMUsageBilling
 from src.models.execution_history import ExecutionHistory
+from src.repositories.base_repository import BaseRepository
 
 
 class BillingRepository(BaseRepository[LLMUsageBilling]):

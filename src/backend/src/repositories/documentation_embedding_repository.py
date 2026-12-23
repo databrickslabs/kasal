@@ -7,11 +7,11 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from src.core.base_repository import BaseRepository
 from src.models.documentation_embedding import (
     DocumentationEmbedding,
     KnowledgeEmbedding,
 )
+from src.repositories.base_repository import BaseRepository
 from src.schemas.documentation_embedding import DocumentationEmbeddingCreate
 
 #: Where a similarity search stashes each row's score.

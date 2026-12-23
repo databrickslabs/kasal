@@ -32,7 +32,7 @@ from sqlalchemy import JSON, DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from src.db.base import Base
+from src.models.base import Base
 
 # --- arm values -------------------------------------------------------------
 # The population split that makes the report readable. Kept as constants because

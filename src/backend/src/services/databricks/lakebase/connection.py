@@ -20,7 +20,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from src.core.base_service import BaseService
+from src.services.base import BaseService
 from src.utils.databricks_auth import get_workspace_client
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct
 

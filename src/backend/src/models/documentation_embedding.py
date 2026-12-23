@@ -6,7 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 from sqlalchemy.types import UserDefinedType
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 # Define a custom type for pgvector with SQLite fallback

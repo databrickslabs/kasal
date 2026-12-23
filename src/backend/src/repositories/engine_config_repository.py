@@ -3,8 +3,8 @@ from typing import List, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.engine_config import EngineConfig
+from src.repositories.base_repository import BaseRepository
 
 #: Where the HARNESS selection lives in the engineconfig table.
 #:

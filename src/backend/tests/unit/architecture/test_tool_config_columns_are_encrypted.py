@@ -13,9 +13,9 @@ it lives with the other architecture checks, not beside one of them.
 import ast
 import pathlib
 
-import src.db.all_models  # noqa: F401  registers every table on Base
-import src.db.base as db_base
-import src.db.sensitive_json as sensitive_json
+import src.models.all_models  # noqa: F401  registers every table on Base
+import src.models.base as db_base
+import src.models.sensitive_json as sensitive_json
 
 #: table -> columns that hold tool credentials.
 ENCRYPTED = {

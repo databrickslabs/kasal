@@ -4,8 +4,8 @@ from sqlalchemy import ColumnElement, and_, delete, desc, func, not_, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.chat_history import ChatHistory
+from src.repositories.base_repository import BaseRepository
 
 
 class ChatHistoryRepository(BaseRepository[ChatHistory]):

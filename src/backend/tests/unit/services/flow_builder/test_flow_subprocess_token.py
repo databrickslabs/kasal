@@ -23,8 +23,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-import src.db.all_models  # noqa: F401  (registers every table on Base)
-from src.db.base import Base
+import src.models.all_models  # noqa: F401  (registers every table on Base)
+from src.models.base import Base
 from src.models.execution_history import ExecutionHistory
 from src.services.flow_builder.process_executor import ProcessFlowExecutor
 from src.utils.user_context import GroupContext

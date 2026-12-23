@@ -16,7 +16,7 @@ rule and crew B's subscription need only agree on the name. An optional
 
 Both tables are created at runtime by the ``_ensure_*`` self-heal helpers in
 ``db/session.py`` (alembic does not run at startup here) and registered in
-``db/all_models.py`` for ``create_all`` on fresh DBs.
+``models/all_models.py`` for ``create_all`` on fresh DBs.
 """
 
 from datetime import datetime
@@ -25,7 +25,7 @@ from typing import Any, Optional
 from sqlalchemy import JSON, Boolean, DateTime, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class EventSubscription(Base):

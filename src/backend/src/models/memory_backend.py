@@ -14,7 +14,7 @@ from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, Enum, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 def generate_uuid() -> str:

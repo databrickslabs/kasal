@@ -5,9 +5,9 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.mcp_server import MCPServer
 from src.models.mcp_settings import MCPSettings
+from src.repositories.base_repository import BaseRepository
 
 
 class MCPServerRepository(BaseRepository[MCPServer]):

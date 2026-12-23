@@ -9,7 +9,7 @@ from sqlalchemy import JSON, DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class LakebaseConfig(Base):

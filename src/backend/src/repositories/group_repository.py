@@ -11,8 +11,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from src.core.base_repository import BaseRepository
 from src.models.group import Group, GroupUser, GroupUserStatus
+from src.repositories.base_repository import BaseRepository
 
 
 class GroupRepository(BaseRepository[Group]):

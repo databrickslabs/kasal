@@ -136,7 +136,7 @@ rolling back hands the service a poisoned session.
 ## Conventions (match `agent_repository.py`)
 
 - File named `<resource>_repository.py`, one class per model.
-- Extend `BaseRepository[Model]` from `src.core.base_repository` for standard
+- Extend `BaseRepository[Model]` from `src.repositories.base_repository` for standard
   CRUD; add named finders (`find_by_name`, `get_by_group`) for anything else.
   About 20 repositories don't extend it — appropriate when there is no single
   model behind them (`crew_generator_repository`, `genie_repository`,

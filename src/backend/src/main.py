@@ -337,7 +337,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Import needed for DB init
     # pylint: disable=unused-import,import-outside-toplevel
-    import src.db.all_models  # noqa
+    import src.models.all_models  # noqa
     from src.db.session import init_db, set_main_event_loop
 
     # Capture the main event loop for smart engine selection

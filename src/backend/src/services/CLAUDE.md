@@ -175,7 +175,7 @@ is the normal chain.
 ## Conventions (match `agent_service.py`)
 
 - File named `<resource>_service.py`. Extend `BaseService[Model, CreateSchema]`
-  from `src.core.base_service` when doing standard CRUD.
+  from `src.services.base` when doing standard CRUD.
 - Constructor takes `session` first and builds its repository from it:
   ```python
   def __init__(self, session: AsyncSession,
@@ -389,7 +389,7 @@ Where its callers went, in case you are following an old example:
 
 - Tool-config columns (`agents`/`crews`/`tasks.tool_configs`, `crews.nodes`,
   `tasks.callback_config`, `tasks.config`, `tools`/`group_tools.config`) use the
-  `SensitiveJSON` column type (`src/db/sensitive_json.py`): it encrypts on write
+  `SensitiveJSON` column type (`src/models/sensitive_json.py`): it encrypts on write
   and decrypts on load, so a service works with plaintext and must never encrypt
   or decrypt them itself. A new credential-bearing JSON column gets the same
   type. Log a config's key names, never its values; read responses mask

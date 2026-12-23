@@ -352,8 +352,8 @@ from pathlib import Path  # noqa: E402
 
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
-import src.db.all_models  # noqa: F401,E402  (register every model)
-from src.db.base import Base  # noqa: E402
+import src.models.all_models  # noqa: F401,E402  (register every model)
+from src.models.base import Base  # noqa: E402
 from src.models.execution_trace import ExecutionTrace  # noqa: E402
 from src.repositories.execution_trace_repository import (  # noqa: E402
     ExecutionTraceRepository,

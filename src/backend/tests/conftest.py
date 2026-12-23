@@ -71,7 +71,7 @@ except Exception:
 # Register every ORM model up front. A `patch.dict("sys.modules", ...)` drops
 # modules first imported inside it; if that was a model, the re-import fails
 # with "Table '...' is already defined" unless an earlier file imported it.
-import src.db.all_models  # noqa: E402
+import src.models.all_models  # noqa: E402
 
 # Build the LLM handler classes from the REAL transport LLM before any test can
 # patch it. `class VLLMFunctionCallingLLM(LLM)` evaluated while a test has

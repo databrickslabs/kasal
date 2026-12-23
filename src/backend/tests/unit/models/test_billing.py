@@ -17,7 +17,7 @@ from sqlalchemy import (
     String,
 )
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.billing import (
     BillingAlert,
     BillingPeriod,

@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
 from src.core.cache import intent_cache
-from src.db.base import Base
+from src.models.base import Base
 from src.models.template import PromptTemplate
 from src.services.catalog.templates import TemplateService
 from src.services.chat.dispatcher import DispatcherService

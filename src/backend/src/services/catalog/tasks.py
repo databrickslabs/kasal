@@ -2,10 +2,10 @@ from typing import Any, Dict, List, Optional, Type
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_service import BaseService
 from src.models.task import Task
 from src.repositories.task_repository import TaskRepository
 from src.schemas.task import TaskCreate, TaskUpdate
+from src.services.base import BaseService
 from src.services.catalog.references import require_agents
 from src.utils.sensitive_data_utils import mask_sensitive_fields
 from src.utils.user_context import GroupContext

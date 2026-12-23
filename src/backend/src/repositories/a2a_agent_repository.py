@@ -4,8 +4,8 @@ from sqlalchemy import delete, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.a2a_agent import A2AAgent
+from src.repositories.base_repository import BaseRepository
 
 
 class A2AAgentRepository(BaseRepository[A2AAgent]):

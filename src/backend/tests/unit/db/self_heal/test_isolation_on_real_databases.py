@@ -24,12 +24,12 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-import src.db.all_models  # noqa: F401 — register every table on Base.metadata
-from src.db.base import Base
+import src.models.all_models  # noqa: F401 — register every table on Base.metadata
 from src.db.self_heal import report
 from src.db.self_heal.columns import ensure_columns
 from src.db.self_heal.dialect import _conn_is_sqlite, _index_exists, _pg_columns
 from src.db.self_heal.runner import run_schema_self_heal
+from src.models.base import Base
 
 _PG_URL = os.environ.get("KASAL_TEST_POSTGRES_URL", "")
 

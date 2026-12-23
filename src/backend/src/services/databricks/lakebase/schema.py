@@ -19,10 +19,10 @@ from sqlalchemy import MetaData, Table, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from src.core.base_service import BaseService
 from src.core.databricks_app import database_schema, pgvector_schema
-from src.db.base import Base
 from src.db.installation_schema import installation_search_path, search_path_setting
+from src.models.base import Base
+from src.services.base import BaseService
 from src.services.databricks.lakebase.installation_guard import (
     SCHEMA_DROP_REFUSED,
     refuse_when_installation_managed,

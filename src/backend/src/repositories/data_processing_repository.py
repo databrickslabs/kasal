@@ -10,8 +10,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from src.core.base_repository import BaseRepository
 from src.models.data_processing import DataProcessing
+from src.repositories.base_repository import BaseRepository
 
 
 class DataProcessingRepository(BaseRepository):

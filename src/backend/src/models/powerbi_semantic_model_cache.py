@@ -19,7 +19,7 @@ from sqlalchemy import JSON, Date, DateTime, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.schema import UniqueConstraint
 
-from src.db.base import Base
+from src.models.base import Base
 
 
 class PowerBISemanticModelCache(Base):

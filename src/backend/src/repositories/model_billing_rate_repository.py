@@ -5,8 +5,8 @@ from typing import Any, Dict, List
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_repository import BaseRepository
 from src.models.model_billing_rate import ModelBillingRate
+from src.repositories.base_repository import BaseRepository
 
 
 class ModelBillingRateRepository(BaseRepository[ModelBillingRate]):

@@ -8,7 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import Boolean, Column, DateTime, String
 
-from src.db.base import Base
+from src.models.base import Base
 from src.models.enums import UserRole, UserStatus
 from src.models.user import User, generate_uuid
 

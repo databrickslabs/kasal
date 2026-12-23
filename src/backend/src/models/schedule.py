@@ -6,7 +6,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Index, Integer, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
+from src.models.base import Base
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
 

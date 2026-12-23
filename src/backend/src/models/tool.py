@@ -4,8 +4,8 @@ from typing import Any, Optional
 from sqlalchemy import Boolean, DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from src.db.base import Base
-from src.db.sensitive_json import SensitiveJSON
+from src.models.base import Base
+from src.models.sensitive_json import SensitiveJSON
 
 
 class Tool(Base):

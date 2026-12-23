@@ -28,8 +28,8 @@ JOIN_TIMEOUT = 60.0
 @pytest.fixture
 async def file_sqlite(tmp_path, monkeypatch):
     """A file-backed SQLite stack: shared StaticPool engine, owner reset."""
-    import src.db.all_models  # noqa: F401 - registers every table on Base
-    from src.db.base import Base
+    import src.models.all_models  # noqa: F401 - registers every table on Base
+    from src.models.base import Base
 
     uri = f"sqlite+aiosqlite:///{tmp_path / 'loop.db'}"
     monkeypatch.setattr(session_mod, "settings", SimpleNamespace(DATABASE_URI=uri))

@@ -24,7 +24,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import src.models  # noqa: F401  registers all ORM models on Base.metadata
-from src.db.base import Base
+from src.models.base import Base
 from src.models.execution_history import ExecutionHistory
 from src.models.flow import Flow
 from src.services.flow_builder.flow_service import FlowService

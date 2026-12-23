@@ -3,10 +3,10 @@ from typing import Any, Dict, List, Optional, Type
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.base_service import BaseService
 from src.models.agent import Agent
 from src.repositories.agent_repository import AgentRepository
 from src.schemas.agent import AgentCreate, AgentLimitedUpdate, AgentUpdate
+from src.services.base import BaseService
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

@@ -17,8 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-import src.db.all_models  # noqa: F401  registers every table on Base
-from src.db.base import Base
+import src.models.all_models  # noqa: F401  registers every table on Base
+from src.models.base import Base
 from src.schemas.agent import AgentCreate, AgentUpdate
 from src.schemas.crew import CrewCreate
 from src.schemas.task import TaskCreate, TaskUpdate
