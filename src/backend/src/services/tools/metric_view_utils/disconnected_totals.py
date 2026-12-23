@@ -267,7 +267,9 @@ def table_query(info: TableInfo) -> str | None:
 
 
 def _total_sql(total: Total, alias: str) -> str:
-    column = f"{alias}.`{total.column}`" if total.column else ""
+    # The column is the model's own name: double any backtick in it.
+    quoted = total.column.replace("`", "``") if total.column else ""
+    column = f"{alias}.`{quoted}`" if total.column else ""
     function = total.function
     if function == "COUNTROWS":
         return "NULLIF(COUNT(*), 0)"

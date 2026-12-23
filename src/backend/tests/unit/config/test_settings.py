@@ -7,7 +7,7 @@ Tests the configuration settings and validators.
 import os
 from unittest.mock import patch
 
-from src.config.settings import Settings
+from src.config.settings import Settings, _bind_host
 
 
 class TestSettings:
@@ -46,7 +46,7 @@ class TestSettings:
         assert settings.DATABASE_TYPE == os.getenv("DATABASE_TYPE", "sqlite")
         assert settings.DOCS_ENABLED is True
         assert settings.LOG_LEVEL == os.getenv("KASAL_LOG_LEVEL", "INFO")
-        assert settings.SERVER_HOST == "0.0.0.0"
+        assert settings.SERVER_HOST == _bind_host()
         assert settings.SERVER_PORT == 8000
         assert settings.DEBUG_MODE is True  # conftest sets DEBUG_MODE=true in env
         assert settings.AUTO_SEED_DATABASE is True
@@ -202,3 +202,23 @@ class TestSettings:
             settings = FreshSettings()
 
             assert settings.DATABASE_TYPE == "sqlite"
+
+
+class TestBindHost:
+    """``python -m src.main`` binds the way ``src/entrypoint.py`` and run.sh do."""
+
+    def test_explicit_bind_host_wins(self):
+        with patch.dict(
+            os.environ, {"KASAL_BIND_HOST": "0.0.0.0", "DATABRICKS_APP_NAME": ""}
+        ):
+            assert _bind_host() == "0.0.0.0"
+
+    def test_every_interface_inside_databricks_apps(self):
+        with patch.dict(
+            os.environ, {"KASAL_BIND_HOST": "", "DATABRICKS_APP_NAME": "kasal"}
+        ):
+            assert _bind_host() == "0.0.0.0"
+
+    def test_loopback_everywhere_else(self):
+        with patch.dict(os.environ, {"KASAL_BIND_HOST": "", "DATABRICKS_APP_NAME": ""}):
+            assert _bind_host() == "127.0.0.1"

@@ -28,6 +28,7 @@ ALLOWED_ROOTS = {
     "__future__",
     "abc",
     "collections",
+    "contextlib",
     "copy",
     "dataclasses",
     "datetime",

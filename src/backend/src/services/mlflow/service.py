@@ -1030,8 +1030,8 @@ class MLflowService:
                             runner.complete_evaluation, run_id_bg, auth_context
                         )
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("[MLflowService] Evaluation not scheduled: %s", exc)
 
         # Persist evaluation run ID in dedicated database field
         try:

@@ -86,8 +86,11 @@ class LogWriterTask:
                 if cls._logs_writer_task and not cls._logs_writer_task.done():
                     try:
                         cls._logs_writer_task.cancel()
-                    except Exception:
-                        pass
+                    except Exception as cancel_err:
+                        logger.debug(
+                            "[LogWriterTask] could not cancel writer task: %s",
+                            cancel_err,
+                        )
                 cls._logs_writer_task = None
                 cls._writer_started = False
                 cls._writer_loop = None

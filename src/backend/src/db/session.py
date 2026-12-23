@@ -1,7 +1,8 @@
 import asyncio
+import contextlib
 import logging
 import os
-import re
+import sqlite3
 from contextlib import asynccontextmanager
 from contextvars import ContextVar, Token
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Dict, Optional, Tuple
@@ -20,19 +21,17 @@ from src.db import sqlite_loop_ownership
 from src.db.self_heal import (  # re-exported: main.py + Lakebase import it from here
     run_schema_self_heal,
 )
+from src.utils.sql_identifiers import quote_identifier
+from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 #: In public, not the session's first schema (see db/installation_schema.py).
 _CREATE_PGVECTOR = "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public"
 
-# SQL identifier validation to prevent injection in dynamic SQL
-_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-
-def _validate_identifier(name: str, kind: str = "identifier") -> str:
-    """Validate a SQL identifier against a safe pattern to prevent injection."""
-    if not name or not _SAFE_IDENTIFIER_RE.match(name):
-        raise ValueError(f"Invalid SQL {kind}: {name!r}")
-    return name
+def _create_database_sql(db_name: str) -> str:
+    """CREATE DATABASE for an already-validated name: a database name cannot be
+    a bound parameter, so it is quoted into the statement."""
+    return f"CREATE DATABASE {quote_identifier(db_name)}"
 
 
 # Configure logging using LoggerManager
@@ -481,10 +480,9 @@ def _enter_request_session(session: AsyncSession) -> _RequestSessionTokens:
     task-scoped (see ``_request_session_owner``)."""
     session_token = _request_session.set(session)
     owner_token: Optional[Token[Optional["asyncio.Task[Any]"]]] = None
-    try:
+    # No running loop is not fatal: reuse just won't match.
+    with contextlib.suppress(RuntimeError):
         owner_token = _request_session_owner.set(asyncio.current_task())
-    except Exception:  # no running loop is not fatal; reuse just won't match
-        pass
     return session_token, owner_token
 
 
@@ -774,6 +772,46 @@ sync_session_factory = sync_sessionmaker(
 )
 
 
+def _ensure_sqlite_file(sqlite_db_path: str) -> None:
+    """Create the SQLite file, and its folder, when missing. Blocking file I/O:
+    init_db runs it in a worker thread."""
+    db_path = sqlite_db_path
+    # Get absolute path if relative
+    if not os.path.isabs(db_path):
+        db_path = os.path.abspath(db_path)
+
+    logger.info("Database path: %s", db_path)
+
+    # Create directory if it doesn't exist
+    db_dir = os.path.dirname(db_path)
+    if db_dir and not os.path.exists(db_dir):
+        logger.info("Creating database directory: %s", db_dir)
+        os.makedirs(db_dir, exist_ok=True)
+
+    # Create empty database file if it doesn't exist, and initialize it as SQLite
+    if not os.path.exists(db_path):
+        logger.info("Creating new SQLite database file: %s", db_path)
+        with open(db_path, "w"):
+            pass
+        sqlite3.connect(db_path).close()
+        logger.info("Empty database file created at %s", db_path)
+
+
+def _sqlite_table_names(sqlite_db_path: str) -> Optional[list[str]]:
+    """Names of the tables in the SQLite file, or None when it is missing or empty.
+    Blocking: init_db runs it in a worker thread."""
+    db_path = os.path.abspath(sqlite_db_path)
+    if not os.path.exists(db_path) or os.path.getsize(db_path) == 0:
+        return None
+    conn = sqlite3.connect(db_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
+        return [row[0] for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
 # Database initialization
 async def init_db() -> None:
     """Initialize database tables if they don't exist."""
@@ -835,7 +873,7 @@ async def init_db() -> None:
 
                 try:
                     # Create the database
-                    await admin_conn.execute(f'CREATE DATABASE "{db_name}"')
+                    await admin_conn.execute(_create_database_sql(db_name))
                     logger.info(f"Database '{db_name}' created successfully")
                 except asyncpg.DuplicateDatabaseError:
                     logger.info(f"Database '{db_name}' already exists")
@@ -845,36 +883,9 @@ async def init_db() -> None:
                 finally:
                     await admin_conn.close()
 
-        # For SQLite, ensure database file exists
+        # For SQLite, ensure database file exists (blocking file I/O: off the loop)
         if str(settings.DATABASE_URI).startswith("sqlite"):
-            db_path = sqlite_db_path
-
-            # Get absolute path if relative
-            if not os.path.isabs(db_path):
-                # If it's a relative path, make it absolute from current directory
-                db_path = os.path.abspath(db_path)
-
-            logger.info(f"Database path: {db_path}")
-
-            # Create directory if it doesn't exist
-            db_dir = os.path.dirname(db_path)
-            if db_dir and not os.path.exists(db_dir):
-                logger.info(f"Creating database directory: {db_dir}")
-                os.makedirs(db_dir, exist_ok=True)
-
-            # Create empty database file if it doesn't exist
-            if not os.path.exists(db_path):
-                logger.info(f"Creating new SQLite database file: {db_path}")
-                # Create the file and initialize it
-                with open(db_path, "w"):
-                    pass  # Create empty file
-
-                # Initialize it as a sqlite database
-                import sqlite3
-
-                sqlite_conn = sqlite3.connect(db_path)
-                sqlite_conn.close()
-                logger.info(f"Empty database file created at {db_path}")
+            await asyncio.to_thread(_ensure_sqlite_file, sqlite_db_path)
 
         # Create all tables in a completely separate, isolated transaction
         logger.info("Creating database tables...")
@@ -883,18 +894,11 @@ async def init_db() -> None:
         tables_exist = False
         if str(settings.DATABASE_URI).startswith("sqlite"):
             try:
-                import sqlite3
+                tables = await asyncio.to_thread(_sqlite_table_names, sqlite_db_path)
 
-                sqlite_conn = sqlite3.connect(os.path.abspath(sqlite_db_path))
-                cursor = sqlite_conn.cursor()
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-                tables = cursor.fetchall()
-                sqlite_conn.close()
-
-                if len(tables) > 1:  # SQLite has a sqlite_master table by default
-                    logger.info(
-                        f"Tables already exist: {', '.join([t[0] for t in tables])}"
-                    )
+                # SQLite has a sqlite_master table by default
+                if tables and len(tables) > 1:
+                    logger.info("Tables already exist: %s", ", ".join(tables))
                     tables_exist = True
             except Exception as e:
                 logger.error(f"Error checking existing tables: {e}")
@@ -979,32 +983,23 @@ async def init_db() -> None:
 
         # Verify tables were created for SQLite
         if str(settings.DATABASE_URI).startswith("sqlite"):
-
-            import sqlite3
-
             try:
-                db_path_to_check = os.path.abspath(sqlite_db_path)
-                logger.info(f"Verifying tables in: {db_path_to_check}")
+                logger.info("Verifying tables in: %s", sqlite_db_path)
+                tables = await asyncio.to_thread(_sqlite_table_names, sqlite_db_path)
 
-                if (
-                    os.path.exists(db_path_to_check)
-                    and os.path.getsize(db_path_to_check) > 0
-                ):
-                    sqlite_conn = sqlite3.connect(db_path_to_check)
-                    cursor = sqlite_conn.cursor()
-                    cursor.execute("SELECT name FROM sqlite_master WHERE type='table';")
-                    tables = cursor.fetchall()
-                    sqlite_conn.close()
-
+                if tables is not None:
                     table_count = len(tables)
                     logger.info(
-                        f"Verified {table_count} tables in database: {', '.join([t[0] for t in tables])}"
+                        "Verified %s tables in database: %s",
+                        table_count,
+                        ", ".join(tables),
                     )
                     if table_count == 0:
                         logger.error("No tables were created in the database!")
                 else:
                     logger.error(
-                        f"Database file not found or empty after initialization: {db_path_to_check}"
+                        "Database file not found or empty after initialization: %s",
+                        sqlite_db_path,
                     )
             except Exception as e:
                 logger.error(f"Error verifying tables: {e}")
@@ -1057,26 +1052,14 @@ async def dispose_engines() -> None:
     switch between database backends (SQLite/PG <-> Lakebase).
     """
     try:
-        engines = []
-        try:
-            engines.append(engine)
-        except Exception:
-            pass
-        try:
-            if "pooled_engine" in globals():
-                engines.append(pooled_engine)
-        except Exception:
-            pass
-        try:
-            if "nullpool_engine" in globals():
-                engines.append(nullpool_engine)
-        except Exception:
-            pass
-        try:
-            if _isolated_sqlite_engine is not None:
-                engines.append(_isolated_sqlite_engine)
-        except Exception:
-            pass
+        # The pooled, nullpool and isolated SQLite engines are optional names.
+        candidates = [
+            engine,
+            globals().get("pooled_engine"),
+            globals().get("nullpool_engine"),
+            _isolated_sqlite_engine,
+        ]
+        engines = [eng for eng in candidates if eng is not None]
 
         # De-duplicate in case some references are the same (e.g., SQLite)
         seen = set()

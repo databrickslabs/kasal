@@ -159,7 +159,8 @@ def run_async_with_context(
 
     async def _driver() -> _T:
         task = asyncio.current_task()
-        assert task is not None
+        if task is None:
+            raise RuntimeError("the bridge driver must run inside a task")
         if not handle.attach(asyncio.get_running_loop(), task):
             close = getattr(coro, "close", None)
             if close is not None:  # timed out before it started: never run it

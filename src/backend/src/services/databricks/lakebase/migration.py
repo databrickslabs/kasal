@@ -5,9 +5,9 @@ This service extracts data migration logic from LakebaseService into a dedicated
 reusable component following the repository pattern and service architecture.
 """
 
+import contextlib
 import json
 import logging
-import re
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -19,24 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from src.core.base_service import BaseService
 from src.core.databricks_app import database_schema
 from src.db.base import Base
+from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 logger = logging.getLogger(__name__)
-
-# --- SQL injection prevention helpers ---
-_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-def _validate_identifier(name: str, kind: str = "identifier") -> str:
-    """Validate a SQL identifier (schema name, table name) to prevent injection.
-
-    Only allows simple identifiers matching ``^[A-Za-z_][A-Za-z0-9_]*$``.
-
-    Raises:
-        ValueError: If the name does not match the safe pattern.
-    """
-    if not name or not _SAFE_IDENTIFIER_RE.fullmatch(name):
-        raise ValueError(f"Invalid SQL {kind}: {name!r}")
-    return name
 
 
 def _quoted_identifiers(names: List[str]) -> str:
@@ -694,12 +679,11 @@ class LakebaseMigrationService(BaseService):
                         elif isinstance(value, (dict, list)):
                             row_dict[col] = json.dumps(value)
                     elif col in datetime_columns and isinstance(value, str):
-                        try:
+                        # A value that is not ISO 8601 stays a string.
+                        with contextlib.suppress(ValueError):
                             row_dict[col] = datetime.fromisoformat(
                                 value.replace("Z", "+00:00")
                             )
-                        except Exception:
-                            pass
                     elif col in boolean_columns and isinstance(value, int):
                         row_dict[col] = bool(value)
                 converted_rows.append(row_dict)
@@ -876,10 +860,8 @@ class LakebaseMigrationService(BaseService):
                     except Exception as e:
                         logger.warning(f"  ⚠ Could not reset sequence {seq_name}: {e}")
                         results.append((seq_name, False, str(e)))
-                        try:
+                        with contextlib.suppress(Exception):
                             conn.rollback()
-                        except Exception:
-                            pass
 
         except Exception as e:
             logger.error(f"Error resetting sequences: {e}")

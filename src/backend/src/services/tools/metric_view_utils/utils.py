@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import contextvars
 import json
 import re
@@ -38,14 +39,13 @@ def run_async(coro: Coroutine[Any, Any, _T]) -> _T:
         try:
             return await coro
         finally:
-            try:
+            # Best-effort: a failed dispose must not fail the run.
+            with contextlib.suppress(Exception):
                 from src.db.lakebase_session import (
                     dispose_thread_local_lakebase_factory,
                 )
 
                 await dispose_thread_local_lakebase_factory()
-            except Exception:
-                pass
 
     if loop and loop.is_running():
         ctx = contextvars.copy_context()

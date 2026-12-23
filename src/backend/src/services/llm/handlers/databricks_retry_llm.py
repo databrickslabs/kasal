@@ -135,8 +135,8 @@ async def _with_lakebase_release(coro: Awaitable[_T]) -> _T:
             from src.db.lakebase_session import dispose_thread_local_lakebase_factory
 
             await dispose_thread_local_lakebase_factory()
-        except Exception:  # noqa: BLE001 — teardown must never fail the call
-            pass
+        except Exception as dispose_err:  # noqa: BLE001
+            logger.debug("Lakebase dispose failed: %s", dispose_err)
 
 
 #: Upper bound on one LLM call made from sync code. Generous: a long completion
@@ -249,8 +249,8 @@ class DatabricksRetryLLM(LLM):
             ctx = UserContext.get_group_context()
             if ctx and hasattr(ctx, "primary_group_id"):
                 self._group_id = ctx.primary_group_id
-        except Exception:
-            pass
+        except Exception as ctx_err:
+            logger.debug("Could not read group context for retry LLM: %s", ctx_err)
 
         # Model-fallback state. When a call fails with a model-swappable error
         # (context-window exceeded, fatal model 4xx, sustained rate limit) we
@@ -308,8 +308,8 @@ class DatabricksRetryLLM(LLM):
             current_window = (
                 LLM_CONTEXT_WINDOW_SIZES.get(getattr(self, "model", ""), 0) or 0
             )
-        except Exception:
-            pass
+        except Exception as window_err:
+            logger.debug("Context window lookup failed: %s", window_err)
         return select_fallback(
             candidates,
             current_window,
@@ -332,8 +332,8 @@ class DatabricksRetryLLM(LLM):
                 is_rate_limit=(reason == "rate_limit"),
                 method=method,
             )
-        except Exception:
-            pass
+        except Exception as fallback_trace_err:
+            logger.debug("Fallback retry trace not recorded: %s", fallback_trace_err)
 
     def _build_fallback_llm(
         self, candidate: "ModelCandidate"
@@ -392,8 +392,8 @@ class DatabricksRetryLLM(LLM):
         wrapper owns the chain and tracks what's been tried."""
         try:
             llm._fallback_candidates = []
-        except Exception:
-            pass
+        except Exception as clear_err:
+            logger.debug("Could not clear nested fallback candidates: %s", clear_err)
 
     # supports_function_calling() used to be overridden here to return True,
     # because litellm's registry reported None for Databricks-hosted models and
@@ -666,8 +666,8 @@ class DatabricksRetryLLM(LLM):
                         "kasal.retry.method": method,
                     },
                 )
-        except Exception:
-            pass  # tracing must never break the hot path
+        except Exception as summary_err:
+            logger.debug("Retry summary trace not recorded: %s", summary_err)
 
     @staticmethod
     def _sanitize_messages_for_databricks(messages: Any) -> Any:

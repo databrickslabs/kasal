@@ -9,6 +9,7 @@ This service handles:
 - Special handling for tables with vector columns (documentation_embeddings)
 """
 
+import contextlib
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -26,24 +27,9 @@ from src.services.databricks.lakebase.installation_guard import (
     SCHEMA_DROP_REFUSED,
     refuse_when_installation_managed,
 )
+from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 logger = logging.getLogger(__name__)
-
-# --- SQL injection prevention helpers ---
-_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-def _validate_identifier(name: str, kind: str = "identifier") -> str:
-    """Validate a SQL identifier (schema name, table name) to prevent injection.
-
-    Only allows simple identifiers matching ``^[A-Za-z_][A-Za-z0-9_]*$``.
-
-    Raises:
-        ValueError: If the name does not match the safe pattern.
-    """
-    if not name or not _SAFE_IDENTIFIER_RE.match(name):
-        raise ValueError(f"Invalid SQL {kind}: {name!r}")
-    return name
 
 
 def vector_column_tables() -> set[str]:
@@ -194,15 +180,14 @@ class LakebaseSchemaService(BaseService):
             # Handle schema recreation if requested
             if recreate:
                 refuse_when_installation_managed(SCHEMA_DROP_REFUSED)
-                try:
+                # The schema may not exist yet.
+                with contextlib.suppress(Exception):
                     async with engine.begin() as conn:
                         await conn.execute(
                             text(
                                 f"ALTER SCHEMA {database_schema()} OWNER TO {safe_role}"
                             )
                         )
-                except Exception:
-                    pass  # Schema may not exist yet
                 try:
                     async with engine.begin() as conn:
                         logger.info("Dropping existing kasal schema (if exists)...")
@@ -272,13 +257,12 @@ class LakebaseSchemaService(BaseService):
         """
         refuse_when_installation_managed(SCHEMA_DROP_REFUSED)
         safe_role = _quote_pg_role(user_email)
-        try:
+        # The schema may not exist yet.
+        with contextlib.suppress(Exception):
             with engine.begin() as conn:
                 conn.execute(
                     text(f"ALTER SCHEMA {database_schema()} OWNER TO {safe_role}")
                 )
-        except Exception:
-            pass  # Schema may not exist yet
         try:
             with engine.begin() as conn:
                 logger.info("Dropping existing kasal schema (if exists)...")

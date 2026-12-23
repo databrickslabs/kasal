@@ -68,9 +68,9 @@ class TemplateService:
                         }
                     )
                     existing_by_key[base_key] = created
-                except Exception:
-                    # If unique constraint or race, ignore; we'll pick up after
-                    pass
+                except Exception as exc:
+                    # A unique-constraint race: another request seeded the row first.
+                    logger.debug("Could not seed base template %s: %s", name, exc)
 
         # Rebuild all_templates from index to include any lazy inserts
         all_templates = list(existing_by_key.values())
@@ -232,8 +232,8 @@ class TemplateService:
                     }
                 )
                 return created
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Could not lazily seed template %s: %s", name, exc)
         return None
 
     async def create_template_with_group(

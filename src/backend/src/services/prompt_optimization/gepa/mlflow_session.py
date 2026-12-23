@@ -167,7 +167,8 @@ def mlflow_session(backend: MLflowBackend) -> Iterator[None]:
         # a SQL warehouse ID" (list_crew_evals 500s every poll). Set it for the
         # window and restore after.
         # Every databricks backend is built with its auth (see above).
-        assert backend.auth is not None
+        if backend.auth is None:
+            raise RuntimeError("databricks MLflow backend was built without auth")
         prev_wh = os.environ.get("MLFLOW_TRACING_SQL_WAREHOUSE_ID")
         if backend.warehouse_id:
             os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = str(backend.warehouse_id)
@@ -189,7 +190,8 @@ def mlflow_session(backend: MLflowBackend) -> Iterator[None]:
                     del os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"]
     else:
         # Every local backend is built with its server URL.
-        assert backend.uri is not None
+        if backend.uri is None:
+            raise RuntimeError("local MLflow backend was built without a server URI")
         try:
             mlflow.set_tracking_uri(backend.uri)
             try:

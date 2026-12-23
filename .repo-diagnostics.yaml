@@ -1,0 +1,18 @@
+# Paths the repository audit (repo-diagnostics `diagnose scan`) leaves out.
+# The report lists every glob applied here, so nothing is hidden from it.
+#
+# - tests/: SQL there is built against throwaway SQLite/Postgres fixtures, and
+#   test-only patterns (blocking calls in async tests, asserts) are not
+#   production risk. 60 of the 82 "SQL built from interpolated values"
+#   findings of the 2026-12-23 audit (commit 0e58eca) were here.
+# - migrations/: Alembic revisions interpolate table and index names from
+#   lists hard-coded in each revision; identifiers cannot be bound parameters.
+# - scripts/: operator-run maintenance and diagnostics, never served.
+#
+# The export template's scripts/ (src/backend/src/services/export/templates/
+# databricks_app/scripts/) ships inside customers' exported apps and stays in
+# the audit.
+exclude:
+  - "src/backend/tests/"
+  - "src/backend/migrations/"
+  - "src/backend/scripts/"

@@ -4,7 +4,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query
 
 from src.dependencies.providers import GroupContextDep, SessionDep
-from src.repositories.log_repository import LLMLogRepository
 from src.schemas.log import LLMLogResponse
 from src.services.execution.logs.llm_log_service import LLMLogService
 
@@ -24,7 +23,7 @@ def get_log_service(session: SessionDep) -> LLMLogService:
     Lives here rather than in core/dependencies because it names a concrete
     service, and core must not import services.
     """
-    return LLMLogService(LLMLogRepository(session))
+    return LLMLogService.create(session)
 
 
 @router.get("", response_model=List[LLMLogResponse])

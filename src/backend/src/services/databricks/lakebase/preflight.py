@@ -28,6 +28,7 @@ this check never drifts from what the app actually queries.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
@@ -281,10 +282,8 @@ async def preflight_via_service(
             async with engine.begin() as conn:
                 return await run_lakebase_preflight(conn)
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 await engine.dispose()
-            except Exception:  # noqa: BLE001
-                pass
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Lakebase preflight setup failed: {e}")
         return {

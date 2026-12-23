@@ -110,8 +110,10 @@ class DataProcessingCountGuardrail(BaseGuardrail):
                     repo.create_record_sync(che_number="CHE67890", processed=True)
                     try:
                         session.commit()
-                    except Exception:
-                        pass
+                    except Exception as commit_err:
+                        logger.warning(
+                            "Could not commit seeded test records: %s", commit_err
+                        )
                     total_count = repo.count_total_records_sync()
                     logger.info("Created table and test records via repository")
 

@@ -10,6 +10,7 @@ class-level ``@persist``. State is a dict (unstructured, auto-carries an
 """
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import uuid
@@ -152,10 +153,9 @@ class Flow(Generic[T]):
         if isinstance(state, dict):
             state.setdefault("id", str(uuid.uuid4()))
         elif not getattr(state, "id", None):
-            try:
+            # A slotted or frozen state object cannot take an id; carry on without.
+            with contextlib.suppress(Exception):
                 state.id = str(uuid.uuid4())
-            except Exception:
-                pass
         return state
 
     @property

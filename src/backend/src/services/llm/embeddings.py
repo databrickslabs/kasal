@@ -140,8 +140,11 @@ async def get_embeddings(
                             data = result.get("data", [])
                             try:
                                 data = sorted(data, key=lambda d: d.get("index", 0))
-                            except Exception:
-                                pass
+                            except Exception as sort_err:
+                                embedding_logger.debug(
+                                    "Could not sort embedding response by index: %s",
+                                    sort_err,
+                                )
                             if len(data) == len(batch):
                                 results.extend([d.get("embedding", d) for d in data])
                             else:

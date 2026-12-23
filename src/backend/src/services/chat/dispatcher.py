@@ -6,6 +6,7 @@ whether they want to generate an agent, task, or crew, then calling the appropri
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import re
@@ -951,16 +952,14 @@ Please analyze this message and provide your intent classification."""
         group_id = (
             getattr(group_context, "primary_group_id", None) if group_context else None
         ) or "__default__"
-        tools_hash = (
-            hashlib.md5(
-                ",".join(sorted(t["title"] for t in available_tools)).encode()
+        tools_hash = ""
+        if available_tools:
+            tool_titles = ",".join(sorted(t["title"] for t in available_tools))
+            tools_hash = hashlib.md5(
+                tool_titles.encode(), usedforsecurity=False
             ).hexdigest()[:8]
-            if available_tools
-            else ""
-        )
-        cache_key = hashlib.md5(
-            f"{message.strip().lower()}:{model}:{tools_hash}".encode()
-        ).hexdigest()
+        cache_material = f"{message.strip().lower()}:{model}:{tools_hash}".encode()
+        cache_key = hashlib.md5(cache_material, usedforsecurity=False).hexdigest()
         cached: Optional[Dict[str, Any]] = await intent_cache.get(group_id, cache_key)
         if cached is not None:
             logger.info(f"Intent cache hit for model {model}")
@@ -1246,12 +1245,10 @@ Please analyze this message and provide your intent classification."""
 
             # Try to log last active trace id for observability
             if mlflow_enabled:
-                try:
+                with contextlib.suppress(Exception):
                     trace_id = get_last_active_trace_id()
                     if trace_id:
                         logger.info(f"[Dispatcher] Active trace id: {trace_id}")
-                except Exception:
-                    pass
 
             intent_result = await detect_request_intent(
                 self,

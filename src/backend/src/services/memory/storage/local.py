@@ -28,6 +28,7 @@ import numpy as np
 
 from src.services.memory.engine import KIND_EPISODIC, MemoryRecord, ScopeInfo
 from src.services.memory.storage.adapter import embed_text
+from src.utils.sql_identifiers import validate_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,9 @@ class LocalStorageBackend:
         for column, ddl in _ADDED_COLUMNS:
             if column in existing:
                 continue
-            self._conn.execute(f"ALTER TABLE memories ADD COLUMN {column} {ddl}")
+            # Column and DDL come from _ADDED_COLUMNS; the name is checked anyway.
+            alter_sql = f"ALTER TABLE memories ADD COLUMN {validate_identifier(column, 'column name')} {ddl}"
+            self._conn.execute(alter_sql)
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories (kind)"
         )

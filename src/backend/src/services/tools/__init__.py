@@ -33,7 +33,6 @@ if TYPE_CHECKING:  # import-time only for type checkers, never at runtime
         register_mcp_adapter,
         stop_all_adapters,
         stop_mcp_adapter,
-        wrap_mcp_tool,
     )
     from .tool_factory import ToolFactory
 
@@ -42,7 +41,6 @@ _LAZY = {
     "register_mcp_adapter": ".mcp_handler",
     "stop_all_adapters": ".mcp_handler",
     "stop_mcp_adapter": ".mcp_handler",
-    "wrap_mcp_tool": ".mcp_handler",
 }
 
 
@@ -62,5 +60,4 @@ __all__ = [
     "register_mcp_adapter",
     "stop_all_adapters",
     "stop_mcp_adapter",
-    "wrap_mcp_tool",
 ]

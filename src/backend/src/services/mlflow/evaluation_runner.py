@@ -9,6 +9,7 @@ This module contains:
 - Helper functions for dataset building, trace discovery, and scorer configuration
 """
 
+import contextlib
 import os
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
@@ -167,8 +168,8 @@ class MLflowEvaluationRunner:
                         predictions="predictions",
                     )
                     mlflow.log_input(dataset=ds)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Could not log eval input dataset: %s", exc)
 
                 return {
                     "experiment_id": str(
@@ -272,8 +273,8 @@ class MLflowEvaluationRunner:
                 related_trace_ids = [
                     str(x) for x in df_sel.get("trace_id", []).tolist()
                 ]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not collect related trace ids: %s", exc)
 
         # Build records from trace rows
         try:
@@ -406,8 +407,8 @@ class MLflowEvaluationRunner:
                     mlflow.log_metric(
                         "overlap_jaccard_mean", float(sum(overlaps) / len(overlaps))
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not log overlap metric: %s", exc)
 
         except Exception as e:
             logger.warning(
@@ -420,13 +421,13 @@ class MLflowEvaluationRunner:
 
         try:
             mlflow.log_text(self.inputs_text or "", artifact_file="inputs.txt")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not log inputs artifact: %s", exc)
 
         try:
             mlflow.log_text(self.prediction_text or "", artifact_file="prediction.txt")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not log prediction artifact: %s", exc)
 
     def _experiment(self) -> str:
         """The configured experiment, else the per-teamspace fallback.
@@ -577,8 +578,8 @@ class MLflowEvaluationRunner:
                             isinstance(v, str) and v.strip()
                             for v in eval_df["references"].tolist()
                         )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not infer reference column: %s", exc)
 
             # Build scorers/metrics and run evaluate within the existing run
             try:
@@ -759,8 +760,8 @@ class MLflowEvaluationRunner:
                                 logger.info(
                                     f"[MLflowEvaluationRunner] Built {len(enriched_records)} enriched records from trace JSON"
                                 )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Could not enrich trace JSON: %s", exc)
 
                     # If we have trace objects, validate they contain request/response JSON strings
                     if trace_objects and not eval_data:
@@ -779,8 +780,8 @@ class MLflowEvaluationRunner:
                                     logger.debug(
                                         "[MLflowEvaluationRunner] Skipping trace without request JSON"
                                     )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Could not validate trace: %s", exc)
 
                         # Prefer record-based evaluation when enriched with contexts/references
                         prefer_records = bool(has_ctx_col or has_ref_col)
@@ -863,22 +864,20 @@ class MLflowEvaluationRunner:
                     if _exp and getattr(_exp, "name", None):
                         try:
                             mlflow.set_experiment(_exp.name)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
+                        except Exception as exc:
+                            logger.debug("Could not set MLflow experiment: %s", exc)
+                except Exception as exc:
+                    logger.debug("Could not look up source run experiment: %s", exc)
 
                 try:
                     ar = mlflow.active_run()
                     if ar and cast(Any, getattr(ar, "info", object())).run_id != run_id:
                         mlflow.end_run()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Could not end stale active run: %s", exc)
 
-                try:
+                with contextlib.suppress(Exception):
                     os.environ["MLFLOW_RUN_ID"] = run_id
-                except Exception:
-                    pass
 
                 with mlflow.start_run(run_id=run_id):
                     # Use MLflow 3.x GenAI evaluation API
@@ -905,8 +904,8 @@ class MLflowEvaluationRunner:
                             logger.info(
                                 f"[MLflowEvaluationRunner] Eval mode={from_types}, rows={len(eval_data)}"
                             )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Could not log eval mode summary: %s", exc)
 
                         with judging(self.judge_route):
                             eval_result = mlflow.genai.evaluate(**eval_kwargs)
@@ -934,8 +933,8 @@ class MLflowEvaluationRunner:
                                     "genai_judge_model": str(self.judge_model or ""),
                                 }
                             )
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.debug("Could not log eval run params: %s", exc)
 
                         # Log result table and compute means
                         if eval_result is not None:
@@ -979,21 +978,22 @@ class MLflowEvaluationRunner:
                                                 f"{metric_name}_mean", mean_val
                                             )
                                             agg_logged[f"{metric_name}_mean"] = mean_val
-                                        except Exception:
+                                        except Exception as exc:
+                                            logger.debug("Skip metric %s: %s", col, exc)
                                             continue
                                     try:
                                         if agg_logged:
                                             logger.info(
                                                 f"[MLflowEvaluationRunner] Judge metrics (means): {agg_logged}"
                                             )
-                                    except Exception:
-                                        pass
+                                    except Exception as exc:
+                                        logger.debug("Judge summary failed: %s", exc)
                                 except Exception as _agg_e:
                                     logger.warning(
                                         f"[MLflowEvaluationRunner] Failed to aggregate metrics: {_agg_e}"
                                     )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Could not finish metric aggregation: %s", exc)
 
             except Exception as e:
                 logger.warning(

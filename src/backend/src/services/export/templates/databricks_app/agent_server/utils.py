@@ -6,6 +6,7 @@ requesting user, and ``build_mcp_url`` turns a relative Databricks-managed MCP
 path into a fully-qualified URL.
 """
 
+import contextlib
 import logging
 from typing import Optional
 
@@ -31,7 +32,8 @@ def get_user_id(request: ResponsesAgentRequest) -> Optional[str]:
     the request thread — so call this from the async handler BEFORE offloading to
     ``asyncio.to_thread``. Falls back to a client-supplied ``user_id`` custom input.
     """
-    try:
+    # Off the request thread / with no context, the headers are unavailable.
+    with contextlib.suppress(Exception):
         # The same derivation the read routes use (agent_server.ownership), so
         # the user a conversation is claimed for on a turn is the user who may
         # read it back.
@@ -40,8 +42,6 @@ def get_user_id(request: ResponsesAgentRequest) -> Optional[str]:
         identity = identity_from_headers(get_request_headers() or {})
         if identity:
             return identity
-    except Exception:  # noqa: BLE001 — off the request thread / no context
-        pass
     if request.custom_inputs and isinstance(request.custom_inputs, dict):
         uid = request.custom_inputs.get("user_id")
         if uid:

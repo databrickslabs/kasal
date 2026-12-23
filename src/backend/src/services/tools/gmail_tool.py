@@ -314,8 +314,8 @@ class GmailTool(BaseTool):
             if raw[:2] == b"\x1f\x8b":  # gzip magic
                 try:
                     raw = gzip.decompress(raw)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Gmail body is not gzip after all: %s", exc)
             text = raw.decode("utf-8", errors="replace")
             if resp.status != 200:
                 raise RuntimeError(

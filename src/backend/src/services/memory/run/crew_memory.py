@@ -202,7 +202,8 @@ class CrewMemoryService:
 
         # Create hash and prefix with group_id for guaranteed tenant isolation
         crew_identifier_json = json.dumps(crew_identifier, sort_keys=True)
-        crew_hash = hashlib.md5(crew_identifier_json.encode()).hexdigest()[:8]
+        digest = hashlib.md5(crew_identifier_json.encode(), usedforsecurity=False)
+        crew_hash = digest.hexdigest()[:8]
         crew_id = f"{group_id}_crew_{crew_hash}"
 
         # Detailed logging
@@ -219,9 +220,7 @@ class CrewMemoryService:
             "  NOTE: run_name is NOT included - memory persists across runs with same crew structure"
         )
         logger.info(f"JSON for hashing (sorted): {crew_identifier_json}")
-        logger.info(
-            f"MD5 Hash: {hashlib.md5(crew_identifier_json.encode()).hexdigest()}"
-        )
+        logger.info(f"MD5 Hash: {digest.hexdigest()}")
         logger.info(f"Hash (first 8 chars): {crew_hash}")
         logger.info(f"Generated crew_id: {crew_id}")
         logger.info(
@@ -817,8 +816,8 @@ class CrewMemoryService:
                             setattr(storage, "trace_context", trace_ctx)
                     if hasattr(mem_obj, "trace_context"):
                         setattr(mem_obj, "trace_context", trace_ctx)
-                except Exception:
-                    pass
+                except Exception as tag_err:
+                    logger.debug("Could not tag memory trace context: %s", tag_err)
 
             # The unified Memory is stored on ``crew._memory``. There are no
             # per-type memories to attach to any more: the short-term /

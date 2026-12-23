@@ -256,7 +256,8 @@ async def initialize_resource_database() -> None:
         async with engine.begin() as connection:
             await initialize_app_keys(connection)
         session_factory = factory._session_factory
-        assert session_factory is not None  # create_engine() sets it or raises
+        if session_factory is None:
+            raise RuntimeError("Lakebase engine was created without a session factory")
         async_session_factory.activate_lakebase(session_factory)
         mark_lakebase_activated()
         # Keep the engine and refresh task in the factory used by normal reads.

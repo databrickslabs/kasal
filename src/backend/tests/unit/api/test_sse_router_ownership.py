@@ -110,9 +110,9 @@ class TestTheExecutionStreamNeedsAnOwner:
         req.headers.get = lambda key, default=None: None
         ctx = SimpleNamespace(group_ids=["ws-a"], primary_group_id="ws-a")
         repo = MagicMock()
-        repo.get_execution_by_job_id = AsyncMock(return_value=row)
+        repo.get_run_by_job_id = AsyncMock(return_value=row)
         with (
-            patch("src.api.sse_router.ExecutionHistoryRepository", return_value=repo),
+            patch("src.api.sse_router.ExecutionService", return_value=repo),
             patch("src.api.sse_router.event_stream_generator", return_value=iter([])),
         ):
             return await stream_execution_updates(

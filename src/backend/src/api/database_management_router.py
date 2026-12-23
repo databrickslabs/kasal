@@ -314,8 +314,8 @@ async def debug_permissions(
             auth = await get_auth_context()
             if auth:
                 databricks_host = auth.workspace_url
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Workspace host unavailable for diagnostics: %s", exc)
 
         if not app_name or not databricks_host:
             return {
@@ -469,8 +469,8 @@ async def debug_headers(
         auth = await get_auth_context()
         if auth:
             databricks_host_unified = auth.workspace_url
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Workspace host unavailable for diagnostics: %s", exc)
 
     return {
         "all_headers": all_headers,

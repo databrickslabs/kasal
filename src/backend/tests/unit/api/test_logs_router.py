@@ -311,36 +311,23 @@ class TestGetLogService:
     """Test cases for get_log_service factory."""
 
     def test_get_log_service_creates_singleton(self):
-        """Test that get_log_service creates a service instance with session."""
-        with patch("src.api.logs_router.LLMLogRepository") as mock_repo_class:
-            with patch("src.api.logs_router.LLMLogService") as mock_service_class:
-                mock_repo_instance = MagicMock()
-                mock_service_instance = MagicMock()
+        """The router asks the service to build itself; it never builds the
+        repository (routers do not import repositories)."""
+        with patch("src.api.logs_router.LLMLogService") as mock_service_class:
+            mock_service_instance = MagicMock()
+            mock_service_class.create.return_value = mock_service_instance
 
-                mock_repo_class.return_value = mock_repo_instance
-                mock_service_class.return_value = mock_service_instance
+            mock_session = MagicMock()
+            result = get_log_service(mock_session)
 
-                mock_session = MagicMock()
-                result = get_log_service(mock_session)
-
-                # Verify repository was created with session
-                mock_repo_class.assert_called_once_with(mock_session)
-
-                # Verify service was created with repository
-                mock_service_class.assert_called_once_with(mock_repo_instance)
-
-                assert result == mock_service_instance
+            mock_service_class.create.assert_called_once_with(mock_session)
+            assert result == mock_service_instance
 
     def test_get_log_service_returns_same_type(self):
-        """Test that get_log_service returns LLMLogService instance."""
-        # Mock the actual imports to avoid dependencies
-        mock_repo = MagicMock(spec=LLMLogRepository)
-        mock_service = MagicMock(spec=LLMLogService)
+        """The real factory wires a real repository on the request's session."""
+        mock_session = MagicMock()
+        result = get_log_service(mock_session)
 
-        with patch("src.api.logs_router.LLMLogRepository", return_value=mock_repo):
-            with patch("src.api.logs_router.LLMLogService", return_value=mock_service):
-                mock_session = MagicMock()
-                result = get_log_service(mock_session)
-
-                # Verify it returns the service instance
-                assert result == mock_service
+        assert isinstance(result, LLMLogService)
+        assert isinstance(result.repository, LLMLogRepository)
+        assert result.repository.session is mock_session

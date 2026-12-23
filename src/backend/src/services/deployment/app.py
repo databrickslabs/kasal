@@ -366,8 +366,8 @@ class CrewAppDeploymentService:
             client.database.get_database_instance(name=name)
             logger.info("Lakebase instance %s already exists; reusing", name)
             return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Lakebase instance %s lookup failed, creating: %s", name, exc)
         logger.info("Creating Lakebase instance %s (capacity=%s)", name, capacity)
         client.database.create_database_instance_and_wait(
             DatabaseInstance(name=name, capacity=capacity)
@@ -534,8 +534,8 @@ class CrewAppDeploymentService:
                     deployment_id,
                     message=f"App configured (resources: {res_summary})",
                 )
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Could not read back app %s resources: %s", app_name, exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("App configuration failed (continuing): %s", exc)
             self._set(deployment_id, message=f"App configuration warning: {exc}")
@@ -740,8 +740,8 @@ class CrewAppDeploymentService:
         app_url = None
         try:
             app_url = getattr(client.apps.get(name=app_name), "url", None)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not fetch app URL for %s: %s", app_name, exc)
         if not app_url:
             host = (getattr(client.config, "host", "") or "").rstrip("/")
             app_url = f"{host}#apps/{app_name}" if host else None

@@ -37,8 +37,9 @@ if TYPE_CHECKING:
 # ── SQL literal escaping (mirrors dax_translator._sql_str_literal; kept local to
 #    avoid a circular import — dax_translator imports THIS module) ──────────────
 def _lit(value: object) -> str:
-    """Safe single-quoted SQL string literal (doubles quotes, strips NULs)."""
-    s = str(value).replace("\x00", "")
+    """Safe single-quoted SQL string literal: backslashes then quotes doubled,
+    NULs stripped (Databricks SQL reads backslash escapes inside ``'...'``)."""
+    s = str(value).replace("\x00", "").replace("\\", "\\\\")
     return "'" + s.replace("'", "''") + "'"
 
 

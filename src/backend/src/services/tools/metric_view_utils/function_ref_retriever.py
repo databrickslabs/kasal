@@ -65,8 +65,8 @@ def _load_prefix_deep(base_keys: Iterable[str]) -> set[str]:
         try:
             with open(path, encoding="utf-8") as fh:
                 blocks += "\n".join(re.findall(r"```.*?```", fh.read(), re.DOTALL))
-        except Exception:  # noqa: BLE001
-            continue
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[FUNC_REF] prefix file unreadable (%s): %s", path, exc)
     return {k for k in base_keys if re.search(r"\b" + re.escape(k) + r"\b", blocks)}
 
 

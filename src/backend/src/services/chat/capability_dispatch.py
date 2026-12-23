@@ -227,7 +227,8 @@ async def route_and_dispatch(
         )
         return no_match("repeat", answer_here=True)
     # is_confident / continue_decision guarantee a named capability here.
-    assert decision.capability is not None
+    if decision.capability is None:
+        raise RuntimeError("Capability router confirmed a decision with no capability")
     publication = await publications.resolve_capability_for_group(
         group_ids, CHAT_PROTOCOL, decision.capability
     )

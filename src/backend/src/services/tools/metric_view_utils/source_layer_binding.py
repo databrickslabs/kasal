@@ -100,9 +100,13 @@ def source_layer_leaf_name(table_key: str, naming: str) -> str:
 
 
 def quote_uc_name(name: str) -> str:
-    """Back-quote each dotted part of a UC name (``a.b-c.d`` -> ``a``.``b-c``.``d``)."""
+    """Back-quote each dotted part of a UC name (``a.b-c.d`` -> ``a``.``b-c``.``d``).
+
+    A part that is already back-quoted keeps one pair; a backtick INSIDE a part is
+    doubled, so a name cannot close its own quotes in the DDL that runs.
+    """
     parts = [p for p in str(name).split(".") if p]
-    return ".".join(f"`{p.strip('`')}`" for p in parts)
+    return ".".join("`" + p.strip("`").replace("`", "``") + "`" for p in parts)
 
 
 def source_layer_ddl_name(catalog: str, schema: str, leaf: str) -> str:

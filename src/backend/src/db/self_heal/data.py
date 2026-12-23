@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.db.self_heal.dialect import _conn_is_sqlite
+from src.utils.sql_identifiers import validate_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -30,19 +31,19 @@ async def _disable_bi_specialist_crew_memory(conn: AsyncConnection) -> None:
     this change keep memory on. This self-heals them. Safe to run every startup —
     it only flips rows that are still True, scoped to the bi-specialist group."""
     is_sqlite = _conn_is_sqlite(conn)
-    # SQLite stores booleans as 0/1; Postgres uses true/false. exec_driver_sql
-    # with a literal keeps this dialect-agnostic enough for both.
-    true_val = "1" if is_sqlite else "true"
-    false_val = "0" if is_sqlite else "false"
     for table in ("crews", "agents"):
+        # The table name is used bare (it cannot be a bound parameter); the
+        # values are bound, so SQLAlchemy renders the booleans per dialect.
+        table = validate_identifier(table, "table name")
         if is_sqlite:
-            res = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+            table_info_sql = f"PRAGMA table_info({table})"
+            res = await conn.exec_driver_sql(table_info_sql)
             cols = {row[1] for row in res.fetchall()}
             if "memory" not in cols or "group_id" not in cols:
                 continue  # table/columns not present yet (fresh DB handled by seed)
-        await conn.exec_driver_sql(
-            f"UPDATE {table} SET memory = {false_val} "
-            f"WHERE group_id = 'bi-specialist' AND memory = {true_val}"  # table from a literal tuple; boolean literal from dialect — nosemgrep: tmp.databricks.sql-injection.fstring-where
+        update_sql = f"UPDATE {table} SET memory = :off WHERE group_id = :group AND memory = :on"  # table validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+        await conn.execute(
+            text(update_sql), {"off": False, "group": "bi-specialist", "on": True}
         )
     logger.info("Ensured bi-specialist crews/agents have memory disabled")
 

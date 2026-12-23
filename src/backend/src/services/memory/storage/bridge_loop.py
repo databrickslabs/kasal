@@ -18,7 +18,10 @@ import it — so retiring Vector Search would have taken the loop with it.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
+
+logger = logging.getLogger(__name__)
 
 _BRIDGE_LOOP: asyncio.AbstractEventLoop | None = None
 _BRIDGE_LOCK = threading.Lock()
@@ -79,14 +82,14 @@ def shutdown_bridge_loop(timeout: float = 10.0) -> None:
             )
 
             await dispose_thread_local_lakebase_factory()
-        except Exception:  # noqa: BLE001 — teardown must never raise
-            pass
+        except Exception as dispose_err:  # noqa: BLE001 — teardown must never raise
+            logger.debug("Memory bridge DB dispose failed: %s", dispose_err)
 
     try:
         asyncio.run_coroutine_threadsafe(_dispose(), loop).result(timeout=timeout)
-    except Exception:  # noqa: BLE001 — bridge may already be gone; never raise
-        pass
+    except Exception as shutdown_err:  # noqa: BLE001 — bridge may already be gone
+        logger.debug("Memory bridge teardown did not complete: %s", shutdown_err)
     try:
         loop.call_soon_threadsafe(loop.stop)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as stop_err:  # noqa: BLE001
+        logger.debug("Memory bridge loop stop failed: %s", stop_err)

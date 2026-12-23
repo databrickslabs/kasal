@@ -28,6 +28,7 @@ would let an automated consumer treat a degraded answer as a clean one.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any, Callable, Tuple  # Tuple documents the contract
 
 from src.core.logger import LoggerManager
@@ -91,15 +92,12 @@ def annotate_degraded(output: Any, reason: str) -> Any:
     """Mark an output degraded, in text and in structure."""
     raw = getattr(output, "raw", None)
     if isinstance(raw, str) and DEGRADED_MARKER not in raw:
-        try:
+        with contextlib.suppress(AttributeError, TypeError):
             object.__setattr__(output, "raw", f"{raw}\n\n{DEGRADED_MARKER}{reason}")
-        except Exception:  # noqa: BLE001
-            pass
     for attribute, value in (("degraded", True), ("degradation_reason", reason)):
-        try:
+        # The text marker above still carries the degradation if this fails.
+        with contextlib.suppress(AttributeError, TypeError):
             object.__setattr__(output, attribute, value)
-        except Exception:  # noqa: BLE001 — the text marker still carries it
-            pass
     return output
 
 

@@ -82,13 +82,17 @@ def discover_uc_functions(
                                     ),
                                 }
                             )
-                    except Exception:
+                    except Exception as e:
                         # Skip schemas we can't access
+                        print(
+                            f"Skipping schema {cat}.{schema.name}: {e}", file=sys.stderr
+                        )
                         continue
                     finally:
                         schemas_searched += 1
-            except Exception:
+            except Exception as e:
                 # Skip catalogs we can't access
+                print(f"Skipping catalog {cat}: {e}", file=sys.stderr)
                 continue
 
     except Exception as e:
@@ -169,13 +173,14 @@ def discover_uc_tables(
                                     "columns": columns,
                                 }
                             )
-                    except Exception:
+                    except Exception as e:
                         # Skip schemas we can't access
-                        pass
+                        print(f"Skipping schema {cat}.{sch}: {e}", file=sys.stderr)
                     finally:
                         schemas_searched += 1
-            except Exception:
+            except Exception as e:
                 # Skip catalogs we can't access
+                print(f"Skipping catalog {cat}: {e}", file=sys.stderr)
                 continue
 
     except Exception as e:
@@ -215,8 +220,9 @@ def discover_vector_search_indexes(w: WorkspaceClient) -> List[Dict[str, Any]]:
                             ),
                         }
                     )
-            except Exception:
+            except Exception as e:
                 # Skip endpoints we can't access
+                print(f"Skipping endpoint {endpoint.name}: {e}", file=sys.stderr)
                 continue
 
     except Exception as e:

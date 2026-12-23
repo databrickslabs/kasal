@@ -553,7 +553,7 @@ async def local_app(
     logs.mkdir(exist_ok=True, mode=_PRIVATE_DIR)  # made by this run, in its folder
     if database.is_file():  # left by an earlier version, or copied in
         try:
-            database.chmod(_PRIVATE_FILE)
+            await asyncio.to_thread(database.chmod, _PRIVATE_FILE)
         except OSError:
             pass
     backend = app_dir()

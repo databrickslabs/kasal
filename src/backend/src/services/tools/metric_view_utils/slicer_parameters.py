@@ -469,7 +469,8 @@ def _finish_grouping(
 ) -> set[str]:
     """A switch on the query's filters (``selection_grouping.settle``); returns the
     parameters its translation reads."""
-    assert cand.grouping is not None
+    if cand.grouping is None:
+        raise RuntimeError("a grouping candidate was settled without a grouping")
     settled = settle(
         cand.grouping,
         plan.register_test,

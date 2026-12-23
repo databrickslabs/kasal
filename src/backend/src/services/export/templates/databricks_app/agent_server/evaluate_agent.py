@@ -59,10 +59,11 @@ simulator = ConversationSimulator(
 
 # Get the invoke function that was registered via @invoke decorator in your agent
 invoke_fn = get_invoke_function()
-assert invoke_fn is not None, (
-    "No function registered with the `@invoke` decorator found."
-    "Ensure you have a function decorated with `@invoke()`."
-)
+if invoke_fn is None:
+    raise RuntimeError(
+        "No function registered with the `@invoke` decorator found. "
+        "Ensure you have a function decorated with `@invoke()`."
+    )
 
 # if invoke function is async, wrap it in a sync function.
 # The simulator may already be running an event loop, so we use nest_asyncio

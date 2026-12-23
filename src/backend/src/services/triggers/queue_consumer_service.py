@@ -448,8 +448,8 @@ class TriggerQueueConsumerService:
                 FlowService.require_execution_access(flow, group_context)
                 if flow and getattr(flow, "name", None):
                     return flow.name
-        except Exception:  # noqa: BLE001 — naming must never block dispatch
-            pass
+        except Exception as name_err:  # noqa: BLE001 — naming must never block dispatch
+            logger.debug("Could not resolve flow name for dispatch: %s", name_err)
         return f"Event {execution_type} {job_id[:8]}"
 
     async def _build_config(

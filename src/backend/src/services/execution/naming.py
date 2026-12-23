@@ -169,8 +169,11 @@ class ExecutionNameService:
             try:
                 if self.log_service is not None:
                     await self.log_service.repository.session.rollback()
-            except Exception:
-                pass
+            except Exception as rollback_err:
+                logger.warning(
+                    "Session rollback after failed LLM log did not complete: %s",
+                    rollback_err,
+                )
 
     async def generate_execution_name(
         self,

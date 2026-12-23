@@ -43,6 +43,7 @@ clock then ends the turn with the "Truncated" partial answer instead.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import time
 from contextlib import contextmanager
@@ -119,10 +120,9 @@ def _restore(agent: Any) -> None:
     second task would start already past a deadline set for the first.
     """
     run = getattr(agent, RUN_DEADLINE_ATTR, None)
-    try:
+    # Never fail a run over bookkeeping.
+    with contextlib.suppress(AttributeError, TypeError):
         object.__setattr__(agent, "run_deadline", run)
-    except Exception:  # noqa: BLE001 — never fail a run over bookkeeping
-        pass
 
 
 @contextmanager

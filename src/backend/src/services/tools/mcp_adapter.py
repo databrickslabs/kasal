@@ -6,6 +6,7 @@ MCP client library with Databricks OAuth authentication.
 """
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -88,10 +89,9 @@ def _extract_error_summary(exc: Exception) -> str:
     # HTTP status from httpx / aiohttp / requests — include response body
     if hasattr(exc, "response") and hasattr(exc.response, "status_code"):
         body = ""
-        try:
+        # An unread or closed body: report the status without it.
+        with contextlib.suppress(Exception):
             body = exc.response.text[:500] if exc.response.text else ""
-        except Exception:
-            pass
         return f"HTTP {exc.response.status_code} - {exc}" + (
             f" | body: {body}" if body else ""
         )
@@ -124,15 +124,13 @@ def _log_exception_group(exc: Exception, context: str) -> None:
             )
             # Log HTTP response body for 4xx/5xx errors
             if hasattr(sub_exc, "response"):
-                try:
+                with contextlib.suppress(Exception):  # best-effort diagnostics
                     body = (
                         sub_exc.response.text[:500]
                         if sub_exc.response.text
                         else "(empty)"
                     )
                     logger.error(f"{context} sub-exception [{i}] response body: {body}")
-                except Exception:
-                    pass
             if hasattr(sub_exc, "__traceback__"):
                 tb = "".join(
                     traceback.format_exception(
@@ -886,10 +884,9 @@ class _PollSession:
             async with asyncio.timeout(adapter.timeout_seconds):
                 self._session = await _open()
         except BaseException:
-            try:
+            # Already failing: close quietly.
+            with contextlib.suppress(Exception):
                 await stack.aclose()
-            except Exception:  # noqa: BLE001 — already failing; close quietly
-                pass
             raise
         self._stack = stack
         return self

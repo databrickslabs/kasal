@@ -22,6 +22,7 @@ Lakeview Dashboard:
     pages.yaml         – page layout with widget specs (human-readable)
 """
 
+import contextlib
 import json
 import logging
 import re
@@ -574,9 +575,9 @@ class AnalyticsExportService:
                 space_dict.update(
                     {k: v for k, v in raw.items() if k != "serialized_space"}
                 )
-            except Exception:
+            except Exception as exc:
                 # Metadata enrichment is optional — proceed with what we have.
-                pass
+                logger.debug("Genie space metadata enrichment skipped: %s", exc)
         else:
             # Fallback: fetch from API with ?include_serialized_space=true.
             # Requires EDIT permission. If auth hangs, re-run the crew to get
@@ -608,11 +609,9 @@ class AnalyticsExportService:
 
         # ── workspace URL (already loaded by _load_config on app startup) ─────
         workspace_url: Optional[str] = None
-        try:
+        with contextlib.suppress(Exception):
             if _databricks_auth._workspace_host:
                 workspace_url = _databricks_auth._workspace_host.rstrip("/")
-        except Exception:
-            pass
         if not workspace_url:
             raise RuntimeError("No Databricks workspace URL configured")
 
@@ -631,12 +630,10 @@ class AnalyticsExportService:
                 from src.utils.user_context import UserContext
 
                 group_id: Optional[str] = None
-                try:
+                with contextlib.suppress(Exception):
                     ctx = UserContext.get_group_context()
                     if ctx and hasattr(ctx, "primary_group_id"):
                         group_id = ctx.primary_group_id
-                except Exception:
-                    pass
                 if group_id:
                     async with routed_scoped_session() as session:
                         svc = ApiKeysService(session, group_id=group_id)
@@ -651,8 +648,8 @@ class AnalyticsExportService:
                                 if pat:
                                     token = pat
                                     break
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Could not load a workspace token for export: %s", exc)
 
         headers: Dict[str, str] = {"Content-Type": "application/json"}
         if token:

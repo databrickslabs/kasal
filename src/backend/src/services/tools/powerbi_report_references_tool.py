@@ -416,8 +416,8 @@ class PowerBIReportReferencesTool(BaseTool):
                 f"Found {len(reports_to_analyze)} report(s) using dataset {dataset_id}"
             )
         else:
-            # Single report mode
-            assert report_id is not None
+            if report_id is None:  # single-report mode always has a report id
+                raise ValueError("report_id is required in single-report mode")
             reports_to_analyze.append(
                 {
                     "id": report_id,

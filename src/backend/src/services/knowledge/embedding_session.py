@@ -247,8 +247,8 @@ async def _assume_knowledge_role(session: AsyncSession, role: Optional[str]) -> 
         )
         try:
             await session.execute(text("ROLLBACK TO SAVEPOINT knowledge_set_role"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not roll back SET ROLE savepoint: %s", exc)
 
 
 @asynccontextmanager

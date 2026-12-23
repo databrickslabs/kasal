@@ -3,6 +3,7 @@ Repository for interacting with Databricks Unity Catalog Volumes using Workspace
 """
 
 import asyncio
+import contextlib
 import io
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Dict, Optional
@@ -651,16 +652,12 @@ class DatabricksVolumeRepository:
                             return _to_bytes(getattr(obj, "contents"))
                         # File-like
                         if hasattr(obj, "read"):
-                            try:
+                            with contextlib.suppress(Exception):
                                 return _to_bytes(obj.read())
-                            except Exception:
-                                pass
                         # Streaming API
                         if hasattr(obj, "iter_bytes"):
-                            try:
+                            with contextlib.suppress(Exception):
                                 return b"".join(obj.iter_bytes())
-                            except Exception:
-                                pass
                         # Generic iterable of chunks
                         try:
                             it = iter(obj)

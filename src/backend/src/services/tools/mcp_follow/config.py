@@ -23,6 +23,7 @@ Databricks Genie entries in the Connect-a-tool catalog ship exactly this as
 preset data — the engine itself knows no server by name.
 """
 
+import contextlib
 import json
 from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
@@ -60,12 +61,10 @@ def status_envelope(result: Any) -> Optional[dict]:
     for block in getattr(result, "content", None) or []:
         text = getattr(block, "text", None)
         if isinstance(text, str):
-            try:
+            with contextlib.suppress(ValueError):  # not JSON: try the next block
                 data = json.loads(text)
-            except Exception:
-                continue
-            if isinstance(data, dict) and "status" in data:
-                return data
+                if isinstance(data, dict) and "status" in data:
+                    return data
     return None
 
 

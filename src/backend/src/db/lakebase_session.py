@@ -12,6 +12,7 @@ Authentication for Lakebase memory operations:
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import threading
@@ -463,10 +464,9 @@ class LakebaseSessionFactory:
         try:
             # Dispose of old engine if exists
             if self._engine:
-                try:
+                # The engine may belong to a closed event loop.
+                with contextlib.suppress(Exception):
                     await self._engine.dispose()
-                except Exception:
-                    pass  # Engine may belong to a closed event loop
 
             # Cancel old refresh task if exists
             if self._refresh_task and not self._refresh_task.done():
@@ -618,7 +618,8 @@ class LakebaseSessionFactory:
         # progress") out of the context manager, crashing the whole request
         # teardown. Managing the close ourselves lets us degrade gracefully.
         # create_engine() above always sets it (or raises).
-        assert self._session_factory is not None
+        if self._session_factory is None:
+            raise RuntimeError("Lakebase engine was created without a session factory")
         session = self._session_factory()
         try:
             try:
@@ -698,10 +699,9 @@ class LakebaseSessionFactory:
             self._refresh_task = None
 
         if self._engine:
-            try:
+            # The engine may belong to a closed event loop.
+            with contextlib.suppress(Exception):
                 await self._engine.dispose()
-            except Exception:
-                pass  # Engine may belong to a closed event loop
             self._engine = None
             self._session_factory = None
             self._engine_loop_id = None
@@ -850,10 +850,8 @@ async def get_lakebase_session(
                     )
                 raise
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     await session.close()
-                except Exception:
-                    pass
         return
 
     # Main event loop: use global factory
@@ -884,10 +882,8 @@ async def get_lakebase_session(
                 logger.exception("Rollback failed after Lakebase transaction failure")
             raise
         finally:
-            try:
+            # Connection may already be closed or in a broken state (e.g. asyncpg
+            # InterfaceError during concurrent cleanup). Swallow it so it does not
+            # mask the original error.
+            with contextlib.suppress(Exception):
                 await session.close()
-            except Exception:
-                # Connection may already be closed or in a broken state
-                # (e.g. asyncpg InterfaceError during concurrent cleanup).
-                # Swallow to prevent masking the original error.
-                pass

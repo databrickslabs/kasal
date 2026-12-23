@@ -290,13 +290,11 @@ async def _discover_external_options(
     # from existing three-part registrations so a service can be re-homed
     # even when it lives outside the app's default catalog/schema.
     try:
-        from src.repositories.databricks_config_repository import (
-            DatabricksConfigRepository,
-        )
+        from src.services.databricks.workspace.service import DatabricksService
 
-        config = await DatabricksConfigRepository(session).get_active_config(
-            group_id=group_id
-        )
+        config = await DatabricksService(
+            session, group_id=group_id
+        ).get_active_config_record()
         catalog = getattr(config, "catalog", None) if config else None
         schema = getattr(config, "schema", None) if config else None
         if isinstance(catalog, str) and isinstance(schema, str):
@@ -305,10 +303,8 @@ async def _discover_external_options(
         logger.warning(f"Could not resolve configured MCP Service schema: {e}")
 
     try:
-        from src.repositories.mcp_repository import MCPServerRepository
-
-        registered = await MCPServerRepository(session).list_for_group_scope(group_id)
-        for server in registered:
+        registered = await MCPService(session).get_all_servers_effective(group_id)
+        for server in registered.servers:
             parent = _mcp_service_parent(server.name)
             if parent:
                 service_parents.append(parent)
@@ -584,9 +580,6 @@ async def list_function_mcp_schemas(
     ):
         raise ForbiddenError("Only admins can browse Databricks MCP servers")
 
-    from src.repositories.databricks_config_repository import (
-        DatabricksConfigRepository,
-    )
     from src.services.databricks.workspace.service import DatabricksService
     from src.utils.databricks_auth import (
         extract_user_token_from_request,
@@ -606,13 +599,10 @@ async def list_function_mcp_schemas(
     group_id = (
         getattr(group_context, "primary_group_id", None) if group_context else None
     )
-    config = await DatabricksConfigRepository(session).get_active_config(
-        group_id=group_id
-    )
+    service = DatabricksService(session, group_id=group_id, user_token=user_token)
+    config = await service.get_active_config_record()
     cfg_catalog = getattr(config, "catalog", None) if config else None
     cfg_schema = getattr(config, "schema", None) if config else None
-
-    service = DatabricksService(session, group_id=group_id, user_token=user_token)
 
     # Catalogs for the switcher — best-effort so the picker still works when the
     # caller cannot list the metastore.

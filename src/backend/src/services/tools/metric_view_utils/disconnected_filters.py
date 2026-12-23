@@ -170,7 +170,8 @@ class _Parser:
 
     def column(self, text: str) -> str:
         m = _COLUMN.match(text.strip())
-        assert m is not None
+        if m is None:
+            raise Refused(f"its filter reads {text.strip()}, not a plain column")
         table = (m.group(1) or "").replace("''", "'") or m.group(2)
         if _key(table) != _key(self.table):
             raise Refused(f"its filter reads {table}, another table")

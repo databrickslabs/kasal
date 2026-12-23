@@ -65,10 +65,10 @@ def rewrite(
                 (r for r in (total_refusal(c, model) for c in own) if r), ""
             )
             continue
+        paired = [(c, t) for c, t in zip(own, found) if t is not None]
         for call, total in sorted(
-            zip(own, found), key=lambda pair: pair[0].start(), reverse=True
+            paired, key=lambda pair: pair[0].start(), reverse=True
         ):
-            assert total is not None
             out = out[: call.start()] + f"MAX({view}[{total.name}])" + out[call.end() :]
             totals.append(total)
     return out, totals, refused

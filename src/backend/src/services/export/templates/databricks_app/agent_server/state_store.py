@@ -26,6 +26,7 @@ the app falls back to the old in-process behavior instead of failing a turn.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -235,10 +236,8 @@ class _PostgresBackend(_Backend):
         conn.autocommit = True
         self._conn = conn
         if old is not None:
-            try:
+            with contextlib.suppress(Exception):
                 old.close()
-            except Exception:  # noqa: BLE001
-                pass
 
     def _execute(self, sql: str, params: tuple = (), fetch: bool = False):
         # One retry through a reconnect: covers expired OAuth tokens and

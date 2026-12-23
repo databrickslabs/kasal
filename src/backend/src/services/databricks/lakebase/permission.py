@@ -16,10 +16,8 @@ from src.core.databricks_app import database_schema
 
 logger = logging.getLogger(__name__)
 
+
 # --- SQL injection prevention helpers ---
-_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
 def _quote_pg_role(identifier: str) -> str:
     """Safely quote a PostgreSQL role name.
 

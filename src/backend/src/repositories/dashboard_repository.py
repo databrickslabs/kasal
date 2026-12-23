@@ -8,6 +8,7 @@ Auth strategy (avoids the slow SPN token-refresh path):
   URL priority:    already-loaded _databricks_auth host → SDK Config host → None
 """
 
+import contextlib
 import logging
 import os
 from typing import Any, Dict, List, Optional
@@ -45,23 +46,19 @@ class DashboardRepository:
         Uses only already-loaded state or config-file reads.
         """
         # 1. Already-loaded internal config (set by _load_config earlier in process lifetime)
-        try:
+        with contextlib.suppress(Exception):
             from src.utils.databricks_auth import _databricks_auth
 
             if _databricks_auth._workspace_host:
                 return _databricks_auth._workspace_host.rstrip("/")
-        except Exception:
-            pass
 
         # 2. SDK Config — reads ~/.databrickscfg / env vars, no network call
-        try:
+        with contextlib.suppress(Exception):
             from databricks.sdk.config import Config
 
             sdk_cfg = Config()
             if sdk_cfg.host:
                 return sdk_cfg.host.rstrip("/")
-        except Exception:
-            pass
 
         # 3. Environment variable
         env_host = os.environ.get("DATABRICKS_HOST", "")

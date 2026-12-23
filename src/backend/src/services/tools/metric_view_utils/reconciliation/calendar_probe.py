@@ -205,7 +205,9 @@ def parse_probe_row(
 
 def describe_spec(executor: UcmvExecutor, view: str) -> Spec | None:
     """The parsed deployed definition of ``view``, or None when it is not a metric view."""
-    df, err = executor.execute(f"DESCRIBE TABLE EXTENDED {_quoted(view)} AS JSON")
+    # Databricks SQL quotes names with backticks: _quoted doubles any backtick.
+    describe_sql = f"DESCRIBE TABLE EXTENDED {_quoted(view)} AS JSON"
+    df, err = executor.execute(describe_sql)
     if df is None or df.empty:
         raise RuntimeError(f"DESCRIBE returned no row: {err}")
     doc = json.loads(str(df.iloc[0, 0]))

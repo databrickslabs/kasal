@@ -259,8 +259,8 @@ Rules:
                 try:
                     extracted: dict = json.loads(match.group())
                     return extracted
-                except Exception:
-                    pass
+                except json.JSONDecodeError as exc:
+                    logger.debug("LLM output held no readable JSON object: %s", exc)
         return {}
 
     # ──────────────────────────────────────────────────────────────────────────

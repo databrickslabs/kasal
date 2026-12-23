@@ -1,3 +1,4 @@
+import contextlib
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Type, TypeVar, Union, cast, overload
 
@@ -28,10 +29,9 @@ def _attach_similarity(row: Any, similarity: Optional[float]) -> None:
     """Record how close this row was to the query, when it is known."""
     if similarity is None:
         return
-    try:
+    # A score is never worth failing a search.
+    with contextlib.suppress(Exception):
         setattr(row, SIMILARITY_ATTR, float(similarity))
-    except Exception:  # noqa: BLE001 — a score is never worth failing a search
-        pass
 
 
 class DocumentationEmbeddingRepository(BaseRepository[E, int]):

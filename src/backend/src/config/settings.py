@@ -63,6 +63,16 @@ class _DotEnvSource(_OnlyEnvFields, DotEnvSettingsSource):
     pass
 
 
+def _bind_host() -> str:
+    """``KASAL_BIND_HOST``; else every interface inside Databricks Apps (the
+    platform proxy must reach the app), else loopback. The same rule as
+    ``src/entrypoint.py`` and ``run.sh``."""
+    explicit = os.getenv("KASAL_BIND_HOST", "").strip()
+    if explicit:
+        return explicit
+    return "0.0.0.0" if os.getenv("DATABRICKS_APP_NAME") else "127.0.0.1"
+
+
 class Settings(BaseSettings):
     PROJECT_NAME: ClassVar[str] = "Modern Backend"
     PROJECT_DESCRIPTION: ClassVar[str] = (
@@ -170,7 +180,7 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = os.getenv("KASAL_LOG_LEVEL", "INFO")
 
     # Server settings (``python -m src.main`` only; run.sh and Apps run uvicorn).
-    SERVER_HOST: ClassVar[str] = "0.0.0.0"
+    SERVER_HOST: ClassVar[str] = _bind_host()
     SERVER_PORT: ClassVar[int] = 8000
     DEBUG_MODE: bool = False
 

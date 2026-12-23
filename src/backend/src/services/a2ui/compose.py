@@ -19,6 +19,7 @@ self-contained export):
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -429,12 +430,10 @@ def extract_json(raw: str) -> Optional[Dict[str, Any]]:
     if not cand:
         return None
     for text in (cand, _repair_brackets(cand)):
-        try:
+        with contextlib.suppress(Exception):  # an unparseable candidate: try the next
             parsed = json.loads(text)
-        except Exception:  # noqa: BLE001
-            continue
-        if isinstance(parsed, dict):
-            return parsed
+            if isinstance(parsed, dict):
+                return parsed
     return None
 
 
@@ -953,8 +952,8 @@ def compose_a2ui(
         on a half-drawn surface forever."""
         try:
             stream.final(surface)
-        except Exception:  # noqa: BLE001 — reporting must not fail composition
-            pass
+        except Exception as exc:  # noqa: BLE001 — reporting must not fail composition
+            logger.warning("Could not report the final surface: %s", exc)
         return surface
 
     if not enabled:

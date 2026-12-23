@@ -18,6 +18,7 @@ orphaned principal can no longer be altered.
 
 import logging
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -173,9 +174,14 @@ def _socket(host: str, port: int = 5432, timeout: float = 30) -> socket.socket:
     try:
         return socket.create_connection((host, port), timeout)
     except socket.gaierror:
-        out = subprocess.run(
-            ["dig", "+short", host], capture_output=True, text=True, check=False
-        ).stdout.split()
+        dig = shutil.which("dig")  # without dig there is no fallback: the error stands
+        out = (
+            subprocess.run(
+                [dig, "+short", host], capture_output=True, text=True, check=False
+            ).stdout.split()
+            if dig
+            else []
+        )
         addresses = [line for line in out if _IPV4.fullmatch(line)]
         if not addresses:
             raise

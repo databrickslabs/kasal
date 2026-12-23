@@ -150,7 +150,7 @@ async def flush_and_stop_writers(async_logger: Optional[logging.Logger] = None) 
             from src.services.execution.logs.writer_task import LogWriterTask
 
             await LogWriterTask.stop_writer()
-        except Exception:
-            pass
-    except Exception:
-        pass
+        except Exception as exc:
+            logger.debug("Could not stop LogWriterTask: %s", exc)
+    except Exception as exc:
+        logger.debug("Could not drain trace queue before flush: %s", exc)

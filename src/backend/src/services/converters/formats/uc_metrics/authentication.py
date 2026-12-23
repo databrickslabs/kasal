@@ -200,6 +200,7 @@ class DatabricksAuthService:
                     "scope": "all-apis",  # Databricks scope for all APIs
                 },
                 auth=(client_id, client_secret),
+                timeout=30,
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
 

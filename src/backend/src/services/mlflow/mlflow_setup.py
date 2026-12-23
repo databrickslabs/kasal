@@ -778,8 +778,8 @@ async def configure_mlflow_in_subprocess(
                 )
             else:
                 alog.info("[SUBPROCESS] MLflow tracing enabled")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not read MLflow tracing state: %s", exc)
 
         # -------------------------------------------------------
         # 8. Autologs via mlflow_integration.py
@@ -872,8 +872,8 @@ async def configure_mlflow_in_subprocess(
                         alog.info(
                             f"[SUBPROCESS] - Last active trace id (pre-call): {get_last()}"
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Could not read pre-call trace id: %s", exc)
 
                 # Execute with manual nested span as fallback
                 result = None
@@ -886,8 +886,8 @@ async def configure_mlflow_in_subprocess(
                             try:
                                 _span.set_attribute("model", model)
                                 _span.set_attribute("mlflow_span_fallback", True)
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.debug("Could not set span attr: %s", exc)
                             result = original_completion(*args, **kwargs)
                     except Exception as _span_err:
                         if (
@@ -923,8 +923,8 @@ async def configure_mlflow_in_subprocess(
                         alog.info(
                             f"[SUBPROCESS] - Last active trace id (post-call): {get_last()}"
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Could not read post-call trace id: %s", exc)
 
                 # Log response details
                 try:
@@ -1344,8 +1344,8 @@ def execute_with_mlflow_trace(
         if outputs and root_span is not None and hasattr(root_span, "set_outputs"):
             try:
                 root_span.set_outputs(outputs)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not set root span outputs: %s", exc)
 
         return result
 
@@ -1413,8 +1413,8 @@ async def execute_with_mlflow_trace_async(
         if outputs and root_span is not None and hasattr(root_span, "set_outputs"):
             try:
                 root_span.set_outputs(outputs)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not set root span outputs: %s", exc)
         return result
 
 

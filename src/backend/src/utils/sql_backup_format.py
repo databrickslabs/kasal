@@ -6,7 +6,7 @@ statement in the file verbatim, so anyone able to write to that volume could run
 arbitrary SQL as the app's database role the next time an admin restored. It now
 accepts exactly the shapes ``create_postgres_backup`` writes:
 
-* ``SET <one of the dump's settings> = <value>``
+* the six ``SET`` lines of the dump's header, with exactly the values it writes
 * ``ALTER TABLE <t> DISABLE|ENABLE TRIGGER ALL``
 * ``DELETE FROM <t>``
 * ``INSERT INTO <t> (<cols>) VALUES (<v>, ...)`` — each value ``NULL``,
@@ -30,16 +30,21 @@ from typing import Optional
 __all__ = ["BackupFormatError", "RestoreStatement", "restore_statements"]
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
-_SETTINGS = (
-    "statement_timeout",
-    "lock_timeout",
-    "client_encoding",
-    "standard_conforming_strings",
-    "check_function_bodies",
-    "client_min_messages",
-)
-_SET = re.compile(
-    rf"SET (?:{'|'.join(_SETTINGS)}) = (?:'[A-Za-z0-9_-]*'|[A-Za-z0-9_]+)", re.I
+#: The header ``create_postgres_backup`` writes, value for value (compared
+#: without case or spacing). Any other value is refused: in particular
+#: ``standard_conforming_strings = off`` would make PostgreSQL read the rest of
+#: the file with backslash escapes while this module lexes it with standard
+#: ones, so an INSERT this module sees as one string literal could carry a
+#: subquery; a different ``client_encoding`` changes the lexing too.
+_SET_STATEMENTS = frozenset(
+    {
+        "set statement_timeout = 0",
+        "set lock_timeout = 0",
+        "set client_encoding = 'utf8'",
+        "set standard_conforming_strings = on",
+        "set check_function_bodies = false",
+        "set client_min_messages = warning",
+    }
 )
 _TRIGGERS = re.compile(rf"ALTER TABLE ({_IDENT}) (?:DISABLE|ENABLE) TRIGGER ALL", re.I)
 _DELETE = re.compile(rf"DELETE FROM ({_IDENT})", re.I)
@@ -114,8 +119,12 @@ def _value_count(values: str) -> Optional[int]:
         pos += 2
 
 
+def _is_header_set(stmt: str) -> bool:
+    return " ".join(stmt.split()).lower() in _SET_STATEMENTS
+
+
 def _classify(stmt: str) -> Optional[RestoreStatement]:
-    if _SET.fullmatch(stmt) or _TRIGGERS.fullmatch(stmt) or _DELETE.fullmatch(stmt):
+    if _is_header_set(stmt) or _TRIGGERS.fullmatch(stmt) or _DELETE.fullmatch(stmt):
         return RestoreStatement(stmt)
     insert = _INSERT.fullmatch(stmt)
     if insert and _value_count(insert[3]) == len(insert[2].split(", ")):

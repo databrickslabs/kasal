@@ -116,8 +116,8 @@ async def _endpoint_reachable(url: str) -> bool:
             writer.close()
             try:
                 await writer.wait_closed()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as close_err:  # noqa: BLE001
+                logger.debug("Endpoint writer close failed: %s", close_err)
 
     await endpoint_health_cache.set("__default__", cache_key, reachable)
     if not reachable:

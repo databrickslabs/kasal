@@ -103,8 +103,11 @@ class RunTraceWriter:
                     # the next persist reopens a fresh one.
                     try:
                         await session.rollback()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as rollback_err:  # noqa: BLE001
+                        logger.debug(
+                            "[light_agent] trace connection rollback failed: %s",
+                            rollback_err,
+                        )
                     await self.close()
                     raise
             logger.debug(

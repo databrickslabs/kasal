@@ -71,6 +71,50 @@ class TestBackupFormat:
         with pytest.raises(BackupFormatError):
             restore_statements(DUMP + stmt)
 
+    def test_the_exporters_whole_header_is_accepted(self):
+        header = (
+            "SET statement_timeout = 0;\n"
+            "SET lock_timeout = 0;\n"
+            "SET client_encoding = 'UTF8';\n"
+            "SET standard_conforming_strings = on;\n"
+            "SET check_function_bodies = false;\n"
+            "SET client_min_messages = warning;\n"
+        )
+        assert len(restore_statements(header)) == 6
+
+    @pytest.mark.parametrize(
+        "stmt",
+        [
+            "SET standard_conforming_strings = off;",
+            "SET client_encoding = 'SQL_ASCII';",
+            "SET statement_timeout = 600000;",
+        ],
+    )
+    def test_a_setting_the_exporter_never_writes_is_refused(self, stmt):
+        with pytest.raises(BackupFormatError):
+            restore_statements(DUMP + stmt)
+
+    def test_switching_string_lexing_cannot_smuggle_a_subquery(self):
+        r"""With standard_conforming_strings off, PostgreSQL reads ``\'`` as an
+        escaped quote, so this INSERT (one string literal under the standard
+        rules this module checks with) would evaluate the subquery."""
+        smuggled = (
+            "SET standard_conforming_strings = off;\n"
+            "INSERT INTO agents (id) VALUES "
+            r"('a\'' || (SELECT secret FROM apikeys LIMIT 1) || ''');"
+        )
+        with pytest.raises(BackupFormatError):
+            restore_statements(DUMP + smuggled)
+
+    def test_the_smuggled_insert_alone_reads_as_one_literal(self):
+        r"""The INSERT by itself passes: under standard lexing it IS one value.
+        The SET line is what made it dangerous, which is why that is refused."""
+        insert = (
+            "INSERT INTO agents (id) VALUES "
+            r"('a\'' || (SELECT secret FROM apikeys LIMIT 1) || ''');"
+        )
+        assert restore_statements(DUMP + insert)[-1].insert_table == "agents"
+
 
 def _repository(content: bytes):
     session = MagicMock()
@@ -106,6 +150,24 @@ class TestRestore:
         assert result["success"] is False
         session.execute.assert_not_called()
         session.commit.assert_not_called()
+
+    def test_a_colon_word_inside_a_value_is_data_not_a_bind_parameter(self):
+        """text() reads ``:word`` as a bind parameter even inside a quoted value,
+        so compact JSON or prose such as ``note :see`` failed the restore."""
+        from sqlalchemy.dialects import postgresql
+
+        dump = DUMP.replace(
+            "-- End of backup",
+            "INSERT INTO agents (id, path, note) VALUES "
+            "(3, 'note :see this', '{\"n\":5}'::jsonb);\n\n-- End of backup",
+        )
+        repo, session = _repository(dump.encode())
+        result = _restore(repo)
+        assert result["success"] is True
+        clauses = [call.args[0] for call in session.execute.await_args_list]
+        assert all(not clause._bindparams for clause in clauses)
+        rendered = [str(c.compile(dialect=postgresql.dialect())) for c in clauses]
+        assert any("'note :see this', '{\"n\":5}'::jsonb" in sql for sql in rendered)
 
     def test_a_failing_statement_rolls_back_and_says_so(self):
         repo, session = _repository(DUMP.encode())

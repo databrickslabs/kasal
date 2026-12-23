@@ -6,10 +6,14 @@ mlflow. When mlflow is upgraded and one fails, re-check the bridge against the
 new internals before changing the test — a silent drift would send judge calls
 to LiteLLM with environment credentials, or nowhere.
 
-Pinned to mlflow 3.17: ``pyproject.toml`` requires ``>=3.17.2,<3.18`` because of
+Pinned to mlflow 3.18: ``pyproject.toml`` requires ``>=3.18.0,<3.19`` because of
 this bridge, and the version assertion below catches an environment that
 drifted from it. Widen both together, after re-checking the internals (re-checked
-for 3.17.2: every contract test below passed unchanged).
+for 3.17.2: every contract test below passed unchanged; re-checked for 3.18.0:
+``judges/adapters/utils.py``, ``judges/adapters/base_adapter.py`` and
+``judges/utils/invocation_utils.py`` are byte-identical to 3.17.2, and
+``evaluation/harness.py`` only regroups multi-turn session scoring by scorer —
+it still submits from the calling thread through ``self._pool.submit``).
 """
 
 import inspect
@@ -22,7 +26,7 @@ from src.services.prompt_optimization.gepa import reflection
 
 
 def test_installed_mlflow_is_the_reviewed_minor():
-    assert mlflow.__version__.startswith("3.17."), (
+    assert mlflow.__version__.startswith("3.18."), (
         f"mlflow {mlflow.__version__}: re-verify builtin_judges/bridge.py "
         "against this version's judge adapters, then update this pin"
     )

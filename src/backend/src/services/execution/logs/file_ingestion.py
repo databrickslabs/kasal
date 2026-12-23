@@ -1,8 +1,24 @@
 """Persist a process execution's matching file logs through the routed log service."""
 
+import asyncio
+import os
+from datetime import datetime
 from logging import Logger
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
+
+
+def _matching_lines(log_path: str, exec_id_short: str) -> Optional[List[str]]:
+    """The stripped lines of ``log_path`` that mention ``exec_id_short``, or None
+    when there is no such file.
+
+    Blocking file I/O over a log every run shares (it rotates at 10 MB), so the
+    caller runs it in a worker thread instead of on the event loop.
+    """
+    if not os.path.exists(log_path):
+        return None
+    with open(log_path, "r") as f:
+        return [line.strip() for line in f if exec_id_short in line]
 
 
 async def ingest_execution_log(
@@ -14,63 +30,35 @@ async def ingest_execution_log(
     logger: Logger,
     executor_name: str,
 ) -> None:
-    import os
-    from datetime import datetime
-
     # Resolve the configured file location
     log_dir: Optional[Union[str, Path]] = os.environ.get("LOG_DIR")
     if not log_dir:
         log_dir = default_log_dir
 
     log_path = os.path.join(log_dir, filename)
+    exec_id_short = execution_id[:8]  # Use short ID for matching
 
-    if not os.path.exists(log_path):
+    matching = await asyncio.to_thread(_matching_lines, log_path, exec_id_short)
+    if matching is None:
         logger.warning(f"{filename} file not found at {log_path}")
         return
 
-    # Extract logs for our execution ID
-    logs_to_write: List[Dict[str, Any]] = []
-    exec_id_short = execution_id[:8]  # Use short ID for matching
-
-    # First, add a header log entry to mark the start
-    logs_to_write.append(
+    group_id = (
+        getattr(group_context, "primary_group_id", None) if group_context else None
+    )
+    group_email = getattr(group_context, "group_email", None) if group_context else None
+    # A header entry marks the start, then this run's lines in file order.
+    header = f"[EXECUTION_START] ========== Execution {execution_id} Started =========="
+    logs_to_write: List[Dict[str, Any]] = [
         {
             "execution_id": execution_id,
-            "content": f"[EXECUTION_START] ========== Execution {execution_id} Started ==========",
+            "content": content,
             "timestamp": datetime.utcnow(),  # Use timezone-naive UTC datetime for database consistency
-            "group_id": (
-                getattr(group_context, "primary_group_id", None)
-                if group_context
-                else None
-            ),
-            "group_email": (
-                getattr(group_context, "group_email", None) if group_context else None
-            ),
+            "group_id": group_id,
+            "group_email": group_email,
         }
-    )
-
-    # Read the file and extract matching execution logs
-    with open(log_path, "r") as f:
-        for line in f:
-            if exec_id_short in line:
-                # This log belongs to our execution
-                logs_to_write.append(
-                    {
-                        "execution_id": execution_id,
-                        "content": line.strip(),
-                        "timestamp": datetime.utcnow(),  # Use timezone-naive UTC datetime for database consistency
-                        "group_id": (
-                            getattr(group_context, "primary_group_id", None)
-                            if group_context
-                            else None
-                        ),
-                        "group_email": (
-                            getattr(group_context, "group_email", None)
-                            if group_context
-                            else None
-                        ),
-                    }
-                )
+        for content in [header, *matching]
+    ]
 
     if len(logs_to_write) <= 1:  # Only has the start header
         logger.info(f"No logs found for execution {exec_id_short} in {filename}")
@@ -99,6 +87,7 @@ async def ingest_execution_log(
                 timestamp=log_data["timestamp"],
                 group_id=log_data.get("group_id"),
                 group_email=log_data.get("group_email"),
+                flush=False,  # one flush, at the commit — not a round trip per line
             )
         await session.commit()
 

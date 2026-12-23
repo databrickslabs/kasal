@@ -352,8 +352,8 @@ class PBIVisualUCMVMapperTool(BaseTool):
                     parsed = json.loads(match.group())
                     if isinstance(parsed, list):
                         result = parsed
-                except Exception:
-                    pass
+                except json.JSONDecodeError as exc:
+                    logger.debug("LLM output held no readable JSON array: %s", exc)
         if result is None:
             return []
         # SEC #3: gate every LLM-produced `sql` to a safe read-only SELECT before it

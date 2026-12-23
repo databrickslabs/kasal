@@ -85,13 +85,13 @@ class JudgeOperationsMixin(PromptOptimizationHost):
                             outputs = span.outputs or {}
                             deliverable = str(outputs.get("deliverable", ""))
                             break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Could not read deliverable span: %s", exc)
                     assessments: List[Any] = []
                     try:
                         assessments = trace.search_assessments() or []
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Could not read trace assessments: %s", exc)
                     info = trace.info
                     out.append(
                         {

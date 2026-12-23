@@ -17,6 +17,7 @@ configure_early_logging()
 import logging  # noqa: E402 - import follows module initialization
 from contextlib import (  # noqa: E402 - import follows module initialization
     asynccontextmanager,
+    closing,
 )
 
 from fastapi import (  # noqa: E402 - import follows module initialization
@@ -281,6 +282,31 @@ async def _start_seeding(
         system_logger.info("Database seeding skipped (AUTO_SEED_DATABASE is False)")
 
 
+def _sqlite_has_tables(db_path: str) -> bool:
+    """Whether the SQLite file at ``db_path`` is non-empty and has a table (blocking I/O)."""
+    import sqlite3
+
+    system_logger = LoggerManager.get_instance().system
+    db_path = os.path.abspath(db_path)
+    system_logger.info("Checking database at: %s", db_path)
+    if not (os.path.exists(db_path) and os.path.getsize(db_path) > 0):
+        system_logger.warning("Database file doesn't exist or is empty at: %s", db_path)
+        return False
+    try:
+        with closing(sqlite3.connect(db_path)) as conn:
+            table = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' LIMIT 1;"
+            ).fetchone()
+    except Exception as e:
+        system_logger.warning("Error checking database tables: %s", e)
+        return False
+    if table:
+        system_logger.info("Database tables verified")
+        return True
+    system_logger.warning("Database file exists but contains no tables")
+    return False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
@@ -369,36 +395,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Simple check for tables - just check if the database file exists with content
         if str(settings.DATABASE_URI).startswith("sqlite") and not installed_database:
             db_path = settings.SQLITE_DB_PATH or str(BACKEND_ROOT / "app.db")
-
-            if not os.path.isabs(db_path):
-                db_path = os.path.abspath(db_path)
-
-            system_logger.info(f"Checking database at: {db_path}")
-
-            if os.path.exists(db_path) and os.path.getsize(db_path) > 0:
-                try:
-                    # Direct SQLite check - more reliable than trying to use SQLAlchemy
-                    import sqlite3
-
-                    conn = sqlite3.connect(db_path)
-                    cursor = conn.cursor()
-                    cursor.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' LIMIT 1;"
-                    )
-                    if cursor.fetchone():
-                        system_logger.info("Database tables verified")
-                        db_initialized = True
-                    else:
-                        system_logger.warning(
-                            "Database file exists but contains no tables"
-                        )
-                    conn.close()
-                except Exception as e:
-                    system_logger.warning(f"Error checking database tables: {e}")
-            else:
-                system_logger.warning(
-                    f"Database file doesn't exist or is empty at: {db_path}"
-                )
+            db_initialized = await asyncio.to_thread(_sqlite_has_tables, db_path)
         else:
             # For other database types, try a simple connection
             try:
@@ -566,7 +563,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 lb_factory = LakebaseSessionFactory(instance_name)
                 await lb_factory.create_engine()
                 lb_session_factory = lb_factory._session_factory
-                assert lb_session_factory is not None  # create_engine() set it
+                if lb_session_factory is None:
+                    raise RuntimeError("Lakebase engine has no session factory")
                 async_session_factory.activate_lakebase(lb_session_factory)
                 from src.db.lakebase_state import mark_lakebase_activated
 
@@ -715,8 +713,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             _tq_task.cancel()
             try:
                 await _tq_task
-            except BaseException:  # noqa: BLE001 — CancelledError is the point
-                pass
+            except asyncio.CancelledError:
+                pass  # the cancel above is what we asked for
+            except Exception:
+                system_logger.exception("Trigger queue task failed during shutdown")
     finally:
         # Clean up running jobs during shutdown
         if db_initialized:

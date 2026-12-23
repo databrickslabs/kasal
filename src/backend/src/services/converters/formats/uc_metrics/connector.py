@@ -114,6 +114,7 @@ class DatabricksConnector:
                 f"{workspace}/api/2.0/workspace/get-status",
                 headers=headers,
                 params={"path": "/"},
+                timeout=30,
             )
 
             if response.status_code == 200:

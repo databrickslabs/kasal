@@ -79,7 +79,5 @@ async def close_shared_sessions() -> None:
     for key, (loop, session) in list(_SESSIONS.items()):
         _SESSIONS.pop(key, None)
         if not session.closed and not loop.is_closed():
-            try:
+            with contextlib.suppress(Exception):
                 await session.close()
-            except Exception:
-                pass

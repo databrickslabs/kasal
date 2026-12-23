@@ -27,6 +27,7 @@ emits unchanged.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 from collections import deque
@@ -113,32 +114,26 @@ def state_snapshot(state: Any) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
 
     if isinstance(state, dict):
-        try:
+        with contextlib.suppress(Exception):  # a broken mapping yields nothing
             out.update(state)
-        except Exception:  # noqa: BLE001 - a broken mapping yields nothing
-            pass
         return out
 
-    try:
+    # Not a pydantic model, or a bad field.
+    with contextlib.suppress(Exception):
         dumped = type(state).model_dump(state)
         if isinstance(dumped, dict):
             out.update(dumped)
-    except Exception:  # noqa: BLE001 - not a pydantic model, or a bad field
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         extra = getattr(state, "__pydantic_extra__", None)
         if isinstance(extra, dict):
             out.update(extra)
-    except Exception:  # noqa: BLE001
-        pass
 
-    try:
+    # No __dict__ (slots) is an expected shape, not an error.
+    with contextlib.suppress(Exception):
         for key, value in vars(state).items():
             if not key.startswith("_"):
                 out.setdefault(key, value)
-    except Exception:  # noqa: BLE001 - no __dict__ (slots)
-        pass
 
     return out
 

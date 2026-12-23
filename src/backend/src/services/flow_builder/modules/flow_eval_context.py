@@ -66,7 +66,8 @@ def extract_embedded_json(text: Any) -> Any:
     for m in _re.finditer(r"```(?:json)?\s*(.*?)```", text, _re.DOTALL):
         try:
             return _json.loads(m.group(1).strip())
-        except Exception:
+        except Exception as exc:
+            logger.debug("Fenced block is not JSON: %s", exc)
             continue
 
     # 2) First balanced {...} object (brace counting; json.loads validates).

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import shutil
 import subprocess  # nosec B404 - runs `git rev-parse` with fixed arguments
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -51,9 +52,12 @@ def today() -> str:
 
 
 def _git(arguments: list[str], repository: Path | None) -> str | None:
+    git = shutil.which("git")
+    if git is None:
+        return None
     try:
-        done = subprocess.run(  # nosec B603 B607 - fixed command, no shell
-            ["git", *arguments],
+        done = subprocess.run(  # nosec B603 - fixed absolute git path, no shell
+            [git, *arguments],
             cwd=repository,
             capture_output=True,
             text=True,

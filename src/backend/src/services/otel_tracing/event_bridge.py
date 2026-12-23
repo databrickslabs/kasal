@@ -675,8 +675,8 @@ class OTelEventBridge:
                         ),
                         task_name=task_name or None,
                     )
-                except Exception:  # pragma: no cover - defensive
-                    pass
+                except Exception as exc:  # pragma: no cover - defensive
+                    logger.debug("Could not set agent/task span attributes: %s", exc)
 
             # Deduplicate memory-wrapper tool spans. ``search_memory`` and
             # ``save_to_memory`` are thin agent-facing wrappers around the
@@ -1029,8 +1029,8 @@ class OTelEventBridge:
                         "kasal.extra.plan_items",
                         _safe_str(_json.dumps(getattr(event, "items", []) or []), 8000),
                     )
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Could not record plan items on span: %s", exc)
 
             # ── Agent identification (BaseEvent fields) ──
             agent_role = getattr(event, "agent_role", None)

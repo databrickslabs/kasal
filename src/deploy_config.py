@@ -9,6 +9,7 @@ checkout.
 """
 
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,8 +126,11 @@ def git_repository_from_url(url: str) -> dict:
 
 
 def _git(repo_root: Path, *args: str) -> str:
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("git is not on PATH")
     result = subprocess.run(
-        ["git", *args], cwd=repo_root, capture_output=True, text=True, check=True
+        [git, *args], cwd=repo_root, capture_output=True, text=True, check=True
     )
     return result.stdout.strip()
 

@@ -719,8 +719,8 @@ class LLMManager:
             if sp is not None and hasattr(sp, "set_outputs"):
                 try:
                     sp.set_outputs({"response": res[:500] if res else ""})
-                except Exception:
-                    pass
+                except Exception as span_out_err:
+                    logger.debug("Could not set LLM span outputs: %s", span_out_err)
 
         # Use sync call() in a thread to ensure custom wrappers
         # (e.g. DatabricksRetryLLM) are invoked correctly.
@@ -736,8 +736,8 @@ class LLMManager:
                             "temperature": temperature,
                         }
                     )
-                except Exception:
-                    pass
+                except Exception as span_in_err:
+                    logger.debug("Could not set LLM span inputs: %s", span_in_err)
             try:
                 result = await _run_llm_blocking(llm.call, messages)
                 duration = time.time() - start_time

@@ -11,6 +11,7 @@ deliverable (dashboards, presentations, …), so there is no Genie-specific prom
 injection or hand-built surface to keep in sync.
 """
 
+import contextlib
 from typing import Any, Optional
 
 # Managed-Genie MCP servers are registered as ``.../api/2.0/mcp/genie/<space_id>``.
@@ -31,7 +32,8 @@ def _genie_space_id_from_url(server_url: Any) -> Optional[str]:
 def genie_mcp_space_id(tools: Any = None, agent: Any = None) -> Optional[str]:
     """The Genie space id advertised by a co-assigned managed-Genie MCP tool's
     adapter URL, scanning both the task ``tools`` and ``agent.tools`` — or None."""
-    try:
+    # Defensive: a malformed tool must not fail the run.
+    with contextlib.suppress(Exception):
         agent_tools = getattr(agent, "tools", None) if agent is not None else None
         all_tools = list(tools or []) + list(agent_tools or [])
         for tool in all_tools:
@@ -40,8 +42,6 @@ def genie_mcp_space_id(tools: Any = None, agent: Any = None) -> Optional[str]:
             space_id = _genie_space_id_from_url(getattr(adapter, "server_url", ""))
             if space_id:
                 return space_id
-    except Exception:  # pragma: no cover - defensive
-        pass
     return None
 
 

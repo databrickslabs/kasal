@@ -68,7 +68,8 @@ def get_logging_config(env: str = "development") -> Dict[str, Any]:
     logs_dir = logger_manager._log_dir
     # initialize() above always sets the directory; without it os.path.join
     # below would fail anyway.
-    assert logs_dir is not None, "LoggerManager has no log directory"
+    if logs_dir is None:
+        raise RuntimeError("LoggerManager has no log directory")
 
     # Base configuration
     config = {

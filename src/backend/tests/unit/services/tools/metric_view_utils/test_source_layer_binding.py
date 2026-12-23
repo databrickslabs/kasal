@@ -337,3 +337,11 @@ class TestBindingReport:
 
         report = SourceLayerBinding(naming="src_prefix", views={"F": "t.s.src_f"})
         assert json.loads(json.dumps(report.to_dict()))["views"] == {"F": "t.s.src_f"}
+
+
+def test_a_backtick_inside_a_name_part_is_doubled_not_left_open():
+    # Plain and already-quoted parts are unchanged; an inner backtick cannot
+    # close the quotes of the DDL Kasal runs.
+    assert quote_uc_name("cat.sch.view") == "`cat`.`sch`.`view`"
+    assert quote_uc_name("`cat`.`sch`") == "`cat`.`sch`"
+    assert quote_uc_name("cat.v` FROM x --") == "`cat`.`v`` FROM x --`"

@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from src.services.tools.metric_view_deployer_utils.sql_helpers import string_literal
 from src.services.tools.ucmv_source_layer_utils.names import parse_utc, quote_part
 from src.services.tools.ucmv_source_layer_utils.sql_types import (
     SqlError,
@@ -36,7 +37,7 @@ def list_views_sql(catalog: str, schema: str) -> str:
     return (
         "SELECT table_name, CAST(last_altered AS STRING) "
         f"FROM {quote_part(catalog)}.information_schema.tables "
-        f"WHERE table_schema = '{schema.replace(chr(39), chr(39) * 2)}' "
+        f"WHERE table_schema = {string_literal(schema)} "
         "AND table_type = 'MATERIALIZED_VIEW' ORDER BY table_name"
     )
 

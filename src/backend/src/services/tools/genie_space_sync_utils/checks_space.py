@@ -28,6 +28,7 @@ from src.services.tools.genie_space_sync_utils.verdicts import (
     Verdict,
     short,
 )
+from src.services.tools.metric_view_utils.sql_guard import is_read_only_view_body
 
 _SQL_COMMENT = re.compile(r"--(.*)")
 _WORD = re.compile(r"\b[a-z][a-z0-9_]*")
@@ -126,6 +127,12 @@ def check_data_sources(
     return verdicts
 
 
+#: The space's SQL is run on the warehouse as the caller, so a statement that is
+#: not one read-only SELECT is not run. The guard reads past comments and string
+#: literals, so `-- use this view` or `status = 'Update pending'` still runs.
+_NOT_RUN = "not run: not a single read-only SELECT"
+
+
 def check_sql_items(serialized: dict[str, object], sql_fn: SqlFn) -> list[Verdict]:
     """Runs each example and benchmark SQL as a row count; flags unattached tables."""
     attached = {name.lower() for name in table_names(serialized)}
@@ -135,7 +142,11 @@ def check_sql_items(serialized: dict[str, object], sql_fn: SqlFn) -> list[Verdic
         if unattached:
             detail = f"uses tables the space does not attach: {unattached}"
             verdicts.append(Verdict(f"{kind}_tables", label, REVIEW, detail))
-        result = sql_fn(count_statement(sql))
+        statement = count_statement(sql)
+        if not is_read_only_view_body(statement):
+            verdicts.append(Verdict(f"{kind}_sql", label, REVIEW, _NOT_RUN))
+            continue
+        result = sql_fn(statement)
         count = count_of(result)
         if count is None:
             verdicts.append(Verdict(f"{kind}_sql", label, FAIL, error_of(result)))
@@ -157,6 +168,9 @@ def check_snippets(serialized: dict[str, object], sql_fn: SqlFn) -> list[Verdict
             continue
         if statement is None:
             verdicts.append(Verdict(check, name, REVIEW, "unknown snippet kind"))
+            continue
+        if not is_read_only_view_body(statement):
+            verdicts.append(Verdict(check, name, REVIEW, _NOT_RUN))
             continue
         result = sql_fn(statement)
         if count_of(result) is None:

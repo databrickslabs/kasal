@@ -666,8 +666,8 @@ class MetricViewValidatorTool(BaseTool):
                                 "[Validator] Found UCMV output in execution_trace"
                             )
                             return inner
-                    except Exception:
-                        pass
+                    except (TypeError, ValueError, AttributeError) as exc:
+                        logger.debug("[Validator] trace output unreadable: %s", exc)
 
             # Strategy 2: the latest result (of run job_id) with a full UCMV payload
             # (written by the safety-net status update after the queue-drain fix).
@@ -676,14 +676,11 @@ class MetricViewValidatorTool(BaseTool):
                     ["yaml", "sql", "stats"], group_ids=group_ids, job_id=job_id
                 )
                 if inner2:
-                    try:
-                        if isinstance(inner2, dict) and "yaml" in inner2:
-                            logger.info(
-                                "[Validator] Found UCMV output in executionhistory.result"
-                            )
-                            return inner2
-                    except Exception:
-                        pass
+                    if isinstance(inner2, dict) and "yaml" in inner2:
+                        logger.info(
+                            "[Validator] Found UCMV output in executionhistory.result"
+                        )
+                        return inner2
 
                 return {}
 

@@ -107,7 +107,7 @@ async def test_catalog_groups_external_and_managed_types():
             ),
         ),
         patch(
-            "src.repositories.databricks_config_repository.DatabricksConfigRepository",
+            "src.services.databricks.workspace.service.DatabricksConfigRepository",
             MagicMock(return_value=config_repo),
         ),
     ):
@@ -218,7 +218,7 @@ async def test_catalog_survives_external_and_config_failures():
             AsyncMock(side_effect=Exception("uc down")),
         ),
         patch(
-            "src.repositories.databricks_config_repository.DatabricksConfigRepository",
+            "src.services.databricks.workspace.service.DatabricksConfigRepository",
             MagicMock(return_value=config_repo),
         ),
     ):
@@ -332,6 +332,7 @@ async def test_function_schemas_step_pins_system_ai_and_config_then_lists_catalo
         catalogs=["main", "other"],
         schemas_by_catalog={"main": ["gold", "bronze"]},
     )
+    svc.get_active_config_record = AsyncMock(return_value=config)
 
     with (
         patch(
@@ -343,7 +344,7 @@ async def test_function_schemas_step_pins_system_ai_and_config_then_lists_catalo
             return_value="tok",
         ),
         patch(
-            "src.repositories.databricks_config_repository.DatabricksConfigRepository",
+            "src.services.databricks.workspace.service.DatabricksConfigRepository",
             MagicMock(return_value=config_repo),
         ),
         patch(
@@ -384,6 +385,7 @@ async def test_function_schemas_step_browses_requested_catalog_and_filters_searc
         catalogs=["main", "sales"],
         schemas_by_catalog={"sales": ["gold", "silver"]},
     )
+    svc.get_active_config_record = AsyncMock(return_value=None)
 
     with (
         patch(
@@ -395,7 +397,7 @@ async def test_function_schemas_step_browses_requested_catalog_and_filters_searc
             return_value="tok",
         ),
         patch(
-            "src.repositories.databricks_config_repository.DatabricksConfigRepository",
+            "src.services.databricks.workspace.service.DatabricksConfigRepository",
             MagicMock(return_value=config_repo),
         ),
         patch(

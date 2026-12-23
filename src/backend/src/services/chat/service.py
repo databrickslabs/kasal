@@ -15,6 +15,7 @@ refactor, so existing callers/tests keep working.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import re
@@ -96,12 +97,10 @@ class LightAgentService:
             the queue to the DB, surfacing these in the run's Logs tab. Thread-safe
             (plain queue) so it is also callable from the bus's handler threads;
             never raises."""
-            try:
+            with contextlib.suppress(Exception):
                 enqueue_log(
                     execution_id=execution_id, content=msg, group_context=group_context
                 )
-            except Exception:  # noqa: BLE001
-                pass
 
         # Detached background task: re-establish auth context (group + OBO token).
         # build_agent_llm REQUIRES a group_id and OBO-protected Databricks models
@@ -365,8 +364,8 @@ class LightAgentService:
                     )
                     try:
                         await tool_factory.initialize()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as init_err:  # noqa: BLE001
+                        logger.debug("ToolFactory initialize failed: %s", init_err)
 
                 # Thread the requesting user's OBO token into MCP creation (see
                 # _build_mcp_configs) so Databricks-managed MCP servers authenticate
@@ -584,15 +583,13 @@ class LightAgentService:
                             # ever ran.
                             "from_cache": bool(getattr(event, "from_cache", False)),
                         }
-                        try:
+                        with contextlib.suppress(Exception):
                             sa = getattr(event, "started_at", None)
                             fa = getattr(event, "finished_at", None)
                             if sa and fa:
                                 output["duration_ms"] = int(
                                     (fa - sa).total_seconds() * 1000
                                 )
-                        except Exception:  # noqa: BLE001
-                            pass
                         norm = re.sub(r"[^a-z0-9]+", "", tool_name.lower()) or "tool"
                         _log(f"Tool {tool_name} returned ({len(content)} chars)")
                         _schedule_trace(_base_trace(f"{norm}_run", output, tool_name))
@@ -692,12 +689,10 @@ class LightAgentService:
                             extra["served_model"] = str(served)
                         usage = getattr(event, "usage", None)
                         if usage is not None:
-                            try:
+                            with contextlib.suppress(Exception):
                                 extra["usage"] = json.loads(
                                     json.dumps(usage, default=str)
                                 )
-                            except Exception:  # noqa: BLE001
-                                pass
                         output: Dict[str, Any] = {
                             "tool_name": "LLM",
                             "input": model_name,
@@ -795,13 +790,11 @@ class LightAgentService:
                             "content": note,
                         }
                         if _agent_started_at:
-                            try:
+                            with contextlib.suppress(Exception):
                                 elapsed = datetime.now(UTC) - _agent_started_at[0]
                                 output["duration_ms"] = int(
                                     elapsed.total_seconds() * 1000
                                 )
-                            except Exception:  # noqa: BLE001
-                                pass
                         _log(f"Response generated ({len(answer_text)} chars)")
                         _schedule_trace(_base_trace("response_run", output, "Response"))
                     except Exception as h_err:  # noqa: BLE001
@@ -903,7 +896,7 @@ class LightAgentService:
                     # Make the hand-off VISIBLE in the run's trace: without this
                     # event a deck turn shows one opaque llm_call and nothing
                     # else, and "why did A2UI not fire?" has no answer in the UI.
-                    try:
+                    with contextlib.suppress(Exception):
                         _schedule_trace(
                             _base_trace(
                                 "html_intent",
@@ -919,8 +912,6 @@ class LightAgentService:
                                 "html_renderer",
                             )
                         )
-                    except Exception:  # noqa: BLE001 — tracing must not block the run
-                        pass
 
                 class _HtmlOwnedSkip(Exception):
                     """Control-flow marker: skip A2UI for an HTML-owned intent."""
@@ -1101,15 +1092,11 @@ class LightAgentService:
                     )
                 finally:
                     if _uninstall_approval_hook is not None:
-                        try:
+                        with contextlib.suppress(Exception):
                             _uninstall_approval_hook()
-                        except Exception:  # noqa: BLE001
-                            pass
                     if _uninstall_replay_hook is not None:
-                        try:
+                        with contextlib.suppress(Exception):
                             _uninstall_replay_hook()
-                        except Exception:  # noqa: BLE001
-                            pass
                     # Always unregister so handlers never leak on the global bus.
                     try:
                         event_bus.off(LLMStreamChunkEvent, _on_llm_chunk)
@@ -1275,7 +1262,7 @@ class LightAgentService:
                     )
             except _HtmlOwnedSkip:
                 _log("Diagram/slides/presentation — rendered as HTML; A2UI skipped")
-                try:
+                with contextlib.suppress(Exception):
                     _m = re.search(
                         r"```(?:html|svg)\s*(.*?)```", str(answer or ""), re.S
                     )
@@ -1299,8 +1286,6 @@ class LightAgentService:
                             "html_renderer",
                         )
                     )
-                except Exception:  # noqa: BLE001 — tracing must not block the run
-                    pass
             except asyncio.TimeoutError:
                 logger.warning(
                     f"[light_agent] a2ui compose timed out for {execution_id}; "
@@ -1317,7 +1302,7 @@ class LightAgentService:
                     exc_info=True,
                 )
                 _log(f"UI compose failed — returning plain answer: {a2ui_err}")
-                try:
+                with contextlib.suppress(Exception):
                     _schedule_trace(
                         _base_trace(
                             "a2ui_surface",
@@ -1325,9 +1310,6 @@ class LightAgentService:
                             "a2ui",
                         )
                     )
-                except Exception:  # noqa: BLE001 — tracing must not block the run
-                    pass
-
             # Flush trace writes before terminal status — guarantees the
             # fire-and-forget persists (response_run + every tool trace) actually
             # land, instead of racing the request teardown — then release the
@@ -1394,8 +1376,8 @@ class LightAgentService:
                 await _trace_writer.close()
             except NameError:
                 pass  # cancelled before the writer was constructed
-            except Exception:  # noqa: BLE001 — teardown must never raise
-                pass
+            except Exception as close_err:  # noqa: BLE001 — teardown must never raise
+                logger.debug("Trace writer close failed: %s", close_err)
 
     @staticmethod
     def _transport_llm(llm: Any) -> Any:

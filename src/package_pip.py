@@ -243,10 +243,21 @@ def _run(command: list[str], *, cwd: str, allowed: tuple[int, ...] = (0,)) -> st
     return output
 
 
+def _tool(name: str) -> str:
+    """The absolute path of a tool on PATH; exits with a clear message when missing."""
+    path = shutil.which(name)
+    if path is None:
+        sys.exit(f"`{name}` is not on PATH")
+    return path
+
+
 def _checkout_commit() -> str | None:
     """The short commit of this checkout, None outside git."""
+    git = shutil.which("git")
+    if git is None:
+        return None
     done = subprocess.run(
-        ["git", "rev-parse", "--short=9", "HEAD"],
+        [git, "rev-parse", "--short=9", "HEAD"],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
@@ -266,13 +277,14 @@ def smoke_test(wheel: Path, version: str) -> None:
     """
     check_wheel_layout(wheel)
     check_wheel_pins(wheel)
+    uv = _tool("uv")
     with tempfile.TemporaryDirectory(prefix="kasal-smoke-") as tmp:
         env_dir = Path(tmp) / "venv"
         project = Path(tmp) / "project"
         bin_dir = env_dir / ("Scripts" if sys.platform == "win32" else "bin")
         python, kasal = str(bin_dir / "python"), str(bin_dir / "kasal")
         subprocess.run(
-            ["uv", "venv", "--python", "3.11", str(env_dir)], check=True, cwd=tmp
+            [uv, "venv", "--python", "3.11", str(env_dir)], check=True, cwd=tmp
         )
         # Resolve the wheel's full requirements without installing them. The
         # backend's [tool.uv] settings do not reach the wheel, so a conflict
@@ -280,7 +292,7 @@ def smoke_test(wheel: Path, version: str) -> None:
         # needs) shows up only here, and it is fatal: a wheel that does not
         # resolve cannot be installed by a plain pip.
         resolved = subprocess.run(
-            ["uv", "pip", "install", "--python", python, "--dry-run", str(wheel)],
+            [uv, "pip", "install", "--python", python, "--dry-run", str(wheel)],
             capture_output=True,
             text=True,
             cwd=tmp,
@@ -292,12 +304,12 @@ def smoke_test(wheel: Path, version: str) -> None:
             )
         print("Wheel requirements resolve")
         subprocess.run(
-            ["uv", "pip", "install", "--python", python, "--no-deps", str(wheel)],
+            [uv, "pip", "install", "--python", python, "--no-deps", str(wheel)],
             check=True,
             cwd=tmp,
         )
         subprocess.run(
-            ["uv", "pip", "install", "--python", python, *headless_requirements(wheel)],
+            [uv, "pip", "install", "--python", python, *headless_requirements(wheel)],
             check=True,
             cwd=tmp,
         )

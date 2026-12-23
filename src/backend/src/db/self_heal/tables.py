@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.db.self_heal.dialect import _conn_is_sqlite, _index_exists
 from src.db.self_heal.report import run_isolated
+from src.utils.sql_identifiers import quote_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -220,8 +221,9 @@ async def _drop_decision_config_group_fk(conn: AsyncConnection) -> None:
         )
     ).fetchall()
     for (name,) in names:
-        quoted = name.replace('"', '""')
-        await conn.exec_driver_sql(
-            f'ALTER TABLE decision_config DROP CONSTRAINT "{quoted}"'
+        # The name comes from the catalogue and may hold any character: quote it.
+        drop_sql = (
+            f"ALTER TABLE decision_config DROP CONSTRAINT {quote_identifier(name)}"
         )
+        await conn.exec_driver_sql(drop_sql)
         logger.info("Dropped the decision_config foreign key %s", name)

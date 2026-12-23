@@ -122,7 +122,8 @@ def _read_bracket(source: str, pos: int) -> tuple[str, int]:
 
 def _read_number(source: str, pos: int, tokens: list[Token]) -> int:
     match = _NUMBER.match(source, pos)
-    assert match is not None  # a digit is at pos
+    if match is None:  # str.isdigit() also accepts e.g. superscripts
+        raise DaxRefusal("unsupported number literal")
     end = match.end()
     if end < len(source) and (source[end].isalpha() or source[end] == "_"):
         raise DaxRefusal("number formats such as 1E3 are not translated")
@@ -132,7 +133,8 @@ def _read_number(source: str, pos: int, tokens: list[Token]) -> int:
 
 def _read_name(source: str, pos: int, tokens: list[Token]) -> int:
     match = _NAME.match(source, pos)
-    assert match is not None  # a letter is at pos
+    if match is None:
+        raise DaxRefusal("unsupported name")
     end = match.end()
     if end < len(source) and source[end] == "[":
         column, end = _read_bracket(source, end)

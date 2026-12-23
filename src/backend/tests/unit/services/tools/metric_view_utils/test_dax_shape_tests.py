@@ -3,10 +3,17 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
+
 import pytest
 
 from src.services.tools.metric_view_utils import dax_shape_eval as ev
-from src.services.tools.metric_view_utils.dax_llm_shape_tests import shape_test
+from src.services.tools.metric_view_utils.dax_llm_shape_tests import (
+    _GROUP,
+    _run_sql,
+    shape_test,
+)
 
 _VIEW_DAX = {"EU Amount": 'CALCULATE(SUM(Orders[amount]), Orders[region] = "EU")'}
 
@@ -142,3 +149,39 @@ def test_the_evaluator_reads_blank_as_dax_does():
     assert evaluator.value(ev.parse("DIVIDE(SUM(T[a]), 0, 7)"), []) == 7.0
     with pytest.raises(ev.Unsupported):
         evaluator.value(ev.parse("SUM(T[a]) / 0"), [])
+
+
+# The SQL under test is an LLM's answer: it may only read the 12-row table, within a
+# step budget. A refusal raises sqlite3.Error, which shape_test reports as skipped.
+_SANDBOX_ROWS = [{_GROUP: "g1", "a": 1.0}, {_GROUP: "g2", "a": 2.0}]
+
+
+def test_the_sql_under_test_still_runs_in_the_sandbox():
+    assert _run_sql("SUM(source.a)", _SANDBOX_ROWS, {"a"}) == {
+        None: 3.0,
+        "g1": 1.0,
+        "g2": 2.0,
+    }
+
+
+def test_the_sql_under_test_may_not_read_another_table():
+    with pytest.raises(sqlite3.Error):
+        _run_sql("(SELECT COUNT(*) FROM sqlite_master)", _SANDBOX_ROWS, {"a"})
+
+
+def test_a_recursive_cte_in_the_sql_under_test_is_refused():
+    endless = "(WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT MAX(x) FROM c)"
+    with pytest.raises(sqlite3.Error):
+        _run_sql(endless, _SANDBOX_ROWS, {"a"})
+
+
+def test_sql_over_the_step_budget_is_interrupted_quickly():
+    # 12^6 rows if it ran to the end; the budget stops it within a fraction of a second.
+    rows = [{_GROUP: f"g{i % 3}", "a": float(i)} for i in range(12)]
+    heavy = (
+        "(SELECT COUNT(*) FROM shape a, shape b, shape c, shape d, shape e, shape f)"
+    )
+    started = time.monotonic()
+    with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+        _run_sql(heavy, rows, {"a"})
+    assert time.monotonic() - started < 5

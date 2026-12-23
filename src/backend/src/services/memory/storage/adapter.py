@@ -285,8 +285,8 @@ class EngineStorageAdapter(StorageBackend):
                 if score is not None:
                     try:
                         record.metadata.setdefault("similarity", round(float(score), 4))
-                    except Exception:  # noqa: BLE001 — score is advisory only
-                        pass
+                    except Exception as score_err:  # noqa: BLE001 — advisory only
+                        logger.debug("Similarity score not attached: %s", score_err)
                 records.append(record)
             elif item is not None:
                 records.append(item)

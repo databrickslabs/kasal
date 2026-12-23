@@ -27,11 +27,24 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
+from src.utils.sql_identifiers import quote_identifier
+
 from . import dax_shape_eval as ev
 from .sql_measure_sanitizer import sanitize_measure_sql
 
 _ROWS = 12
 _GROUP = "_kasal_shape_group"
+# The SQL under test is an LLM's answer. It is evaluated only as a SELECT over the
+# ``shape`` table, and only for a bounded amount of work: the progress handler
+# runs every _SQL_STEP_GRANULE VM instructions and aborts once it has run
+# _SQL_STEP_LIMIT times (about a million instructions; a 12-row measure needs a
+# few thousand). A recursive CTE or a cross join of the table with itself would
+# otherwise hold the tool's thread indefinitely.
+_SQL_STEP_GRANULE = 1_000
+_SQL_STEP_LIMIT = 1_000
+_SQL_ALLOWED_ACTIONS = frozenset(
+    {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION}
+)
 _NUMBERS = (4.0, 7.0, None, 10.0, 2.5, 0.0, 13.0, 6.0, 1.0)
 _STEPS = (1, 5, 7, 11, 13)
 _SQL_STRING = re.compile(r"'(?:[^']|'')*'")
@@ -229,6 +242,52 @@ def _rows(cols: _Columns) -> list[dict[str, object]]:
     return rows
 
 
+def _sandbox(con: sqlite3.Connection) -> None:
+    """From here on ``con`` runs only SELECTs that read ``shape``, within a step budget.
+
+    Anything else (a write, ATTACH, PRAGMA, a recursive CTE, another table) is
+    refused, and a query over budget is interrupted; both raise ``sqlite3.Error``,
+    which the caller reports as a skipped test.
+    """
+
+    def _authorize(
+        action: int,
+        arg1: str | None,
+        _arg2: str | None,
+        _db: str | None,
+        _src: str | None,
+    ) -> int:
+        if action not in _SQL_ALLOWED_ACTIONS:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ and arg1 != "shape":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    steps = [0]
+
+    def _progress() -> int:
+        steps[0] += 1
+        return 1 if steps[0] > _SQL_STEP_LIMIT else 0
+
+    con.set_authorizer(_authorize)
+    con.set_progress_handler(_progress, _SQL_STEP_GRANULE)
+
+
+def _evaluation_queries(sql: str) -> tuple[str, str]:
+    """The two statements that evaluate the SQL under test: at the grand total and
+    per group.
+
+    ``sql`` is an LLM's answer and is SQL by design, so it cannot be a bound
+    parameter. What makes running it safe is the sandbox the caller installs
+    first (``_sandbox``): only SELECTs over ``shape``, within a step budget.
+    """
+    group = quote_identifier(_GROUP)
+    return (
+        f"SELECT ({sql}) FROM shape AS source",
+        f"SELECT {group}, ({sql}) FROM shape AS source GROUP BY {group}",
+    )
+
+
 def _run_sql(
     sql: str, rows: list[dict[str, object]], numeric: set[str]
 ) -> dict[str | None, object]:
@@ -244,20 +303,24 @@ def _run_sql(
         )
         defs = ", ".join(
             [
-                f'"{_GROUP}" TEXT',
-                *(f'"{k}" {"REAL" if k in numeric else "TEXT"}' for k in keys),
+                f"{quote_identifier(_GROUP)} TEXT",
+                *(
+                    f"{quote_identifier(k)} {'REAL' if k in numeric else 'TEXT'}"
+                    for k in keys
+                ),
             ]
         )
-        con.execute(f"CREATE TABLE shape ({defs})")
+        create_sql = f"CREATE TABLE shape ({defs})"  # names quoted above
+        con.execute(create_sql)
         marks = ", ".join("?" for _ in range(len(keys) + 1))
         con.executemany(
             f"INSERT INTO shape VALUES ({marks})",
             [[r[_GROUP], *(r[k] for k in keys)] for r in rows],
         )
-        total = con.execute(f"SELECT ({sql}) FROM shape AS source").fetchone()[0]
-        groups = con.execute(
-            f'SELECT "{_GROUP}", ({sql}) FROM shape AS source GROUP BY "{_GROUP}"'
-        ).fetchall()
+        _sandbox(con)
+        total_sql, groups_sql = _evaluation_queries(sql)
+        total = con.execute(total_sql).fetchone()[0]
+        groups = con.execute(groups_sql).fetchall()
     finally:
         con.close()
     return {None: total, **{g: v for g, v in groups}}
@@ -353,7 +416,10 @@ def shape_test(
         return _skip(f"not computed ({type(why).__name__})")
     try:
         got = _run_sql(_sqlite_text(emitted), rows, cols.numeric)
-    except sqlite3.Error as why:
+    except (
+        sqlite3.Error,
+        ValueError,
+    ) as why:  # ValueError: a column name it cannot quote
         return _skip(f"the SQL does not run on the test engine ({why})")
     for cell, want in expected.items():
         have = got.get(cell)

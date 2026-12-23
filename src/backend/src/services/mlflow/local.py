@@ -206,19 +206,21 @@ def experiment_id(uri: str, name: str, timeout: float = REACHABILITY_TIMEOUT) ->
     that already required careful env save/restore dances elsewhere in this
     service. One GET has no such side effects.
     """
-    import json
-    import urllib.error
     import urllib.parse
-    import urllib.request
+
+    import httpx
 
     query = urllib.parse.urlencode({"experiment_name": name})
     url = f"{uri.rstrip('/')}/api/2.0/mlflow/experiments/get-by-name?{query}"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:  # fmt: skip  # uri passed validate_local_tracking_uri on write and read — nosemgrep: tmp.databricks.ssrf.requests-user-url
-            payload = json.loads(response.read().decode("utf-8"))
+        # Redirects are not followed: the uri was validated, a redirect target was
+        # not. A redirecting server only costs the deep link its experiment id.
+        response = httpx.get(url, timeout=timeout)  # fmt: skip  # uri passed validate_local_tracking_uri on write and read — nosemgrep: tmp.databricks.ssrf.requests-user-url
+        response.raise_for_status()
+        payload = response.json()
         return str(payload.get("experiment", {}).get("experiment_id", "") or "")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
             # Not created yet — the traces tab for the whole server is still a
             # more useful destination than nothing.
             logger.info("[mlflow-local] experiment %r does not exist yet", name)

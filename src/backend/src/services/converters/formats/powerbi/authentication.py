@@ -246,15 +246,11 @@ class AadService:
 
     def _get_service_principal_credentials(self) -> Dict[str, str]:
         """Get service principal credentials from instance variables."""
-        if not all([self.client_id, self.client_secret, self.tenant_id]):
+        if not (self.client_id and self.client_secret and self.tenant_id):
             raise ValueError(
                 "Incomplete Service Principal credentials. "
                 "Required: client_id, client_secret, tenant_id"
             )
-        # Type assertions after validation
-        assert self.client_id is not None
-        assert self.client_secret is not None
-        assert self.tenant_id is not None
         return {
             "client_id": self.client_id,
             "client_secret": self.client_secret,
@@ -313,15 +309,10 @@ class AadService:
         client_secret = credentials.get("client_secret")
         tenant_id = credentials.get("tenant_id")
 
-        if not all([client_id, client_secret, tenant_id]):
+        if not (client_id and client_secret and tenant_id):
             raise ValueError(
                 "Incomplete credentials. Required: client_id, client_secret, tenant_id"
             )
-
-        # Type assertions after validation
-        assert client_id is not None
-        assert client_secret is not None
-        assert tenant_id is not None
 
         try:
             self.logger.info("=" * 80)
@@ -380,7 +371,7 @@ class AadService:
         password = self._resolve_password()
 
         # Validate required credentials
-        if not all([username, password, self.client_id, self.tenant_id]):
+        if not (username and password and self.client_id and self.tenant_id):
             missing = []
             if not username:
                 missing.append("username")
@@ -393,12 +384,6 @@ class AadService:
             raise ValueError(
                 f"Incomplete Service Account credentials. Missing: {', '.join(missing)}"
             )
-
-        # Type assertions after validation
-        assert username is not None
-        assert password is not None
-        assert self.client_id is not None
-        assert self.tenant_id is not None
 
         try:
             self.logger.info("=" * 80)

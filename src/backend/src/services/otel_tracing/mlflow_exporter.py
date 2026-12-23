@@ -903,8 +903,8 @@ class KasalMLflowSpanExporter(SpanExporter):
                     end_time_ns=last_time,
                     status="ERROR",
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not end root trace %s: %s", root_trace_id, exc)
 
     def shutdown(self) -> None:
         """Flush any remaining buffers and shutdown thread pool."""

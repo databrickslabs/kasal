@@ -23,7 +23,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .data_classes import MetricViewSpec, TranslationResult
-from .static_rank_filters import filter_aggregates, foreign_aliases, has_aggregate, rename_source
+from .static_rank_filters import (
+    filter_aggregates,
+    foreign_aliases,
+    has_aggregate,
+    rename_source,
+)
 from .static_rank_shapes import (
     OPTION,
     DimensionArg,
@@ -94,20 +99,42 @@ def _view_join(spec: MetricViewSpec, table: str) -> dict | None:
     return None
 
 
-def _resolve_member(spec: MetricViewSpec, dim: DimensionArg) -> tuple[_Member | None, str]:
+_PLAIN_COLUMN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _resolve_member(
+    spec: MetricViewSpec, dim: DimensionArg
+) -> tuple[_Member | None, str]:
     """The dimension's member column and how the fact reaches it, or the reason it cannot be ranked."""
+    if dim.column is not None and not _PLAIN_COLUMN.fullmatch(dim.column):
+        # The rank's SQL names the member column bare; anything else would be
+        # written into the deployed view as SQL.
+        return None, f"ranks {dim.column!r}, which is not a plain column name"
     if dim.column is not None and dim.table.lower() == spec.fact_table_key.lower():
         known = {c.lower() for c in spec.fact_columns}
         if spec.fact_columns and dim.column.lower() not in known:
             return None, f"ranks {dim.column}, which is not a column of the fact"
-        return _Member(dim.column, None, to_snake_case(dim.column), f"source.{dim.column}"), ""
+        return (
+            _Member(
+                dim.column, None, to_snake_case(dim.column), f"source.{dim.column}"
+            ),
+            "",
+        )
     join = _view_join(spec, dim.table)
     if join is None:
-        return None, f"ranks the members of {dim.table}, which this view does not join: a rank needs the join"
+        return (
+            None,
+            f"ranks the members of {dim.table}, which this view does not join: a rank needs the join",
+        )
     on = _ON.match(str(join.get("join_on") or join.get("on") or ""))
     if on is None or on.group(2).lower() != str(join.get("name") or "").lower():
-        return None, f"the join of {dim.table} is not one equality on a column of the fact"
-    column = dim.column or on.group(3)  # a whole table ranks its rows, by the key the join matches
+        return (
+            None,
+            f"the join of {dim.table} is not one equality on a column of the fact",
+        )
+    column = dim.column or on.group(
+        3
+    )  # a whole table ranks its rows, by the key the join matches
     rank_join = RankJoin(uc_yaml_name(str(join["source"])), on.group(1), on.group(3))
     name = str(join["name"])
     return _Member(column, rank_join, to_snake_case(column), f"{name}.{column}"), ""
@@ -122,7 +149,10 @@ def _aggregate(spec: MetricViewSpec, original: str) -> tuple[str | None, str]:
         return None, f"ranks [{original}], which is not a measure of this view"
     sql = str(measure.sql_expr or "")
     if measure.window_spec:
-        return None, f"ranks [{original}], a window measure: a rank over it has no static form"
+        return (
+            None,
+            f"ranks [{original}], a window measure: a rank over it has no static form",
+        )
     if not has_aggregate(sql) or "MEASURE(" in sql.upper():
         return None, f"ranks [{original}], which is not a plain aggregate of the fact"
     if foreign_aliases(sql):
@@ -133,7 +163,10 @@ def _aggregate(spec: MetricViewSpec, original: str) -> tuple[str | None, str]:
             c for c in re.findall(r"\bsource\.(\w+)", sql) if c.lower() not in known
         )
         if unknown:
-            return None, f"ranks [{original}], which reads {unknown[0]}, not a column of the fact"
+            return (
+                None,
+                f"ranks [{original}], which reads {unknown[0]}, not a column of the fact",
+            )
     return rename_source(sql, AGG_ALIAS), ""
 
 
@@ -188,7 +221,13 @@ class _ViewRanks:
         if ranked is None:  # _aggregate found it
             return
         table = to_snake_case(shape.dimension.table)
-        key = (shape.dimension.table.lower(), member.column, shape.measure.lower(), shape.descending, shape.dense)
+        key = (
+            shape.dimension.table.lower(),
+            member.column,
+            shape.measure.lower(),
+            shape.descending,
+            shape.dense,
+        )
         attribute = self.attributes.get(key)
         if attribute is None:
             attribute = self._new_attribute(key, table, ranked, sql, shape, member)
@@ -212,11 +251,17 @@ class _ViewRanks:
             dense=shape.dense,
             join=member.join,
         )
-        attribute = _Attribute(relation, table, shape.measure, member, shape.scope, shape.other_branches)
+        attribute = _Attribute(
+            relation, table, shape.measure, member, shape.scope, shape.other_branches
+        )
         self.attributes[key] = attribute
         if not any(d.get("name") == member.name for d in self.spec.dimensions):
             self.spec.dimensions.append(
-                {"name": member.name, "expr": member.expr, "comment": f"The {table} member a rank ranks"}
+                {
+                    "name": member.name,
+                    "expr": member.expr,
+                    "comment": f"The {table} member a rank ranks",
+                }
             )
         self.spec.dimensions.append(
             {
@@ -241,7 +286,9 @@ class _ViewRanks:
                 f" · Power BI ranks the {shape.scope} level's other branches at the other visual "
                 "levels; this view ranks the members of the dimension only"
             )
-        self._promote(measure, f"MIN(source.{attribute.relation.attribute})", text, attribute)
+        self._promote(
+            measure, f"MIN(source.{attribute.relation.attribute})", text, attribute
+        )
         self.by_rank[measure.original_name.lower()] = attribute
 
     def _promote(
@@ -273,8 +320,14 @@ class _ViewRanks:
         attribute = self.by_rank.get(reader.rank.lower())
         if attribute is None:
             return  # the rank it reads is not a static rank: the gap stays, named by its reason
-        if reader.dimension is not None and reader.dimension.table.lower() != attribute.dimension.lower():
-            self._refuse(measure, f"filters {reader.dimension.table}, not the ranked {attribute.dimension}")
+        if (
+            reader.dimension is not None
+            and reader.dimension.table.lower() != attribute.dimension.lower()
+        ):
+            self._refuse(
+                measure,
+                f"filters {reader.dimension.table}, not the ranked {attribute.dimension}",
+            )
             return
         sql, reason = self._filtered(reader, attribute)
         if sql is None:
@@ -293,13 +346,24 @@ class _ViewRanks:
     ) -> tuple[str | None, str]:
         ranked = _find(self.spec.measures, reader.measure)
         if ranked is None:
-            return None, f"reads [{reader.measure}], which is not translated in this view"
+            return (
+                None,
+                f"reads [{reader.measure}], which is not translated in this view",
+            )
         if ranked.window_spec:
-            return None, f"reads [{reader.measure}], a window measure: a rank filter has no form for it"
-        condition = f"source.{attribute.relation.attribute} {reader.operator} {reader.number}"
+            return (
+                None,
+                f"reads [{reader.measure}], a window measure: a rank filter has no form for it",
+            )
+        condition = (
+            f"source.{attribute.relation.attribute} {reader.operator} {reader.number}"
+        )
         sql = filter_aggregates(str(ranked.sql_expr or ""), condition)
         if sql is None:
-            return None, f"reads [{reader.measure}], which is not a plain aggregate: a rank filter has no form for it"
+            return (
+                None,
+                f"reads [{reader.measure}], which is not a plain aggregate: a rank filter has no form for it",
+            )
         if reader.otherwise_zero:
             # A filtered aggregate over no rows is NULL; the DAX gives 0 there.
             sql = f"COALESCE({sql}, 0)"
@@ -329,10 +393,13 @@ def _report(key: str, attributes: list[_Attribute]) -> list[dict[str, object]]:
 
 
 def add_static_ranks(
-    specs: Mapping[str, MetricViewSpec], config: Mapping[str, object] | None, limitations: dict
+    specs: Mapping[str, MetricViewSpec],
+    config: Mapping[str, object] | None,
+    limitations: dict,
 ) -> list[str]:
     """Build the static ranks of every view, when the option is on. Returns the views that changed (their
-    comments are rebuilt by the caller). Records each attribute under ``limitations["static_ranks"]``."""
+    comments are rebuilt by the caller). Records each attribute under ``limitations["static_ranks"]``.
+    """
     if not enabled(config):
         return []
     changed: list[str] = []

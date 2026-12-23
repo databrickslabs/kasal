@@ -679,12 +679,6 @@ class KasalEngineService(BaseEngineService):
                         f"[KasalEngineService] CRITICAL: Exception in run_flow_in_process for {execution_id}: {e}",
                         exc_info=True,
                     )
-                    # Write to file as backup
-                    import traceback
-
-                    with open(f"/tmp/flow_task_error_{execution_id[:8]}.log", "w") as f:
-                        f.write(f"Exception in flow background task: {e}\n")
-                        f.write(traceback.format_exc())
 
             execution_task = asyncio.create_task(run_with_exception_handler())
 

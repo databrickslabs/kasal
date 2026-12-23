@@ -94,6 +94,7 @@ class ExecutionLogsService:
         timestamp: Union[datetime, str, None] = None,
         group_id: Optional[str] = None,
         group_email: Optional[str] = None,
+        flush: bool = True,
     ) -> ExecutionLog:
         """Write one log line with explicit group STAMPS rather than a context.
 
@@ -102,6 +103,9 @@ class ExecutionLogsService:
         carry their ``group_id``/``group_email``. They used to construct
         ``ExecutionLogsRepository`` directly for this, which is how a caller in
         another domain ends up owning a write.
+
+        ``flush=False`` leaves the row pending until the caller's commit, so a
+        caller writing many lines pays one round trip, not one per line.
         """
         return await self.repository.create_log(
             execution_id=execution_id,
@@ -109,6 +113,7 @@ class ExecutionLogsService:
             timestamp=timestamp,
             group_id=group_id,
             group_email=group_email,
+            flush=flush,
         )
 
     async def get_execution_logs(

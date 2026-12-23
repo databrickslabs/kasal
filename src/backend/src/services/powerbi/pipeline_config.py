@@ -7,6 +7,7 @@ This module has no CLI argument parsing or process-exit behavior.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -203,7 +204,7 @@ def parse_tmdl_to_admin_tables(
         payload = part.get("payload", "")
         if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
             continue
-        try:
+        with contextlib.suppress(Exception):  # a malformed table block is skipped
             content = base64.b64decode(payload).decode("utf-8")
             tmatch = re.match(r"table\s+(?:'([^']+)'|(\w+))", content.strip())
             if not tmatch:
@@ -242,8 +243,6 @@ def parse_tmdl_to_admin_tables(
                 "mquery_expression": source_expr,
                 "measures": measures,
             }
-        except Exception:
-            continue
     return tables
 
 
@@ -283,8 +282,8 @@ def parse_tmdl_expressions(tmdl_parts: list[dict] | None) -> dict[str, str]:
             continue
         try:
             content = base64.b64decode(part.get("payload", "")).decode("utf-8")
-        except Exception:
-            continue
+        except ValueError:  # not base64 or not UTF-8: nothing to read from this part
+            content = ""
         expressions.update(shared_expressions(content))
     return expressions
 

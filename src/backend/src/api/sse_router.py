@@ -21,7 +21,7 @@ from src.core.sse_manager import (
 )
 from src.dependencies.admin_auth import SystemAdminUserDep
 from src.dependencies.providers import GroupContextDep, SessionDep
-from src.repositories.execution_history_repository import ExecutionHistoryRepository
+from src.services.execution.service import ExecutionService
 from src.utils.user_context import GroupContext
 
 logger = LoggerManager.get_instance().system
@@ -124,9 +124,7 @@ async def stream_execution_updates(
     # cross-tenant mismatch (a not-yet-persisted job is allowed, mirroring the
     # flow-execution read path).
     group_ids = group_context.group_ids or []
-    execution = await ExecutionHistoryRepository(session).get_execution_by_job_id(
-        job_id
-    )
+    execution = await ExecutionService(session=session).get_run_by_job_id(job_id)
     # Affirmative ownership, from the persisted row when there is one and from
     # the registered owner for a job or generation not yet persisted. This
     # used to deny only a POSITIVE foreign match, so an id with no row — a

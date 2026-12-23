@@ -35,6 +35,7 @@ attribute keys are NOT guaranteed to match Kasal's own.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 from typing import Any, Dict, Optional
@@ -169,12 +170,10 @@ class _SpanBridge(BaseEventListener):
         with self._lock:
             spans, self._spans = list(self._spans.values()), {}
         for span in spans:
-            try:
+            with contextlib.suppress(Exception):
                 span.set_attribute("error", "span was never closed")
                 span.set_status("ERROR")
                 span.end()
-            except Exception:  # noqa: BLE001
-                pass
         return len(spans)
 
     # ---------------------------------------------------------------- listeners
@@ -266,7 +265,7 @@ class _SpanBridge(BaseEventListener):
                 with self._lock:
                     span = self._spans.get(span_id)
                 if span is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         for key in (
                             "prompt_tokens",
                             "completion_tokens",
@@ -274,8 +273,6 @@ class _SpanBridge(BaseEventListener):
                         ):
                             if event.usage.get(key) is not None:
                                 span.set_attribute(key, str(event.usage[key]))
-                    except Exception:  # noqa: BLE001
-                        pass
             self._close(event, outputs=event.response)
 
         @bus.on(LLMCallFailedEvent)

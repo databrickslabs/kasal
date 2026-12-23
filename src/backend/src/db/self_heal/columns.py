@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.db.self_heal.dialect import _conn_is_sqlite, _pg_columns
 from src.db.self_heal.tables import ensure_index, ensure_table
+from src.utils.sql_identifiers import validate_identifier
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +39,13 @@ async def ensure_columns(
     A failure RAISES, so the step's SAVEPOINT rolls back (``self_heal/report.py``
     explains why catching it here would abort the whole pass on PostgreSQL).
     """
+    # Names are used bare (PostgreSQL folds them to lower case, as create_all
+    # does), so they are validated rather than quoted; the DDL is a constant.
+    table = validate_identifier(table, "table name")
     is_sqlite = _conn_is_sqlite(conn)
     if is_sqlite:
-        res = await conn.exec_driver_sql(f"PRAGMA table_info({table})")
+        table_info_sql = f"PRAGMA table_info({table})"
+        res = await conn.exec_driver_sql(table_info_sql)
         existing = {row[1] for row in res.fetchall()}
     else:
         existing = await _pg_columns(conn, table)
@@ -49,14 +54,14 @@ async def ensure_columns(
     for name, sqlite_ddl, pg_ddl in columns:
         if name in existing:
             continue
+        column = validate_identifier(name, "column name")
         if is_sqlite:
-            await conn.exec_driver_sql(
-                f"ALTER TABLE {table} ADD COLUMN {name} {sqlite_ddl}"
-            )
+            alter_sql = f"ALTER TABLE {table} ADD COLUMN {column} {sqlite_ddl}"
         else:
-            await conn.exec_driver_sql(
-                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {pg_ddl}"
+            alter_sql = (
+                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {pg_ddl}"
             )
+        await conn.exec_driver_sql(alter_sql)
         logger.info(f"Added {table}.{name} column")
     logger.info(f"Ensured {table} columns")
 

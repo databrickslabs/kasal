@@ -44,9 +44,12 @@ class BackendDependencies(MetadataHookInterface):
 def git_commit(root: Path) -> str | None:
     """The short commit of the checkout at ``root``, ``-dirty`` when a tracked file
     differs from it; None outside a git checkout or without git."""
+    git = shutil.which("git")
+    if git is None:
+        return None
     try:
         head = subprocess.run(
-            ["git", "rev-parse", "--short=9", "HEAD"],
+            [git, "rev-parse", "--short=9", "HEAD"],
             cwd=root,
             capture_output=True,
             text=True,
@@ -56,7 +59,7 @@ def git_commit(root: Path) -> str | None:
         if head.returncode != 0 or not head.stdout.strip():
             return None
         changed = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
+            [git, "status", "--porcelain", "--untracked-files=no"],
             cwd=root,
             capture_output=True,
             text=True,

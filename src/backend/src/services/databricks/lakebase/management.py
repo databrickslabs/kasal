@@ -2,6 +2,7 @@
 Database Management Service for export/import operations with Databricks volumes.
 """
 
+import asyncio
 import os
 from datetime import datetime
 from typing import Any, Dict, Optional, cast
@@ -124,18 +125,18 @@ class DatabaseManagementService:
                 if not db_path:
                     db_path = "./app.db"  # Default SQLite path
 
-                # Ensure absolute path
-                if not os.path.isabs(db_path):
-                    db_path = os.path.abspath(db_path)
+                # Ensure absolute path (blocking os.path calls: off the loop)
+                db_path = await asyncio.to_thread(os.path.abspath, db_path)
 
-                if not os.path.exists(db_path):
+                if not await asyncio.to_thread(os.path.exists, db_path):
                     return {
                         "success": False,
                         "error": f"Database file not found at {db_path}",
                     }
 
                 # Get database size before export
-                db_size = os.path.getsize(db_path) / (1024 * 1024)  # Size in MB
+                size_bytes = await asyncio.to_thread(os.path.getsize, db_path)
+                db_size = size_bytes / (1024 * 1024)  # Size in MB
 
                 # For SQLite, native format is always .db
                 backup_filename = f"kasal_backup_{timestamp}.db"
@@ -190,8 +191,8 @@ class DatabaseManagementService:
                 auth = await get_auth_context()
                 if auth and auth.workspace_url:
                     workspace_url = auth.workspace_url.rstrip("/")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Workspace URL unavailable for volume link: %s", exc)
             if not workspace_url:
                 workspace_url = "https://your-workspace.databricks.com"
 
@@ -317,9 +318,8 @@ class DatabaseManagementService:
                 if not db_path:
                     db_path = "./app.db"  # Default SQLite path
 
-                # Ensure absolute path
-                if not os.path.isabs(db_path):
-                    db_path = os.path.abspath(db_path)
+                # Ensure absolute path (blocking os.path call: off the loop)
+                db_path = await asyncio.to_thread(os.path.abspath, db_path)
 
                 # Use repository to restore SQLite backup
                 restore_result = await self.repository.restore_sqlite_backup(
@@ -421,8 +421,8 @@ class DatabaseManagementService:
                 auth = await get_auth_context()
                 if auth and auth.workspace_url:
                     workspace_url = auth.workspace_url.rstrip("/")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Workspace URL unavailable for volume link: %s", exc)
             if not workspace_url:
                 workspace_url = "https://your-workspace.databricks.com"
 
@@ -570,9 +570,8 @@ class DatabaseManagementService:
                 if not db_path:
                     db_path = "./app.db"  # Default SQLite path
 
-                # Ensure absolute path
-                if not os.path.isabs(db_path):
-                    db_path = os.path.abspath(db_path)
+                # Ensure absolute path (blocking os.path call: off the loop)
+                db_path = await asyncio.to_thread(os.path.abspath, db_path)
 
                 # Use repository to get database info
                 info_result = await self.repository.get_database_info(db_path=db_path)

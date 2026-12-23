@@ -277,8 +277,8 @@ class LakebaseService(BaseService):
                             if host:
                                 item["read_write_dns"] = host
                                 break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug("Lakebase endpoint lookup skipped: %s", exc)
 
             return {
                 "items": page_items,
@@ -502,8 +502,8 @@ class LakebaseService(BaseService):
                         if hosts and hasattr(hosts, "host") and hosts.host:
                             dns = hosts.host
                             break
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Lakebase endpoint lookup skipped: %s", exc)
 
             return {
                 "name": instance_name,
@@ -562,8 +562,8 @@ class LakebaseService(BaseService):
                     ),
                     "type": "provisioned",
                 }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Lakebase endpoint lookup skipped: %s", exc)
 
             # Try autoscaling project
             project_info = await self._get_autoscaling_project(w, instance_name)

@@ -33,10 +33,14 @@ Example:
     >>> await executor.stop_execution("exec_123")
 """
 
-# Global hardening: disable CrewAI cloud tracing/telemetry and suppress interactive prompts at module import time
-try:
-    import os as _kasal_fe_env
+# Global hardening: disable CrewAI cloud tracing/telemetry and suppress interactive
+# prompts at module import time. Deliberately runs before the imports below, so it
+# must not use the module logger (not configured yet).
+import builtins as _kasal_builtins_mod
+import contextlib
+import os as _kasal_fe_env
 
+with contextlib.suppress(Exception):
     _kasal_fe_env.environ["CREWAI_TRACING_ENABLED"] = "false"
     _kasal_fe_env.environ["CREWAI_TELEMETRY_OPT_OUT"] = "1"
     _kasal_fe_env.environ["CREWAI_ANALYTICS_OPT_OUT"] = "1"
@@ -44,35 +48,27 @@ try:
     _kasal_fe_env.environ["CREWAI_CLOUD_TRACING_ENABLED"] = "false"
     _kasal_fe_env.environ["CREWAI_VERBOSE"] = "false"
     _kasal_fe_env.environ["PYTHONUNBUFFERED"] = "0"
-except Exception:
-    pass
+
 
 # Suppress interactive prompts globally
-try:
-    import builtins as _kasal_builtins_mod
+with contextlib.suppress(Exception):
 
     def _kasal_noinput_global(prompt: object = None) -> str:
-        try:
+        with contextlib.suppress(Exception):
             if prompt:
                 print(
                     f"[FLOW_SUBPROCESS] Suppressed interactive prompt at import: {prompt}"
                 )
-        except Exception:
-            pass
         return "n"
 
     _kasal_builtins_mod.input = _kasal_noinput_global
-except Exception:
-    pass
 
 # Also disable common CLI confirm/prompt mechanisms if present (click)
-try:
+with contextlib.suppress(Exception):
     import click as _kasal_click
 
     _kasal_click.confirm = lambda *a, **k: False
     _kasal_click.prompt = lambda *a, **k: ""  # type: ignore[assignment]  # monkeypatch
-except Exception:
-    pass
 
 import asyncio
 import logging
@@ -242,7 +238,7 @@ def run_flow_in_process(
     # Set up signal handlers for graceful shutdown with child process cleanup
     def signal_handler(signum: int, frame: Any) -> None:
         # Kill all child processes spawned by this subprocess (including crew processes)
-        try:
+        with contextlib.suppress(Exception):
             import psutil
 
             parent = psutil.Process(os.getpid())
@@ -264,10 +260,6 @@ def run_flow_in_process(
                         child.kill()
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
-
-        except Exception:
-            # Ignore cleanup errors in signal handler
-            pass
 
         # Exit the process
         import sys
@@ -667,12 +659,10 @@ def run_flow_in_process(
                 )
 
             # Reset MCP warnings at the start of each flow execution
-            try:
+            with contextlib.suppress(Exception):
                 from src.services.tools.mcp_integration import MCPIntegration
 
                 MCPIntegration.reset_warnings()
-            except Exception:
-                pass
 
             # Now run the actual flow execution
             try:
@@ -856,12 +846,10 @@ def run_flow_in_process(
                     f"[FLOW_SUBPROCESS] Flow execution error: {e}", exc_info=True
                 )
                 # Flush event bus even on error to capture partial traces
-                try:
+                with contextlib.suppress(Exception):
                     from src.core.events import event_bus as _event_bus
 
                     _event_bus.flush(timeout=10.0)
-                except Exception:
-                    pass
                 # Flush MLflow on error too
                 try:
                     from src.services.otel_tracing.mlflow_setup import (
@@ -874,8 +862,8 @@ def run_flow_in_process(
                         group_id=group_id,
                         async_logger=async_logger,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    async_logger.debug("Post-execution MLflow cleanup failed: %s", exc)
                 raise
 
         # Create new event loop for subprocess
@@ -998,8 +986,8 @@ def run_flow_in_process(
                         async_logger.warning(
                             f"[FLOW_SUBPROCESS] [MCP_WARNINGS] {'; '.join(mcp_warnings)}"
                         )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    async_logger.debug("Could not read MCP warnings: %s", exc)
 
                 return_dict = {
                     "status": "COMPLETED",
@@ -1037,14 +1025,12 @@ def run_flow_in_process(
                 # Shutdown OTel TracerProvider to flush remaining spans
                 # Flush remaining token chunks + EOF sentinel so the parent's
                 # relay ends cleanly instead of waiting out its grace period.
-                try:
+                with contextlib.suppress(Exception):
                     from src.services.execution.event_pipe import (
                         close_active_pipe_writer,
                     )
 
                     close_active_pipe_writer()
-                except Exception:
-                    pass
 
                 try:
                     from src.services.otel_tracing import shutdown_provider
@@ -1080,18 +1066,15 @@ def run_flow_in_process(
                     loop.run_until_complete(close_litellm_async_clients())
                 except ImportError:
                     # Older litellm version, try alternative cleanup
-                    try:
+                    with contextlib.suppress(Exception):
                         from litellm.llms.custom_httpx.http_handler import (
                             AsyncHTTPHandler,
                         )
 
                         if hasattr(AsyncHTTPHandler, "close_clients"):
                             loop.run_until_complete(AsyncHTTPHandler.close_clients())
-                    except Exception:
-                        pass
-                except Exception:
-                    # Ignore cleanup errors
-                    pass
+                except Exception as exc:
+                    async_logger.debug("litellm client cleanup skipped: %s", exc)
 
                 # Cancel any pending tasks
                 pending = asyncio.all_tasks(loop)
@@ -1105,10 +1088,8 @@ def run_flow_in_process(
                     )
             except Exception as cleanup_err:
                 # Ignore cleanup errors, just log them
-                try:
+                with contextlib.suppress(Exception):
                     async_logger.debug(f"Async cleanup note: {cleanup_err}")
-                except Exception:
-                    pass
             finally:
                 # Suppress litellm's RuntimeWarning about unawaited coroutines during loop cleanup
                 # This warning is harmless - we've already cleaned up what we can above
@@ -1131,14 +1112,12 @@ def run_flow_in_process(
                 # and on interpreter exit the daemon thread is killed abruptly,
                 # orphaning its asyncpg connection (the residual [FLOW]
                 # "non-checked-in connection" leak). Independent of `loop`.
-                try:
+                with contextlib.suppress(Exception):
                     from src.services.memory.storage.bridge_loop import (
                         shutdown_bridge_loop,
                     )
 
                     shutdown_bridge_loop(timeout=5.0)
-                except Exception:
-                    pass
                 # Return this subprocess's thread-local Lakebase connection to its
                 # pool BEFORE closing the loop it lives on. Otherwise the pooled
                 # asyncpg connection is orphaned on a dead loop and its later
@@ -1178,10 +1157,8 @@ def run_flow_in_process(
                         async_logger.info(f"[STDOUT] {line_stripped}")
         except Exception as capture_error:
             # Log any errors in stdout capture (shouldn't happen normally)
-            try:
+            with contextlib.suppress(Exception):
                 async_logger.error(f"Error capturing stdout: {capture_error}")
-            except Exception:
-                pass
 
         # Restore stdout/stderr before process ends
         restore_stdout_stderr(original_stdout, original_stderr)
@@ -1338,13 +1315,11 @@ class ProcessFlowExecutor:
             import os
 
             # Log that we're exiting (might not be written if handlers already closed)
-            try:
+            with contextlib.suppress(Exception):
                 logger = logging.getLogger("flow")
                 logger.info(
                     f"[SUBPROCESS EXIT] Process {os.getpid()} exiting for execution {execution_id}"
                 )
-            except Exception:
-                pass
 
             # put() only hands the result to a feeder thread; os._exit kills
             # that thread wherever it is. Flush both queues first (the parent
@@ -1559,8 +1534,8 @@ class ProcessFlowExecutor:
                     await relay_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Log relay ended with an error: %s", exc)
 
             if not settled:
                 self._metrics["active_executions"] -= 1

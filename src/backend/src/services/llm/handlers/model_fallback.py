@@ -6,6 +6,7 @@ tested in isolation. The DB candidate loading lives in ``LLMManager`` and the
 actual model rebuild + delegation lives in ``DatabricksRetryLLM``.
 """
 
+import contextlib
 from dataclasses import dataclass
 from typing import Any, Iterable, List, Optional, Set
 
@@ -123,10 +124,8 @@ def _text(exc: Optional[BaseException]) -> str:
     parts: List[str] = []
     for e in _iter_exc(exc):
         parts.append(type(e).__name__)
-        try:
+        with contextlib.suppress(Exception):  # defensive: a broken __str__ is not fatal
             parts.append(str(e))
-        except Exception:  # pragma: no cover - defensive
-            pass
     return " ".join(parts).lower()
 
 

@@ -5,7 +5,6 @@ the flow execution lifecycle, similar to execution_runner.py for crews.
 """
 
 import asyncio
-import traceback
 from typing import Any, Dict, Optional
 
 from src.core.logger import LoggerManager
@@ -92,15 +91,6 @@ async def run_flow_in_process(
     logger.info(
         f"[run_flow_in_process] *** FUNCTION ENTERED *** execution_id: {execution_id}"
     )
-
-    # Write to file as backup logging
-    try:
-
-        log_file = f"/tmp/flow_exec_{execution_id[:8]}.log"
-        with open(log_file, "a") as f:
-            f.write(f"[run_flow_in_process] Function called for {execution_id}\n")
-    except Exception:
-        pass
 
     # Extract inputs from config
     user_inputs = config.get("inputs", {})
@@ -270,7 +260,8 @@ async def run_flow_in_process(
                                     "cicd_serialized_space"
                                 ]
                             _artifacts.append(_art)
-                    except Exception:
+                    except Exception as exc:
+                        logger.debug("Skipping unparseable CI/CD artifact: %s", exc)
                         continue
 
                 if _artifacts:
@@ -335,14 +326,6 @@ async def run_flow_in_process(
         final_status = ExecutionStatus.FAILED.value
         final_message = f"Flow execution error: {str(e)}"
         logger.error(f"Flow execution EXCEPTION for {execution_id}: {e}", exc_info=True)
-
-        # Write error to file as backup
-        try:
-            with open(f"/tmp/flow_error_{execution_id[:8]}.log", "w") as f:
-                f.write(f"Exception in run_flow_in_process: {e}\n")
-                f.write(traceback.format_exc())
-        except Exception:
-            pass
 
     finally:
         update_success = False

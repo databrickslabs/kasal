@@ -65,37 +65,41 @@ async def get_lakebase_config_from_db() -> Optional[Dict[str, Any]]:
     if installed:
         return installed.configuration()
     try:
-        import json
-        import sqlite3
-
         from src.db.session import settings
 
         db_path = settings.SQLITE_DB_PATH or "./app.db"
-        if not os.path.isabs(db_path):
-            db_path = os.path.abspath(db_path)
-
-        if not os.path.exists(db_path):
-            return None
-
-        conn = sqlite3.connect(db_path)
-        try:
-            cursor = conn.cursor()
-            cursor.execute(
-                "SELECT value FROM database_configs WHERE key = ?",
-                ("lakebase",),
-            )
-            row = cursor.fetchone()
-            if row and row[0]:
-                loaded: Dict[str, Any] = (
-                    json.loads(row[0]) if isinstance(row[0], str) else row[0]
-                )
-                return loaded
-            return None
-        finally:
-            conn.close()
+        # Blocking sqlite I/O: keep it off the event loop.
+        return await asyncio.to_thread(_read_lakebase_config_row, db_path)
     except Exception as e:
-        logger.debug(f"Could not read Lakebase config from database: {e}")
+        logger.debug("Could not read Lakebase config from database: %s", e)
         return None
+
+
+def _read_lakebase_config_row(db_path: str) -> Optional[Dict[str, Any]]:
+    """Blocking read of the stored Lakebase config row (run in a worker thread)."""
+    import json
+    import sqlite3
+
+    if not os.path.isabs(db_path):
+        db_path = os.path.abspath(db_path)
+
+    if not os.path.exists(db_path):
+        return None
+
+    conn = sqlite3.connect(db_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT value FROM database_configs WHERE key = ?",
+            ("lakebase",),
+        )
+        row = cursor.fetchone()
+        if row and row[0]:
+            loaded: dict = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+            return loaded
+        return None
+    finally:
+        conn.close()
 
 
 async def is_lakebase_enabled() -> bool:
@@ -168,7 +172,8 @@ async def activate_lakebase_in_subprocess() -> bool:
         lb_factory = LakebaseSessionFactory(instance_name)
         await lb_factory.create_engine()
         lb_session_factory = lb_factory._session_factory
-        assert lb_session_factory is not None  # create_engine() sets it or raises
+        if lb_session_factory is None:
+            raise RuntimeError("Lakebase engine was created without a session factory")
         async_session_factory.activate_lakebase(lb_session_factory)
 
         from src.db.lakebase_state import mark_lakebase_activated

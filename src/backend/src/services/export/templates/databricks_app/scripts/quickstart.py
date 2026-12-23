@@ -500,7 +500,7 @@ def get_databricks_host(profile_name: str) -> str:
             host = env_vars.get("DATABRICKS_HOST", "")
             return host.rstrip("/")
     except Exception:
-        pass
+        return ""
     return ""
 
 
@@ -537,8 +537,8 @@ def create_mlflow_experiment(profile_name: str, username: str) -> tuple[str, str
                     f"Reusing existing experiment '{exp.name}' (ID: {existing_id})"
                 )
                 return exp.name, existing_id
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"Could not read experiment {existing_id}: {e}")
         print("Existing experiment not found or invalid, creating a new one...")
 
     experiment_name = f"/Users/{username}/agents-on-apps"
@@ -554,8 +554,8 @@ def create_mlflow_experiment(profile_name: str, username: str) -> tuple[str, str
                 f"Created experiment '{experiment_name}' with ID: {experiment_id}"
             )
             return experiment_name, experiment_id
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"Could not create '{experiment_name}': {e}")
 
         # Name already exists, try with random suffix
         print("Experiment name already exists, creating with random suffix...")
@@ -1795,8 +1795,8 @@ Examples:
                     ).experiment
                     if exp and exp.name:
                         experiment_name = exp.name
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"Could not resolve experiment name: {e}")
             update_env_file("MLFLOW_EXPERIMENT_ID", experiment_id)
             update_databricks_yml_experiment(experiment_id)
             print_success(f"Using experiment ID from app: {experiment_id}")

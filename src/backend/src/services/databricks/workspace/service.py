@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.databricks_app import DatabricksAppInstallation, LakebaseAppResource
 from src.core.exceptions import ForbiddenError, KasalError
+from src.models.databricks_config import DatabricksConfig
 from src.repositories.databricks_config_repository import DatabricksConfigRepository
 from src.schemas.databricks_config import (
     DatabricksConfigCreate,
@@ -48,6 +49,12 @@ class DatabricksService:
         self.repository = DatabricksConfigRepository(session)
         self.group_id = group_id
         self._user_token = user_token
+
+    async def get_active_config_record(self) -> Optional[DatabricksConfig]:
+        """The group's stored configuration row exactly as an admin saved it: no
+        app-installation overrides, no response mapping. For callers (the MCP
+        picker) that need the configured catalog/schema themselves."""
+        return await self.repository.get_active_config(group_id=self.group_id)
 
     @staticmethod
     def _apply_ai_gateway_env(enabled: bool) -> None:

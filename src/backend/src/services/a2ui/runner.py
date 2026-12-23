@@ -13,6 +13,7 @@ surface dict, or ``None`` when A2UI is disabled or there is no text to render.
 """
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -507,7 +508,8 @@ async def compose_surface(
         # the trace), which left "why did my mindmap come back as text?" with
         # no answer anywhere a user could look.
         if outcome != "composed" and execution_id:
-            try:
+            # Best-effort: a failed log line must not block the run.
+            with contextlib.suppress(Exception):
                 from src.services.execution.logs.queue import enqueue_log
 
                 enqueue_log(
@@ -515,8 +517,6 @@ async def compose_surface(
                     content=f"UI surface not delivered ({outcome}): {reason}",
                     group_context=group_context,
                 )
-            except Exception:  # noqa: BLE001 — logging must not block the run
-                pass
 
     if not (text or "").strip():
         await _retract_shell()
@@ -637,8 +637,8 @@ async def compose_surface(
                 )
                 try:
                     llm.stream = False
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as stop_exc:  # noqa: BLE001
+                    logger.warning("[a2ui] could not turn streaming off: %s", stop_exc)
                 out = llm.call(messages)
             else:
                 raise

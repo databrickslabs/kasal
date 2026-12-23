@@ -54,10 +54,14 @@ class ApiKeysService(BaseService):
             from src.utils.databricks_auth import invalidate_pat_cache
 
             invalidate_pat_cache(self.group_id)
-        except Exception:
+        except Exception as invalidate_err:
             # Cache invalidation must never break a key mutation; the entry
             # expires on its own TTL anyway.
-            pass
+            logger.debug(
+                "PAT cache invalidation failed for group %s: %s",
+                self.group_id,
+                invalidate_err,
+            )
 
     async def find_by_name(self, name: str) -> Optional[ApiKey]:
         """

@@ -101,26 +101,7 @@ async def run_crew_in_process(
         group_context: Group context for logging isolation
         user_token: User access token for OAuth authentication
     """
-    # Log immediately to file to ensure we know the function was called
-    try:
-        import datetime
-
-        with open(f"/tmp/run_crew_in_process_called_{execution_id[:8]}.log", "w") as f:
-            f.write(f"[{datetime.datetime.now()}] run_crew_in_process called\n")
-            f.write(f"Execution ID: {execution_id}\n")
-            f.write(f"Has config: {config is not None}\n")
-            f.write(f"Has running_jobs: {running_jobs is not None}\n")
-    except Exception:
-        pass  # Ignore file write errors
-
-    try:
-        logger.info(f"[run_crew_in_process] Starting for execution {execution_id}")
-    except Exception as e:
-        logger.error(f"[run_crew_in_process] Error logging start: {e}")
-        # Write to file directly as fallback
-        with open(f"/tmp/run_crew_error_{execution_id[:8]}.log", "w") as f:
-            f.write(f"Error at start of run_crew_in_process: {e}\n")
-            f.write(traceback.format_exc())
+    logger.info(f"[run_crew_in_process] Starting for execution {execution_id}")
 
     # Ensure status is RUNNING. API-created records are born RUNNING, so this
     # is a no-op there; scheduler-created records start "pending" and need the
@@ -141,19 +122,6 @@ async def run_crew_in_process(
     final_message = "An unexpected error occurred during crew execution."
     final_result = None
     update_success = False
-
-    try:
-        # Debug: Write that we got into the function body
-        with open(f"/tmp/run_crew_in_process_{execution_id[:8]}.log", "w") as f:
-            import datetime
-
-            f.write(
-                f"[{datetime.datetime.now()}] run_crew_in_process function started\n"
-            )
-            f.write(f"Execution ID: {execution_id}\n")
-            f.write(f"Has config: {config is not None}\n")
-    except Exception:
-        pass  # Ignore debug errors
 
     try:
         # Extract user inputs from config if available

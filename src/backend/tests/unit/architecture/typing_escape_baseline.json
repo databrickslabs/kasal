@@ -670,7 +670,7 @@
   "src/services/tools/mcp_adapter.py::type-ignore": 1,
   "src/services/tools/mcp_follow/config.py::Any": 9,
   "src/services/tools/mcp_follow/runner.py::Any": 15,
-  "src/services/tools/mcp_handler.py::Any": 24,
+  "src/services/tools/mcp_handler.py::Any": 11,
   "src/services/tools/mcp_handler.py::type-ignore": 1,
   "src/services/tools/mcp_integration.py::Any": 16,
   "src/services/tools/measure_conversion_pipeline_tool.py::Any": 11,

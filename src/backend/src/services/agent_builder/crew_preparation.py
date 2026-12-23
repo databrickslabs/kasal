@@ -1075,8 +1075,8 @@ class CrewPreparation:
                                     f"Successfully created crew after removing '{key}'"
                                 )
                                 break
-                            except Exception:
-                                continue
+                            except Exception as retry_err:
+                                logger.debug("%s retry failed: %s", key, retry_err)
 
                     if not self.crew:
                         # If still failing, try with minimal kwargs

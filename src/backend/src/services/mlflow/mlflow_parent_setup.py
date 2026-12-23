@@ -118,8 +118,8 @@ def set_mlflow_tracing(enabled: bool) -> None:
             _mlflow.tracing.enable()
         else:
             _mlflow.tracing.disable()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Could not toggle MLflow tracing to %s: %s", enabled, exc)
 
 
 def set_root_span_outputs(span: Any, result: Any) -> None:
@@ -139,8 +139,8 @@ def set_root_span_outputs(span: Any, result: Any) -> None:
             except Exception:
                 out = result
         span.set_outputs(out)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Could not set MLflow root span outputs: %s", exc)
 
 
 def _setup_sync(

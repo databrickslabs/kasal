@@ -35,9 +35,10 @@ Example:
 """
 
 # Global hardening: disable CrewAI cloud tracing/telemetry and suppress interactive prompts at module import time
+import contextlib
 import traceback
 
-try:
+with contextlib.suppress(Exception):
     import os as _kasal_ce_env
 
     _kasal_ce_env.environ["CREWAI_TRACING_ENABLED"] = "false"
@@ -47,33 +48,25 @@ try:
     _kasal_ce_env.environ["CREWAI_CLOUD_TRACING_ENABLED"] = "false"
     _kasal_ce_env.environ["CREWAI_VERBOSE"] = "false"
     _kasal_ce_env.environ["PYTHONUNBUFFERED"] = "0"
-except Exception:
-    pass
 
 # Suppress interactive prompts globally
-try:
+with contextlib.suppress(Exception):
     import builtins as _kasal_builtins_mod
 
     def _kasal_noinput_global(prompt: object = None) -> str:
-        try:
+        with contextlib.suppress(Exception):
             if prompt:
                 print(f"[SUBPROCESS] Suppressed interactive prompt at import: {prompt}")
-        except Exception:
-            pass
         return "n"
 
     _kasal_builtins_mod.input = _kasal_noinput_global
-except Exception:
-    pass
 
 # Also disable common CLI confirm/prompt mechanisms if present (click)
-try:
+with contextlib.suppress(ImportError):
     import click as _kasal_click
 
     _kasal_click.confirm = lambda *a, **k: False
     _kasal_click.prompt = lambda *a, **k: ""  # type: ignore[assignment]  # monkeypatch
-except Exception:
-    pass
 
 import asyncio
 import logging
@@ -231,7 +224,9 @@ def run_crew_in_process(
     # Set up signal handlers for graceful shutdown with child process cleanup
     def signal_handler(signum: int, frame: Any) -> None:
         # Kill all child processes spawned by this subprocess
-        try:
+        # Ignore cleanup errors in the signal handler: logging from here can
+        # re-enter the logging lock the interrupted code may hold.
+        with contextlib.suppress(Exception):
             import psutil
 
             parent = psutil.Process(os.getpid())
@@ -253,10 +248,6 @@ def run_crew_in_process(
                         child.kill()
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
-
-        except Exception:
-            # Ignore cleanup errors in signal handler
-            pass
 
         # Exit the process
         import sys
@@ -283,17 +274,13 @@ def run_crew_in_process(
         import builtins as _kasal_builtins
 
         def _kasal_noinput(prompt: Any = None) -> str:
-            try:
+            with contextlib.suppress(Exception):
                 if prompt:
                     print(f"[SUBPROCESS] Suppressed interactive prompt: {prompt}")
-            except Exception:
-                pass
             return "n"
 
-        try:
+        with contextlib.suppress(Exception):
             _kasal_builtins.input = _kasal_noinput
-        except Exception:
-            pass
 
         # CRITICAL: Patch CrewAI's LLM_CONTEXT_WINDOW_SIZES BEFORE importing Crew
         # This is necessary because CrewAI has hardcoded context window sizes and
@@ -1574,8 +1561,8 @@ def run_crew_in_process(
                     )
 
                     close_active_pipe_writer()
-                except Exception:
-                    pass
+                except Exception as close_err:
+                    logger.debug("Pipe writer close failed: %s", close_err)
 
                 # CRITICAL: Final flush of event bus to ensure all trace handlers complete
                 # This is essential for llm_request/llm_response traces that are written
@@ -1584,8 +1571,8 @@ def run_crew_in_process(
                     from src.core.events import event_bus as _cleanup_event_bus
 
                     _cleanup_event_bus.flush(timeout=15.0)
-                except Exception:
-                    pass
+                except Exception as flush_err:
+                    logger.warning("Event bus flush failed at teardown: %s", flush_err)
 
                 # Finish the database work still on the loop, THEN dispose the
                 # engines (both time-bounded, best-effort; see finish_database_work
@@ -1598,15 +1585,15 @@ def run_crew_in_process(
                     )
 
                     finish_database_work(loop, dispose_engines)
-                except Exception:
+                except Exception as db_err:
                     # Best-effort cleanup; never let teardown block job finalization.
-                    pass
+                    logger.warning("Database teardown failed: %s", db_err)
                 finally:
                     # Close the loop properly
                     try:
                         loop.close()
-                    except Exception:
-                        pass
+                    except Exception as loop_err:
+                        logger.debug("Event loop close failed: %s", loop_err)
         except Exception as async_error:
             print(f"[SUBPROCESS DEBUG] Async error: {async_error}", file=sys.stderr)
 
@@ -1655,8 +1642,8 @@ def run_crew_in_process(
             if mcp_warnings:
                 crew_logger = logging.getLogger("crew")
                 crew_logger.warning(f"[MCP_WARNINGS] {'; '.join(mcp_warnings)}")
-        except Exception:
-            pass
+        except Exception as mcp_err:
+            logger.debug("MCP warning collection failed: %s", mcp_err)
 
         return {
             "status": "COMPLETED",
@@ -1679,8 +1666,8 @@ def run_crew_in_process(
             from src.core.events import event_bus as _event_bus
 
             _event_bus.flush(timeout=10.0)
-        except Exception:
-            pass
+        except Exception as flush_err:
+            logger.debug("Error-path event bus flush failed: %s", flush_err)
 
         # CRITICAL: Shutdown OTel on error path too, so the db_exporter's
         # thread pool drains and pending trace writes complete.
@@ -1688,8 +1675,8 @@ def run_crew_in_process(
             from src.services.otel_tracing import shutdown_provider
 
             shutdown_provider()
-        except Exception:
-            pass
+        except Exception as otel_err:
+            logger.debug("OTel shutdown failed: %s", otel_err)
 
         # Wait for trace writer to flush remaining traces even on failure
         try:
@@ -2191,8 +2178,8 @@ class ProcessCrewExecutor:
                     await relay_task
                 except asyncio.CancelledError:
                     pass
-                except Exception:
-                    pass
+                except Exception as relay_err:
+                    logger.debug("Event relay error on cancel: %s", relay_err)
 
             # CRITICAL: Close the per-execution multiprocessing queues so their
             # internal semaphores (rlock/wlock/sem -> 3 named POSIX semaphores

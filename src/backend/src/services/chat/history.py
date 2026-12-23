@@ -181,8 +181,8 @@ class ChatHistoryService(BaseService[ChatHistory, ChatHistoryCreate]):
         # (no-op for sessions without a chat_sessions row, e.g. sidebar chat).
         try:
             await self.session_repository.touch(session_id)
-        except Exception:
-            pass
+        except Exception as touch_err:
+            logger.debug("Could not touch chat session %s: %s", session_id, touch_err)
 
         # The session's own memory of this exchange. Fire-and-forget: it must
         # never delay the answer reaching the screen, and a memory backend that

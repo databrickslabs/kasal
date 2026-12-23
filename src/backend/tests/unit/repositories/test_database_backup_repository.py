@@ -221,7 +221,7 @@ class TestCreateSqliteBackup:
         repo = make_repo()
         with (
             patch("os.path.exists", return_value=True),
-            patch("builtins.open", side_effect=IOError("Permission denied")),
+            patch("pathlib.Path.read_bytes", side_effect=IOError("Permission denied")),
         ):
             result = await repo.create_sqlite_backup(
                 "/db.sqlite", "cat", "sch", "vol", "b.db"

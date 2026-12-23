@@ -11,6 +11,7 @@ service.
 """
 
 import ast
+import contextlib
 import json
 import logging
 from dataclasses import dataclass
@@ -204,10 +205,8 @@ def _loads_loosely(text: str) -> Any:
     code), and a value that is neither comes back as the raw string, which
     still matches itself.
     """
-    try:
+    with contextlib.suppress(ValueError, TypeError):
         return json.loads(text)
-    except Exception:  # noqa: BLE001
-        pass
     try:
         return ast.literal_eval(text)
     except Exception:  # noqa: BLE001

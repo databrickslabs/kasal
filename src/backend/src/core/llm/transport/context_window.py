@@ -362,8 +362,8 @@ class ContextWindowBudget:
                     ),
                 ),
             )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Context compaction event not announced: %s", exc)
 
     def _compact_after_rejection(
         self,

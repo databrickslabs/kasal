@@ -576,7 +576,7 @@ class WorkflowRecipeService:
         WORK rather than different treatment.
         """
         fraction = holdout_fraction()
-        return fraction > 0.0 and random.random() < fraction
+        return fraction > 0.0 and random.SystemRandom().random() < fraction
 
     @staticmethod
     def _format_exemplars(blessed: List[Tuple[Any, float]]) -> str:

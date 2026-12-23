@@ -130,5 +130,5 @@ class ChatFastPathMixin(CrewGenerationBase):
             )
 
             set_root_span_outputs(root_span, gen_complete_data)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Could not set the root span outputs: %s", exc)

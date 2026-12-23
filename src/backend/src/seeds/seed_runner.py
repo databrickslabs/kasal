@@ -282,8 +282,8 @@ async def resync_postgres_sequences() -> None:
                             f"SELECT setval('{seq_name}', GREATEST(COALESCE((SELECT MAX(id) FROM \"{table_name}\"), 0) + 1, {int(floor)}), false)"  # names matched safe_id_re, floor is int() — nosemgrep: tmp.databricks.sql-injection.fstring-select
                         )
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Sequence resync skipped for %s: %s", table_name, exc)
 
             await session.commit()
             logger.info(f"Resynced PostgreSQL sequences for {len(tables)} table(s)")

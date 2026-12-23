@@ -9,6 +9,7 @@ Usage:
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,6 +26,13 @@ SERVER_START_TIMEOUT = 60
 REQUEST_TIMEOUT = 60
 
 
+def _http_url(url: str) -> str:
+    """Only http(s) URLs are opened; the scripts only ever build localhost URLs."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"refusing to open a non-HTTP(S) URL: {url}")
+    return url
+
+
 def find_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("", 0))
@@ -38,8 +46,11 @@ def start_server(port: int) -> subprocess.Popen:
     else:
         popen_kwargs["preexec_fn"] = os.setsid
 
+    uv = shutil.which("uv")
+    if uv is None:
+        raise RuntimeError("uv is not on PATH; install uv to start the app locally")
     proc = subprocess.Popen(
-        ["uv", "run", "start-server", "--port", str(port)],
+        [uv, "run", "start-server", "--port", str(port)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -96,7 +107,7 @@ def stop_server(proc: subprocess.Popen):
 
 def check_health(base_url: str) -> bool:
     try:
-        req = urllib.request.Request(f"{base_url}/health")
+        req = urllib.request.Request(_http_url(f"{base_url}/health"))
         with urllib.request.urlopen(req, timeout=10) as resp:  # fmt: skip # localhost URL of the app this script started — nosemgrep: tmp.databricks.ssrf.requests-user-url
             data = json.loads(resp.read())
             return data.get("status") == "healthy"
@@ -113,7 +124,7 @@ def check_invocations(base_url: str, retries: int = 2) -> bool:
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(
-                f"{base_url}/invocations",
+                _http_url(f"{base_url}/invocations"),
                 data=payload,
                 headers={"Content-Type": "application/json"},
             )

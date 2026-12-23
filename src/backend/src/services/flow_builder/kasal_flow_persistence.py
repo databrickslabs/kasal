@@ -78,8 +78,8 @@ def _run_async(coro_factory: Callable[[], Any]) -> Any:
                 )
 
                 loop.run_until_complete(dispose_thread_local_lakebase_factory())
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not dispose thread-local Lakebase engine: %s", exc)
             try:
                 loop.run_until_complete(loop.shutdown_asyncgens())
             finally:

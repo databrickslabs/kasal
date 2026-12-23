@@ -38,8 +38,8 @@ def _group_ids(explicit: Optional[List[str]] = None) -> List[str]:
         group_context = UserContext.get_group_context()
         if group_context and group_context.group_ids:
             return list(group_context.group_ids)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("No live group context; using the explicit group ids: %s", exc)
     return list(explicit or [])
 
 

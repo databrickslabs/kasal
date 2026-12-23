@@ -2180,8 +2180,8 @@ class ExecutionService:
                         execution_id, f"Failed to stop: {str(e)}"
                     )
                     await db.commit()
-                except Exception:
-                    pass
+                except Exception as mark_err:
+                    logger.warning("Could not record stop failure: %s", mark_err)
 
             raise Exception(f"Failed to stop execution: {str(e)}")
 

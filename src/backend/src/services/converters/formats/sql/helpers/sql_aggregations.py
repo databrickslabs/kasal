@@ -527,9 +527,8 @@ class SQLFilterProcessor:
                 processed = self._process_single_filter(filter_condition, variables)
                 if processed:
                     processed_filters.append(processed)
-            except Exception:
-                # Log error but continue processing other filters
-                continue
+            except Exception as exc:
+                logger.warning("Skipping filter %r: %s", filter_condition, exc)
 
         return processed_filters
 

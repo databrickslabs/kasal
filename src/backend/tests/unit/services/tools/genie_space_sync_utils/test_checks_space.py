@@ -190,3 +190,59 @@ def test_build_report_fails_when_a_statement_breaks():
         check_sql=True,
     )
     assert report["ok"] is False
+
+
+def test_example_sql_that_is_not_one_read_only_select_is_not_run():
+    """The space's SQL runs on the warehouse as the caller: a statement that is
+    not a single read-only SELECT is reported, never executed."""
+    space = serialized_space()
+    space["instructions"]["example_question_sqls"][0]["sql"] = [
+        "SELECT 1 FROM main.sales.orders; DROP TABLE main.sales.orders"
+    ]
+    warehouse = FakeWarehouse(sample_tables())
+    verdicts = check_sql_items(space, warehouse)
+
+    example = [v for v in verdicts if v.check == "example_sql"][0]
+    assert example.status == REVIEW and example.detail.startswith("not run")
+    assert not any("DROP TABLE" in s for s in warehouse.statements)
+
+
+def test_example_sql_with_a_verb_in_a_comment_or_literal_still_runs():
+    """A comment or a string value is not SQL: `-- Use this…`, `'Update pending'`
+    and a `;` inside a comment must not turn a plain SELECT into "not run"."""
+    space = serialized_space()
+    space["instructions"]["example_question_sqls"][0]["sql"] = [
+        "-- Use this for the regional view; one row per region\n"
+        "SELECT * FROM main.sales.orders WHERE status <> 'Update pending'"
+    ]
+    warehouse = FakeWarehouse(sample_tables())
+    verdicts = check_sql_items(space, warehouse)
+
+    example = [v for v in verdicts if v.check == "example_sql"][0]
+    assert example.status == PASS, example.detail
+    assert any("Update pending" in s for s in warehouse.statements)
+
+
+def test_example_sql_calling_a_side_effect_function_is_not_run():
+    space = serialized_space()
+    space["instructions"]["example_question_sqls"][0]["sql"] = [
+        "SELECT ai_query('endpoint', 'prompt') FROM main.sales.orders"
+    ]
+    warehouse = FakeWarehouse(sample_tables())
+    verdicts = check_sql_items(space, warehouse)
+
+    example = [v for v in verdicts if v.check == "example_sql"][0]
+    assert example.status == REVIEW and example.detail.startswith("not run")
+    assert not any("ai_query" in s for s in warehouse.statements)
+
+
+def test_a_snippet_that_stacks_a_statement_is_not_run():
+    space = serialized_space()
+    space["instructions"]["sql_snippets"]["filters"][0]["sql"] = [
+        "orders.amount > 0; DELETE FROM main.sales.orders"
+    ]
+    warehouse = FakeWarehouse(sample_tables())
+    verdicts = check_snippets(space, warehouse)
+
+    assert verdicts[0].status == REVIEW and verdicts[0].detail.startswith("not run")
+    assert not any("DELETE" in s for s in warehouse.statements)

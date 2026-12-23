@@ -2,11 +2,13 @@
 Database Backup Repository for handling backup operations with Databricks volumes.
 """
 
+import asyncio
 import json
 import os
 import sqlite3
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Set
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Set
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,15 +16,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.logger import LoggerManager
 from src.repositories.databricks_volume_repository import DatabricksVolumeRepository
 from src.utils.sql_backup_format import BackupFormatError, restore_statements
+from src.utils.sql_identifiers import (
+    SAFE_IDENTIFIER_RE,
+    quote_identifier,
+    validate_identifier,
+)
 
 logger = LoggerManager.get_instance().system
+
+
+async def _path_exists(path: str) -> bool:
+    """``os.path.exists`` off the event loop."""
+    return await asyncio.to_thread(os.path.exists, path)
 
 
 class DatabaseBackupRepository:
     """Repository for database backup operations with Databricks Unity Catalog volumes."""
 
-    # Regex for valid SQL identifiers (alphanumeric and underscores only)
-    _SAFE_IDENTIFIER_RE = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    # Valid SQL identifiers (alphanumeric and underscores only): the shared rule.
+    _SAFE_IDENTIFIER_RE = SAFE_IDENTIFIER_RE
 
     def __init__(self, session: AsyncSession, user_token: Optional[str] = None):
         """Initialize the repository with session and volume repository.
@@ -49,9 +61,7 @@ class DatabaseBackupRepository:
         Raises:
             ValueError: If the identifier contains unsafe characters
         """
-        if not name or not cls._SAFE_IDENTIFIER_RE.fullmatch(name):
-            raise ValueError(f"Invalid SQL {kind}: {name!r}")
-        return name
+        return validate_identifier(name, kind)
 
     @classmethod
     def _column_names(cls, pragma_rows: List[tuple]) -> List[str]:
@@ -114,7 +124,7 @@ class DatabaseBackupRepository:
         """
         try:
             # Read the SQLite database file
-            if not os.path.exists(source_path):
+            if not await _path_exists(source_path):
                 return {
                     "success": False,
                     "error": f"Database file not found at {source_path}",
@@ -133,8 +143,7 @@ class DatabaseBackupRepository:
                 )
                 # Continue anyway - database might not be using WAL mode
 
-            with open(source_path, "rb") as f:
-                db_content = f.read()
+            db_content = await asyncio.to_thread(Path(source_path).read_bytes)
 
             original_size = len(db_content)
             logger.info(
@@ -490,8 +499,7 @@ class DatabaseBackupRepository:
             conn.close()
 
             # Read the SQLite database file
-            with open(tmp_path, "rb") as f:
-                db_content = f.read()
+            db_content = await asyncio.to_thread(Path(tmp_path).read_bytes)
 
             # Clean up temp file
             os.unlink(tmp_path)
@@ -529,9 +537,89 @@ class DatabaseBackupRepository:
         except Exception as e:
             logger.error(f"Error creating SQLite backup from PostgreSQL: {e}")
             # Clean up temp file if it exists
-            if "tmp_path" in locals() and os.path.exists(tmp_path):
+            if "tmp_path" in locals() and await _path_exists(tmp_path):
                 os.unlink(tmp_path)
             return {"success": False, "error": str(e)}
+
+    def _copy_backup_table(
+        self,
+        backup_cursor: sqlite3.Cursor,
+        target_cursor: sqlite3.Cursor,
+        table_name: str,
+        current_admin_info: Optional[Mapping[str, object]],
+    ) -> None:
+        """Replace ``table_name`` in the target with the backup's rows.
+
+        The users table keeps the current admin's UUID (and system-admin flag),
+        so restoring a backup does not lock the admin out. Raises on failure;
+        the caller logs it and goes on with the next table.
+        """
+        # Validate table name from backup file (untrusted source),
+        # then quote it: a table name cannot be a bound parameter.
+        self._validate_identifier(table_name, "table name")
+        table_sql = quote_identifier(table_name)
+
+        # Get column names from backup table
+        table_info_sql = f"PRAGMA table_info({table_sql})"
+        backup_cursor.execute(table_info_sql)
+        columns_info = backup_cursor.fetchall()
+        column_names = self._column_names(columns_info)
+
+        # Clear existing data in target table
+        clear_sql = f"DELETE FROM {table_sql}"
+        target_cursor.execute(clear_sql)
+        logger.info(f"[IMPORT]   Cleared {table_name} table")
+
+        # Get all data from backup table
+        select_sql = f"SELECT * FROM {table_sql}"  # table validated and quoted above — nosemgrep: tmp.databricks.sql-injection.fstring-select  # fmt: skip
+        backup_cursor.execute(select_sql)
+        rows = backup_cursor.fetchall()
+
+        if rows:
+            # Special handling for users table to preserve admin UUID
+            if table_name == "users" and current_admin_info:
+                logger.info(
+                    "[IMPORT]   Processing users table with admin UUID preservation"
+                )
+
+                # Insert rows, but update admin user's UUID
+                placeholders = ",".join(["?" for _ in column_names])
+                insert_sql = f"INSERT INTO {table_name} ({','.join(column_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+
+                admin_email = current_admin_info["email"]
+                admin_uuid = current_admin_info["id"]
+
+                for row in rows:
+                    row_list = list(row)
+
+                    # Find email column index
+                    email_idx = column_names.index("email")
+
+                    # If this is the admin user, replace their UUID
+                    if row_list[email_idx] == admin_email:
+                        id_idx = column_names.index("id")
+                        old_uuid = row_list[id_idx]
+                        row_list[id_idx] = admin_uuid
+
+                        # Ensure is_system_admin is set to 1
+                        if "is_system_admin" in column_names:
+                            admin_idx = column_names.index("is_system_admin")
+                            row_list[admin_idx] = 1
+
+                        logger.info(
+                            f"[IMPORT]   Preserving admin UUID: {old_uuid} -> {admin_uuid} for {admin_email}"
+                        )
+
+                    target_cursor.execute(insert_sql, row_list)
+            else:
+                # Regular table - insert all rows
+                placeholders = ",".join(["?" for _ in column_names])
+                insert_sql = f"INSERT INTO {table_name} ({','.join(column_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                target_cursor.executemany(insert_sql, rows)
+
+            logger.info(f"[IMPORT]   Imported {len(rows)} rows into {table_name}")
+        else:
+            logger.info(f"[IMPORT]   Table {table_name} is empty")
 
     async def restore_sqlite_backup(
         self,
@@ -592,11 +680,10 @@ class DatabaseBackupRepository:
                 return {"success": False, "error": f"Invalid SQLite database file: {e}"}
 
             # Create safety backup if requested and current database exists
-            if create_safety_backup and os.path.exists(target_path):
+            if create_safety_backup and await _path_exists(target_path):
                 timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-                with open(target_path, "rb") as f:
-                    current_db = f.read()
+                current_db = await asyncio.to_thread(Path(target_path).read_bytes)
 
                 # Upload safety backup to volume
                 safety_filename = f"safety_backup_{timestamp}.db"
@@ -614,7 +701,7 @@ class DatabaseBackupRepository:
 
             # STEP 1: Get current admin user info
             current_admin_info = None
-            if os.path.exists(target_path):
+            if await _path_exists(target_path):
                 try:
                     current_conn = sqlite3.connect(target_path)
                     current_cursor = current_conn.cursor()
@@ -673,73 +760,10 @@ class DatabaseBackupRepository:
                     logger.info(f"[IMPORT] Importing table: {table_name}")
 
                     try:
-                        # Validate table name from backup file (untrusted source)
-                        self._validate_identifier(table_name, "table name")
-
-                        # Get column names from backup table
-                        backup_cursor.execute(f"PRAGMA table_info({table_name})")
-                        columns_info = backup_cursor.fetchall()
-                        column_names = self._column_names(columns_info)
-
-                        # Clear existing data in target table
-                        target_cursor.execute(f"DELETE FROM {table_name}")
-                        logger.info(f"[IMPORT]   Cleared {table_name} table")
-
-                        # Get all data from backup table
-                        backup_cursor.execute(f"SELECT * FROM {table_name}")  # table validated above — nosemgrep: tmp.databricks.sql-injection.fstring-select  # fmt: skip
-                        rows = backup_cursor.fetchall()
-
-                        if rows:
-                            # Special handling for users table to preserve admin UUID
-                            if table_name == "users" and current_admin_info:
-                                logger.info(
-                                    "[IMPORT]   Processing users table with admin UUID preservation"
-                                )
-
-                                # Insert rows, but update admin user's UUID
-                                placeholders = ",".join(["?" for _ in column_names])
-                                insert_sql = f"INSERT INTO {table_name} ({','.join(column_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-
-                                admin_email = current_admin_info["email"]
-                                admin_uuid = current_admin_info["id"]
-
-                                for row in rows:
-                                    row_list = list(row)
-
-                                    # Find email column index
-                                    email_idx = column_names.index("email")
-
-                                    # If this is the admin user, replace their UUID
-                                    if row_list[email_idx] == admin_email:
-                                        id_idx = column_names.index("id")
-                                        old_uuid = row_list[id_idx]
-                                        row_list[id_idx] = admin_uuid
-
-                                        # Ensure is_system_admin is set to 1
-                                        if "is_system_admin" in column_names:
-                                            admin_idx = column_names.index(
-                                                "is_system_admin"
-                                            )
-                                            row_list[admin_idx] = 1
-
-                                        logger.info(
-                                            f"[IMPORT]   Preserving admin UUID: {old_uuid} -> {admin_uuid} for {admin_email}"
-                                        )
-
-                                    target_cursor.execute(insert_sql, row_list)
-                            else:
-                                # Regular table - insert all rows
-                                placeholders = ",".join(["?" for _ in column_names])
-                                insert_sql = f"INSERT INTO {table_name} ({','.join(column_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                                target_cursor.executemany(insert_sql, rows)
-
-                            logger.info(
-                                f"[IMPORT]   Imported {len(rows)} rows into {table_name}"
-                            )
-                            imported_tables.append(table_name)
-                        else:
-                            logger.info(f"[IMPORT]   Table {table_name} is empty")
-                            imported_tables.append(table_name)
+                        self._copy_backup_table(
+                            backup_cursor, target_cursor, table_name, current_admin_info
+                        )
+                        imported_tables.append(table_name)
 
                     except Exception as table_error:
                         logger.error(
@@ -847,7 +871,9 @@ class DatabaseBackupRepository:
                 total_rows = 0
                 for number, stmt in enumerate(statements, start=1):
                     try:
-                        await db_session.execute(text(stmt.sql))
+                        # text() would read ':word' inside a value as a bind
+                        # parameter (compact JSON like {"n":5}); escape every colon.
+                        await db_session.execute(text(stmt.sql.replace(":", r"\:")))
                     except Exception:  # noqa: BLE001 — reported, never half-applied
                         # PostgreSQL aborts the transaction on the first failure, so
                         # carrying on (as this used to) restored nothing after it
@@ -1152,14 +1178,13 @@ class DatabaseBackupRepository:
                         db_path = "./app.db"  # Fallback default
 
                     # Ensure absolute path
-                    if not os.path.isabs(db_path):
-                        db_path = os.path.abspath(db_path)
+                    db_path = await asyncio.to_thread(os.path.abspath, db_path)
 
                     logger.info(
                         f"[DB INFO] db_path was None, using settings: {db_path}"
                     )
 
-                if not db_path or not os.path.exists(db_path):
+                if not db_path or not await _path_exists(db_path):
                     return {
                         "success": False,
                         "error": f"Database file not found at {db_path}",
@@ -1179,9 +1204,8 @@ class DatabaseBackupRepository:
                 table_info = {}
                 for table in tables:
                     self._validate_identifier(table, "table name")
-                    cursor.execute(
-                        f"SELECT COUNT(*) FROM {table}"  # table validated above — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    )
+                    count_sql = f"SELECT COUNT(*) FROM {quote_identifier(table)}"  # table validated and quoted — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                    cursor.execute(count_sql)
                     count = cursor.fetchone()[0]
                     table_info[table] = count
 

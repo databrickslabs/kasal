@@ -505,10 +505,10 @@ async def test_stream_execution_updates_returns_streaming_response():
 
     with (
         patch("src.api.sse_router.event_stream_generator", return_value=mock_generator),
-        patch("src.api.sse_router.ExecutionHistoryRepository") as MockRepo,
+        patch("src.api.sse_router.ExecutionService") as MockRepo,
     ):
         # No persisted execution for this job_id → stream is allowed.
-        MockRepo.return_value.get_execution_by_job_id = AsyncMock(return_value=None)
+        MockRepo.return_value.get_run_by_job_id = AsyncMock(return_value=None)
         out = await stream_execution_updates(
             request=req, job_id="job-1", group_context=ctx, session=MagicMock()
         )
@@ -526,8 +526,8 @@ async def test_stream_execution_updates_denies_cross_tenant():
     ctx = Ctx()  # groups: g1, g2
     foreign = SimpleNamespace(group_id="someone-elses-group")
 
-    with patch("src.api.sse_router.ExecutionHistoryRepository") as MockRepo:
-        MockRepo.return_value.get_execution_by_job_id = AsyncMock(return_value=foreign)
+    with patch("src.api.sse_router.ExecutionService") as MockRepo:
+        MockRepo.return_value.get_run_by_job_id = AsyncMock(return_value=foreign)
         with pytest.raises(NotFoundError):
             await stream_execution_updates(
                 request=req, job_id="victim-job", group_context=ctx, session=MagicMock()
@@ -551,9 +551,9 @@ async def test_stream_execution_updates_with_last_event_id():
         patch(
             "src.api.sse_router.event_stream_generator", return_value=mock_gen
         ) as mock_esg,
-        patch("src.api.sse_router.ExecutionHistoryRepository") as MockRepo,
+        patch("src.api.sse_router.ExecutionService") as MockRepo,
     ):
-        MockRepo.return_value.get_execution_by_job_id = AsyncMock(return_value=None)
+        MockRepo.return_value.get_run_by_job_id = AsyncMock(return_value=None)
         out = await stream_execution_updates(
             request=req, job_id="job-2", group_context=ctx, session=MagicMock()
         )

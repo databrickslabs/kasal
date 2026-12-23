@@ -352,11 +352,14 @@ class LakebaseConnectionService(BaseService):
         )
 
         if statement_timeout_ms > 0:
+            # SET takes no bound parameter, so the value is forced to an integer
+            # before it is written into the statement.
+            timeout_sql = f"SET statement_timeout = '{int(statement_timeout_ms)}'"
 
             @event.listens_for(engine, "connect")
             def _set_statement_timeout(dbapi_conn: Any, connection_record: Any) -> None:
                 cursor = dbapi_conn.cursor()
-                cursor.execute(f"SET statement_timeout = '{statement_timeout_ms}'")
+                cursor.execute(timeout_sql)
                 cursor.close()
 
             logger.info(

@@ -48,8 +48,15 @@ def quote_name(name: str) -> str:
 
 
 def string_literal(value: str) -> str:
-    """Single-quote a SQL string literal, doubling embedded quotes."""
-    return "'" + value.replace("'", "''") + "'"
+    """Single-quote a Databricks SQL string literal.
+
+    Backslashes are doubled FIRST: Databricks SQL reads ``\\`` escapes inside
+    ``'...'``, so a value ending in a backslash would otherwise turn the closing
+    quote into ``\\'`` and let the rest of the statement out of the literal.
+    Then quotes are doubled and NULs dropped (as ``_sql_str_literal`` does).
+    """
+    escaped = value.replace("\x00", "").replace("\\", "\\\\")
+    return "'" + escaped.replace("'", "''") + "'"
 
 
 def error_text(result: Mapping[str, object]) -> str:

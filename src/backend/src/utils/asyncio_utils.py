@@ -122,8 +122,9 @@ async def execute_db_operation_smart(
             if auth:
                 user_token = auth.token
                 user_email = auth.user_identity
-        except Exception:
-            pass  # Will rely on other auth methods inside lakebase session
+        except Exception as exc:
+            # Will rely on other auth methods inside lakebase session
+            logger.debug("No auth context for lakebase session: %s", exc)
 
         max_retries = 3
         backoff_delays = [0.5, 1.0, 2.0]

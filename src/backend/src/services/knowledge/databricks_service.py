@@ -325,8 +325,12 @@ class DatabricksKnowledgeService:
             )
             try:
                 await self.session.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "Could not persist knowledge tool catalog entry for group %s: %s",
+                    group_id,
+                    exc,
+                )
             logger.info(
                 f"Ensured DatabricksKnowledgeSearchTool in tool catalog for group {group_id}"
             )

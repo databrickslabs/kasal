@@ -33,6 +33,7 @@ and the DB rows remain authoritative for refresh/history REST fetches.
 """
 
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -281,10 +282,8 @@ class EventPipeWriter:
     def _put(self, frame: dict) -> None:
         # Never block or raise on the emitting thread. A full/broken pipe just
         # drops live frames — the DB trace/result paths stay authoritative.
-        try:
+        with contextlib.suppress(Exception):
             self._queue.put_nowait(frame)
-        except Exception:
-            pass
 
     def _on_chunk(self, source: Any, event: Any) -> None:
         text = getattr(event, "chunk", "") or ""
@@ -340,8 +339,8 @@ def close_active_pipe_writer() -> None:
     if writer is not None:
         try:
             writer.close()
-        except Exception:
-            pass
+        except Exception as close_err:
+            logger.debug("Event pipe writer close failed: %s", close_err)
 
 
 def put_parent_eof(queue: Any) -> None:
@@ -354,8 +353,8 @@ def put_parent_eof(queue: Any) -> None:
     """
     try:
         queue.put_nowait({"kind": _EOF_KIND})
-    except Exception:
-        pass
+    except Exception as eof_err:
+        logger.warning("Could not append EOF to event pipe: %s", eof_err)
 
 
 async def relay_execution_events(

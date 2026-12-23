@@ -28,6 +28,7 @@ path of every chat turn and must never be able to break a run:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from typing import Any, Callable, Dict, List, Optional
@@ -484,10 +485,9 @@ class SurfaceStreamer:
         self._deliver(msg)
 
     def _deliver(self, msg: Dict[str, Any]) -> None:
-        try:
+        # A broken sink (a client that has gone away) must not fail the run.
+        with contextlib.suppress(Exception):
             self._sink(msg)
-        except Exception:  # noqa: BLE001 — a broken sink must not fail the run
-            pass
 
     # -- the pass ------------------------------------------------------------
     def feed(self, buffer: str) -> int:

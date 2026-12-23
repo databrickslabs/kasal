@@ -43,6 +43,8 @@ def urllib_transport(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> tuple[int, dict[str, str], bytes]:
     """The real transport: one HTTPS request, the status and headers, the body."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"refusing {method} to a non-HTTP(S) URL")
     request = urllib.request.Request(
         url, data=body, method=method, headers=dict(headers)
     )

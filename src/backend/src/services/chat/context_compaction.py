@@ -201,8 +201,8 @@ async def maintain_session_summary(
                     ),
                 ),
             )
-        except Exception:  # noqa: BLE001 — observability must never fail a fold
-            pass
+        except Exception as obs_err:  # noqa: BLE001 — observability only
+            logger.debug("[compaction] observability event failed: %s", obs_err)
         return True
     except Exception as compact_err:  # noqa: BLE001
         logger.warning(f"[compaction] session {session_id} skipped: {compact_err}")

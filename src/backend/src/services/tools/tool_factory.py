@@ -439,15 +439,9 @@ class ToolFactory:
             from src.utils.asyncio_utils import execute_db_operation_smart
 
             # Get group_id from config or api_keys_service
-            group_id = None
-            try:
-                group_id = (
-                    self.config.get("group_id")
-                    if isinstance(self.config, dict)
-                    else None
-                )
-            except Exception:
-                pass
+            group_id = (
+                self.config.get("group_id") if isinstance(self.config, dict) else None
+            )
 
             # If not in config, try to get from api_keys_service
             if not group_id and self.api_keys_service:
@@ -555,8 +549,8 @@ class ToolFactory:
             group_context = UserContext.get_group_context()
             if group_context and group_context.group_ids:
                 return list(group_context.group_ids)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("No live group context; falling back to the config: %s", exc)
 
         group_id = (self.config or {}).get("group_id")
         return [group_id] if group_id else []
