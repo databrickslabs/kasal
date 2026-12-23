@@ -258,7 +258,12 @@ class TestSeedAsyncFunction:
 
     @pytest.mark.asyncio
     async def test_seed_async_enables_only_databricks_models(self):
-        """By default only Databricks-provider models are enabled; the rest disabled."""
+        """By default only Databricks-provider models are enabled; the rest disabled.
+
+        Gateway-only Databricks models (``system.ai.*`` names) start disabled too:
+        without ``ai_gateway_enabled`` every call fails and the run silently falls
+        back to another model.
+        """
         mock_session = AsyncMock()
         mock_result = MagicMock()
         mock_result.scalars.return_value.first.return_value = None
@@ -276,7 +281,9 @@ class TestSeedAsyncFunction:
         added = [c.args[0] for c in mock_session.add.call_args_list]
         assert added, "expected new models to be added"
         for mc in added:
-            if mc.provider == "databricks":
+            if mc.provider == "databricks" and mc.name.startswith("system.ai."):
+                assert mc.enabled is False, f"{mc.key} (gateway-only) should be off"
+            elif mc.provider == "databricks":
                 assert mc.enabled is True, f"{mc.key} (databricks) should be enabled"
             else:
                 assert (
@@ -285,6 +292,7 @@ class TestSeedAsyncFunction:
         # sanity: the dataset contains both databricks and non-databricks models
         assert any(mc.provider == "databricks" for mc in added)
         assert any(mc.provider != "databricks" for mc in added)
+        assert any(mc.name.startswith("system.ai.") for mc in added)
 
     @pytest.mark.asyncio
     async def test_seed_async_updates_existing_models(self):

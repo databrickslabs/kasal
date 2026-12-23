@@ -231,6 +231,27 @@ async def create_group(
     return GroupResponse(**group_dict)
 
 
+@router.get("/stats", response_model=GroupStatsResponse)
+async def get_group_stats(
+    service: Annotated[GroupService, Depends(get_group_service)],
+    admin_user: SystemAdminUserDep,
+    group_context: GroupContextDep,
+) -> GroupStatsResponse:
+    """
+    Get group statistics.
+
+    Declared before ``GET /{group_id}``: FastAPI matches routes in order, and
+    the path parameter would otherwise read "stats" as a group id (404).
+
+    Admin endpoint for viewing system-wide group statistics.
+    SECURITY: Requires SYSTEM admin — these are cross-tenant aggregates.
+    """
+    # Use injected service
+
+    stats = await service.get_group_stats()
+    return GroupStatsResponse(**stats)
+
+
 @router.get("/{group_id}", response_model=GroupResponse)
 async def get_group(
     group_id: str,
@@ -478,24 +499,6 @@ async def remove_user_from_group(
     logger.info(f"Removed user {user_id} from group {group_id} by {admin_user.email}")
     # Explicitly return None for 204 response to ensure proper session handling
     return None
-
-
-@router.get("/stats", response_model=GroupStatsResponse)
-async def get_group_stats(
-    service: Annotated[GroupService, Depends(get_group_service)],
-    admin_user: SystemAdminUserDep,
-    group_context: GroupContextDep,
-) -> GroupStatsResponse:
-    """
-    Get group statistics.
-
-    Admin endpoint for viewing system-wide group statistics.
-    SECURITY: Requires SYSTEM admin — these are cross-tenant aggregates.
-    """
-    # Use injected service
-
-    stats = await service.get_group_stats()
-    return GroupStatsResponse(**stats)
 
 
 @router.get("/debug/context", response_model=GroupContextResponse)

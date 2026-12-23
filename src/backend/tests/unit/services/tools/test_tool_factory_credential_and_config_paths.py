@@ -619,15 +619,21 @@ class TestLoadAvailableToolsAsync:
 
 class TestGetApiKeySyncWithRunningLoop:
 
-    def test_get_api_key_in_running_loop_uses_thread(self):
-        """_get_api_key falls back to thread when in async context."""
+    def test_get_api_key_runs_through_the_context_bridge(self):
+        """_get_api_key runs the async lookup via run_async_with_context."""
         f = _make_factory()
-        with (
-            patch("asyncio.get_running_loop", return_value=MagicMock()),
-            patch.object(f, "_run_in_new_loop", return_value="loop-key"),
-        ):
+
+        def _drive(coro):
+            coro.close()
+            return "bridged-key"
+
+        with patch(
+            "src.services.tools.async_bridge.run_async_with_context",
+            side_effect=_drive,
+        ) as bridge:
             result = f._get_api_key("SOME_KEY")
-        assert result == "loop-key"
+        assert result == "bridged-key"
+        bridge.assert_called_once()
 
 
 # ─── _get_api_key_async with service - key not found path ────────────────────

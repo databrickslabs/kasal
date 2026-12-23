@@ -296,6 +296,22 @@ GRANT USAGE ON SCHEMA <pgvector schema> TO kasal_owner;
 GRANT kasal_owner TO "<app client id>" WITH INHERIT TRUE, SET TRUE;
 ```
 
+**Who can run that `GRANT`.** On Postgres 16 only a role with the ADMIN
+option on `kasal_owner` may grant it, which by default is just the role that
+created it (usually the user who ran `src/deploy.py`). `databricks_superuser`
+is not enough ("permission denied to grant role"), and Lakebase does not let you
+`SET ROLE databricks_superuser`. The creator can share the right once with
+`GRANT kasal_owner TO "<admin email>" WITH ADMIN OPTION;`.
+
+**Marketplace installs.** An app installed from the Marketplace never runs
+`src/deploy.py`, so it never creates `kasal_owner` and starts fine on a Lakebase
+of its own. Point it at a Lakebase where a Git-deployed Kasal already created
+the role, and it stops at startup with the `GRANT` above until the role's
+creator runs it. Give a Marketplace install its own Lakebase, or plan that
+`GRANT`. Not verified yet: uninstalling the Marketplace app and installing it
+again on the same Lakebase. The new install gets a new service principal while
+the old tables stay owned by the old one.
+
 `KASAL_DB_OWNER_ROLE` names another role, and `KASAL_DB_SCHEMA` another schema.
 **Not shared yet:** each app still encrypts stored secrets (API keys, tool
 credentials) with its own key, so a secret saved in one app does not decrypt in

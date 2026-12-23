@@ -10,6 +10,7 @@ from typing import Annotated, Any, Dict
 from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import StreamingResponse
 
+from src.config.settings import settings
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
@@ -146,8 +147,12 @@ async def export_crew(
         # The runtime rides along, or following this URL would hand back a
         # bundle for a DIFFERENT runtime than the one just exported — the two
         # differ in their dependencies, so it is not a cosmetic mismatch.
+        # Under the API prefix, with the format's wire value: an f-string of the
+        # enum gives "ExportFormat.DATABRICKS_APP", which the endpoint rejects.
+        export_format = getattr(request.export_format, "value", request.export_format)
         download_url = (
-            f"/api/crews/{crew_id}/export/download?format={request.export_format}"
+            f"{settings.API_V1_STR}/crews/{crew_id}/export/download"
+            f"?format={export_format}"
         )
         if result.get("metadata", {}).get("bundle_runtime"):
             download_url += f"&runtime={result['metadata']['bundle_runtime']}"

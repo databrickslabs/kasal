@@ -59,6 +59,19 @@ def _refuse_foreign_mcp_host(
     return None
 
 
+def _root_error_message(exc: BaseException) -> str:
+    """The message of the error that actually failed the connection test.
+
+    The MCP clients run inside an anyio task group, so a failed connect surfaces
+    as "unhandled errors in a TaskGroup (1 sub-exception)". That text tells the
+    user nothing; the first leaf of the exception group is the real cause
+    (refused connection, 404, TLS error, ...). Non-group errors pass through.
+    """
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return str(exc) or type(exc).__name__
+
+
 class MCPService:
     """
     Service for MCP business logic and error handling.
@@ -738,7 +751,7 @@ class MCPService:
                     )
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = _root_error_message(e)
             logger.error(
                 f"SSE connection test failed: {type(e).__name__}: {error_msg}",
                 exc_info=True,
@@ -845,7 +858,7 @@ class MCPService:
                     )
 
         except Exception as e:
-            error_msg = str(e)
+            error_msg = _root_error_message(e)
             logger.error(
                 f"Streamable HTTP connection test failed: {type(e).__name__}: {error_msg}",
                 exc_info=True,

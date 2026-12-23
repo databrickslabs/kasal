@@ -94,15 +94,28 @@ class GroupRepository(BaseRepository[Group]):
 
         # Active groups
         active_query = select(func.count(self.model.id)).where(
-            self.model.status == "ACTIVE"
+            # Case-insensitive: GroupStatus stores "active", the column default
+            # is "ACTIVE", and both exist in real databases.
+            func.lower(self.model.status)
+            == "active"
         )
         active_result = await self.session.execute(active_query)
         active_groups = active_result.scalar()
 
-        # Total users across all groups
+        # Auto-created groups (the rest were created by an admin)
+        auto_query = select(func.count(self.model.id)).where(
+            self.model.auto_created.is_(True)
+        )
+        auto_created_groups = (await self.session.execute(auto_query)).scalar() or 0
+
+        # Total and active users across all groups
         users_query = select(func.count(GroupUser.id))
         users_result = await self.session.execute(users_query)
         total_users = users_result.scalar()
+        active_users_query = select(func.count(GroupUser.id)).where(
+            func.lower(GroupUser.status) == "active"
+        )
+        active_users = (await self.session.execute(active_users_query)).scalar() or 0
 
         # Groups by status
         status_query = select(self.model.status, func.count(self.model.id)).group_by(
@@ -114,7 +127,10 @@ class GroupRepository(BaseRepository[Group]):
         return {
             "total_groups": total_groups,
             "active_groups": active_groups,
+            "auto_created_groups": auto_created_groups,
+            "manual_groups": (total_groups or 0) - auto_created_groups,
             "total_users": total_users,
+            "active_users": active_users,
             "groups_by_status": groups_by_status,
         }
 
