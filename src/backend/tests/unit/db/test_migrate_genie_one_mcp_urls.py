@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.db.self_heal import data as heal
+from src.models.all_models import Base
 from src.models.mcp_server import MCPServer
 
 HOST = "https://workspace.example.com"
@@ -138,7 +139,7 @@ async def test_the_startup_self_heal_pass_runs_it():
                 ),
                 {"url": f"{HOST}/api/2.0/mcp/genie"},
             )
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
             url = (
                 await conn.execute(text("SELECT server_url FROM mcp_servers"))
             ).scalar_one()

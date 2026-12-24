@@ -15,15 +15,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import Optional, Protocol
 
 from src.utils.credential_renewal import RenewalError, current_token
 from src.utils.run_credential import primed_credential
 
-if TYPE_CHECKING:
-    from src.services.llm.handlers.databricks_retry_llm import DatabricksRetryLLM
-
 logger = logging.getLogger(__name__)
+
+
+class RenewableLLM(Protocol):
+    """What token renewal reads and writes on a Databricks LLM.
+
+    Declared here rather than importing ``DatabricksRetryLLM``: that handler
+    imports this module, so a reverse import would close a cycle.
+    """
+
+    api_key: Optional[str]
+    _client: object
+    _group_id: Optional[str]
+    _credential_method: Optional[str]
+
+    def _get_crew_logger(self) -> logging.Logger: ...
 
 
 def renewed_token(group_id: Optional[str]) -> Optional[str]:
@@ -43,14 +55,14 @@ def renewed_token(group_id: Optional[str]) -> Optional[str]:
         return None
 
 
-def adopt_token(llm: "DatabricksRetryLLM", token: Optional[str]) -> None:
+def adopt_token(llm: "RenewableLLM", token: Optional[str]) -> None:
     """Send ``token`` from now on. The cached client holds the old one, so it is dropped."""
     if token and token != llm.api_key:
         llm.api_key = token
         llm._client = None
 
 
-def refresh_llm_token(llm: "DatabricksRetryLLM") -> bool:
+def refresh_llm_token(llm: "RenewableLLM") -> bool:
     """After an auth error: obtain a fresh token through the auth chain and adopt it.
 
     A renewable credential is asked again with a forced sign-in; a static one is
@@ -88,7 +100,7 @@ def refresh_llm_token(llm: "DatabricksRetryLLM") -> bool:
         return False
 
 
-async def renew_for_call(llm: "DatabricksRetryLLM") -> None:
+async def renew_for_call(llm: "RenewableLLM") -> None:
     """``adopt_token`` with the renewal kept off the event loop (for ``acall``)."""
     token = await asyncio.to_thread(renewed_token, llm._group_id)
     adopt_token(llm, token)

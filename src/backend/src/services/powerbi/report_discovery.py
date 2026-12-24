@@ -18,25 +18,29 @@ import requests
 # Loaded by file path in the standalone CLI (see pipeline_config): mirror its sibling-import branches.
 if __package__:
     from .http_retry import send_with_throttle_retry
+    from .pbi_request import _headers, _pbi_id
 else:
     import importlib.util as _ilu
     from pathlib import Path as _Path
+    from types import ModuleType
 
-    _spec = _ilu.spec_from_file_location(
-        "kasal_http_retry_cli", _Path(__file__).resolve().parent / "http_retry.py"
-    )
-    if _spec is None or _spec.loader is None:
-        raise ImportError("http_retry.py")
-    _retry_mod = _ilu.module_from_spec(_spec)
-    _spec.loader.exec_module(_retry_mod)
+    def _load_sibling(_mod_name: str, _filename: str) -> ModuleType:
+        _spec = _ilu.spec_from_file_location(
+            _mod_name, _Path(__file__).resolve().parent / _filename
+        )
+        if _spec is None or _spec.loader is None:
+            raise ImportError(_filename)
+        _mod = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+
+    _retry_mod = _load_sibling("kasal_http_retry_cli", "http_retry.py")
     send_with_throttle_retry = _retry_mod.send_with_throttle_retry
+    _pbi_request_mod = _load_sibling("kasal_pbi_request_cli", "pbi_request.py")
+    _headers = _pbi_request_mod._headers
+    _pbi_id = _pbi_request_mod._pbi_id
 
 logger = logging.getLogger(__name__)
-
-
-def _headers(token: str) -> dict[str, str]:
-    """Kept identical to (and independently of) ``pipeline_config._headers``."""
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
 def _pick_best_report_match(reports: list[dict]) -> dict | None:
@@ -105,9 +109,6 @@ def discover_report_id(
             logger.debug("scan_result has no usable report match", exc_info=True)
 
     try:
-        # Lazy: pipeline_config imports this module.
-        from src.services.powerbi.pipeline_config import _pbi_id
-
         url = (
             f"https://api.powerbi.com/v1.0/myorg/groups/{_pbi_id(workspace_id)}/reports"
         )

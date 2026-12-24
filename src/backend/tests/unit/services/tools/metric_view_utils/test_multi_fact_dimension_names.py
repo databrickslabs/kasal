@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 import yaml
 
 from src.services.tools.metric_view_utils import multi_fact_builder as builder

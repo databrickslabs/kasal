@@ -38,7 +38,7 @@ def apply_output_schema(
     JSON, this routes to ``output_json`` on purpose rather than as a
     provider-compatibility fallback.
     """
-    from src.services.agent_builder.schema_converter import build_model_from_schema
+    from src.services.catalog.schema_converter import build_model_from_schema
 
     schema = task_config["output_schema"]
     if not isinstance(schema, dict):

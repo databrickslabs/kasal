@@ -1,5 +1,8 @@
-"""
-Utilities for event loop management and handling asyncio operations across threads.
+"""Database work on an event loop other than the app's, and the loops to run it.
+
+Lives in ``db`` because every helper here picks or tears down an engine: the
+``execute_db_operation_*`` pair chooses Lakebase or the local database, and the
+loop runners dispose the thread-local Lakebase engine before closing their loop.
 """
 
 import asyncio
@@ -111,7 +114,7 @@ async def execute_db_operation_smart(
         from src.utils.databricks_auth import get_auth_context
 
         config = await get_lakebase_config_from_db()
-        from src.core.databricks_app import lakebase_instance_from_config
+        from src.db.lakebase_instance import lakebase_instance_from_config
 
         instance_name = lakebase_instance_from_config(config)
 

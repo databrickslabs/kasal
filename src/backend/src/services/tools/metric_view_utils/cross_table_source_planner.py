@@ -60,21 +60,21 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TableInfo
-from .source_layer_binding import read_from_source_layer
 from .measure_allocator import (
     _DIM,
     _FACT,
-    _Owners,
     _norm,
+    _Owners,
     _real_or_parsed,
     build_fact_column_index,
     build_fact_grain_index,
     extract_measure_refs,
     extract_qualified_refs,
 )
+from .source_layer_binding import read_from_source_layer
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +232,7 @@ def _code_of(entry: Mapping[str, object]) -> str:
     return _strip_comments(_dax_of(entry))
 
 
-def _build_index(pipeline: MetricViewPipeline) -> _Index:
+def _build_index(pipeline: PipelinePort) -> _Index:
     mquery = pipeline.mquery_tables
     source_columns = pipeline.source_columns
     # Only real fact tables are union arms: an allocation target that is a dimension
@@ -623,7 +623,7 @@ def _joins_for(bucket: _Bucket, combined_key: str) -> list[dict]:
 
 
 def _plan_bucket(
-    pipeline: MetricViewPipeline, index: _Index, bucket: _Bucket, combined_key: str
+    pipeline: PipelinePort, index: _Index, bucket: _Bucket, combined_key: str
 ) -> MetricViewSpec:
     cs = _combined_source(index, bucket)
     # A conformed key is a join column, not a measure column: it is not summed.
@@ -692,7 +692,7 @@ def _plan_bucket(
 
 
 def plan_cross_table_sources(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
 ) -> tuple[dict[str, MetricViewSpec], list[dict[str, object]]]:
     """Build combined-source specs for cross-fact measures.
 

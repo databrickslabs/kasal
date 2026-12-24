@@ -14,12 +14,12 @@ from __future__ import annotations
 import json
 import re
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any, Callable, Mapping
 
-__all__ = ["ApiError", "PowerBiApi", "urllib_transport"]
+import httpx
+
+__all__ = ["ApiError", "PowerBiApi", "http_transport"]
 
 Transport = Callable[
     [str, str, Mapping[str, str], bytes | None], tuple[int, dict[str, str], bytes]
@@ -39,20 +39,19 @@ class ApiError(RuntimeError):
     """A call did not succeed. The message names the call and the service's reason."""
 
 
-def urllib_transport(
+def http_transport(
     method: str, url: str, headers: Mapping[str, str], body: bytes | None
 ) -> tuple[int, dict[str, str], bytes]:
-    """The real transport: one HTTPS request, the status and headers, the body."""
+    """The real transport: one HTTPS request, the status and headers, the body.
+
+    httpx speaks only http and https, so a URL with any other scheme cannot be
+    opened; the explicit check above it keeps the refusal's message.
+    """
     if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
         raise ValueError(f"refusing {method} to a non-HTTP(S) URL")
-    request = urllib.request.Request(
-        url, data=body, method=method, headers=dict(headers)
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return response.status, dict(response.headers), response.read()
-    except urllib.error.HTTPError as error:
-        return error.code, dict(error.headers or {}), error.read()
+    with httpx.Client(timeout=120, follow_redirects=True) as client:
+        response = client.request(method, url, headers=dict(headers), content=body)
+    return response.status_code, dict(response.headers), response.content
 
 
 class PowerBiApi:
@@ -78,7 +77,7 @@ class PowerBiApi:
         self._tenant_id = tenant_id
         self._client_id = client_id
         self._client_secret = client_secret
-        self._transport = transport or urllib_transport
+        self._transport = transport or http_transport
         self._sleep = sleep
         self._tokens: dict[str, str] = {}
 

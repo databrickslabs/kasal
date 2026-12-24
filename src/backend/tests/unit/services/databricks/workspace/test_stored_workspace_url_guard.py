@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.core.databricks_app import DatabricksAppInstallation
 from src.core.exceptions import ForbiddenError
 from src.services.databricks.workspace import host_guard
 from src.services.databricks.workspace.host_guard import (
@@ -19,6 +18,7 @@ from src.services.databricks.workspace.host_guard import (
     validate_stored_workspace_url,
 )
 from src.services.databricks.workspace.service import DatabricksService
+from src.utils.databricks_app import DatabricksAppInstallation
 
 TRUSTED = "https://ws.cloud.databricks.com"
 FOREIGN = "https://attacker.cloud.databricks.com"

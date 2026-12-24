@@ -112,7 +112,7 @@ class TraceBroadcastService:
         local session otherwise.
         """
         try:
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             async def _query(s: AsyncSession) -> Set[str]:
                 # Runs are ExecutionService's domain.

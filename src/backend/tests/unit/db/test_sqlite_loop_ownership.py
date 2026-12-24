@@ -15,10 +15,11 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import event, func, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
 
+from src.db import engine_state
 from src.db import session as session_mod
 from src.db import sqlite_loop_ownership as ownership
 
@@ -33,17 +34,15 @@ async def file_sqlite(tmp_path, monkeypatch):
 
     uri = f"sqlite+aiosqlite:///{tmp_path / 'loop.db'}"
     monkeypatch.setattr(session_mod, "settings", SimpleNamespace(DATABASE_URI=uri))
+    # The private-connection decision reads settings from engine_state.
+    monkeypatch.setattr(engine_state, "settings", SimpleNamespace(DATABASE_URI=uri))
     shared = create_async_engine(
         uri,
         poolclass=StaticPool,
         connect_args={"check_same_thread": False},
     )
-    session_mod.event.listen(
-        shared.sync_engine, "connect", session_mod.configure_sqlite
-    )
-    shared_factory = session_mod.async_sessionmaker(
-        shared, expire_on_commit=False, autoflush=False
-    )
+    event.listen(shared.sync_engine, "connect", session_mod.configure_sqlite)
+    shared_factory = async_sessionmaker(shared, expire_on_commit=False, autoflush=False)
     monkeypatch.setattr(session_mod, "_local_session_factory", shared_factory)
     monkeypatch.setattr(session_mod.async_session_factory, "_factory", shared_factory)
     # On SQLite the fresh-engine helper reads ``nullpool_engine``, which is the
@@ -51,8 +50,8 @@ async def file_sqlite(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mod, "engine", shared)
     monkeypatch.setattr(session_mod, "nullpool_engine", shared)
     monkeypatch.setattr(session_mod, "pooled_engine", shared)
-    monkeypatch.setattr(session_mod, "_isolated_sqlite_engine", None)
-    monkeypatch.setattr(session_mod, "_isolated_sqlite_session_factory", None)
+    monkeypatch.setattr("src.db.engine_state._isolated_sqlite_engine", None)
+    monkeypatch.setattr("src.db.engine_state._isolated_sqlite_session_factory", None)
     ownership.reset_db_owner_loop()
 
     async with shared.begin() as conn:
@@ -61,7 +60,7 @@ async def file_sqlite(tmp_path, monkeypatch):
     yield SimpleNamespace(uri=uri, shared=shared, factory=shared_factory)
 
     ownership.reset_db_owner_loop()
-    isolated = session_mod._isolated_sqlite_engine
+    isolated = engine_state._isolated_sqlite_engine
     if isolated is not None:
         await isolated.dispose()
     await shared.dispose()
@@ -224,9 +223,9 @@ async def test_otel_exporter_write_from_thread_while_owner_holds_sessions(
 async def test_status_update_from_callback_thread_while_owner_busy(file_sqlite):
     """Reproduction: a run's terminal status is written from a worker thread
     (``ExecutionService._update_execution_status`` via ``create_and_run_loop``)."""
+    from src.db.loop_operations import create_and_run_loop
     from src.models.execution_history import ExecutionHistory
     from src.services.execution.service import ExecutionService
-    from src.utils.asyncio_utils import create_and_run_loop
 
     ownership.register_db_owner_loop()
     job_id = "loop-owner-status-job"

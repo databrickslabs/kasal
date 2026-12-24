@@ -1,12 +1,7 @@
 import type { IntentType } from './dispatcher';
+import type { ImageRef } from './imageRef';
 
-/** An image attached in the chat: enough for the model to place it in a layout. */
-export interface ImageRef {
-  id: string;
-  name: string;
-  width?: number;
-  height?: number;
-}
+export type { ImageRef };
 
 export interface ChatMessage {
   id: string;

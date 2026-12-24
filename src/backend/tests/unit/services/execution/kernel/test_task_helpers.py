@@ -7,9 +7,9 @@ from pydantic import BaseModel, create_model
 
 from src.services.agent_builder.task_adapter import (
     create_task,
-    get_pydantic_class_from_name,
     is_data_missing,
 )
+from src.services.catalog.schema_models import get_pydantic_class_from_name
 from src.services.execution.runtime import Agent, Task, TaskOutput
 from src.services.tools.base import BaseTool
 from tests.unit.helpers.harness_double import patch_build
@@ -221,7 +221,7 @@ class TestGetPydanticClassFromName:
         mock_uow_class.return_value = mock_uow
 
         with patch(
-            "src.services.agent_builder.schema_converter.create_model",
+            "src.services.catalog.schema_converter.create_model",
             side_effect=Exception("Model creation failed"),
         ):
             result = await get_pydantic_class_from_name("ErrorSchema")
@@ -682,7 +682,7 @@ class TestCreateTask:
         with (
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp_service,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_pydantic,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"
@@ -716,7 +716,7 @@ class TestCreateTask:
         with (
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp_service,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_pydantic,
         ):
             mock_mcp_service.from_unit_of_work = AsyncMock(
@@ -2847,7 +2847,7 @@ class TestCreateTask:
         with (
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp_service,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_pydantic,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"
@@ -2898,7 +2898,7 @@ class TestCreateTask:
         with (
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp_service,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_pydantic,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"
@@ -2942,7 +2942,7 @@ class TestCreateTask:
         with (
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp_service,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_pydantic,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"

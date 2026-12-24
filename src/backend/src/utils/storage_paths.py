@@ -6,7 +6,7 @@ Authored module; surface validated against the kasal_engine datamodel.
 import os
 from pathlib import Path
 
-from src.core.databricks_app import apps_data_dir
+from src.utils.databricks_app import apps_data_dir
 
 
 def db_storage_path() -> str:

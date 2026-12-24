@@ -21,9 +21,9 @@ import pytest
 from src.services.agent_builder.task_adapter import (
     create_callback_from_string,
     create_task,
-    get_pydantic_class_from_name,
     is_data_missing,
 )
+from src.services.catalog.schema_models import get_pydantic_class_from_name
 from tests.unit.helpers.harness_double import patch_build
 
 # ---------------------------------------------------------------------------

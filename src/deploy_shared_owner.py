@@ -8,7 +8,7 @@ an app's service principal that a re-created app would leave orphaned.
 Here the deployer makes that true, once per database and once per app:
 the role exists, owns the shared schema, may use pgvector, and the app's role
 is a member WITH SET. Every step is idempotent. The names must equal the app's
-defaults (``core/databricks_app.py``); a unit test checks they do.
+defaults (``utils/databricks_app.py``); a unit test checks they do.
 """
 
 import logging
@@ -17,7 +17,7 @@ from typing import Callable
 from databricks.sdk.common.types.fieldmask import FieldMask
 from databricks.sdk.service.postgres import Role, RoleAttributes, RoleRoleSpec
 
-from deploy_lakebase import LakebasePlan, _grant, _has
+from deploy_lakebase_common import LakebasePlan, _grant, _has
 
 logger = logging.getLogger("deploy")
 

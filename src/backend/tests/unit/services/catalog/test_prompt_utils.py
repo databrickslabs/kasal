@@ -1,5 +1,5 @@
 """
-Unit tests for prompt_utils module.
+Unit tests for the catalog prompt_utils module.
 """
 
 from unittest.mock import Mock, patch
@@ -7,7 +7,8 @@ from unittest.mock import Mock, patch
 import pytest
 from sqlalchemy.orm import Session
 
-from src.utils.prompt_utils import get_prompt_template, robust_json_parser
+from src.core.llm.robust_json import robust_json_parser
+from src.services.catalog.prompt_utils import get_prompt_template
 
 
 class TestGetPromptTemplate:

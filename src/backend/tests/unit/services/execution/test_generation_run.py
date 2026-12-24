@@ -4,7 +4,7 @@ all best-effort, none able to fail the answer."""
 import asyncio
 
 from src.services.execution import generation_run
-from src.services.execution.service import ExecutionService
+from src.services.execution.run_records import RunRecordService
 
 
 class _Group:
@@ -26,7 +26,7 @@ def test_open_run_needs_a_session_and_stamps_the_run(monkeypatch):
     async def create_run_record(session, **kwargs):
         seen.update(kwargs, session=session)
 
-    monkeypatch.setattr(ExecutionService, "create_run_record", create_run_record)
+    monkeypatch.setattr(RunRecordService, "insert_run_record", create_run_record)
     job_id = asyncio.run(
         generation_run.open_run(
             "S",
@@ -45,7 +45,7 @@ def test_open_run_failure_leaves_the_caller_without_a_run(monkeypatch):
     async def create_run_record(session, **kwargs):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(ExecutionService, "create_run_record", create_run_record)
+    monkeypatch.setattr(RunRecordService, "insert_run_record", create_run_record)
     assert (
         asyncio.run(
             generation_run.open_run(

@@ -56,13 +56,8 @@ def async_run_with_deadline(fn: _AF) -> _AF:
 
 
 @contextmanager
-def call_deadline(agent: Any = None) -> Iterator[None]:
-    from .budget import resolve_execution_budget
-
-    _, deadline = resolve_execution_budget(agent)
-    inherited = _deadline.get()
-    if inherited is not None:
-        deadline = min(deadline, inherited) if deadline is not None else inherited
+def bind_deadline(deadline: float | None) -> Iterator[None]:
+    """Make ``deadline`` the current one for the block, restoring it after."""
     token = _deadline.set(deadline)
     try:
         yield

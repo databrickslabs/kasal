@@ -41,7 +41,7 @@ not use -> 403, a resolver failure -> 503.
 
 ### Database
 One local default: **SQLite at `src/backend/app.db`** (absolute, from
-`core/paths.BACKEND_ROOT`, so the CWD does not matter). `run.sh`, alembic and
+`utils/paths.BACKEND_ROOT`, so the CWD does not matter). `run.sh`, alembic and
 `run_seeders.py` all read `config/settings.py`, so they open the same file.
 (`src/entrypoint.py`, the Databricks Apps entry point, sets its own path.)
 Set `DATABASE_TYPE=postgres` (plus `POSTGRES_*`) for PostgreSQL, or
@@ -71,7 +71,8 @@ Set `DATABASE_TYPE=postgres` (plus `POSTGRES_*`) for PostgreSQL, or
 ```
 src/
 ├── api/             # FastAPI route handlers (see api/CLAUDE.md)
-├── core/            # Dependencies, permissions, exceptions, LLM plumbing
+├── core/            # Dependencies, exceptions, LLM plumbing (no utils imports)
+├── utils/           # Auth, user context, permissions, Databricks Apps installation, paths
 ├── models/          # SQLAlchemy database models
 ├── schemas/         # Pydantic validation schemas
 ├── services/        # Business logic layer (see services/CLAUDE.md)
@@ -163,7 +164,7 @@ Do NOT add telemetry to non-Databricks calls (e.g., PowerBI API, external APIs).
 |---|---|
 | `src/core/llm/transport/` | Transport. OpenAI-compatible client, tool-call loop, streaming, context-window trim **and** output clamp, usage accounting, structured output, LLM events. Model- and tenant-agnostic. |
 | `src/services/llm/` | Configuration. Model-catalogue lookup, per-tenant credentials, endpoint URLs, per-endpoint parameter rules, embeddings, and the endpoint handlers. A SERVICE: it reads the database. |
-| `src/core/llm/` | What hangs off an LLM call without touching the DB: usage telemetry, context-limit phrases, JSON extraction, the subprocess token. |
+| `src/core/llm/` | What hangs off an LLM call without touching the DB: usage telemetry (the caller supplies the user-token getter and the sender), context-limit phrases, JSON extraction, the subprocess token, per-model request parameters (`request_params.py`: reasoning effort, temperature). |
 | `src/services/llm/handlers/` | Endpoint policy. Engine-LLM subclasses: retry/backoff + fallback + message sanitization (`DatabricksRetryLLM`), Responses API (`DatabricksResponsesLLM`), self-hosted vLLM (`VLLMFunctionCallingLLM`). Named for the endpoint or protocol, never for a model. |
 | `LLMManager` | The public facade (`services/llm/manager.py`). 38+ call sites use `completion`; keep it stable. |
 
@@ -178,6 +179,11 @@ Two rules, both learned the hard way:
   fails silently.
 
 ### Authentication Hierarchy
+
+The chain reads its database fields (workspace config, a group's PAT, group
+memberships) through `utils/auth_store.py`. Each process that can reach it must
+register the store at its entry point, and an unregistered process raises
+`AuthStoreNotRegistered`; see "Authentication store" in `src/services/CLAUDE.md`.
 
 #### General Databricks Services
 1. OBO (On-Behalf-Of) authentication using user token

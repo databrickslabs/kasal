@@ -415,7 +415,7 @@ class TestGetApiKeyAsync:
         f = _make_factory(api_keys_service=mock_svc)
 
         with patch(
-            "src.utils.asyncio_utils.execute_db_operation_with_fresh_engine",
+            "src.db.loop_operations.execute_db_operation_with_fresh_engine",
             new_callable=AsyncMock,
             side_effect=Exception("DB down"),
         ):
@@ -428,7 +428,7 @@ class TestGetApiKeyAsync:
         f = _make_factory()
 
         with patch(
-            "src.utils.asyncio_utils.execute_db_operation_with_fresh_engine",
+            "src.db.loop_operations.execute_db_operation_with_fresh_engine",
             new_callable=AsyncMock,
             return_value="fallback-key",
         ):

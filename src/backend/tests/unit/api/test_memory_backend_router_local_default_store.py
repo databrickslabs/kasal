@@ -51,7 +51,7 @@ def _regular_ctx():
 
 # Patch is_workspace_admin to control admin status in tests.
 # Each router module binds the name at import time, so patching only the
-# source module (src.core.permissions) would leave those bindings untouched —
+# source module (src.utils.permissions) would leave those bindings untouched —
 # the patch has to land on every module that imports it.
 _ADMIN_CHECK_SITES = (
     "src.api.memory_backend.configs_router.is_workspace_admin",

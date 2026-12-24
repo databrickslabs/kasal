@@ -35,7 +35,7 @@ from .slicer_selection_rows import facts_read
 from .utils import to_snake_case
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +275,7 @@ class _Copy:
     facts: set[str]
 
 
-def _fact_views(pipeline: MetricViewPipeline) -> set[str]:
+def _fact_views(pipeline: PipelinePort) -> set[str]:
     """The tables with a view of their own and a table to read, including the ones a measure
     promoted to a view. Some are dimensions (``multi_fact_dimensions``)."""
     return {
@@ -296,7 +296,7 @@ class Roles:
     disconnected: set[str]  # related to nothing: its aggregates are totals
 
 
-def table_roles(pipeline: MetricViewPipeline) -> Roles:
+def table_roles(pipeline: PipelinePort) -> Roles:
     """The facts the grouping reads, the tables with a view that are dimensions (a calendar
     with measures of its own) and the ones related to nothing."""
     views = _fact_views(pipeline)
@@ -333,7 +333,7 @@ def _join_identities(
 
 
 def _candidates(
-    pipeline: MetricViewPipeline, facts: set[str]
+    pipeline: PipelinePort, facts: set[str]
 ) -> dict[str, tuple[dict, set[str]]]:
     """Power BI name -> (row, facts) of each measure over several facts no view translates."""
     by_name = _by_name(pipeline.mapping)
@@ -386,7 +386,7 @@ def view_key(facts: Sequence[str]) -> str:
 
 
 def _groups(
-    pipeline: MetricViewPipeline, facts: set[str]
+    pipeline: PipelinePort, facts: set[str]
 ) -> tuple[list[_Group], dict[str, str]]:
     """The groups of facts the combining measures connect, and the measures refused (no
     conformed dimension)."""
@@ -492,7 +492,7 @@ def _closure_rows(
     return out
 
 
-def _known_columns(pipeline: MetricViewPipeline, fact: str) -> dict[str, str]:
+def _known_columns(pipeline: PipelinePort, fact: str) -> dict[str, str]:
     """lower -> own spelling of the fact's columns, as far as the input says."""
     spec = pipeline.all_specs[fact]
     names: list[str] = list(spec.fact_columns or []) + list(
@@ -563,7 +563,7 @@ def _columns_read(text: str, known: Mapping[str, str]) -> dict[str, str]:
 class _Builder:
     """Builds one group's view: copies, combining measures, dimensions, the union."""
 
-    def __init__(self, pipeline: MetricViewPipeline, group: _Group) -> None:
+    def __init__(self, pipeline: PipelinePort, group: _Group) -> None:
         self.p = pipeline
         self.g = group
         self.specs = {f: pipeline.all_specs[f] for f in group.facts}
@@ -770,7 +770,7 @@ class _Builder:
 
 
 def _translate_group(
-    pipeline: MetricViewPipeline, group: _Group, joins: list[dict]
+    pipeline: PipelinePort, group: _Group, joins: list[dict]
 ) -> MetricViewSpec:
     """The group's combining measures translated on the union by the normal path."""
     by_name = _by_name(pipeline.mapping)

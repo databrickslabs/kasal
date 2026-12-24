@@ -10,7 +10,6 @@ from src.core.exceptions import (
     ForbiddenError,
     NotFoundError,
 )
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import (
     GroupContextDep,
     SessionDep,
@@ -21,6 +20,7 @@ from src.schemas.agent import Agent as AgentSchema
 from src.schemas.agent import AgentCreate, AgentLimitedUpdate, AgentUpdate
 from src.services.catalog.agents import AgentService
 from src.services.catalog.secret_view import masked_response
+from src.utils.permissions import check_role_in_context
 
 router = APIRouter(
     prefix="/agents",

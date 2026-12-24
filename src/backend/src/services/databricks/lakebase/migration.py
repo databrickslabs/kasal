@@ -16,9 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.core.databricks_app import database_schema
 from src.models.base import Base
 from src.services.base import BaseService
+from src.utils.databricks_app import database_schema
 from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 logger = logging.getLogger(__name__)
@@ -545,7 +545,9 @@ class LakebaseMigrationService(BaseService):
                 placeholders = ", ".join([f":{col}" for col in insert_columns])
                 insert_sql = f"INSERT INTO {safe_table} ({col_names}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
 
-                # Batch insert with proper type conversion
+                # Convert every row (types), then send them as ONE executemany
+                # instead of one round trip per row.
+                param_rows = []
                 for row in rows:
                     # Build the full source row (indices match `columns`), convert
                     # types, then pass only the params the target INSERT expects.
@@ -556,8 +558,11 @@ class LakebaseMigrationService(BaseService):
                     converted_row = self.convert_row_types(
                         row_dict, table_name, columns
                     )
-                    params = {col: converted_row[col] for col in insert_columns}
-                    await lakebase_session.execute(text(insert_sql), params)
+                    param_rows.append(
+                        {col: converted_row[col] for col in insert_columns}
+                    )
+                if param_rows:
+                    await lakebase_session.execute(text(insert_sql), param_rows)
 
             logger.info(f"  ✓ Migrated {len(rows)} rows from {table_name}")
             return len(rows), None

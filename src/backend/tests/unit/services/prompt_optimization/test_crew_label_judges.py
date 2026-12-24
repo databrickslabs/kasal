@@ -21,6 +21,7 @@ import pytest
 
 from src.services.prompt_optimization import service as svc_module
 from src.services.prompt_optimization.builtin_judges import bridge
+from src.services.prompt_optimization.gepa import candidate_run as gepa_candidate_run
 from src.services.prompt_optimization.gepa import reflection as gepa_reflection
 from src.services.prompt_optimization.service import PromptOptimizationService
 from tests.unit.services.prompt_optimization.test_prompt_optimization_service import (
@@ -95,7 +96,7 @@ def _drive(real_scorers, builtin_judges, label_expectations, requirements=()):
             tags
         )
         with patch.object(
-            gepa_reflection,
+            gepa_candidate_run,
             "_sync_run_crew",
             lambda loop, **k: "A deliverable long enough to clear the format floor.",
         ):

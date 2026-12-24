@@ -3,7 +3,6 @@ from typing import Annotated, Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from src.core.permissions import is_workspace_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.powerbi_config import (
     DAXQueryRequest,
@@ -23,6 +22,7 @@ from src.schemas.powerbi_context_config import (
 )
 from src.services.powerbi.context_config import PowerBIContextConfigService
 from src.services.powerbi.service import PowerBIService
+from src.utils.permissions import is_workspace_admin
 
 router = APIRouter(
     prefix="/powerbi",

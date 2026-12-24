@@ -16,9 +16,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.core.databricks_app import LakebaseAppResource
 from src.db import lakebase_session
 from src.db.installation_schema import InstallationSchemaError, act_as, hand_over_to
+from src.utils.databricks_app import LakebaseAppResource
 
 _APP_VARIABLES = (
     "DATABRICKS_APP_NAME",

@@ -30,6 +30,7 @@ from src.schemas.hitl import (
     HITLWebhookResponse,
     HITLWebhookUpdate,
 )
+from src.services.execution.hitl_relaunch import HITLRelauncher
 from src.services.hitl.service import (
     HITLApprovalAlreadyProcessedError,
     HITLApprovalExpiredError,
@@ -103,6 +104,15 @@ async def get_hitl_service(session: SessionDep) -> HITLService:
     return HITLService(session=session)
 
 
+async def get_hitl_relauncher(session: SessionDep) -> HITLRelauncher:
+    """Relaunches a flow run an approve or retry resumes (see HITLRelauncher).
+
+    Passed into the HITL service per call: the service never imports the
+    execution launcher itself.
+    """
+    return HITLRelauncher(session)
+
+
 async def get_hitl_webhook_service(session: SessionDep) -> HITLWebhookService:
     """
     Dependency provider for HITLWebhookService.
@@ -118,6 +128,7 @@ async def get_hitl_webhook_service(session: SessionDep) -> HITLWebhookService:
 
 # Type aliases for cleaner function signatures
 HITLServiceDep = Annotated[HITLService, Depends(get_hitl_service)]
+HITLRelauncherDep = Annotated[HITLRelauncher, Depends(get_hitl_relauncher)]
 HITLWebhookServiceDep = Annotated[HITLWebhookService, Depends(get_hitl_webhook_service)]
 
 
@@ -223,6 +234,7 @@ async def approve_gate(
     approval_id: int,
     request: HITLApproveRequest,
     service: HITLServiceDep,
+    relauncher: HITLRelauncherDep,
     group_context: GroupContextDep,
 ) -> HITLActionResponse:
     """
@@ -237,6 +249,7 @@ async def approve_gate(
             group_id=require_group_id(group_context),
             comment=request.comment,
             user_token=group_context.access_token,  # Pass user's token for OBO auth on resume
+            relauncher=relauncher,
         )
         return result
 
@@ -260,6 +273,7 @@ async def reject_gate(
     approval_id: int,
     request: HITLRejectRequest,
     service: HITLServiceDep,
+    relauncher: HITLRelauncherDep,
     group_context: GroupContextDep,
 ) -> HITLActionResponse:
     """
@@ -277,6 +291,7 @@ async def reject_gate(
             reason=request.reason,
             action=request.action,
             user_token=group_context.access_token,  # OBO auth for a retry
+            relauncher=relauncher,
         )
         return result
 

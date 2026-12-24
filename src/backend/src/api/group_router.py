@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from src.config.settings import settings
 from src.core.exceptions import ForbiddenError, NotFoundError
 from src.core.logger import LoggerManager
-from src.core.permissions import check_role_in_context
 from src.dependencies.admin_auth import (
     AdminUserDep,
     AuthenticatedUserDep,
@@ -35,6 +34,7 @@ from src.schemas.group import (
 from src.services.groups.duplication import GroupDuplicationService
 from src.services.groups.groups import GroupService
 from src.services.groups.users import UserService
+from src.utils.permissions import check_role_in_context
 
 logger = LoggerManager.get_instance().api
 

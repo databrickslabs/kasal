@@ -11,13 +11,13 @@ from typing import Any
 
 import pytest
 import yaml
+
 from kasal import cli
 from kasal.sdk import runner, validation
-from kasal.sdk.client import ApprovalRequired
 from kasal.sdk.dashboard_chain import DASHBOARD_STEPS, chained
+from kasal.sdk.errors import ApprovalRequired
 from kasal.sdk.secrets import output_references
 from kasal.sdk.settings import load_settings
-
 from tests.unit.packaging.test_sdk_runner import FakeClient, execute
 
 MIGRATION = ["config", "generate", "deploy"]

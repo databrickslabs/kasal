@@ -1,7 +1,7 @@
 """Every path to the database uses the installation's schema, not a fixed ``kasal``.
 
 The schema an installation lives in is decided once at startup and pinned in
-``KASAL_DB_SCHEMA`` (``core/databricks_app.py``). Engines, the Lakebase setup
+``KASAL_DB_SCHEMA`` (``utils/databricks_app.py``). Engines, the Lakebase setup
 flow and the memory service all read it from there, so they cannot disagree.
 """
 
@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.core import databricks_app
-from src.core.databricks_app import LakebaseAppResource, database_schema
+from src.utils import databricks_app
+from src.utils.databricks_app import LakebaseAppResource, database_schema
 
 _APP = {
     "DATABRICKS_APP_NAME": "kasal",
@@ -217,11 +217,14 @@ class _FakeFactory:
         return None
 
 
+_METADATA = MagicMock(name="Base.metadata")
+
+
 async def _boot(
     monkeypatch, chosen: str, pgvector: str = "public", role: str | None = None
 ) -> AsyncMock:
     """Run the Lakebase startup with the database parts faked out."""
-    from src.db import app_resource, lakebase_session
+    from src.db import lakebase_bootstrap, lakebase_session
 
     for key, value in _APP.items():
         monkeypatch.setenv(key, value)
@@ -247,10 +250,10 @@ async def _boot(
         ),
         patch("src.db.installation_schema.initialize_installation_tables", tables),
         patch("src.utils.databricks_app_keys.initialize_app_keys", AsyncMock()),
-        patch("src.db.session.async_session_factory.activate_lakebase"),
+        patch("src.db.engine_state.async_session_factory.activate_lakebase"),
         patch("src.db.lakebase_state.mark_lakebase_activated"),
     ):
-        await app_resource.initialize_resource_database()
+        await lakebase_bootstrap.initialize_resource_database(_METADATA)
     return tables
 
 
@@ -261,6 +264,7 @@ async def test_startup_keeps_an_installation_in_the_kasal_schema_it_owns(monkeyp
     # The first engine was built for the default name, so it is rebuilt.
     assert _FakeFactory.built_for[-1] == ("kasal", "public")
     assert tables.await_args.args[1] == "kasal"
+    assert tables.await_args.args[2] is _METADATA
 
 
 async def test_startup_pins_the_installation_schema_for_children(monkeypatch):

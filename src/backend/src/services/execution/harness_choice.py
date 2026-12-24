@@ -165,7 +165,7 @@ async def harness_for_execution(session: Any, execution_id: str) -> HarnessName:
     long after one; in both cases the harness that belongs to the run is the one
     on its row.
 
-    Goes through ``ExecutionService.get_run_by_job_id`` rather than building
+    Goes through ``RunRecordService.get_run_by_job_id`` rather than building
     ``ExecutionHistoryRepository`` here. Runs are that service's domain and the
     accessor already exists; reaching past it would be one more place applying —
     or forgetting — the group filter, which is the bug class the repository
@@ -183,9 +183,9 @@ async def harness_for_execution(session: Any, execution_id: str) -> HarnessName:
     being created, not resumed.
     """
     try:
-        from src.services.execution.service import ExecutionService
+        from src.services.execution.run_records import RunRecordService
 
-        row = await ExecutionService(session).get_run_by_job_id(execution_id)
+        row = await RunRecordService(session).get_run_by_job_id(execution_id)
         if row is not None:
             recorded = coerce(getattr(row, "harness", None))
             if recorded is not None:

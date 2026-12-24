@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
 from src.services.tools.metric_view_utils.dax_llm_fallback import (
     _build_batch_user_prompt,
@@ -45,7 +45,7 @@ def _answer(sql):
 
 async def _single(measure, sql, **kwargs):
     with patch.object(
-        dax_llm_fallback, "_call_llm", AsyncMock(return_value=_answer(sql))
+        dax_llm_endpoint, "call_llm", AsyncMock(return_value=_answer(sql))
     ):
         return await translate_with_llm(
             measure, "Sales", {"sales"}, {"Sales": "sales"}, **kwargs
@@ -94,7 +94,7 @@ async def test_a_measure_missing_from_the_batch_answer_is_guarded_on_the_retry()
         {"content": "[]", "usage": {}},  # the batch answer leaves the measure out
         _answer("CALCULATE(MEASURE(sales), source.channel = 'Online')"),
     ]
-    with patch.object(dax_llm_fallback, "_call_llm", AsyncMock(side_effect=replies)):
+    with patch.object(dax_llm_endpoint, "call_llm", AsyncMock(side_effect=replies)):
         await translate_batch_with_llm([m], "Sales", {"sales"}, {"Sales": "sales"})
     assert not m.is_translatable
     assert m.skip_reason.startswith("LLM translation rejected")
@@ -117,7 +117,7 @@ def test_the_prompt_says_why_the_rule_translation_was_rejected():
 async def test_an_answer_that_is_not_an_object_is_no_translation(content):
     m = _open("Online", 'CALCULATE([Sales], Sales[channel] = "Online")')
     reply = {"content": content, "usage": {}}
-    with patch.object(dax_llm_fallback, "_call_llm", AsyncMock(return_value=reply)):
+    with patch.object(dax_llm_endpoint, "call_llm", AsyncMock(return_value=reply)):
         await translate_with_llm(m, "Sales", {"sales"}, {"Sales": "sales"})
     assert not m.is_translatable and m.sql_expr is None
 
@@ -127,6 +127,6 @@ async def test_an_array_of_one_object_is_that_object():
     m = _open("Online", 'CALCULATE([Sales], Sales[channel] = "Online")')
     sql = "SUM(source.x) FILTER (WHERE source.channel = 'Online')"
     reply = {"content": json.dumps([{"success": True, "sql_expr": sql}]), "usage": {}}
-    with patch.object(dax_llm_fallback, "_call_llm", AsyncMock(return_value=reply)):
+    with patch.object(dax_llm_endpoint, "call_llm", AsyncMock(return_value=reply)):
         await translate_with_llm(m, "Sales", {"sales"}, {"Sales": "sales"})
     assert m.is_translatable and m.sql_expr == sql

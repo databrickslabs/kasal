@@ -7,7 +7,7 @@ import json
 import re
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils.mquery_parser import MQueryParser
 from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 
@@ -64,7 +64,7 @@ def test_a_declined_dependent_in_the_same_batch_is_retried_once_the_dependency_i
         config={},
         llm_config={"use_llm_fallback": True},
     )
-    with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+    with patch.object(dax_llm_endpoint, "call_llm", endpoint):
         spec = pipeline.run()["Sales"]
     measures = {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}
     # Both were offered in one batch; the second call carries only the declined measure.

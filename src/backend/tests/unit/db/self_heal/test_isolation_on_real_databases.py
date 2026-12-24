@@ -24,12 +24,11 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-import src.models.all_models  # noqa: F401 — register every table on Base.metadata
 from src.db.self_heal import report
 from src.db.self_heal.columns import ensure_columns
 from src.db.self_heal.dialect import _conn_is_sqlite, _index_exists, _pg_columns
 from src.db.self_heal.runner import run_schema_self_heal
-from src.models.base import Base
+from src.models.all_models import Base
 
 _PG_URL = os.environ.get("KASAL_TEST_POSTGRES_URL", "")
 
@@ -114,7 +113,7 @@ async def _boot(engine: AsyncEngine) -> None:
     """What ``initialize_resource_database`` does: create_all + heal, one transaction."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        await run_schema_self_heal(conn)
+        await run_schema_self_heal(conn, metadata=Base.metadata)
 
 
 async def _assert_the_rest_of_the_upgrade_landed(engine: AsyncEngine) -> None:
@@ -185,7 +184,7 @@ class TestTheGapIsReported:
         with caplog.at_level(logging.WARNING, logger="src.db.self_heal"):
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-                gaps = await run_schema_self_heal(conn)
+                gaps = await run_schema_self_heal(conn, metadata=Base.metadata)
 
         assert [gap.step for gap in gaps] == ["_ensure_agent_columns"]
         errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
@@ -198,7 +197,7 @@ class TestTheGapIsReported:
         await _an_older_install(engine)
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            gaps = await run_schema_self_heal(conn)
+            gaps = await run_schema_self_heal(conn, metadata=Base.metadata)
 
         assert gaps == ()
         assert report.schema_heal_summary()["status"] == "ok"
@@ -211,7 +210,9 @@ class TestTheGapIsReported:
         failing = _named("_ensure_agent_columns", _agent_columns_with_a_broken_column)
         monkeypatch.setattr("src.db.self_heal.runner._ensure_agent_columns", failing)
         async with engine.begin() as conn:
-            gaps = await run_schema_self_heal(conn, record=False)
+            gaps = await run_schema_self_heal(
+                conn, metadata=Base.metadata, record=False
+            )
 
         assert [gap.step for gap in gaps] == ["_ensure_agent_columns"]
         assert report.schema_heal_summary()["status"] == "not_run"
@@ -227,7 +228,7 @@ class TestAFailingDataStep:
 
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-            gaps = await run_schema_self_heal(conn)
+            gaps = await run_schema_self_heal(conn, metadata=Base.metadata)
 
         assert [gap.step for gap in gaps] == ["_migrate_genie_one_mcp_urls"]
         await _assert_the_rest_of_the_upgrade_landed(engine)
@@ -269,7 +270,7 @@ class TestOnPostgresOnly:
             async with admin.begin() as conn:  # an earlier app built and healed it
                 await conn.exec_driver_sql(f'SET ROLE "{owner}"')
                 await conn.run_sync(Base.metadata.create_all)
-                assert await run_schema_self_heal(conn) == ()
+                assert await run_schema_self_heal(conn, metadata=Base.metadata) == ()
             async with admin.begin() as conn:
                 for kind in ("TABLES", "SEQUENCES"):
                     await conn.exec_driver_sql(
@@ -282,7 +283,7 @@ class TestOnPostgresOnly:
             try:
                 async with as_app.begin() as conn:
                     await conn.run_sync(Base.metadata.create_all)
-                    gaps = await run_schema_self_heal(conn)
+                    gaps = await run_schema_self_heal(conn, metadata=Base.metadata)
             finally:
                 await as_app.dispose()
 
@@ -301,7 +302,7 @@ class TestOnPostgresOnly:
             await conn.exec_driver_sql("DROP TABLE workflow_recipes CASCADE")
 
         async with admin.begin() as conn:
-            gaps = await run_schema_self_heal(conn)
+            gaps = await run_schema_self_heal(conn, metadata=Base.metadata)
 
         assert gaps == ()
         async with admin.connect() as conn:

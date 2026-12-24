@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from src.core.databricks_app import DatabricksAppInstallation
 from src.core.exceptions import KasalError
 from src.services.groups.directory import search_directory
+from src.utils.databricks_app import DatabricksAppInstallation
 
 
 @pytest.fixture(autouse=True)

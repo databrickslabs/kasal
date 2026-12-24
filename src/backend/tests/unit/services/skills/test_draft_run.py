@@ -3,7 +3,7 @@
 import asyncio
 
 from src.services.execution import generation_run
-from src.services.execution.service import ExecutionService
+from src.services.execution.run_records import RunRecordService
 from src.services.skills import draft_run
 
 
@@ -42,7 +42,7 @@ def test_open_run_needs_a_session_and_records_the_draft_as_a_running_agent_run(
     async def create_run_record(session, **kwargs):
         seen.update(kwargs, session=session)
 
-    monkeypatch.setattr(ExecutionService, "create_run_record", create_run_record)
+    monkeypatch.setattr(RunRecordService, "insert_run_record", create_run_record)
     job_id = asyncio.run(
         draft_run.open_run(
             "SESSION",
@@ -63,7 +63,7 @@ def test_open_run_failure_leaves_the_draft_without_a_run(monkeypatch):
     async def create_run_record(session, **kwargs):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(ExecutionService, "create_run_record", create_run_record)
+    monkeypatch.setattr(RunRecordService, "insert_run_record", create_run_record)
     assert (
         asyncio.run(
             draft_run.open_run(

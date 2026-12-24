@@ -17,6 +17,7 @@ import pytest
 from src.core.exceptions import BadRequestError
 from src.schemas.decision_config import DecisionConfigUpdate
 from src.services.decisions import connection, credentials, provider, runtime
+from src.services.decisions import settings as decision_settings
 from src.services.decisions.model_selection import ModelSelection
 from src.services.decisions.policies import question
 from src.services.decisions.provider import WorkspaceCredential
@@ -297,7 +298,9 @@ class TestWorkspaceOptIn:
         service = _settings_service(True)
         credential = WorkspaceCredential("dapi", HOST) if resolves else None
         with patch.object(
-            credentials, "workspace_credential", new=AsyncMock(return_value=credential)
+            decision_settings,
+            "workspace_credential",
+            new=AsyncMock(return_value=credential),
         ) as resolve:
             config = await service.get()
         resolve.assert_awaited_once_with("ws-a")
@@ -312,7 +315,7 @@ class TestWorkspaceOptIn:
     async def test_enabling_needs_a_resolvable_workspace(self, databricks):
         service = _settings_service(False)
         with patch.object(
-            credentials, "workspace_credential", new=AsyncMock(return_value=None)
+            decision_settings, "workspace_credential", new=AsyncMock(return_value=None)
         ):
             with pytest.raises(
                 BadRequestError, match="Databricks workspace credential"
@@ -324,7 +327,7 @@ class TestWorkspaceOptIn:
     async def test_enabling_with_a_resolvable_workspace(self, databricks):
         service = _settings_service(False)
         with patch.object(
-            credentials,
+            decision_settings,
             "workspace_credential",
             new=AsyncMock(return_value=WorkspaceCredential("dapi", HOST)),
         ):
@@ -336,7 +339,7 @@ class TestWorkspaceOptIn:
     async def test_turning_it_off_needs_nothing(self, databricks):
         service = _settings_service(True)
         with patch.object(
-            credentials, "workspace_credential", new=AsyncMock(return_value=None)
+            decision_settings, "workspace_credential", new=AsyncMock(return_value=None)
         ):
             result = await service.save(DecisionConfigUpdate(enabled=False))
         assert result.enabled is False

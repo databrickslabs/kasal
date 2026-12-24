@@ -37,7 +37,7 @@ Router → Service → Repository → DB
   service so reads/writes stay group-scoped. Missing this leaks data across
   tenants.
 - Authorize with `check_role_in_context(group_context, [...])` from
-  `src.core.permissions`, or the `require_*` decorators. Comment which roles are
+  `src.utils.permissions`, or the `require_*` decorators. Comment which roles are
   allowed (Admin / Editor / Operator).
 
 ## Errors

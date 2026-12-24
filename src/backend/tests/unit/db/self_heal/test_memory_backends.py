@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.db.self_heal.columns import _ensure_memory_backend_columns
 from src.db.self_heal.runner import run_schema_self_heal
+from src.models.all_models import Base
 from src.models.memory_backend import MemoryBackend
 
 
@@ -40,7 +41,7 @@ async def test_startup_repairs_legacy_memory_and_preserves_settings():
 
             # Exercise the actual startup pass: a helper alone is insufficient
             # if it is never registered in the deployment path.
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
             row = (await conn.execute(select(table))).mappings().one()
             assert row["cognitive_config"] is None
             assert row["lakebase_config"] == {"schema": "existing_memory"}
@@ -54,7 +55,7 @@ async def test_startup_repairs_legacy_memory_and_preserves_settings():
                 .where(table.c.id == "memory-1")
                 .values(cognitive_config=tuning)
             )
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
             assert (await conn.execute(select(table))).mappings().one()[
                 "cognitive_config"
             ] == tuning

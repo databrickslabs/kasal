@@ -2,8 +2,7 @@
 
 import pytest
 
-from src.core import databricks_app as app
-from src.core.exceptions import LakebaseNotConfiguredError
+from src.utils import databricks_app as app
 
 _APP = {
     "DATABRICKS_APP_NAME": "kasal",
@@ -57,28 +56,6 @@ class TestProduction:
         assert app.is_local_dev() is False
 
 
-class TestLakebaseInstance:
-    def test_configured_name_wins(self, hosted):
-        hosted.setenv("KASAL_LAKEBASE_RESOURCE", "bound")
-        assert app.resolve_lakebase_instance_name("configured") == "configured"
-
-    def test_then_the_apps_binding(self, env):
-        env.setenv("KASAL_LAKEBASE_RESOURCE", "bound")
-        assert app.resolve_lakebase_instance_name(None) == "bound"
-        assert app.lakebase_instance_from_config({"enabled": True}) == "bound"
-
-    def test_then_the_bound_pg_host(self, hosted):
-        for key, value in {"PGHOST": "pg", "PGDATABASE": "d", "PGUSER": "u"}.items():
-            hosted.setenv(key, value)
-        assert app.resolve_lakebase_instance_name("") == "pg"
-
-    def test_never_an_invented_default(self, env):
-        with pytest.raises(LakebaseNotConfiguredError):
-            app.resolve_lakebase_instance_name(None)
-        with pytest.raises(LakebaseNotConfiguredError):
-            app.lakebase_instance_from_config(None)
-
-
 class TestTraceExperimentFallback:
     def test_inside_apps_it_is_per_teamspace(self, hosted):
         hosted.setenv("MLFLOW_CREW_TRACES_EXPERIMENT", "/Shared/ignored")
@@ -100,13 +77,14 @@ class TestTraceExperimentFallback:
         assert app.fallback_trace_experiment("team-a") is None
 
 
-
 # --- several apps, one schema ------------------------------------------------
 
 
 def test_the_shared_owner_role_defaults_and_can_be_switched_off():
     assert app.configured_owner_role({}) == app.DEFAULT_OWNER_ROLE == "kasal_owner"
-    assert app.configured_owner_role({"KASAL_DB_OWNER_ROLE": "team_owner"}) == "team_owner"
+    assert (
+        app.configured_owner_role({"KASAL_DB_OWNER_ROLE": "team_owner"}) == "team_owner"
+    )
     assert app.configured_owner_role({"KASAL_DB_OWNER_ROLE": " "}) is None
 
 

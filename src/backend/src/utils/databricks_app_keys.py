@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import text
 
-from src.core.databricks_app import DatabricksAppInstallation
+from src.utils.databricks_app import DatabricksAppInstallation
 from src.utils.databricks_app_auth import get_app_client
 from src.utils.encryption_utils import EncryptionUtils
 

@@ -27,15 +27,12 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import TYPE_CHECKING, Callable, Dict, Tuple, TypeVar
 
+from src.utils.auth_context import AuthContext, Renewer
+
 if TYPE_CHECKING:
     from databricks.sdk.core import Config
 
-    from src.utils.databricks_auth import AuthContext
-
 RENEW_TIMEOUT_SECONDS = 20.0
-
-#: ``renewer(force) -> token``; ``force`` asks for a fresh sign-in, not the cache.
-Renewer = Callable[[bool], str]
 
 _T = TypeVar("_T")
 

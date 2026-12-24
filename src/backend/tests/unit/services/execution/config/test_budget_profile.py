@@ -231,11 +231,9 @@ class TestEffortDeadlines:
     def test_wrapup_inherits_deadline_and_unrelated_calls_do_not(self, monkeypatch):
         from types import SimpleNamespace
 
+        from src.core.llm.transport.budget import call_deadline
         from src.core.llm.transport.exceptions import ExecutionBudgetExceededError
-        from src.core.llm.transport.request_deadline import (
-            bounded_params,
-            call_deadline,
-        )
+        from src.core.llm.transport.request_deadline import bounded_params
 
         clock = [100.0]
         monkeypatch.setattr("time.monotonic", lambda: clock[0])
@@ -250,10 +248,10 @@ class TestEffortDeadlines:
         assert bounded_params({}) == {}
 
     def test_whole_run_deadline_includes_agentless_memory_calls(self, monkeypatch):
+        from src.core.llm.transport.budget import call_deadline
         from src.core.llm.transport.exceptions import ExecutionBudgetExceededError
         from src.core.llm.transport.request_deadline import (
             bounded_params,
-            call_deadline,
             run_deadline,
         )
 

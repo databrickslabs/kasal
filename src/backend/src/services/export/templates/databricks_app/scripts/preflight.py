@@ -7,6 +7,7 @@ Usage:
     uv run preflight
 """
 
+import http.client
 import json
 import os
 import shutil
@@ -15,8 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -31,6 +31,38 @@ def _http_url(url: str) -> str:
     if not url.startswith(("http://", "https://")):
         raise ValueError(f"refusing to open a non-HTTP(S) URL: {url}")
     return url
+
+
+def _local_app_request(
+    base_url: str,
+    path: str,
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 10,
+) -> bytes:
+    """One request to the app this script started; the body of a 2xx answer.
+
+    ``http.client`` speaks only plain HTTP, so no other scheme can be reached
+    through it. Any status of 400 and above raises, as an urlopen would.
+    """
+    parts = urllib.parse.urlsplit(_http_url(base_url))
+    if parts.scheme != "http" or not parts.hostname:
+        raise ValueError(f"refusing to open a non-local URL: {base_url}")
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+    try:
+        conn.request(
+            "POST" if body is not None else "GET",
+            (parts.path or "") + path,
+            body=body,
+            headers=headers or {},
+        )
+        response = conn.getresponse()
+        data = response.read()
+        if response.status >= 400:
+            raise RuntimeError(f"HTTP {response.status} from {path}")
+        return data
+    finally:
+        conn.close()
 
 
 def find_free_port() -> int:
@@ -107,10 +139,8 @@ def stop_server(proc: subprocess.Popen):
 
 def check_health(base_url: str) -> bool:
     try:
-        req = urllib.request.Request(_http_url(f"{base_url}/health"))
-        with urllib.request.urlopen(req, timeout=10) as resp:  # fmt: skip # localhost URL of the app this script started — nosemgrep: tmp.databricks.ssrf.requests-user-url
-            data = json.loads(resp.read())
-            return data.get("status") == "healthy"
+        data = json.loads(_local_app_request(base_url, "/health"))
+        return data.get("status") == "healthy"
     except Exception as e:
         print(f"  Health check failed: {e}")
         return False
@@ -123,18 +153,20 @@ def check_invocations(base_url: str, retries: int = 2) -> bool:
 
     for attempt in range(retries + 1):
         try:
-            req = urllib.request.Request(
-                _http_url(f"{base_url}/invocations"),
-                data=payload,
-                headers={"Content-Type": "application/json"},
+            data = json.loads(
+                _local_app_request(
+                    base_url,
+                    "/invocations",
+                    body=payload,
+                    headers={"Content-Type": "application/json"},
+                    timeout=REQUEST_TIMEOUT,
+                )
             )
-            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:  # fmt: skip # localhost URL of the app this script started — nosemgrep: tmp.databricks.ssrf.requests-user-url
-                data = json.loads(resp.read())
-                # Check that we got a response with output
-                if "output" in data and len(data["output"]) > 0:
-                    return True
-                print(f"  Unexpected response shape: {json.dumps(data)[:200]}")
-                return False
+            # Check that we got a response with output
+            if "output" in data and len(data["output"]) > 0:
+                return True
+            print(f"  Unexpected response shape: {json.dumps(data)[:200]}")
+            return False
         except Exception as e:
             if attempt < retries:
                 print(f"   Attempt {attempt + 1} failed ({e}), retrying...")

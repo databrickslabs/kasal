@@ -29,7 +29,7 @@ Fully best-effort: an MLflow problem falls back to a plain kickoff, and
 import logging
 from typing import Optional, Protocol
 
-from src.core.databricks_app import is_databricks_app
+from src.utils.databricks_app import is_databricks_app
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

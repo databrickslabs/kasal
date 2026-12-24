@@ -29,7 +29,6 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import is_system_admin
 from src.repositories.a2a_agent_repository import A2AAgentRepository
 from src.schemas.a2a_agent import (
     AUTH_TYPES,
@@ -39,6 +38,7 @@ from src.schemas.a2a_agent import (
 )
 from src.services.a2a.a2a_client import client as a2a_client
 from src.utils.encryption_utils import EncryptionUtils
+from src.utils.permissions import is_system_admin
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

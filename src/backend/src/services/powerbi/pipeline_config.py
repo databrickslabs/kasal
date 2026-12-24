@@ -62,6 +62,7 @@ if __package__:
     )
     from .http_retry import send_with_throttle_retry
     from .mapping_only_tables import derive_mapping_only_tables
+    from .pbi_request import _headers, _pbi_id
     from .relationship_config import (
         _get_dim_columns,
         derive_dim_alias_map,
@@ -108,6 +109,9 @@ else:
     _mapping_only_mod = _load_sibling(
         "kasal_mapping_only_tables_cli", "mapping_only_tables.py"
     )
+    _pbi_request_mod = _load_sibling("kasal_pbi_request_cli", "pbi_request.py")
+    _headers = _pbi_request_mod._headers
+    _pbi_id = _pbi_request_mod._pbi_id
     _report_discovery_mod = _load_sibling(
         "kasal_report_discovery_cli", "report_discovery.py"
     )
@@ -286,20 +290,6 @@ def parse_tmdl_expressions(tmdl_parts: list[dict] | None) -> dict[str, str]:
             content = ""
         expressions.update(shared_expressions(content))
     return expressions
-
-
-def _headers(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-
-
-_PBI_ID = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*")
-
-
-def _pbi_id(value: str) -> str:
-    """A GUID / tenant domain for a URL path segment: no "/", "?", "#" or ".."."""
-    if not _PBI_ID.fullmatch(str(value)):
-        raise ValueError(f"Not a valid Power BI / Entra id: {value!r}")
-    return value
 
 
 def _execute_queries(

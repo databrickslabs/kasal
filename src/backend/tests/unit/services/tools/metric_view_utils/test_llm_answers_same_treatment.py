@@ -12,7 +12,7 @@ import json
 import re
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import context_removal, dax_llm_fallback
+from src.services.tools.metric_view_utils import context_removal, dax_llm_endpoint
 from src.services.tools.metric_view_utils.mquery_parser import MQueryParser
 from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 
@@ -77,7 +77,7 @@ def _run(measures: list[tuple[str, str]], answers: dict[str, str], llm: bool = T
         config={},
         llm_config={"use_llm_fallback": True} if llm else None,
     )
-    with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+    with patch.object(dax_llm_endpoint, "call_llm", endpoint):
         spec = pipeline.run()["Sales"]
     by_name = {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}
     return by_name, endpoint

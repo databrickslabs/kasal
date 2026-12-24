@@ -4,9 +4,9 @@ import pytest
 
 from src.services.agent_builder.task_adapter import (
     create_task,
-    get_pydantic_class_from_name,
     is_data_missing,
 )
+from src.services.catalog.schema_models import get_pydantic_class_from_name
 from tests.unit.helpers.harness_double import patch_build
 
 
@@ -182,9 +182,7 @@ class TestGetPydanticClassFromName:
         mock_uow.get_schema_by_name.return_value = mock_schema
 
         # Mock create_model to raise an exception
-        with patch(
-            "src.services.agent_builder.schema_converter.create_model"
-        ) as mock_create:
+        with patch("src.services.catalog.schema_converter.create_model") as mock_create:
             mock_create.side_effect = Exception("Field error")
 
             result = await get_pydantic_class_from_name("ProblematicSchema")
@@ -284,7 +282,7 @@ class TestCreateTask:
             ) as mock_task_class,
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_class,
         ):
 
@@ -1085,7 +1083,7 @@ class TestCreateTask:
             ) as mock_task_class,
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_class,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"
@@ -1151,7 +1149,7 @@ class TestCreateTask:
             ) as mock_task_class,
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_class,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"
@@ -1214,7 +1212,7 @@ class TestCreateTask:
             ) as mock_task_class,
             patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp,
             patch(
-                "src.services.agent_builder.task_adapter.get_pydantic_class_from_name"
+                "src.services.catalog.schema_models.get_pydantic_class_from_name"
             ) as mock_get_class,
             patch(
                 "src.services.execution.kernel.model_conversion_handler.get_compatible_converter_for_model"

@@ -13,7 +13,7 @@ vars, which a Databricks App never sets.
 
 from typing import Any, Dict, Mapping, Optional
 
-from src.core.databricks_app import on_databricks_apps
+from src.utils.databricks_app import on_databricks_apps
 
 #: Public APIs of the hosted providers (unchanged from the former env defaults).
 HOSTED_DEFAULTS = {

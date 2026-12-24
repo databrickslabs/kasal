@@ -4,7 +4,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 
 from src.core.exceptions import ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context, is_system_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.models.model_config import ModelConfig
 from src.schemas.model_config import (
@@ -15,6 +14,7 @@ from src.schemas.model_config import (
     ModelToggleUpdate,
 )
 from src.services.settings.models import ModelConfigService
+from src.utils.permissions import check_role_in_context, is_system_admin
 from src.utils.user_context import GroupContext
 
 router = APIRouter(

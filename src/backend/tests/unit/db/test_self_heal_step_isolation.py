@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.db.self_heal.runner import _run_self_heal_step, run_schema_self_heal
+from src.models.all_models import Base
 
 
 def _conn(nested_supported: bool = True) -> MagicMock:
@@ -135,7 +136,7 @@ class TestTheWholePassSurvivesTheFirstStepFailing:
             "src.db.self_heal.runner",
             **{n: _recorder(n) for n in names},
         ):
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
 
         assert "_ensure_documentation_embeddings_columns" in ran
         # The two that carry thinking_budget_tokens / reasoning_effort.
@@ -158,7 +159,7 @@ class TestTheWholePassSurvivesTheFirstStepFailing:
                 new=AsyncMock(return_value=True),
             ) as pgvector,
         ):
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
 
         enter.assert_awaited_once()
         pgvector.assert_awaited_once()
@@ -178,7 +179,7 @@ class TestTheWholePassSurvivesTheFirstStepFailing:
                 new=AsyncMock(return_value=True),
             ) as pgvector,
         ):
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
 
         enter.assert_not_awaited()
         pgvector.assert_not_awaited()
@@ -212,7 +213,7 @@ class TestTheWholePassSurvivesTheFirstStepFailing:
         with patch.multiple(
             "src.db.self_heal.runner", **{n: _tracked(n) for n in targets}
         ):
-            await run_schema_self_heal(conn)  # must not raise
+            await run_schema_self_heal(conn, metadata=Base.metadata)  # must not raise
 
         # 24 steps in the pass; assert we got them all, not just the first.
         assert len(attempted) >= 20, attempted

@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useStore } from 'zustand';
 import { createStore } from 'zustand/vanilla';
-import type { TraceEntryData } from '../Chat/ChatMessage';
+import type { TraceEntryData } from '../../types/traceEntry';
 import type { RunStep } from '../Preview/traceEventStep';
 
 interface SlideActivity { startedAt: number; jobId?: string; step: TraceEntryData }

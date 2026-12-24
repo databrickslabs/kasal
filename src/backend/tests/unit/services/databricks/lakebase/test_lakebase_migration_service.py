@@ -4,7 +4,7 @@ Unit tests for services/lakebase_migration_service.py
 Auto-generated test template. TODO: Add comprehensive test coverage.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -760,3 +760,41 @@ class TestResetSequencesSync:
         results = service.reset_sequences_sync(engine, [])
 
         assert results == []
+
+
+def _begin_cm():
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=None)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return cm
+
+
+@pytest.mark.asyncio
+async def test_migrate_table_data_sends_all_rows_in_one_executemany():
+    src = MagicMock()
+    src.begin.side_effect = _begin_cm
+    src.execute = AsyncMock(
+        return_value=MagicMock(
+            keys=MagicMock(return_value=["id", "name"]),
+            fetchall=MagicMock(return_value=[(1, "a"), (2, "b"), (3, "c")]),
+        )
+    )
+    cols = MagicMock(fetchall=MagicMock(return_value=[("id",), ("name",)]))
+    inserts: list = []
+
+    async def target_execute(stmt, params=None):
+        sql = str(stmt)
+        if "information_schema" in sql:
+            return cols
+        if not sql.startswith("DELETE"):
+            inserts.append(params)
+        return MagicMock()
+
+    target = MagicMock(begin=MagicMock(side_effect=_begin_cm))
+    target.execute = AsyncMock(side_effect=target_execute)
+
+    migrated = LakebaseMigrationService().migrate_table_data_async
+    assert await migrated("agents", src, target) == (3, None)
+    assert inserts == [
+        [{"id": 1, "name": "a"}, {"id": 2, "name": "b"}, {"id": 3, "name": "c"}]
+    ]

@@ -21,7 +21,7 @@ from .multi_fact_dimensions import _many_to_one
 from .multi_fact_sql import source_columns
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ def _column_pair(rel: dict, parent: str) -> tuple[str, str]:
     return str(rel.get("to_column") or ""), str(rel.get("from_column") or "")
 
 
-def chains(pipeline: MetricViewPipeline, facts: list[str]) -> dict[str, list[Chain]]:
+def chains(pipeline: PipelinePort, facts: list[str]) -> dict[str, list[Chain]]:
     """Fact -> the chains it reaches a dimension by (only those whose every link is an active
     many-to-one relationship, and whose dimension is a join of a fact of ``facts``)."""
     specs = pipeline.all_specs

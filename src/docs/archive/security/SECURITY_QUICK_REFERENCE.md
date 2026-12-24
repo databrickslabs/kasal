@@ -78,7 +78,7 @@ if shared_teamspace:
 
 ```python
 # Backend
-from core.permissions import is_workspace_admin
+from utils.permissions import is_workspace_admin
 
 if is_workspace_admin(group_context):
     # Can configure the teamspace
@@ -93,5 +93,5 @@ const canConfigure = isWorkspaceAdmin || isPersonalWorkspaceManager;
 ## 📁 Key Files
 - **User permissions**: Database `users` table
 - **Teamspace roles**: Database `group_users` table
-- **Backend logic**: `/src/backend/src/core/permissions.py`
+- **Backend logic**: `/src/backend/src/utils/permissions.py`
 - **Frontend store**: `/src/frontend/src/store/permissions.ts`

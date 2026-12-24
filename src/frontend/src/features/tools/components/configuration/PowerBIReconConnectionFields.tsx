@@ -28,7 +28,7 @@ import VpnKeyIcon from '@mui/icons-material/VpnKey';
 import type {
   UCMetricViewGeneratorConfig,
   PowerBIAuthMethod
-} from './UCMetricViewGeneratorConfigSelector';
+} from './ucmvGeneratorConfigTypes';
 
 interface PowerBIReconConnectionFieldsProps {
   value: UCMetricViewGeneratorConfig;

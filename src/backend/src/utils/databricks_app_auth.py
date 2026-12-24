@@ -5,7 +5,7 @@ import os
 from functools import lru_cache
 from typing import TYPE_CHECKING, Optional
 
-from src.core.databricks_app import DatabricksAppInstallation
+from src.utils.databricks_app import DatabricksAppInstallation
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient

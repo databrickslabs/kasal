@@ -13,6 +13,7 @@ import pytest
 
 from src.api.hitl_router import reject_gate
 from src.schemas.hitl import HITLRejectionActionEnum, HITLRejectRequest
+from src.services.execution.hitl_relaunch import HITLRelauncher
 from src.services.hitl.service import HITLService
 
 STORED = "stored-obo-token-value"
@@ -53,7 +54,7 @@ async def _relaunch(action):
     scheduled = []
     with (
         patch(
-            "src.services.execution.service.ExecutionService.get_run_by_job_id",
+            "src.services.execution.run_records.RunRecordService.get_run_by_job_id",
             new=AsyncMock(return_value=_legacy_run()),
         ),
         patch.object(service, "_update_execution_status", new=AsyncMock()),
@@ -74,7 +75,9 @@ class TestTheRelaunchUsesTheActorsToken:
     @pytest.mark.asyncio
     async def test_approve_resume(self):
         kwargs = await _relaunch(
-            lambda s: s._resume_flow_execution(_approval(), user_token=FRESH)
+            lambda s: HITLRelauncher(s.session).resume_flow_execution(
+                _approval(), user_token=FRESH
+            )
         )
         assert kwargs["group_context"].access_token == FRESH
         assert "user_token" not in kwargs["config"]
@@ -85,7 +88,9 @@ class TestTheRelaunchUsesTheActorsToken:
     @pytest.mark.asyncio
     async def test_reject_and_retry(self):
         kwargs = await _relaunch(
-            lambda s: s._retry_previous_crew(_approval(), user_token=FRESH)
+            lambda s: HITLRelauncher(s.session).retry_previous_crew(
+                _approval(), user_token=FRESH
+            )
         )
         assert kwargs["group_context"].access_token == FRESH
         assert STORED not in str(kwargs["config"])
@@ -100,9 +105,10 @@ class TestTheRelaunchUsesTheActorsToken:
         approval.can_be_approved_by = lambda _email: True
         service.approval_repo.get_by_id.return_value = approval
         with patch.object(
-            service, "_retry_previous_crew", new=AsyncMock(return_value=True)
+            HITLRelauncher, "retry_previous_crew", new=AsyncMock(return_value=True)
         ) as retry:
             await service.reject(
+                relauncher=HITLRelauncher(service.session),
                 approval_id=1,
                 rejected_by="b@example.com",
                 group_id="ws-a",
@@ -127,6 +133,7 @@ class TestTheRelaunchUsesTheActorsToken:
                 reason="again", action=HITLRejectionActionEnum.RETRY
             ),
             service=service,
+            relauncher=HITLRelauncher(service.session),
             group_context=ctx,
         )
         assert service.reject.await_args.kwargs["user_token"] == FRESH

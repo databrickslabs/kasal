@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from kasal.sdk import runner, session
-from kasal.sdk.client import KasalError
+from kasal.sdk.errors import KasalError
 from kasal.sdk.settings import load_settings
 
 from .test_sdk_runner import (

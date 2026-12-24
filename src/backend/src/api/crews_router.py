@@ -7,7 +7,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, status
 from pydantic import ValidationError
 
 from src.core.exceptions import ForbiddenError, NotFoundError, UnprocessableEntityError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import (
     GroupContextDep,
     SessionDep,
@@ -36,6 +35,7 @@ from src.services.catalog.crew_feedback import CrewFeedbackService
 from src.services.catalog.crews import CrewService
 from src.services.execution.saved_crew_run import SavedCrewRunService
 from src.services.publications.publication import PublicationService
+from src.utils.permissions import check_role_in_context
 from src.utils.sensitive_data_utils import mask_sensitive_strings
 
 router = APIRouter(

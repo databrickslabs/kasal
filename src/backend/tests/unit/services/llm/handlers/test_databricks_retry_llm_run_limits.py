@@ -43,10 +43,20 @@ def _history(tool_results: int):
     return messages
 
 
+def _manager_builder(model_name, group_id):
+    """What the manager passes in production; resolved at call time so patches apply."""
+    from src.services.llm.manager import LLMManager
+
+    return LLMManager.configure_kasal_llm(model_name, group_id)
+
+
 @pytest.fixture
 def llm():
     with patch.object(DatabricksRetryLLM, "_get_crew_logger", return_value=MagicMock()):
-        yield DatabricksRetryLLM(model="databricks/databricks-claude-sonnet-4-6")
+        yield DatabricksRetryLLM(
+            model="databricks/databricks-claude-sonnet-4-6",
+            fallback_builder=_manager_builder,
+        )
 
 
 class TestToolsAreKeptPastEightResults:

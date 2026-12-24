@@ -47,6 +47,11 @@ if TYPE_CHECKING:
 
 _T = TypeVar("_T")
 
+#: ``(model_name, group_id) -> configured LLM``; see ``DatabricksRetryLLM.__init__``.
+FallbackBuilder = Callable[
+    [str, Optional[str]], Coroutine[object, object, OpenAICompletion]
+]
+
 
 def _get_retry_tracer() -> Any:
     """Lazily obtain an OTel tracer for LLM retry instrumentation.
@@ -201,8 +206,19 @@ class DatabricksRetryLLM(LLM):
     # tools + structured output coexist. For deterministic structured output WITH
     # tools on Databricks, use a Responses-API (codex) model.
 
-    def __init__(self, **kwargs: Any) -> None:
-        """Initialize the Databricks Retry LLM wrapper."""
+    def __init__(
+        self,
+        *,
+        fallback_builder: Optional[FallbackBuilder] = None,
+        **kwargs: Any,
+    ) -> None:
+        """Initialize the Databricks Retry LLM wrapper.
+
+        ``fallback_builder(model_name, group_id)`` builds a fallback model. The
+        production caller passes ``LLMManager.configure_kasal_llm``: this module
+        must not import the manager, which imports it. Without a builder no
+        fallback is built.
+        """
         # Set default timeout if not provided to prevent hanging requests
         if "timeout" not in kwargs:
             kwargs["timeout"] = self.REQUEST_TIMEOUT
@@ -264,6 +280,7 @@ class DatabricksRetryLLM(LLM):
         self._tried_models = {self._current_model_key()}
         self._fallback_llm_cache: Dict[str, OpenAICompletion] = {}
         self._active_fallback: Optional[OpenAICompletion] = None
+        self._fallback_builder = fallback_builder
 
         logger.info(
             f"Initialized DatabricksRetryLLM wrapper for model: {self._original_model_name} (timeout: {timeout_val}s, litellm.request_timeout: {litellm.request_timeout}s)"
@@ -281,12 +298,12 @@ class DatabricksRetryLLM(LLM):
         """Lazily load the enabled-model candidate list (once)."""
         if self._fallback_candidates is None:
             try:
-                from src.services.llm.manager import LLMManager
+                from src.services.llm.fallback_candidates import (
+                    load_fallback_candidates,
+                )
 
                 self._fallback_candidates = _run_coro_sync(
-                    LLMManager.load_fallback_candidates(
-                        self._current_model_key(), self._group_id
-                    )
+                    load_fallback_candidates(self._current_model_key(), self._group_id)
                 )
             except Exception as e:
                 self._get_crew_logger().warning(
@@ -348,12 +365,10 @@ class DatabricksRetryLLM(LLM):
                 "[DatabricksRetryLLM] cannot build fallback LLM without group_id"
             )
             return None
+        if self._fallback_builder is None:
+            return None
         try:
-            from src.services.llm.manager import LLMManager
-
-            llm = _run_coro_sync(
-                LLMManager.configure_kasal_llm(candidate.name, self._group_id)
-            )
+            llm = _run_coro_sync(self._fallback_builder(candidate.name, self._group_id))
             self._disable_nested_fallback(llm)
             llm.delegate_tool_calls = self.delegate_tool_calls  # CrewAI's contract
             self._fallback_llm_cache[candidate.name] = llm
@@ -372,10 +387,10 @@ class DatabricksRetryLLM(LLM):
             return self._fallback_llm_cache[candidate.name]
         if not self._group_id:
             return None
+        if self._fallback_builder is None:
+            return None
         try:
-            from src.services.llm.manager import LLMManager
-
-            llm = await LLMManager.configure_kasal_llm(candidate.name, self._group_id)
+            llm = await self._fallback_builder(candidate.name, self._group_id)
             self._disable_nested_fallback(llm)
             llm.delegate_tool_calls = self.delegate_tool_calls  # CrewAI's contract
             self._fallback_llm_cache[candidate.name] = llm

@@ -18,9 +18,12 @@ from typing import Callable
 
 from src.services.settings.engine_settings import setting as engine_setting
 
+from . import dax_llm_endpoint as endpoint
 from .approximations import APPROXIMATING
 from .context_removal import answer_keeps_removed, whole_dax_removal
 from .data_classes import TranslationResult
+from .dax_llm_approximation import approximation_rounds
+from .dax_llm_batch_round import BatchRound
 from .dax_llm_decline_routes import describe as describe_needs
 from .dax_llm_decline_routes import parse_needs
 from .dax_llm_prompt_builders import (  # noqa: F401 - names the tests and callers import here
@@ -33,7 +36,6 @@ from .dax_llm_prompt_builders import (  # noqa: F401 - names the tests and calle
 from .dax_llm_prompts import _BATCH_OUTPUT_CONTRACT as _BATCH_OUTPUT_CONTRACT
 from .dax_llm_prompts import _FALLBACK_INSTRUCTIONS as _FALLBACK_INSTRUCTIONS
 from .dax_llm_prompts import _OUTPUT_CONTRACT as _OUTPUT_CONTRACT
-from .dax_llm_prompts import _SKILL_CORPUS as _SKILL_CORPUS
 from .dax_llm_prompts import _SKILL_FILES as _SKILL_FILES
 from .dax_llm_prompts import _SKILLS_DIR as _SKILLS_DIR
 from .dax_llm_prompts import _SQL_RULES as _SQL_RULES
@@ -59,9 +61,6 @@ from .what_if_parameter_route import sentinel_violation, tokens_to_sentinels
 logger = logging.getLogger(__name__)
 
 _RUN_CACHE_MAX = 128
-#: Greedy decoding: the same prompt gives the same answer, so a run-to-run difference is the
-#: input's, not the sampler's (the repeat-run gate, tests/benchmark/llm_repeat.py).
-_TRANSLATION_TEMPERATURE = 0.0
 
 
 def _content_hash(text: str) -> str:
@@ -90,16 +89,6 @@ def _parse_response(response_text: str) -> dict:
     return parsed
 
 
-def _strip_code_fences(text: str) -> str:
-    """Strip a leading ```json / ``` markdown code fence if present."""
-    text = text.strip()
-    if text.startswith("```json"):
-        return text.split("```json")[1].split("```")[0].strip()
-    if text.startswith("```"):
-        return text.split("```")[1].split("```")[0].strip()
-    return text
-
-
 # Genuine display-only PBI artifacts (FORMAT/Color/ISBLANK guards, empty DAX, BLANK
 # placeholders) have no business logic to translate; they would only waste LLM tokens.
 #
@@ -114,32 +103,6 @@ _ARTIFACT_KEYWORDS = (
     "ISFILTERED",
     "BLANK() placeholder",
 )
-
-
-def _parse_batch_response(response_text: str) -> list[dict] | None:
-    """Parse a batch response into a list of per-measure result dicts.
-
-    Accepts a bare JSON array, a ``{"measures": [...]}`` wrapper, or an object
-    keyed by measure name. Returns ``None`` if nothing usable parses, which the
-    caller treats as a signal to fall back to per-measure translation.
-    """
-    try:
-        data = json.loads(_strip_code_fences(response_text))
-    except (json.JSONDecodeError, IndexError):
-        return None
-    if isinstance(data, list):
-        return [d for d in data if isinstance(d, dict)]
-    if isinstance(data, dict):
-        if isinstance(data.get("measures"), list):
-            return [d for d in data["measures"] if isinstance(d, dict)]
-        # Object keyed by measure name → normalise to a list.
-        out = []
-        for key, val in data.items():
-            if isinstance(val, dict):
-                val.setdefault("measure_name", key)
-                out.append(val)
-        return out or None
-    return None
 
 
 def _validate_sql(sql_expr: str) -> bool:
@@ -320,80 +283,6 @@ def _apply_parsed(
         )
 
 
-def _system_message(system_prompt: str) -> dict:
-    """Build the system message.
-
-    When the (large, stable) skill corpus is loaded, send the system prompt as a
-    structured content block marked ``cache_control: ephemeral`` so the Databricks
-    serving endpoint caches the prefix — full price on the first measure, ~10% on
-    every subsequent one. Without the corpus the prompt is small, so a plain
-    string message is fine (below the 1024-token cache minimum anyway).
-    """
-    if _SKILL_CORPUS:
-        return {
-            "role": "system",
-            "content": [
-                {
-                    "type": "text",
-                    "text": system_prompt,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-        }
-    return {"role": "system", "content": system_prompt}
-
-
-async def _call_llm(
-    prompt: str,
-    system_prompt: str,
-    model: str,
-    max_tokens: int = 2000,
-) -> dict:
-    """Call the LLM, preferring the cache-aware usage-returning path.
-
-    Uses ``LLMManager.completion_with_usage`` so the skill-corpus system prefix
-    can carry ``cache_control`` and the ``usage`` block is returned (cache hits
-    observable). Falls back to plain ``completion()`` if the cached path errors,
-    so a transport hiccup never blocks translation (fail-open).
-
-    ``max_tokens`` is raised by the batch path, which asks the model to translate
-    many measures in one response (see ``translate_batch_with_llm``).
-    """
-    from src.services.llm.manager import LLMManager
-    from src.utils.telemetry import KasalProduct, get_user_agent_header
-
-    messages = [_system_message(system_prompt), {"role": "user", "content": prompt}]
-    headers = get_user_agent_header(KasalProduct.POWERBI)
-    try:
-        result = await LLMManager.completion_with_usage(
-            messages=messages,
-            model=model,
-            temperature=_TRANSLATION_TEMPERATURE,
-            max_tokens=max_tokens,
-            extra_headers=headers,
-        )
-        return {"content": result.get("content"), "usage": result.get("usage", {})}
-    except Exception as e:
-        logger.warning(
-            f"[DAX_LLM] cache-aware call failed ({e}); falling back to plain completion"
-        )
-        try:
-            content = await LLMManager.completion(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt},
-                ],
-                model=model,
-                temperature=_TRANSLATION_TEMPERATURE,
-                max_tokens=max_tokens,
-                extra_headers=headers,
-            )
-            return {"content": content, "usage": {}}
-        except Exception as e2:
-            logger.warning(f"[DAX_LLM] API call failed: {e2}")
-            return {"content": None, "error": str(e2)}
-
-
 async def translate_with_llm(
     measure: TranslationResult,
     table_key: str,
@@ -469,7 +358,7 @@ async def translate_with_llm(
         user_prompt = f"{user_prompt}\n{_fref}"
 
     # Call LLM
-    response = await _call_llm(user_prompt, _SYSTEM_PROMPT, model)
+    response = await endpoint.call_llm(user_prompt, _SYSTEM_PROMPT, model)
 
     if not response.get("content"):
         logger.warning(
@@ -610,7 +499,6 @@ async def _retry_and_approximate(
     )
     if not approximate:
         return
-    from .dax_llm_approximation import approximation_rounds
 
     async def retry_readers(placed: set[str]) -> None:
         await _retry_declined_readers(
@@ -698,8 +586,6 @@ async def translate_batch_with_llm(
     # One LLM call per family: the ~14k-token skill corpus and the fact-table context are paid
     # once per call. Families go dependency-first, each answer passes the guards, the borrowed-
     # filter check and the shape test, and declines are routed (dax_llm_batch_round).
-    from .dax_llm_batch_round import BatchRound
-
     run = BatchRound(
         table_key=table_key,
         model=model,

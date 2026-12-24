@@ -74,7 +74,7 @@ async def test_sync_key_read_leaves_the_shared_session_usable():
     factory = await _factory_on(_SharedApiKeysService(connection))
 
     with patch(
-        "src.utils.asyncio_utils.execute_db_operation_smart",
+        "src.db.loop_operations.execute_db_operation_smart",
         new_callable=AsyncMock,
         return_value="key-from-own-session",
     ) as own_session:
@@ -101,7 +101,7 @@ async def test_key_read_on_the_owner_loop_uses_the_shared_service():
             side_effect=lambda value: f"plain-{value}",
         ),
         patch(
-            "src.utils.asyncio_utils.execute_db_operation_smart",
+            "src.db.loop_operations.execute_db_operation_smart",
             new_callable=AsyncMock,
         ) as own_session,
     ):
@@ -124,7 +124,7 @@ def test_factory_built_without_create_keeps_using_its_service():
             return_value="plain",
         ),
         patch(
-            "src.utils.asyncio_utils.execute_db_operation_smart",
+            "src.db.loop_operations.execute_db_operation_smart",
             new_callable=AsyncMock,
         ) as own_session,
     ):

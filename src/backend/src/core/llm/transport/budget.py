@@ -9,11 +9,14 @@ the existing test surface are unchanged.
 
 import contextlib
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from src.core.execution_stop import stop_requested
 
 from .exceptions import ExecutionBudgetExceededError, ExecutionStoppedError
+from .request_deadline import bind_deadline, current_deadline
 from .response_parsing import REDACTED_REASONING
 
 #: Tool-calling rounds allowed when no agent supplies a cap.
@@ -62,8 +65,6 @@ def resolve_execution_budget(from_agent: Any) -> tuple[int, float | None]:
     earlier of the two makes the run-level promise the binding one.
     """
     rounds = MAX_TOOL_ROUNDS
-    from .request_deadline import current_deadline
-
     deadline = current_deadline()
     if from_agent is None:
         return rounds, deadline
@@ -87,6 +88,17 @@ def resolve_execution_budget(from_agent: Any) -> tuple[int, float | None]:
             else min(deadline, float(run_deadline))
         )
     return rounds, deadline
+
+
+@contextmanager
+def call_deadline(agent: object = None) -> Iterator[None]:
+    """Bind the deadline for one ``call()``: the agent's budget, capped by the run's."""
+    _, deadline = resolve_execution_budget(agent)
+    inherited = current_deadline()
+    if inherited is not None:
+        deadline = min(deadline, inherited) if deadline is not None else inherited
+    with bind_deadline(deadline):
+        yield
 
 
 def deadline_passed(deadline: float | None) -> bool:
@@ -308,8 +320,6 @@ def spent_budget_answer(
     (``bounded_params`` sizes the timeout to the time left). None — raise as
     before — for a user Stop, or an error while time remained.
     """
-    from .request_deadline import current_deadline
-
     if isinstance(error, ExecutionStoppedError):
         return None
     if not isinstance(error, ExecutionBudgetExceededError) and not deadline_passed(

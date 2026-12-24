@@ -2164,12 +2164,12 @@ class FlowMethodFactory:
                     # at another gate (see gate_edits); otherwise the crew output.
                     try:
                         # Runs are ExecutionService's domain.
-                        from src.services.execution.service import ExecutionService
+                        from src.services.execution.run_records import RunRecordService
                         from src.services.flow_builder.modules.gate_edits import (
                             edit_for_gate,
                         )
 
-                        execution = await ExecutionService(session).get_run_by_job_id(
+                        execution = await RunRecordService(session).get_run_by_job_id(
                             job_id
                         )
                         edited = edit_for_gate(

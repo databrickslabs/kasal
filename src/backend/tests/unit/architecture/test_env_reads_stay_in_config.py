@@ -12,7 +12,7 @@ The three modules that MAY read the environment:
 
 * ``config/settings.py`` — the server's own settings;
 * ``config/logging.py`` — logging, configured before anything else exists;
-* ``core/databricks_app.py`` — the Databricks Apps platform contract.
+* ``utils/databricks_app.py`` — the Databricks Apps platform contract.
 
 Everything else is a ratchet against ``env_read_baseline.json``, keyed
 ``path::VARIABLE`` (``<dynamic>`` when the name is not a literal). Those are the
@@ -46,7 +46,7 @@ BASELINE = pathlib.Path(__file__).with_name("env_read_baseline.json")
 ALLOWED = {
     "src/config/settings.py",
     "src/config/logging.py",
-    "src/core/databricks_app.py",
+    "src/utils/databricks_app.py",
 }
 EXCLUDED_PARTS = ("/export/templates/",)
 
@@ -97,11 +97,11 @@ def test_no_new_environment_reads():
     grown = _ratchet.grown(_ratchet.load(BASELINE), current_counts())
     assert not grown, (
         "New environment reads outside config/settings.py, config/logging.py and "
-        "core/databricks_app.py (path::VARIABLE: allowed -> now):\n  "
+        "utils/databricks_app.py (path::VARIABLE: allowed -> now):\n  "
         + "\n  ".join(grown)
         + "\n\nA setting belongs in Configuration (engine_settings for a server-wide "
         "one, the owning section's config for a per-workspace one). An API key comes "
-        "from ApiKeysService. A genuine platform fact goes in core/databricks_app.py."
+        "from ApiKeysService. A genuine platform fact goes in utils/databricks_app.py."
     )
 
 

@@ -26,7 +26,6 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-import src.models.all_models  # noqa: F401 — register every table on Base.metadata
 from src.db.installation_schema import (
     InstallationSchemaError,
     choose_installation_schema,
@@ -36,6 +35,7 @@ from src.db.installation_schema import (
     search_path_setting,
 )
 from src.db.self_heal import report
+from src.models.all_models import Base
 from src.services.memory.config import lakebase_service
 
 _PG_URL = os.environ.get("KASAL_TEST_POSTGRES_URL", "")
@@ -177,7 +177,7 @@ async def _start(
     monkeypatch.setenv("KASAL_DB_PGVECTOR_SCHEMA", pgvector)
     async with db.engine_as(role, schema, pgvector) as engine:
         async with engine.begin() as conn:
-            gaps = await initialize_installation_tables(conn, schema)
+            gaps = await initialize_installation_tables(conn, schema, Base.metadata)
 
         @asynccontextmanager
         async def session_on_engine(**_kwargs):

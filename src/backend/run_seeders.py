@@ -33,12 +33,17 @@ async def run_test() -> int:
     logger.info("Starting manual seeder run...")
 
     from src.db.session import init_db
+    from src.models.all_models import Base
     from src.seeds.errors import SeedingError
     from src.seeds.seed_runner import run_all_seeders
+    from src.services.settings.auth_store import register_service_auth_store
+
+    # Seeders can reach Databricks auth; register the auth store before any of them runs.
+    register_service_auth_store()
 
     try:
         logger.info("Ensuring the database schema exists (init_db)...")
-        await init_db()
+        await init_db(Base.metadata)
 
         logger.info("Calling run_all_seeders()...")
         await run_all_seeders()

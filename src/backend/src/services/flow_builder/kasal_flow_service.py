@@ -218,13 +218,13 @@ class KasalFlowService:
             if resume_from_flow_uuid and not resume_from_execution_id:
                 raise BadRequestError(detail="A resume source execution is required")
             if resume_from_execution_id and self.session is not None:
-                from src.services.execution.service import ExecutionService
+                from src.services.execution.run_records import RunRecordService
                 from src.services.flow_builder.resume_authorization import (
                     get_owned_resume_source,
                 )
 
                 await get_owned_resume_source(
-                    ExecutionService(self.session),
+                    RunRecordService(self.session),
                     resume_from_execution_id,
                     getattr(group_context, "group_ids", None),
                 )

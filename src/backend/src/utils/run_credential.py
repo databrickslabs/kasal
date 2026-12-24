@@ -16,47 +16,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
-if TYPE_CHECKING:
-    from src.utils.databricks_auth import AuthContext
+from src.utils.auth_context import AuthContext
 
 logger = logging.getLogger(__name__)
 
-PRIME_TIMEOUT_SECONDS = 60.0
-
 _primed_group: Optional[str] = None
-_primed_auth: Optional["AuthContext"] = None
+_primed_auth: Optional[AuthContext] = None
 _is_primed = False
 
 
-async def prime_run_credential() -> bool:
-    """Resolve this child's credential now, on the calling (owning) loop.
+def record_primed_credential(
+    group_id: Optional[str], auth: Optional[AuthContext]
+) -> None:
+    """Remember ``auth`` as this process's run credential, for ``group_id``.
 
-    Returns whether a credential was primed. A failure or a timeout leaves the
-    process unprimed: lookups then go the normal way, as they did before.
+    ``databricks_auth.prime_run_credential`` resolves the credential (it owns the
+    sign-in chain) and hands the result here; this module never calls the chain.
     """
     global _primed_group, _primed_auth, _is_primed
-    from src.utils.databricks_auth import get_auth_context
-    from src.utils.user_context import UserContext
-
-    group_context = UserContext.get_group_context()
-    primary = (
-        getattr(group_context, "primary_group_id", None) if group_context else None
-    )
-    try:
-        auth = await asyncio.wait_for(get_auth_context(), PRIME_TIMEOUT_SECONDS)
-    except Exception as error:  # noqa: BLE001 - priming is an optimisation
-        logger.warning(
-            "[AUTH] run credential not primed (%s); lookups stay per call",
-            type(error).__name__,
-        )
-        return False
-    _primed_group, _primed_auth, _is_primed = primary, auth, True
-    return True
+    _primed_group, _primed_auth, _is_primed = group_id, auth, True
 
 
-def primed_credential(group_id: Optional[str]) -> tuple[bool, Optional["AuthContext"]]:
+def primed_credential(group_id: Optional[str]) -> tuple[bool, Optional[AuthContext]]:
     """``(True, credential)`` when this process primed a credential for ``group_id``.
 
     A caller naming a different group (or any group, when none was primed) is not
@@ -71,7 +54,7 @@ def primed_credential(group_id: Optional[str]) -> tuple[bool, Optional["AuthCont
 
 async def current_primed_credential(
     group_id: Optional[str],
-) -> tuple[bool, Optional["AuthContext"]]:
+) -> tuple[bool, Optional[AuthContext]]:
     """``primed_credential`` with the bearer token asked for now.
 
     The primed token was current when the run started; a CLI profile or service

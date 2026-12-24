@@ -264,16 +264,3 @@ class Agent(BaseAgent):
         return await asyncio.to_thread(
             self.kickoff, messages, response_format, input_files, from_checkpoint
         )
-
-    def message(self, content: str, **kwargs: Any) -> str:
-        """Send a single message through a temporary one-task crew."""
-        from .crew import Crew
-        from .task import Task
-
-        task = Task(
-            description=content,
-            expected_output="Respond to the user's message appropriately.",
-            agent=self,
-        )
-        crew = Crew(agents=[self], tasks=[task], verbose=self.verbose)
-        return crew.kickoff().raw

@@ -98,7 +98,7 @@ def service(mock_session, mock_trace_repo, mock_history_repo):
         ),
         # Runs are read through ExecutionService now, not ExecutionHistoryRepository.
         patch(
-            "src.services.execution.service.ExecutionService",
+            "src.services.execution.run_records.RunRecordService",
             return_value=mock_history_repo,
         ),
     ):
@@ -1272,7 +1272,7 @@ class TestInit:
     def test_service_initializes_repositories(self, mock_session):
         with (
             patch("src.services.trace.service.ExecutionTraceRepository") as mock_tr_cls,
-            patch("src.services.execution.service.ExecutionService") as mock_hr_cls,
+            patch("src.services.execution.run_records.RunRecordService") as mock_hr_cls,
         ):
             from src.services.trace import ExecutionTraceService
 

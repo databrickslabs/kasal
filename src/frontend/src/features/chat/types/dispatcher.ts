@@ -1,6 +1,6 @@
 import type { ModelSelection } from './execution';
 import type { EffortSettings } from '../../../types/workflow/effort';
-import type { ImageRef } from './chat';
+import type { ImageRef } from './imageRef';
 import type { PublicationInputSchema } from '../../../types/workflow/publication';
 import type { EnabledModelRow } from '../../../types/config/models';
 

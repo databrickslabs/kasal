@@ -367,7 +367,7 @@ async def _apply_output_pydantic(
     task_args: Dict[str, Any], task_config: Dict[str, Any], agent: Any, task_key: str
 ) -> None:
     """Resolve output_pydantic to a Pydantic class + converter compatibility."""
-    from src.services.agent_builder.task_adapter import get_pydantic_class_from_name
+    from src.services.catalog.schema_models import get_pydantic_class_from_name
 
     output_pydantic_name = task_config["output_pydantic"]
     logger.info(f"Task {task_key} has output_pydantic: {output_pydantic_name}")

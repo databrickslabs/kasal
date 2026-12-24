@@ -37,8 +37,10 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 
 from . import approximations
+from . import dax_llm_endpoint as endpoint
 from .data_classes import TranslationResult
 from .dax_llm_prompt_builders import _build_batch_user_prompt
+from .dax_llm_prompts import _SYSTEM_PROMPT_BATCH
 from .llm_batch_filter_check import borrowed_filter_violation
 from .review_drafts import capture as capture_draft
 from .review_drafts import model_note
@@ -244,10 +246,6 @@ async def approximate_declined(
     ``translated_names``: Power BI names of the view's translated measures; ``offered_names``:
     the lower-case names offered in an earlier pass (skipped; this pass's are added);
     ``scope``: option ``approximation_scope``."""
-    from . import (
-        dax_llm_fallback as fallback,  # the endpoint call and the parser live there
-    )
-
     untranslated, translated = _name_sets(
         measures, other_untranslated, translated_names
     )
@@ -266,13 +264,13 @@ async def approximate_declined(
         prompt = _prompt(
             batch, set(base_names), table_context, domain_context, time_intel_enabled
         )
-        response = await fallback._call_llm(
+        response = await endpoint.call_llm(
             prompt,
-            fallback._SYSTEM_PROMPT_BATCH,
+            _SYSTEM_PROMPT_BATCH,
             model,
             max_tokens=min(len(batch) * 450 + 800, 16000),
         )
-        answers = fallback._parse_batch_response(response.get("content") or "") or []
+        answers = endpoint.parse_batch_response(response.get("content") or "") or []
         by_name = {str(a.get("measure_name", "")).strip().lower(): a for a in answers}
         for measure in batch:
             answer = by_name.get(_key(measure))

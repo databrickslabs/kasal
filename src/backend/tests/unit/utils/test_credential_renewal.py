@@ -151,7 +151,7 @@ def test_a_profile_that_cannot_sign_in_raises_renewal_error_without_its_text(
 
 
 def _no_app_no_env_pat(monkeypatch):
-    monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: False)
+    monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: False)
     monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
     monkeypatch.delenv("DATABRICKS_API_KEY", raising=False)
 

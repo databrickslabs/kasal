@@ -12,7 +12,7 @@ manager delegates to, unioned with that coworker's own tools.
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.services.execution.runtime.executor import (
+from src.services.execution.runtime.delegation import (
     AskQuestionTool,
     DelegateWorkTool,
     _tools_for_delegate,
@@ -73,7 +73,7 @@ class TestDelegationToolsCarryTaskTools:
 
 
 class _FakeTask:
-    """Stands in for ``runtime.task.Task``, which is a pydantic model that would
+    """Stands in for ``runtime.delegation.Task``, which is a pydantic model that would
     reject the ``SimpleNamespace`` fakes at construction. Records what it was
     built and executed with."""
 
@@ -95,7 +95,7 @@ class TestDelegateWorkToolRunsWithTools:
         agent = _agent("Researcher")
         tool = DelegateWorkTool(agents=[agent], task_tools=[_tool("PerplexityTool")])
 
-        with patch("src.services.execution.runtime.task.Task", new=_FakeTask):
+        with patch("src.services.execution.runtime.delegation.Task", new=_FakeTask):
             out = tool._run(task="find X", context="ctx", coworker="Researcher")
 
         assert out == "done"
@@ -110,7 +110,7 @@ class TestDelegateWorkToolRunsWithTools:
         agent = _agent("Researcher")
         tool = AskQuestionTool(agents=[agent], task_tools=[_tool("PerplexityTool")])
 
-        with patch("src.services.execution.runtime.task.Task", new=_FakeTask):
+        with patch("src.services.execution.runtime.delegation.Task", new=_FakeTask):
             out = tool._run(question="what is X?", context="ctx", coworker="Researcher")
 
         assert out == "done"

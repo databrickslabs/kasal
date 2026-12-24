@@ -45,7 +45,7 @@ def notify_state_change(
 async def _notify(job_id: str, status: str, result: Any) -> None:
     try:
         from src.db.session import get_isolated_db_session
-        from src.services.a2a.a2a_server import push
+        from src.services.a2a.a2a_server import push_delivery
         from src.services.external.state import is_terminal, to_external_state
 
         state = to_external_state(status)
@@ -61,7 +61,7 @@ async def _notify(job_id: str, status: str, result: Any) -> None:
             payload["result"] = str(result)[:4000]
 
         async with get_isolated_db_session() as session:
-            delivered = await push.deliver(job_id, payload, session)
+            delivered = await push_delivery.deliver(job_id, payload, session)
             await session.commit()
 
         if delivered:

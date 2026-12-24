@@ -25,13 +25,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
 
+from .dax_pattern_port import PatternTranslator
 from .sql_division import constant_alternate, divide_sql
 from .utils import to_snake_case
-
-if TYPE_CHECKING:
-    from .dax_translator import DaxTranslator
 
 
 # ── SQL literal escaping (mirrors dax_translator._sql_str_literal; kept local to
@@ -277,7 +274,7 @@ def match_summarize_distinct(dax: str, name: str) -> dict | None:
 
 
 def _resolve_nps_var(
-    body: str, score_col: str, id_col: str, translator: DaxTranslator
+    body: str, score_col: str, id_col: str, translator: PatternTranslator
 ) -> str | None:
     """Resolve one NPS VAR body to SQL, or None if it isn't a known shape."""
     body = body.strip()
@@ -314,7 +311,7 @@ def _resolve_nps_var(
 
 
 def translate_summarize_distinct(
-    match: dict, dax: str, table_key: str, translator: DaxTranslator
+    match: dict, dax: str, table_key: str, translator: PatternTranslator
 ) -> tuple[str | None, str]:
     score_col, id_col = match["score_col"], match["id_col"]
     var_map = match["var_map"]
@@ -387,7 +384,7 @@ def _reduce_if_isblank(expr: str) -> str:
     return expr
 
 
-def _resolve_base_sum_col(translator: DaxTranslator, ref_name: str) -> str | None:
+def _resolve_base_sum_col(translator: PatternTranslator, ref_name: str) -> str | None:
     """A measure ref that resolves to SUM(source.<col>) → return <col>."""
     res = translator._measure_resolutions.get(ref_name)
     if not res:
@@ -418,7 +415,7 @@ _DIVIDE_OF_VARS = (
 
 
 def translate_calc_measure_code_ratio(
-    match: dict, dax: str, table_key: str, translator: DaxTranslator
+    match: dict, dax: str, table_key: str, translator: PatternTranslator
 ) -> tuple[str | None, str]:
     # DAX names are case-insensitive: ``var a`` is read as ``A`` in the RETURN.
     var_map = {name.lower(): body for name, body in match["var_map"].items()}
@@ -553,7 +550,7 @@ def match_calc_filters(dax: str, name: str) -> dict | None:
 
 
 def translate_calc_filters(
-    match: dict, dax: str, table_key: str, translator: DaxTranslator
+    match: dict, dax: str, table_key: str, translator: PatternTranslator
 ) -> tuple[str | None, str]:
     conds = list(match["conds"])
     if match["sum_col"]:
@@ -641,7 +638,7 @@ def match_latest_week_ratio(dax: str, name: str) -> dict | None:
 
 
 def translate_latest_week_ratio(
-    match: dict, dax: str, table_key: str, translator: DaxTranslator
+    match: dict, dax: str, table_key: str, translator: PatternTranslator
 ) -> tuple[str, str]:
     sum_cols = match["sum_cols"]
     sums = [f"SUM(source.{_snake_col(sum_cols[v])})" for v in match["num_vars"]]
@@ -725,7 +722,7 @@ def match_norm_s(dax: str, name: str) -> dict | None:
 
 
 def translate_norm_s(
-    match: dict, dax: str, table_key: str, translator: DaxTranslator
+    match: dict, dax: str, table_key: str, translator: PatternTranslator
 ) -> tuple[str | None, str]:
     """Expand NORM.S.* inline (see dax_normal_sql). The argument goes through the same
     scalar resolver as FORMAT, so aggregates and DIVIDE arguments translate; anything

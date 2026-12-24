@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback, share_of_total
+from src.services.tools.metric_view_utils import dax_llm_endpoint, share_of_total
 from src.services.tools.metric_view_utils.mquery_parser import MQueryParser
 from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 
@@ -48,7 +48,7 @@ def _run(mapping: list[dict], llm: bool):
         config={},
         llm_config={"use_llm_fallback": True} if llm else None,
     )
-    with patch.object(dax_llm_fallback, "_call_llm", _Declines()):
+    with patch.object(dax_llm_endpoint, "call_llm", _Declines()):
         spec = pipeline.run()["Sales"]
     return {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}
 

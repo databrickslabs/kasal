@@ -84,7 +84,7 @@ def _forbid_database(monkeypatch):
 async def test_an_hour_into_the_run_the_primed_profile_token_is_renewed(
     profile, monkeypatch
 ):
-    assert await run_credential.prime_run_credential() is True
+    assert await databricks_auth.prime_run_credential() is True
     started = await databricks_auth.get_auth_context()
     assert started.token == "cli-1"
 
@@ -100,7 +100,7 @@ async def test_an_hour_into_the_run_the_primed_profile_token_is_renewed(
 @pytest.mark.asyncio
 async def test_the_renewed_context_keeps_its_label_and_renewer(profile, monkeypatch):
     unprimed = await databricks_auth.get_auth_context()
-    await run_credential.prime_run_credential()
+    await databricks_auth.prime_run_credential()
     profile.advance(ONE_HOUR_AND_A_MINUTE)
     _forbid_database(monkeypatch)
 
@@ -115,7 +115,7 @@ async def test_the_renewed_context_keeps_its_label_and_renewer(profile, monkeypa
 async def test_a_failed_renewal_keeps_the_primed_token_for_the_401_path(
     profile, monkeypatch
 ):
-    await run_credential.prime_run_credential()
+    await databricks_auth.prime_run_credential()
     profile.advance(ONE_HOUR_AND_A_MINUTE)
     profile.fail = True
     _forbid_database(monkeypatch)
@@ -140,7 +140,7 @@ async def test_a_static_primed_pat_is_served_unchanged(monkeypatch):
         return "dapi-run"
 
     monkeypatch.setattr(databricks_auth, "_database_pat", pat)
-    await run_credential.prime_run_credential()
+    await databricks_auth.prime_run_credential()
     _forbid_database(monkeypatch)
 
     context = await databricks_auth.get_auth_context()

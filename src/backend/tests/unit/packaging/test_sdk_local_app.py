@@ -45,7 +45,8 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])  # <repo>/packaging
 
 from kasal.sdk.artifacts import write_run_outputs
-from kasal.sdk.client import ExistsError, KasalClient, KasalError
+from kasal.sdk.client import KasalClient
+from kasal.sdk.errors import ExistsError, KasalError
 from kasal.sdk.definitions import load_definition, required_tool_ids
 from kasal.sdk.transport import TransportError, local_app
 
@@ -132,7 +133,8 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])  # <repo>/packaging
 
-from kasal.sdk.client import ApprovalRequired, KasalClient, KasalError
+from kasal.sdk.client import KasalClient
+from kasal.sdk.errors import ApprovalRequired, KasalError
 from kasal.sdk.definitions import load_definition, required_tool_ids
 from kasal.sdk.transport import local_app
 

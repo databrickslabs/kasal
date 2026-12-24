@@ -25,7 +25,7 @@ def home(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
-    monkeypatch.setattr("src.core.paths.BACKEND_ROOT", tmp_path / "app")
+    monkeypatch.setattr("src.utils.paths.BACKEND_ROOT", tmp_path / "app")
     monkeypatch.setattr(memory_paths, "_warned_in_apps", False)
     return tmp_path
 

@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from src.core.exceptions import KasalError
 from src.services.settings.models import ModelConfigService
 
 
@@ -135,21 +136,10 @@ async def test_get_model_config_paths_repo_and_fallback_and_auth(monkeypatch):
     cfg = await svc.get_model_config("databricks/dbx")
     assert cfg["provider"] == "databricks" and "api_key" not in cfg
 
-    # fallback path via utility with non-dbx provider -> adds API key
-    monkeypatch.setattr(
-        "src.services.settings.models.get_model_config",
-        lambda key: {
-            "key": key,
-            "name": "N",
-            "provider": "openai",
-            "temperature": 0.1,
-            "context_window": 1,
-            "max_output_tokens": 2,
-            "extended_thinking": False,
-            "enabled": True,
-        },
+    # repo hit path for a non-dbx provider -> adds API key
+    repo.find_by_key = AsyncMock(
+        return_value=mk_model("gpt-4o-mini", provider="openai")
     )
-    repo.find_by_key = AsyncMock(return_value=None)
 
     # Patch ApiKeysService class to control API key returns
     class FakeKeysSvc:
@@ -176,6 +166,19 @@ async def test_get_model_config_paths_repo_and_fallback_and_auth(monkeypatch):
     monkeypatch.setattr("src.utils.databricks_auth.get_auth_context", fake_auth)
     cfg3 = await svc.get_model_config("openai/gpt-4o-mini")
     assert cfg3["provider"] == "openai"
+
+
+@pytest.mark.asyncio
+async def test_a_model_with_no_row_is_reported_not_found():
+    """No row means not found. The old second lookup in ``src.utils.model_config``
+    needed a sync session that this call never passed, so it always came back
+    empty; the error is now raised without it."""
+    svc = ModelConfigService(session=SimpleNamespace(), group_id="gid-no-row")
+    svc.repository = AsyncMock()
+    svc.repository.find_by_key = AsyncMock(return_value=None)
+
+    with pytest.raises(KasalError, match="Model configuration not found"):
+        await svc.get_model_config("openai/no-such-model")
 
 
 @pytest.mark.asyncio

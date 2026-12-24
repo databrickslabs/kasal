@@ -17,7 +17,7 @@ from typing import AsyncGenerator, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.databricks_app import database_schema
+from src.utils.databricks_app import database_schema
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,7 @@ async def resolve_lakebase_instance(
             lakebase_config = getattr(config, "lakebase_config", None)
             if lakebase_config is not None:
                 instance = getattr(lakebase_config, "instance_name", None)
-            from src.core.databricks_app import resolve_lakebase_instance_name
+            from src.db.lakebase_instance import resolve_lakebase_instance_name
 
             resolved = resolve_lakebase_instance_name(instance)
             logger.info(
@@ -211,7 +211,7 @@ async def resolve_knowledge_role(
 
     None when the apps share an owner role: every connection already acts as it.
     """
-    from src.core.databricks_app import database_role
+    from src.utils.databricks_app import database_role
 
     if database_role():
         return None

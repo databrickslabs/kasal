@@ -18,6 +18,8 @@ from src.services.execution.run_admission import (
     clamp_limit,
     read_configured_limit,
 )
+from src.services.settings import run_limit_signal
+from src.services.settings.run_limit_signal import LimitChange
 
 
 def _gate(limit):
@@ -365,11 +367,10 @@ class TestEngineConfigWritesReachTheGate:
         repository = MagicMock()
         repository.update_config_value = AsyncMock(return_value=True)
         repository.find_by_engine_and_key = AsyncMock(return_value=self._row("8"))
-        with patch.object(module, "run_admission") as gate:
-            await self._service(repository).update_config_value(
-                CONFIG_ENGINE_NAME, CONFIG_KEY, "8"
-            )
-        gate.apply_limit.assert_called_once_with(8)
+        await self._service(repository).update_config_value(
+            CONFIG_ENGINE_NAME, CONFIG_KEY, "8"
+        )
+        assert run_limit_signal.take() == LimitChange(configured=8)
 
     @pytest.mark.asyncio
     async def test_creating_the_row_applies_it(self):
@@ -378,9 +379,8 @@ class TestEngineConfigWritesReachTheGate:
         repository.create = AsyncMock(return_value=self._row("4"))
         data = MagicMock(engine_name=CONFIG_ENGINE_NAME, config_key=CONFIG_KEY)
         data.model_dump.return_value = {}
-        with patch.object(module, "run_admission") as gate:
-            await self._service(repository).create_engine_config(data)
-        gate.apply_limit.assert_called_once_with(4)
+        await self._service(repository).create_engine_config(data)
+        assert run_limit_signal.take() == LimitChange(configured=4)
 
     @pytest.mark.asyncio
     async def test_disabling_the_row_restores_the_default(self):
@@ -389,20 +389,16 @@ class TestEngineConfigWritesReachTheGate:
         repository.find_by_engine_name = AsyncMock(
             return_value=self._row("2", enabled=False)
         )
-        with patch.object(module, "run_admission") as gate:
-            await self._service(repository).toggle_engine_enabled(
-                CONFIG_ENGINE_NAME, False
-            )
-        gate.apply_limit.assert_called_once_with(None)
+        await self._service(repository).toggle_engine_enabled(CONFIG_ENGINE_NAME, False)
+        assert run_limit_signal.take() == LimitChange(configured=None)
 
     @pytest.mark.asyncio
     async def test_deleting_a_kasal_row_invalidates_the_cache(self):
         repository = MagicMock()
         repository.find_by_engine_name = AsyncMock(return_value=MagicMock(id=1))
         repository.delete = AsyncMock()
-        with patch.object(module, "run_admission") as gate:
-            await self._service(repository).delete_engine_config(CONFIG_ENGINE_NAME)
-        gate.invalidate_limit.assert_called_once_with()
+        await self._service(repository).delete_engine_config(CONFIG_ENGINE_NAME)
+        assert run_limit_signal.take() == LimitChange(invalidate=True)
 
     @pytest.mark.asyncio
     async def test_other_keys_leave_the_gate_alone(self):
@@ -411,12 +407,10 @@ class TestEngineConfigWritesReachTheGate:
         repository.find_by_engine_and_key = AsyncMock(
             return_value=self._row("true", key="flow_enabled")
         )
-        with patch.object(module, "run_admission") as gate:
-            await self._service(repository).update_config_value(
-                CONFIG_ENGINE_NAME, "flow_enabled", "true"
-            )
-        gate.apply_limit.assert_not_called()
-        gate.invalidate_limit.assert_not_called()
+        await self._service(repository).update_config_value(
+            CONFIG_ENGINE_NAME, "flow_enabled", "true"
+        )
+        assert run_limit_signal.take() is None
 
 
 class TestDuplicateExecutionId:
@@ -547,3 +541,64 @@ class TestStopBetweenAdmissionAndStart:
                 raise RunCancelledWhileQueued("a")  # the body gave up otherwise
         async with gate.slot("a", "crew"):
             gate.claim_start("a")  # a fresh run under the same id starts
+
+
+class TestAWrittenLimitReachesTheGateAtOnce:
+    """A settings write must reach the gate without waiting out the 30 s cache."""
+
+    @pytest.fixture(autouse=True)
+    def _no_pending_change(self):
+        run_limit_signal.take()
+        yield
+        run_limit_signal.take()
+
+    @staticmethod
+    def _write(value: str):
+        from src.services.settings.engine import EngineConfigService
+
+        row = MagicMock(
+            engine_name=CONFIG_ENGINE_NAME,
+            config_key=CONFIG_KEY,
+            config_value=value,
+            enabled=True,
+        )
+        EngineConfigService._run_limit_changed(row)
+
+    @pytest.mark.asyncio
+    async def test_a_write_applies_without_rereading_the_setting(self):
+        provider = AsyncMock(return_value=1)
+        gate = RunAdmission(limit_provider=provider)
+        assert await gate.current_limit() == 1
+
+        self._write("3")
+
+        assert await gate.current_limit() == 3
+        assert provider.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_raised_write_admits_a_queued_run_before_a_slot_frees(self):
+        gate = RunAdmission(limit_provider=AsyncMock(return_value=1))
+        async with gate.slot("holder", "crew"):
+            queued = asyncio.create_task(gate.acquire("queued", "crew"))
+            await asyncio.sleep(0)
+            assert gate.queued_count == 1
+
+            self._write("2")
+
+            assert await asyncio.wait_for(queued, timeout=2) is True
+            gate.release("queued")
+
+    @pytest.mark.asyncio
+    async def test_a_delete_makes_the_next_admission_reread(self):
+        from src.services.settings.engine import EngineConfigService
+
+        provider = AsyncMock(side_effect=[1, 5])
+        gate = RunAdmission(limit_provider=provider)
+        assert await gate.current_limit() == 1
+
+        EngineConfigService._run_limit_changed(
+            engine_name=CONFIG_ENGINE_NAME, deleted_key=CONFIG_KEY
+        )
+
+        assert await gate.current_limit() == 5
+        assert provider.await_count == 2

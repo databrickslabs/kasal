@@ -12,7 +12,11 @@ import json
 import re
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback, review_drafts
+from src.services.tools.metric_view_utils import (
+    dax_llm_endpoint,
+    dax_llm_fallback,
+    review_drafts,
+)
 from src.services.tools.metric_view_utils.dax_llm_approximation import settle
 from src.services.tools.metric_view_utils.data_classes import (
     MetricViewSpec,
@@ -72,7 +76,7 @@ class _Endpoint:
 def _run(measures: list[TranslationResult], script: dict[str, dict]):
     known = KnownNames(fact=_COLUMNS)
     patches = [
-        patch.object(dax_llm_fallback, "_call_llm", _Endpoint(script)),
+        patch.object(dax_llm_endpoint, "call_llm", _Endpoint(script)),
         patch.object(dax_llm_fallback, "_dax_llm_batch_size", lambda: 12),
     ]
     for p in patches:

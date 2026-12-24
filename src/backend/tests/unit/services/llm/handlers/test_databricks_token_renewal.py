@@ -37,7 +37,7 @@ def primed_run(monkeypatch):
         return None
 
     monkeypatch.setattr(databricks_auth, "_database_pat", no_pat)
-    asyncio.run(run_credential.prime_run_credential())
+    asyncio.run(databricks_auth.prime_run_credential())
 
     def forbidden(group_id):
         raise AssertionError("a primed run must not read the database")

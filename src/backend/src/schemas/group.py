@@ -16,13 +16,13 @@ from pydantic import (
     field_validator,
 )
 
-from src.core.databricks_app import is_local_dev
 from src.models.enums import GroupStatus, GroupUserRole, GroupUserStatus
+from src.utils.databricks_app import is_local_dev
 
 
 def _is_local_dev() -> bool:
     """Local-dev environments issue synthetic emails (e.g. dev@localhost) that
-    have no TLD. Never true inside Databricks Apps (see core.databricks_app)."""
+    have no TLD. Never true inside Databricks Apps (see utils.databricks_app)."""
     return is_local_dev()
 
 

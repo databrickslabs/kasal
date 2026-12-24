@@ -26,7 +26,7 @@ def test_configured_experiment_wins():
 
 def test_nothing_configured_stops_instead_of_using_shared(monkeypatch):
     monkeypatch.setattr(
-        "src.core.databricks_app.fallback_trace_experiment", lambda group_id: None
+        "src.utils.databricks_app.fallback_trace_experiment", lambda group_id: None
     )
     with pytest.raises(ValueError, match="No MLflow experiment is configured"):
         _runner()._experiment()

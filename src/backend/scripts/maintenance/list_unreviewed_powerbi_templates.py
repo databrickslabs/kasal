@@ -26,6 +26,9 @@ import sys
 async def _list() -> list:
     from src.db.session import routed_scoped_session
     from src.services.powerbi.conversions import ConverterService
+    from src.services.settings.auth_store import register_service_auth_store
+
+    register_service_auth_store()
 
     async with routed_scoped_session() as session:
         configs = await ConverterService(session).list_templates_created_by_non_admins()

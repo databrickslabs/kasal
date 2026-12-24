@@ -25,6 +25,7 @@ from src.schemas.hitl import (
     HITLApprovalStatusEnum,
     HITLRejectionActionEnum,
 )
+from src.services.execution.hitl_relaunch import HITLRelauncher
 from src.services.hitl.service import (
     HITLApprovalAlreadyProcessedError,
     HITLApprovalExpiredError,
@@ -395,12 +396,13 @@ class TestApprove:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ):
             result = await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="approver@example.com",
                 group_id="group-123",
@@ -429,12 +431,13 @@ class TestApprove:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ) as mock_resume:
             await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="approver@example.com",
                 group_id="group-123",
@@ -452,6 +455,7 @@ class TestApprove:
 
         with pytest.raises(HITLApprovalNotFoundError) as exc_info:
             await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=999,
                 approved_by="approver@example.com",
                 group_id="group-123",
@@ -468,7 +472,10 @@ class TestApprove:
 
         with pytest.raises(HITLApprovalAlreadyProcessedError) as exc_info:
             await hitl_service.approve(
-                approval_id=1, approved_by="approver@example.com", group_id="group-123"
+                relauncher=HITLRelauncher(hitl_service.session),
+                approval_id=1,
+                approved_by="approver@example.com",
+                group_id="group-123",
             )
 
         assert "already processed" in str(exc_info.value)
@@ -482,7 +489,10 @@ class TestApprove:
 
         with pytest.raises(HITLApprovalExpiredError) as exc_info:
             await hitl_service.approve(
-                approval_id=1, approved_by="approver@example.com", group_id="group-123"
+                relauncher=HITLRelauncher(hitl_service.session),
+                approval_id=1,
+                approved_by="approver@example.com",
+                group_id="group-123",
             )
 
         assert "has expired" in str(exc_info.value)
@@ -501,6 +511,7 @@ class TestApprove:
 
         with pytest.raises(HITLPermissionDeniedError) as exc_info:
             await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="unauthorized@example.com",
                 group_id="group-123",
@@ -522,12 +533,13 @@ class TestApprove:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ):
             result = await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="admin@example.com",  # In allowed list
                 group_id="group-123",
@@ -547,7 +559,10 @@ class TestApprove:
 
         with pytest.raises(HITLServiceError) as exc_info:
             await hitl_service.approve(
-                approval_id=1, approved_by="approver@example.com", group_id="group-123"
+                relauncher=HITLRelauncher(hitl_service.session),
+                approval_id=1,
+                approved_by="approver@example.com",
+                group_id="group-123",
             )
 
         assert "Failed to approve" in str(exc_info.value)
@@ -571,6 +586,7 @@ class TestReject:
 
         with patch.object(hitl_service, "_fail_execution", new_callable=AsyncMock):
             result = await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 rejected_by="reviewer@example.com",
                 group_id="group-123",
@@ -592,12 +608,13 @@ class TestReject:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_retry_previous_crew",
+            HITLRelauncher,
+            "retry_previous_crew",
             new_callable=AsyncMock,
             return_value=True,
         ):
             result = await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 rejected_by="reviewer@example.com",
                 group_id="group-123",
@@ -625,6 +642,7 @@ class TestReject:
 
         with pytest.raises(HITLApprovalNotFoundError):
             await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=999,
                 rejected_by="reviewer@example.com",
                 group_id="group-123",
@@ -640,6 +658,7 @@ class TestReject:
 
         with pytest.raises(HITLApprovalAlreadyProcessedError):
             await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 rejected_by="reviewer@example.com",
                 group_id="group-123",
@@ -655,6 +674,7 @@ class TestReject:
 
         with pytest.raises(HITLApprovalExpiredError):
             await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 rejected_by="reviewer@example.com",
                 group_id="group-123",
@@ -675,6 +695,7 @@ class TestReject:
 
         with pytest.raises(HITLPermissionDeniedError):
             await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 rejected_by="unauthorized@example.com",
                 group_id="group-123",
@@ -693,6 +714,7 @@ class TestReject:
 
         with pytest.raises(HITLServiceError) as exc_info:
             await hitl_service.reject(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 rejected_by="reviewer@example.com",
                 group_id="group-123",
@@ -1060,7 +1082,7 @@ class TestResumeFlowExecution:
             patch("src.utils.user_context.GroupContext"),
             patch("asyncio.create_task") as mock_create_task,
             patch.object(
-                hitl_service, "_update_execution_status", new_callable=AsyncMock
+                HITLRelauncher, "_update_execution_status", new_callable=AsyncMock
             ),
         ):
 
@@ -1068,7 +1090,7 @@ class TestResumeFlowExecution:
             mock_repo.get_execution_by_job_id.return_value = mock_execution
             mock_repo_class.return_value = mock_repo
 
-            result = await hitl_service._resume_flow_execution(
+            result = await HITLRelauncher(hitl_service.session).resume_flow_execution(
                 approval=mock_approval, user_token="user-token-123"
             )
 
@@ -1083,7 +1105,7 @@ class TestResumeFlowExecution:
                 "src.repositories.execution_history_repository.ExecutionHistoryRepository"
             ) as mock_repo_class,
             patch.object(
-                hitl_service, "_update_execution_status", new_callable=AsyncMock
+                HITLRelauncher, "_update_execution_status", new_callable=AsyncMock
             ),
         ):
 
@@ -1091,7 +1113,9 @@ class TestResumeFlowExecution:
             mock_repo.get_execution_by_job_id.return_value = None
             mock_repo_class.return_value = mock_repo
 
-            result = await hitl_service._resume_flow_execution(approval=mock_approval)
+            result = await HITLRelauncher(hitl_service.session).resume_flow_execution(
+                approval=mock_approval
+            )
 
             assert result is False
 
@@ -1103,7 +1127,9 @@ class TestResumeFlowExecution:
         ) as mock_repo_class:
             mock_repo_class.side_effect = Exception("Unexpected error")
 
-            result = await hitl_service._resume_flow_execution(approval=mock_approval)
+            result = await HITLRelauncher(hitl_service.session).resume_flow_execution(
+                approval=mock_approval
+            )
 
             assert result is False
 
@@ -1130,7 +1156,7 @@ class TestRetryPreviousCrew:
             patch("src.utils.user_context.GroupContext"),
             patch("asyncio.create_task") as mock_create_task,
             patch.object(
-                hitl_service, "_update_execution_status", new_callable=AsyncMock
+                HITLRelauncher, "_update_execution_status", new_callable=AsyncMock
             ),
         ):
 
@@ -1138,7 +1164,9 @@ class TestRetryPreviousCrew:
             mock_repo.get_execution_by_job_id.return_value = mock_execution
             mock_repo_class.return_value = mock_repo
 
-            result = await hitl_service._retry_previous_crew(mock_approval)
+            result = await HITLRelauncher(hitl_service.session).retry_previous_crew(
+                mock_approval
+            )
 
             assert result is True
             mock_create_task.assert_called_once()
@@ -1151,7 +1179,7 @@ class TestRetryPreviousCrew:
                 "src.repositories.execution_history_repository.ExecutionHistoryRepository"
             ) as mock_repo_class,
             patch.object(
-                hitl_service, "_update_execution_status", new_callable=AsyncMock
+                HITLRelauncher, "_update_execution_status", new_callable=AsyncMock
             ),
         ):
 
@@ -1159,7 +1187,9 @@ class TestRetryPreviousCrew:
             mock_repo.get_execution_by_job_id.return_value = None
             mock_repo_class.return_value = mock_repo
 
-            result = await hitl_service._retry_previous_crew(mock_approval)
+            result = await HITLRelauncher(hitl_service.session).retry_previous_crew(
+                mock_approval
+            )
 
             assert result is False
 
@@ -1171,7 +1201,9 @@ class TestRetryPreviousCrew:
         ) as mock_repo_class:
             mock_repo_class.side_effect = Exception("Unexpected error")
 
-            result = await hitl_service._retry_previous_crew(mock_approval)
+            result = await HITLRelauncher(hitl_service.session).retry_previous_crew(
+                mock_approval
+            )
 
             assert result is False
 
@@ -1305,12 +1337,13 @@ class TestEdgeCases:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ):
             result = await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="approver@example.com",
                 group_id="group-123",
@@ -1350,6 +1383,7 @@ class TestEdgeCases:
 
         with pytest.raises(HITLApprovalAlreadyProcessedError):
             await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="second-approver@example.com",
                 group_id="group-123",
@@ -1365,13 +1399,14 @@ class TestEdgeCases:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ):
             # Should succeed with different case
             result = await hitl_service.approve(
+                relauncher=HITLRelauncher(hitl_service.session),
                 approval_id=1,
                 approved_by="admin@example.com",  # lowercase
                 group_id="group-123",
@@ -1389,13 +1424,16 @@ class TestEdgeCases:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ):
             result = await hitl_service.approve(
-                approval_id=1, approved_by="anyone@example.com", group_id="group-123"
+                relauncher=HITLRelauncher(hitl_service.session),
+                approval_id=1,
+                approved_by="anyone@example.com",
+                group_id="group-123",
             )
 
             assert result.success is True
@@ -1410,13 +1448,16 @@ class TestEdgeCases:
         mock_approval_repository.update_status.return_value = True
 
         with patch.object(
-            hitl_service,
-            "_resume_flow_execution",
+            HITLRelauncher,
+            "resume_flow_execution",
             new_callable=AsyncMock,
             return_value=True,
         ):
             result = await hitl_service.approve(
-                approval_id=1, approved_by="random@example.com", group_id="group-123"
+                relauncher=HITLRelauncher(hitl_service.session),
+                approval_id=1,
+                approved_by="random@example.com",
+                group_id="group-123",
             )
 
             assert result.success is True
@@ -1433,7 +1474,11 @@ async def test_required_comment_rejected_before_deciding(
     hitl_service.approval_repo.get_by_id.return_value = mock_approval
     with pytest.raises(HITLApprovalValidationError, match="comment is required"):
         await hitl_service.approve(
-            mock_approval.id, "reviewer@example.com", "group-1", comment=comment
+            mock_approval.id,
+            "reviewer@example.com",
+            "group-1",
+            comment=comment,
+            relauncher=HITLRelauncher(hitl_service.session),
         )
     hitl_service.approval_repo.update_status.assert_not_awaited()
 

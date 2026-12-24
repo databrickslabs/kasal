@@ -106,3 +106,25 @@ def test_seeded_crew_names_are_unique_and_renames_cover_old_names():
     old = [n for e in bsc.ALL_CREWS for n in e["crew"].get("previous_names", [])]
     assert "UCMV — Generate Pipeline Config (API-Direct)" in old
     assert not set(old) & set(names)  # an old name must never be a current one
+
+
+@pytest.mark.asyncio
+async def test_required_tools_are_checked_in_one_query(monkeypatch):
+    """Every required tool is looked up in ONE query; only missing ones are added."""
+    already_enabled = bsc.BI_TOOLS[0]
+    result = MagicMock()
+    result.scalars.return_value = [already_enabled]
+    session = AsyncMock()
+    session.execute.return_value = result
+    session.add = MagicMock()
+    context = AsyncMock()
+    context.__aenter__.return_value = session
+    context.__aexit__.return_value = False
+    monkeypatch.setattr(bsc, "async_session_factory", lambda: context)
+    monkeypatch.setattr(bsc, "ALL_CREWS", [])
+    monkeypatch.setattr(bsc, "_seed_group", AsyncMock())
+
+    await bsc.seed()
+
+    assert session.execute.await_count == 1
+    assert session.add.call_count == len(bsc.BI_TOOLS) - 1

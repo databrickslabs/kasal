@@ -9,7 +9,6 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import check_role_in_context
 from src.core.sse_manager import sse_manager
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.crew import CrewStreamingResponse
@@ -17,6 +16,7 @@ from src.schemas.dispatcher import DispatcherRequest
 from src.schemas.flow_generation import FlowGenerationRequest
 from src.services.execution import generation_run
 from src.services.generation.builder import BuilderGenerationService
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

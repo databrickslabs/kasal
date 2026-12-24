@@ -57,6 +57,12 @@ from src.services.prompt_optimization.config import (
     MIN_EXAMPLES,
     TEMPLATE_TASKS,
 )
+
+# Extracted modules, re-exported so this module stays the single import point
+# for the whole optimization surface — callers and tests keep using
+# ``prompt_optimization_service.X`` regardless of which file X now lives in.
+# These are IMPORTS, not copies: ``_RUNS`` and ``_GEPA_REFLECTION_STATE`` are
+# shared mutable state and must remain one object across every importer.
 from src.services.prompt_optimization.gepa.crew_doc import (
     _CREW_DOC_FIELD_LABELS,
     _distill_requirements,
@@ -85,12 +91,6 @@ from src.services.prompt_optimization.gepa.judge_model import (
     _stored_judge_model_to_key,
     resolve_run_judge,
 )
-
-# Extracted modules, re-exported so this module stays the single import point
-# for the whole optimization surface — callers and tests keep using
-# ``prompt_optimization_service.X`` regardless of which file X now lives in.
-# These are IMPORTS, not copies: ``_RUNS`` and ``_GEPA_REFLECTION_STATE`` are
-# shared mutable state and must remain one object across every importer.
 from src.services.prompt_optimization.gepa.reflection import (  # noqa: F401
     _GEPA_REFLECTION_STATE,
     _JUDGE_SYSTEM,
@@ -100,7 +100,6 @@ from src.services.prompt_optimization.gepa.reflection import (  # noqa: F401
     _make_reflection_fn,
     _preflight_reflection,
     _sync_llm_completion,
-    _sync_run_crew,
 )
 from src.services.prompt_optimization.labels.operations import LabelOperationsMixin
 from src.services.prompt_optimization.run_state import (  # noqa: F401

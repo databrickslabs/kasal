@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, Query
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from src.core.logger import LoggerManager
-from src.core.permissions import can_clear_workspace_history
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.execution_trace import (
     DeleteTraceResponse,
@@ -21,6 +20,7 @@ from src.schemas.execution_trace import (
     ExecutionTraceResponseByRunId,
 )
 from src.services.trace import ExecutionTraceService
+from src.utils.permissions import can_clear_workspace_history
 
 # Get logger from the centralized logging system
 logger = LoggerManager.get_instance().system

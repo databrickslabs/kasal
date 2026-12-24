@@ -230,8 +230,8 @@ class DatabricksDashboardCreatorTool(BaseTool):
                     return content
                 return ""
 
+        from src.db.loop_operations import create_and_run_loop
         from src.services.tools.async_bridge import run_sync_with_context
-        from src.utils.asyncio_utils import create_and_run_loop
 
         found: str = run_sync_with_context(
             lambda: create_and_run_loop(_query()), timeout=15

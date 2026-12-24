@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import BadRequestError, ForbiddenError, KasalError
-from src.core.permissions import check_role_in_context, is_system_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.mcp import (
     MCPServerCreate,
@@ -27,6 +26,7 @@ from src.schemas.mcp import (
 from src.services.mcp.mcp_client.databricks_presets import GENIE_ONE_PATH
 from src.services.mcp.mcp_client.legacy_urls import MCPLegacyUrlService
 from src.services.mcp.mcp_client.service import MCPService
+from src.utils.permissions import check_role_in_context, is_system_admin
 from src.utils.user_context import GroupContext
 
 # Create router instance

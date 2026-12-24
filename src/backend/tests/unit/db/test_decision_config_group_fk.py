@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.db.self_heal import tables as heal
+from src.models.all_models import Base
 
 MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -57,7 +58,7 @@ async def test_self_heal_drops_the_key_on_sqlite_and_keeps_rows():
         async with engine.begin() as conn:
             await conn.run_sync(_seed_old_schema)
 
-            await heal._drop_decision_config_group_fk(conn)
+            await heal._drop_decision_config_group_fk(conn, Base.metadata)
 
             fks = (
                 await conn.exec_driver_sql("PRAGMA foreign_key_list(decision_config)")
@@ -75,7 +76,7 @@ async def test_self_heal_drops_the_key_on_sqlite_and_keeps_rows():
             )
 
             # Idempotent: a second pass leaves the rebuilt table alone.
-            await heal._drop_decision_config_group_fk(conn)
+            await heal._drop_decision_config_group_fk(conn, Base.metadata)
             count = (
                 await conn.exec_driver_sql("SELECT COUNT(*) FROM decision_config")
             ).scalar()
@@ -89,7 +90,7 @@ async def test_self_heal_is_quiet_when_the_table_does_not_exist():
     engine = create_async_engine("sqlite+aiosqlite://")
     try:
         async with engine.begin() as conn:
-            await heal._drop_decision_config_group_fk(conn)
+            await heal._drop_decision_config_group_fk(conn, Base.metadata)
             names = (
                 await conn.exec_driver_sql(
                     "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -108,7 +109,7 @@ async def test_self_heal_drops_the_named_constraint_on_postgres():
     catalogue.fetchall = MagicMock(return_value=[("decision_config_group_id_fkey",)])
     conn.exec_driver_sql = AsyncMock(side_effect=[catalogue, MagicMock()])
 
-    await heal._drop_decision_config_group_fk(conn)
+    await heal._drop_decision_config_group_fk(conn, Base.metadata)
 
     statements = [c.args[0] for c in conn.exec_driver_sql.await_args_list]
     assert "confrelid = to_regclass('groups')" in statements[0]
@@ -125,7 +126,7 @@ async def test_self_heal_does_nothing_on_postgres_without_the_key():
     catalogue.fetchall = MagicMock(return_value=[])
     conn.exec_driver_sql = AsyncMock(return_value=catalogue)
 
-    await heal._drop_decision_config_group_fk(conn)
+    await heal._drop_decision_config_group_fk(conn, Base.metadata)
 
     assert conn.exec_driver_sql.await_count == 1
 

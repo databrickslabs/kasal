@@ -87,12 +87,10 @@ ALLOWED = {
     # callers now use the injected session or routed_scoped_session; the 3
     # SyncUnitOfWork callers (demo guardrails, sync callbacks) open a scoped
     # sync session instead.
-    "utils/asyncio_utils.py": (
-        "execute_db_operation_with_fresh_engine — binds a sessionmaker to the "
-        "EXISTING global engine and disposes nothing. Disposing a StaticPool "
-        "SQLite engine loses WAL data and has corrupted the file "
-        '("file is not a database"), which is why it may not be simplified'
-    ),
+    # `utils/asyncio_utils.py` was here; it moved to `db/loop_operations.py`, which
+    # "db/" covers. Its execute_db_operation_with_fresh_engine still may not be
+    # simplified: disposing a StaticPool SQLite engine loses WAL data (see its
+    # docstring).
     # ---- entry points: deciding the database is their JOB -----------------
     "main.py": "the lifespan performs the boot-time Lakebase swap",
     "seeds/": (
@@ -100,15 +98,6 @@ ALLOWED = {
         "they seed whichever database is active"
     ),
     # ---- genuinely cannot route -------------------------------------------
-    "utils/databricks_auth.py": (
-        "REENTRANT. The router needs a credential to reach Lakebase, so it calls "
-        "get_auth_context; routing auth's own read unconditionally closed the loop "
-        "and the deployed app logged 1,287 'maximum recursion depth exceeded', "
-        "killing every crew and flow subprocess. _auth_scoped_session routes the "
-        "OUTERMOST entry and uses the raw factory only while already resolving "
-        "auth — which wants the local DB anyway, since the Lakebase config row "
-        "lives there by design"
-    ),
     "api/healthcheck_router.py": (
         "reports whether THIS process's factory got swapped. Routing it would make "
         "the check pass by construction and hide the split it exists to detect"
@@ -408,7 +397,7 @@ class TestTheListItselfStaysHonest:
 
     @pytest.mark.parametrize(
         "relative_path",
-        ["utils/databricks_auth.py"],
+        ["db/auth_session.py"],
     )
     def test_a_reentrant_exemption_still_routes_somewhere(self, relative_path):
         """Exempt for the NESTED call only — not licence to stop routing.

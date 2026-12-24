@@ -38,7 +38,7 @@ async def test_membership_resolved_once_within_ttl():
     """Two lookups for the same email within the TTL hit the DB only once."""
     user = _user()
     mock_exec = AsyncMock(return_value=(user, []))
-    with patch("src.utils.asyncio_utils.execute_db_operation_smart", mock_exec):
+    with patch("src.db.loop_operations.execute_db_operation_smart", mock_exec):
         r1 = await GroupContext._get_user_group_memberships_with_roles(
             "alice@company.com"
         )
@@ -58,7 +58,7 @@ async def test_distinct_emails_are_cached_separately():
     mock_exec = AsyncMock(
         side_effect=[(_user("a@example.com"), []), (_user("b@example.com"), [])]
     )
-    with patch("src.utils.asyncio_utils.execute_db_operation_smart", mock_exec):
+    with patch("src.db.loop_operations.execute_db_operation_smart", mock_exec):
         await GroupContext._get_user_group_memberships_with_roles("a@example.com")
         await GroupContext._get_user_group_memberships_with_roles("b@example.com")
 
@@ -70,7 +70,7 @@ async def test_clear_membership_cache_for_email_forces_relookup():
     """Invalidating a specific user re-reads on the next request."""
     user = _user()
     mock_exec = AsyncMock(return_value=(user, []))
-    with patch("src.utils.asyncio_utils.execute_db_operation_smart", mock_exec):
+    with patch("src.db.loop_operations.execute_db_operation_smart", mock_exec):
         await GroupContext._get_user_group_memberships_with_roles("alice@company.com")
         clear_membership_cache("alice@company.com")
         await GroupContext._get_user_group_memberships_with_roles("alice@company.com")
@@ -82,7 +82,7 @@ async def test_clear_membership_cache_for_email_forces_relookup():
 async def test_clear_membership_cache_all_forces_relookup():
     """A full clear (used by user_id-only mutations) drops every entry."""
     mock_exec = AsyncMock(return_value=(_user(), []))
-    with patch("src.utils.asyncio_utils.execute_db_operation_smart", mock_exec):
+    with patch("src.db.loop_operations.execute_db_operation_smart", mock_exec):
         await GroupContext._get_user_group_memberships_with_roles("alice@company.com")
         clear_membership_cache()  # whole-cache invalidation
         await GroupContext._get_user_group_memberships_with_roles("alice@company.com")
@@ -96,7 +96,7 @@ async def test_expired_entry_triggers_relookup(monkeypatch):
     mock_exec = AsyncMock(return_value=(_user(), []))
     # TTL of 0 => the entry is already stale when the next call checks it.
     monkeypatch.setattr(uc, "_MEMBERSHIP_CACHE_TTL", 0)
-    with patch("src.utils.asyncio_utils.execute_db_operation_smart", mock_exec):
+    with patch("src.db.loop_operations.execute_db_operation_smart", mock_exec):
         await GroupContext._get_user_group_memberships_with_roles("alice@company.com")
         await GroupContext._get_user_group_memberships_with_roles("alice@company.com")
 
@@ -107,7 +107,7 @@ async def test_expired_entry_triggers_relookup(monkeypatch):
 async def test_failed_lookup_is_not_cached():
     """A failed resolution (user is None) is not pinned for the whole TTL."""
     mock_exec = AsyncMock(return_value=(None, []))
-    with patch("src.utils.asyncio_utils.execute_db_operation_smart", mock_exec):
+    with patch("src.db.loop_operations.execute_db_operation_smart", mock_exec):
         await GroupContext._get_user_group_memberships_with_roles("ghost@company.com")
         await GroupContext._get_user_group_memberships_with_roles("ghost@company.com")
 

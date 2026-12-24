@@ -156,7 +156,7 @@ class TestEngineForExecution:
         )
         session = MagicMock()
         with patch(
-            "src.services.execution.service.ExecutionService", return_value=service
+            "src.services.execution.run_records.RunRecordService", return_value=service
         ) as cls:
             resolved = await harness_choice.harness_for_execution(session, "job-1")
         assert resolved is HarnessName.CREWAI
@@ -179,7 +179,8 @@ class TestEngineForExecution:
         setting = AsyncMock(return_value=HarnessName.CREWAI)
         with (
             patch(
-                "src.services.execution.service.ExecutionService", return_value=service
+                "src.services.execution.run_records.RunRecordService",
+                return_value=service,
             ),
             patch.object(harness_choice, "resolve_run_harness", setting),
         ):
@@ -191,7 +192,7 @@ class TestEngineForExecution:
     async def test_a_lookup_failure_never_blocks_the_run(self):
         with (
             patch(
-                "src.services.execution.service.ExecutionService",
+                "src.services.execution.run_records.RunRecordService",
                 side_effect=RuntimeError("gone"),
             ),
             patch.object(

@@ -37,7 +37,8 @@ from sqlalchemy.pool import StaticPool
 
 import src.db.database_router as db_router
 from src.db import session as session_module
-from src.utils import databricks_auth as da
+from src.db.auth_session import auth_scoped_session
+from src.utils.auth_resolution import _RESOLVING_AUTH
 
 
 def _raw_factory_mock(session=None):
@@ -58,7 +59,7 @@ class TestTheOutermostReadIsRouted:
             yield routed
 
         with patch("src.db.database_router.get_smart_db_session", fake_router):
-            async with da._auth_scoped_session() as session:
+            async with auth_scoped_session() as session:
                 assert session is routed
 
     async def test_the_flag_is_reset_afterwards(self):
@@ -68,9 +69,9 @@ class TestTheOutermostReadIsRouted:
             yield MagicMock()
 
         with patch("src.db.database_router.get_smart_db_session", fake_router):
-            async with da._auth_scoped_session():
-                assert da._RESOLVING_AUTH.get() is True
-        assert da._RESOLVING_AUTH.get() is False
+            async with auth_scoped_session():
+                assert _RESOLVING_AUTH.get() is True
+        assert _RESOLVING_AUTH.get() is False
 
     async def test_the_flag_is_reset_even_when_the_body_raises(self):
         async def fake_router():
@@ -78,38 +79,38 @@ class TestTheOutermostReadIsRouted:
 
         with patch("src.db.database_router.get_smart_db_session", fake_router):
             with pytest.raises(RuntimeError):
-                async with da._auth_scoped_session():
+                async with auth_scoped_session():
                     raise RuntimeError("boom")
-        assert da._RESOLVING_AUTH.get() is False
+        assert _RESOLVING_AUTH.get() is False
 
 
 @pytest.mark.asyncio
 class TestANestedReadBypassesTheRouter:
     async def test_it_uses_the_raw_factory(self):
         factory, raw = _raw_factory_mock()
-        token = da._RESOLVING_AUTH.set(True)
+        token = _RESOLVING_AUTH.set(True)
         try:
             with patch("src.db.session.async_session_factory", factory):
-                async with da._auth_scoped_session() as session:
+                async with auth_scoped_session() as session:
                     assert session is raw
             factory.assert_called_once()
         finally:
-            da._RESOLVING_AUTH.reset(token)
+            _RESOLVING_AUTH.reset(token)
 
     async def test_the_router_is_never_called(self):
         factory, _ = _raw_factory_mock()
         router = MagicMock(name="router")
-        token = da._RESOLVING_AUTH.set(True)
+        token = _RESOLVING_AUTH.set(True)
         try:
             with (
                 patch("src.db.session.async_session_factory", factory),
                 patch("src.db.database_router.get_smart_db_session", router),
             ):
-                async with da._auth_scoped_session():
+                async with auth_scoped_session():
                     pass
             router.assert_not_called()
         finally:
-            da._RESOLVING_AUTH.reset(token)
+            _RESOLVING_AUTH.reset(token)
 
     async def test_the_router_auth_cycle_terminates(self):
         """THE regression, with the router wired to call back into auth.
@@ -124,7 +125,7 @@ class TestANestedReadBypassesTheRouter:
             if depth["current"] > 20:
                 raise RecursionError("router <-> auth cycle")
             # database_router does exactly this to mint a Lakebase credential.
-            async with da._auth_scoped_session() as nested:
+            async with auth_scoped_session() as nested:
                 yield nested
             depth["current"] -= 1
 
@@ -135,7 +136,7 @@ class TestANestedReadBypassesTheRouter:
             ),
             patch("src.db.session.async_session_factory", factory),
         ):
-            async with da._auth_scoped_session():
+            async with auth_scoped_session():
                 pass
 
         assert depth["max"] == 1, f"router re-entered {depth['max']} times"
@@ -159,7 +160,7 @@ class TestConcurrentTasksDoNotShareTheFlag:
         factory, _ = _raw_factory_mock()
 
         async def one():
-            async with da._auth_scoped_session():
+            async with auth_scoped_session():
                 await asyncio.sleep(0)  # let the sibling run mid-flight
 
         # Patch ONCE, outside the tasks. Entering/exiting ``patch`` inside each
@@ -175,7 +176,7 @@ class TestConcurrentTasksDoNotShareTheFlag:
 
         # Each task routed independently; none was demoted by a sibling.
         assert used == ["router"] * 4
-        assert da._RESOLVING_AUTH.get() is False
+        assert _RESOLVING_AUTH.get() is False
 
 
 @pytest.fixture
@@ -212,7 +213,7 @@ class TestTheRoutedReadIsFinishedWhereItIsMade:
     async def test_outside_a_request_the_next_routed_block_gets_its_own_session(
         self, routed_db
     ):
-        async with da._auth_scoped_session() as auth_session:
+        async with auth_scoped_session() as auth_session:
             await auth_session.execute(text("SELECT 1"))
         assert session_module._request_session.get() is None
         assert not auth_session.in_transaction()
@@ -226,7 +227,7 @@ class TestTheRoutedReadIsFinishedWhereItIsMade:
         request_session = routed_db["factory"]()
         tokens = session_module._enter_request_session(request_session)
         try:
-            async with da._auth_scoped_session() as auth_session:
+            async with auth_scoped_session() as auth_session:
                 assert auth_session is not request_session
             # Left on the auth session, later nested blocks would join IT, and
             # the request's commit would not cover their writes.

@@ -1,7 +1,6 @@
 from fastapi import APIRouter
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.core.permissions import is_workspace_admin
 from src.dependencies.providers import GroupContextDep, SessionDep, WriteSessionDep
 from src.schemas.mlflow import (
     MLflowConfigResponse,
@@ -12,6 +11,7 @@ from src.schemas.mlflow import (
     MLflowSettingsUpdate,
 )
 from src.services.mlflow.service import MLflowService
+from src.utils.permissions import is_workspace_admin
 
 router = APIRouter(prefix="/mlflow", tags=["mlflow"])
 

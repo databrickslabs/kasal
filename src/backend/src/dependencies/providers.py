@@ -6,13 +6,13 @@ from typing import Annotated, AsyncIterator, Callable, Optional, Type
 from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.databricks_app import is_production
 from src.core.exceptions import ForbiddenError, KasalError, UnauthorizedError
 from src.db.database_router import get_smart_db_session
 from src.db.session import get_local_db
 from src.models.base import Base
 from src.repositories.base_repository import BaseRepository
 from src.services.base import BaseService
+from src.utils.databricks_app import is_production
 from src.utils.request_identity import (
     resolve_request_identity,
     running_in_databricks_apps,

@@ -37,7 +37,8 @@ from src.core.llm.transport.request_deadline import run_with_deadline
 from src.core.llm.transport.rpm import RPMController
 
 from .agent import Agent, BaseAgent
-from .executor import delegation_tools, interpolate_text
+from .delegation import delegation_tools
+from .executor import interpolate_text
 from .identity import legacy_task_identity, task_identity
 from .task import Task
 from .types import CrewOutput, Process, TaskOutput, UsageMetrics

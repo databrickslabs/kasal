@@ -368,3 +368,31 @@ async def test_missing_and_personal_sources_are_rejected(database):
         await session.commit()
         with pytest.raises(BadRequestError):
             await service.duplicate("source", GroupDuplicateRequest(name="New"), ACTOR)
+
+
+@pytest.mark.asyncio
+async def test_skill_files_of_every_skill_are_read_in_one_query(database):
+    """The files of all source skills are read in ONE query, not one per skill."""
+    async with database() as session:
+        for name in ("second-guide", "third-guide"):
+            skill = Skill(group_id="source", name=name, description="d", body="b")
+            session.add(skill)
+            await session.flush()
+            session.add(SkillFile(skill_id=skill.id, path="a.md", content="x"))
+        await session.commit()
+
+    async with database() as session:
+        statements = []
+        original_execute = session.execute
+
+        async def recording_execute(statement, *args, **kwargs):
+            statements.append(str(statement))
+            return await original_execute(statement, *args, **kwargs)
+
+        session.execute = recording_execute
+        await GroupDuplicationService(session).duplicate(
+            "source", GroupDuplicateRequest(name="Batched Team"), ACTOR
+        )
+
+    file_reads = [s for s in statements if "FROM skill_files" in s]
+    assert len(file_reads) == 1

@@ -15,6 +15,6 @@ TEST_TRACES_EXPERIMENT = "/Users/tests@example.com/kasal-crew-traces"
 @pytest.fixture(autouse=True)
 def _traces_experiment(monkeypatch):
     monkeypatch.setattr(
-        "src.core.databricks_app.fallback_trace_experiment",
+        "src.utils.databricks_app.fallback_trace_experiment",
         lambda group_id: TEST_TRACES_EXPERIMENT,
     )

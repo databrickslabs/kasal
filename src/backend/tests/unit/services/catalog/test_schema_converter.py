@@ -8,7 +8,7 @@ on the model actually depends on.
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from src.services.agent_builder.schema_converter import build_model_from_schema
+from src.services.catalog.schema_converter import build_model_from_schema
 
 ENVELOPE = {
     "type": "object",

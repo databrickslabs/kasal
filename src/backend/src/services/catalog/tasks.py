@@ -6,7 +6,7 @@ from src.models.task import Task
 from src.repositories.task_repository import TaskRepository
 from src.schemas.task import TaskCreate, TaskUpdate
 from src.services.base import BaseService
-from src.services.catalog.references import require_agents
+from src.services.catalog.agent_refs import require_agents
 from src.utils.sensitive_data_utils import mask_sensitive_fields
 from src.utils.user_context import GroupContext
 

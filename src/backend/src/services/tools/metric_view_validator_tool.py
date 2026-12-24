@@ -556,8 +556,8 @@ class MetricViewValidatorTool(BaseTool):
 
         import time
 
+        from src.db.loop_operations import create_and_run_loop
         from src.services.tools.async_bridge import run_sync_with_context
-        from src.utils.asyncio_utils import create_and_run_loop
 
         def _run_with_retry() -> list:
             """Retry up to 5x to handle the race condition where the UCMV
@@ -604,8 +604,8 @@ class MetricViewValidatorTool(BaseTool):
                 edits = await history.saved_ucmv_edits(job_id, group_ids=group_ids)
             return edits if isinstance(edits, dict) and "yaml" in edits else {}
 
+        from src.db.loop_operations import create_and_run_loop
         from src.services.tools.async_bridge import run_sync_with_context
-        from src.utils.asyncio_utils import create_and_run_loop
 
         try:
             saved: dict = run_sync_with_context(
@@ -690,7 +690,7 @@ class MetricViewValidatorTool(BaseTool):
         # same pattern used successfully by OTel trace writes in subprocess mode.
         import time
 
-        from src.utils.asyncio_utils import create_and_run_loop
+        from src.db.loop_operations import create_and_run_loop
 
         for attempt in range(attempts):
             last = attempt == attempts - 1

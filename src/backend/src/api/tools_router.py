@@ -13,7 +13,6 @@ from src.core.exceptions import (
     BadRequestError,
     ForbiddenError,
 )
-from src.core.permissions import check_role_in_context, is_system_admin, require_admin
 from src.dependencies.providers import (
     GroupContextDep,
     SessionDep,
@@ -29,6 +28,7 @@ from src.schemas.tool import (
     masked_tool,
 )
 from src.services.tools.tool_service import ToolService
+from src.utils.permissions import check_role_in_context, is_system_admin, require_admin
 
 # Create router instance
 router = APIRouter(

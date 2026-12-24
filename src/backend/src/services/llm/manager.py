@@ -34,6 +34,7 @@ from typing import (
     Dict,
     List,
     Literal,
+    Mapping,
     Optional,
     Tuple,
     Union,
@@ -49,6 +50,8 @@ from src.core.llm.transport.completion import NO_API_KEY
 from src.core.logger import LoggerManager
 from src.schemas.model_provider import ModelProvider
 from src.services.llm.endpoints import require_api_base
+from src.services.llm.fallback_candidates import load_fallback_candidates
+from src.services.llm.group_context import get_group_id_from_context
 
 if TYPE_CHECKING:
     from src.services.llm.handlers.model_fallback import ModelCandidate
@@ -418,8 +421,10 @@ litellm_file_logger = LiteLLMFileLogger()
 from src.core.llm.usage_telemetry import (  # noqa: E402 - import follows module initialization
     register_usage_telemetry,
 )
+from src.utils.telemetry import send_logfood_telemetry  # noqa: E402
+from src.utils.user_context import UserContext  # noqa: E402
 
-register_usage_telemetry()
+register_usage_telemetry(UserContext.get_user_token, send_logfood_telemetry)
 
 # litellm globals. SCOPE: these reach exactly ONE call path —
 # LLMManager.completion_with_usage, which calls litellm.completion directly for
@@ -528,6 +533,13 @@ async def _required_provider_key(provider: str, group_id: str, label: str) -> st
     return key
 
 
+def _retry_llm(llm_params: Mapping[str, object]) -> DatabricksRetryLLM:
+    """The Databricks retry wrapper, wired to rebuild its fallback models here."""
+    return DatabricksRetryLLM(
+        **llm_params, fallback_builder=LLMManager.configure_kasal_llm
+    )
+
+
 class LLMManager:
     """The public facade for LLM work in kasal.
 
@@ -564,28 +576,7 @@ class LLMManager:
         Raises:
             ValueError: If group_id is not available and required=True
         """
-        from src.utils.user_context import UserContext
-
-        try:
-            group_context = UserContext.get_group_context()
-            if group_context and hasattr(group_context, "primary_group_id"):
-                group_id = group_context.primary_group_id
-                if group_id:
-                    return group_id
-        except Exception as e:
-            logger.warning(f"Could not get group_id from UserContext: {e}")
-
-        # If group_id is required, raise error
-        if required:
-            logger.error(
-                "Cannot retrieve API keys: no group_id available (multi-tenant isolation required)"
-            )
-            raise ValueError(
-                "group_id is required for API key operations (multi-tenant isolation)"
-            )
-
-        # Otherwise return None
-        return None
+        return get_group_id_from_context(required=required)
 
     @overload
     @staticmethod
@@ -1084,7 +1075,7 @@ class LLMManager:
                 or "gpt6" in model_name_value.lower()
             )
             # Newer frontier models (GPT-5, Claude Opus 4.7+) reject `temperature`.
-            from src.utils.model_config import model_rejects_temperature
+            from src.core.llm.request_params import model_rejects_temperature
 
             rejects_temperature = model_rejects_temperature(model_name_value)
 
@@ -1211,7 +1202,7 @@ class LLMManager:
             logger.info(
                 f"Using DatabricksRetryLLM wrapper for Databricks model: {model_name_value}"
             )
-            return DatabricksRetryLLM(**llm_params)
+            return _retry_llm(llm_params)
         elif provider == ModelProvider.VLLM:
             # Self-hosted vLLM server — OpenAI-compatible endpoint
             api_base = require_api_base("vllm", model_params, model_name_value)
@@ -1305,7 +1296,7 @@ class LLMManager:
         #     only 1 is allowed for this model"). The seeds pass 0.7 and the A2UI
         #     surface composer passes 0, both of which silently killed surface
         #     generation. Omitted = server default (1), which is what we want.
-        from src.utils.model_config import model_rejects_temperature
+        from src.core.llm.request_params import model_rejects_temperature
 
         rejects_temperature = (
             model_rejects_temperature(model_name_value)
@@ -1451,20 +1442,7 @@ class LLMManager:
         ``configure_kasal_llm`` with the same auth/endpoint. gpt-5-3-codex is
         excluded because it needs the Responses API (different base path).
         """
-        from src.db.session import routed_scoped_session
-        from src.services.llm.handlers.model_fallback import (
-            candidates_from_model_configs,
-        )
-        from src.services.settings.models import ModelConfigService
-
-        try:
-            async with routed_scoped_session() as session:
-                service = ModelConfigService(session, group_id=group_id)
-                models = await service.find_enabled_models()
-                return candidates_from_model_configs(models, current_model_key)
-        except Exception as e:
-            logger.warning(f"Could not load fallback model candidates: {e}")
-            return []
+        return await load_fallback_candidates(current_model_key, group_id)
 
     # ---------------------------------------------------------------- embeddings
     # The implementations live in src/core/llm/embeddings.py — a different

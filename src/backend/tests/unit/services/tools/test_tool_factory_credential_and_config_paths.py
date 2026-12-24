@@ -675,7 +675,7 @@ class TestGetApiKeyAsyncNotFound:
         f = ToolFactory(config={"no_group": True}, api_keys_service=mock_svc)
 
         with patch(
-            "src.utils.asyncio_utils.execute_db_operation_smart",
+            "src.db.loop_operations.execute_db_operation_smart",
             new_callable=AsyncMock,
             return_value="fresh-key",
         ):
@@ -706,12 +706,12 @@ class TestGetApiKeyAsyncNotFound:
 
         with (
             patch(
-                "src.utils.asyncio_utils.execute_db_operation_smart",
+                "src.db.loop_operations.execute_db_operation_smart",
                 new_callable=AsyncMock,
                 return_value="router-key",
             ) as smart,
             patch(
-                "src.utils.asyncio_utils.execute_db_operation_with_fresh_engine",
+                "src.db.loop_operations.execute_db_operation_with_fresh_engine",
                 new_callable=AsyncMock,
                 return_value="local-key",
             ) as local_only,

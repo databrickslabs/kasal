@@ -739,7 +739,7 @@ def pytest_configure(config):
     # Imported lazily, and NOT depth-counted from __file__: a conftest that
     # computes the backend root as parent.parent breaks silently the day the
     # file moves, which is the same bug class this guard exists to catch.
-    from src.core.paths import BACKEND_ROOT
+    from src.utils.paths import BACKEND_ROOT
 
     _pollution_snapshot = _tree_snapshot(BACKEND_ROOT)
 
@@ -761,7 +761,7 @@ def pytest_sessionfinish(session, exitstatus):
     if not _pollution_snapshot:
         return
 
-    from src.core.paths import BACKEND_ROOT
+    from src.utils.paths import BACKEND_ROOT
 
     created = sorted(_tree_snapshot(BACKEND_ROOT) - _pollution_snapshot)
     if created:

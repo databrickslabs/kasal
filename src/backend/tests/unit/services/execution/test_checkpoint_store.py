@@ -57,7 +57,7 @@ def install(repo):
             "src.repositories.execution_history_repository.ExecutionHistoryRepository",
             return_value=repo,
         ),
-        patch("src.utils.asyncio_utils.execute_db_operation_smart", side_effect=run_op),
+        patch("src.db.loop_operations.execute_db_operation_smart", side_effect=run_op),
         session,
     )
 
@@ -125,7 +125,7 @@ class TestRecordUnit:
         with (
             repo_patch,
             patch(
-                "src.utils.asyncio_utils.execute_db_operation_smart",
+                "src.db.loop_operations.execute_db_operation_smart",
                 side_effect=RuntimeError("db down"),
             ),
         ):

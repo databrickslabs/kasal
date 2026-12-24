@@ -32,10 +32,10 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from src.core.databricks_app import database_role
 from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
 from src.core.logger import LoggerManager
 from src.db.installation_schema import act_as, installation_search_path
+from src.utils.databricks_app import database_role
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
 
 logger_manager = LoggerManager.get_instance()
@@ -66,7 +66,7 @@ def _is_disposed_connection_error(exc: Exception) -> bool:
 
     Deliberately phrase-based: the drivers do not share an exception type for
     this, and asyncpg's ``InterfaceError`` also covers genuine protocol misuse
-    that must NOT be swallowed. Used by ``utils.asyncio_utils`` (dispose-and-retry)
+    that must NOT be swallowed. Used by ``db.loop_operations`` (dispose-and-retry)
     and the flow runner's soft-complete path.
     """
     message = str(exc).lower()
@@ -166,7 +166,7 @@ class LakebaseSessionFactory:
             group_id: Optional group_id for PAT lookup in background threads
                      where UserContext is not available.
         """
-        from src.core.databricks_app import resolve_lakebase_instance_name
+        from src.db.lakebase_instance import resolve_lakebase_instance_name
 
         self.instance_name = resolve_lakebase_instance_name(instance_name)
         self.user_token = user_token
@@ -305,7 +305,7 @@ class LakebaseSessionFactory:
         """
         w = await self._get_workspace_client()
 
-        from src.core.databricks_app import LakebaseAppResource
+        from src.utils.databricks_app import LakebaseAppResource
 
         installed = LakebaseAppResource.from_env()
         if installed:
@@ -389,7 +389,7 @@ class LakebaseSessionFactory:
         Returns:
             PostgreSQL connection string for Lakebase
         """
-        from src.core.databricks_app import LakebaseAppResource
+        from src.utils.databricks_app import LakebaseAppResource
 
         installed = LakebaseAppResource.from_env()
         if installed:
@@ -810,7 +810,7 @@ async def get_lakebase_session(
     """
     global _lakebase_factory
 
-    from src.core.databricks_app import LakebaseAppResource
+    from src.utils.databricks_app import LakebaseAppResource
 
     installed = LakebaseAppResource.from_env()
     if installed:
@@ -818,7 +818,7 @@ async def get_lakebase_session(
 
     else:
         # The configured name, else the Apps binding; never an invented one.
-        from src.core.databricks_app import resolve_lakebase_instance_name
+        from src.db.lakebase_instance import resolve_lakebase_instance_name
 
         instance_name = resolve_lakebase_instance_name(instance_name)
 

@@ -19,7 +19,6 @@ from typing import Annotated, Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends, status
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context, is_system_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.models.a2a_agent import A2AAgent
 from src.schemas.a2a_agent import (
@@ -31,6 +30,7 @@ from src.schemas.a2a_agent import (
 )
 from src.services.a2a.a2a_client import client as a2a_client
 from src.services.a2a.a2a_client.agent_service import A2AAgentService
+from src.utils.permissions import check_role_in_context, is_system_admin
 from src.utils.user_context import GroupContext
 
 router = APIRouter(

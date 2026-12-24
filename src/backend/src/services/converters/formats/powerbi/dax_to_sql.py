@@ -8,11 +8,9 @@ querying, and cross-platform compatibility.
 """
 
 import logging
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
-if TYPE_CHECKING:
-    # Only import for type checking to avoid circular import
-    from .dax_parser import DaxToken
+from .dax_token import DaxToken
 
 logger = logging.getLogger(__name__)
 

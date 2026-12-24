@@ -11,21 +11,17 @@ Pure functions: no I/O.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping
 
+from src.services.tools.metric_view_deployer_utils.reconciliation_flags import (
+    flag_unreconciled,
+)
+from src.services.tools.metric_view_deployer_utils.reconciliation_output import (
+    as_output,
+)
 from src.services.tools.metric_view_utils.raw_fields import as_map
 
 Held = dict[str, dict[str, object]]
-
-
-def _as_output(ucmv_output: object) -> Mapping[str, object]:
-    if isinstance(ucmv_output, str):
-        try:
-            return as_map(json.loads(ucmv_output))
-        except ValueError:
-            return {}
-    return as_map(ucmv_output)
 
 
 def _bar(value: object) -> float | None:
@@ -43,7 +39,7 @@ def held_back(
     bar = _bar(min_reconciled_pct)
     if bar is None:
         return {}
-    output = _as_output(ucmv_output)
+    output = as_output(ucmv_output)
     if "reconciliation" not in output:
         reason = (
             f"held back: min_reconciled_pct is {bar:g} but the input carries no comparison "
@@ -72,8 +68,6 @@ def gate(
     """Apply both opt-in settings of the deployer: ``(specs, held back)``. The specs carry
     the notes on unreconciled measures when ``flag_unreconciled_measures`` is set; the held
     views are those ``min_reconciled_pct`` keeps from being deployed."""
-    from .reconciliation_flags import flag_unreconciled
-
     output = setting("ucmv_output")
     specs = flag_unreconciled(yaml_specs, output, setting("flag_unreconciled_measures"))
     return specs, held_back(specs, output, setting("min_reconciled_pct"))

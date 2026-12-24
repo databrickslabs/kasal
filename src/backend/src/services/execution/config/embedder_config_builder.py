@@ -11,12 +11,13 @@ Handles embedder setup for:
 
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
-from src.core.databricks_app import DatabricksAppInstallation
 from src.core.logger import LoggerManager
+from src.utils.databricks_app import DatabricksAppInstallation
 from src.utils.databricks_url_utils import DatabricksURLUtils
 
 if TYPE_CHECKING:
     from src.utils.databricks_auth import AuthContext
+
 from src.services.execution.config.databricks_embedding_function import (
     DatabricksEmbeddingFunction,
 )

@@ -4,9 +4,10 @@ Seed the model_configs table with default model configuration definitions.
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Iterable
 
-from sqlalchemy import Select, select
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.session import async_session_factory
 from src.models.model_config import ModelConfig
@@ -926,14 +927,22 @@ REMOVED_MODEL_KEYS = [
 ]
 
 
-def _global_row(key: str) -> Select[Tuple[ModelConfig]]:
-    """SELECT the global (``group_id IS NULL``) row for ``key``, deterministically."""
-    return (
+async def _global_rows_by_key(
+    session: AsyncSession, keys: Iterable[str]
+) -> Dict[str, ModelConfig]:
+    """The global row for each key, read in ONE query.
+
+    The pick is the lowest-id global row per key.
+    """
+    result = await session.execute(
         select(ModelConfig)
-        .where(ModelConfig.key == key, ModelConfig.group_id.is_(None))
+        .where(ModelConfig.key.in_(list(keys)), ModelConfig.group_id.is_(None))
         .order_by(ModelConfig.id)
-        .limit(1)
     )
+    rows: Dict[str, ModelConfig] = {}
+    for row in result.scalars():
+        rows.setdefault(row.key, row)
+    return rows
 
 
 def _enabled_by_default(model_data: dict) -> bool:
@@ -975,7 +984,7 @@ async def seed_async() -> None:
     async with async_session_factory() as session:
         try:
             # Process each model configuration using upsert approach
-            from src.core.databricks_app import DatabricksAppInstallation
+            from src.utils.databricks_app import DatabricksAppInstallation
 
             models = dict(DEFAULT_MODELS)
             installed_model = DatabricksAppInstallation.from_env().default_model
@@ -990,7 +999,18 @@ async def seed_async() -> None:
                     "context_window": 16000,
                     "max_output_tokens": 2048,
                 }
-            for model_key, model_data in models.items():
+            existing_rows: Dict[str, ModelConfig] = {}
+            try:
+                existing_rows = await _global_rows_by_key(session, models.keys())
+                upserts = list(models.items())
+            except Exception as lookup_error:  # noqa: BLE001 — per model
+                # Each model's lookup would have failed the same way: count them.
+                logger.exception(
+                    "Error reading existing model configs: %s", lookup_error
+                )
+                models_error += len(models)
+                upserts = []
+            for model_key, model_data in upserts:
                 try:
                     # Validate model data structure
                     missing_fields = [
@@ -1025,8 +1045,7 @@ async def seed_async() -> None:
 
                     # Upsert the GLOBAL row only. A key-only lookup could land on
                     # a workspace's override and rewrite it instead.
-                    result = await session.execute(_global_row(model_key))
-                    existing_model = result.scalars().first()
+                    existing_model = existing_rows.get(model_key)
 
                     if existing_model and model_key not in DEFAULT_MODELS:
                         # Preserve administrator-tuned limits for a custom endpoint.
@@ -1095,12 +1114,20 @@ async def seed_async() -> None:
             # resolve, with no catalog row left to delete it through.
             # Resilient per-key: a prune failure must never break seeding.
             models_removed = 0
+            # One query for every retired key, grouped per key below.
+            stale_by_key: Dict[str, list] = {key: [] for key in REMOVED_MODEL_KEYS}
+            try:
+                stale_result = await session.execute(
+                    select(ModelConfig).where(ModelConfig.key.in_(REMOVED_MODEL_KEYS))
+                )
+                for stale in stale_result.scalars().all():
+                    stale_by_key[stale.key].append(stale)
+            except Exception as prune_error:  # noqa: BLE001 — best effort
+                logger.warning("Could not prune retired models: %s", prune_error)
+                stale_by_key = {}
             for removed_key in REMOVED_MODEL_KEYS:
                 try:
-                    result = await session.execute(
-                        select(ModelConfig).where(ModelConfig.key == removed_key)
-                    )
-                    stale_rows = list(result.scalars().all())
+                    stale_rows = stale_by_key.get(removed_key, [])
                     for stale in stale_rows:
                         await session.delete(stale)
                     if stale_rows:

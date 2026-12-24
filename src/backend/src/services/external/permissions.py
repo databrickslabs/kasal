@@ -6,7 +6,7 @@ second question: within that workspace, what is this caller allowed to do?
 There is no separate permission model here, and deliberately so. A caller
 resolves to a ``GroupContext`` exactly as a browser request does, carrying the
 role they were given in that workspace, and the check is
-``core.permissions.check_role_in_context`` — the same function every router
+``utils.permissions.check_role_in_context`` — the same function every router
 uses, with the same role lists. An admin of a workspace can create crews from an
 external agent for precisely the reason they can create them in the UI: they are
 an admin of that workspace.
@@ -22,8 +22,8 @@ privilege-escalation bug that looks correct in each file on its own.
 import logging
 from typing import List
 
-from src.core.permissions import check_role_in_context, get_effective_role
 from src.services.external.identity import ExternalCaller
+from src.utils.permissions import check_role_in_context, get_effective_role
 
 logger = logging.getLogger(__name__)
 

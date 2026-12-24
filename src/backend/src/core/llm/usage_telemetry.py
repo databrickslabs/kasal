@@ -39,10 +39,19 @@ from typing import Any, Callable, Optional, TypeGuard, cast
 
 from src.core.events import BaseEvent, LLMCallCompletedEvent
 from src.core.events.bus import event_bus
+from src.core.llm.subprocess_token import get_subprocess_user_token
 
 logger = logging.getLogger(__name__)
 
 _registered = False
+
+#: Supplied by the caller at registration: the OBO user token of the current
+#: request (``UserContext.get_user_token``). Core must not import utils.
+_user_token_getter: Optional[Callable[[], Optional[str]]] = None
+
+#: Supplied by the caller at registration: the workspace send
+#: (``utils.telemetry.send_logfood_telemetry``). Core must not import utils.
+_send_logfood: Optional[Callable[..., object]] = None
 
 #: Sends waiting for the worker. A slow or unreachable workspace API costs
 #: dropped telemetry, never memory and never the caller's time.
@@ -142,10 +151,9 @@ def _resolve_user_token() -> Optional[str]:
     subprocess execution, hence the module-level fallback that the subprocess
     populates via ``set_subprocess_user_token``.
     """
-    from src.core.llm.subprocess_token import get_subprocess_user_token
-    from src.utils.user_context import UserContext
-
-    return UserContext.get_user_token() or get_subprocess_user_token()
+    getter = _user_token_getter
+    contextual = getter() if getter is not None else None
+    return contextual or get_subprocess_user_token()
 
 
 def _should_send(usage: Optional[dict]) -> TypeGuard[dict]:
@@ -199,7 +207,9 @@ def _on_llm_call_completed(source: Any, event: BaseEvent) -> None:
             usage.get("total_tokens", 0),
         )
 
-        from src.utils.telemetry import send_logfood_telemetry
+        send_logfood = _send_logfood
+        if send_logfood is None:
+            return
 
         # Resolved HERE, on the calling thread: the user token lives in a
         # contextvar the worker thread cannot see.
@@ -207,7 +217,7 @@ def _on_llm_call_completed(source: Any, event: BaseEvent) -> None:
         # caller may be inside a request's transaction.
         submit_telemetry(
             functools.partial(
-                send_logfood_telemetry,
+                send_logfood,
                 usage=dict(usage),
                 model=model,
                 product_context=product_context,
@@ -219,9 +229,24 @@ def _on_llm_call_completed(source: Any, event: BaseEvent) -> None:
         logger.debug("Token telemetry failed: %s", e)
 
 
-def register_usage_telemetry() -> None:
-    """Subscribe once per process. Safe to call repeatedly."""
-    global _registered
+def register_usage_telemetry(
+    user_token_getter: Callable[[], Optional[str]],
+    send_logfood: Callable[..., object],
+) -> None:
+    """Subscribe once per process; safe to call repeatedly.
+
+    Both collaborators are REQUIRED and have no defaults: core cannot import
+    utils, so the caller (``services/llm/manager.py``) supplies them. A caller
+    that omits one fails here, at registration, rather than later as telemetry
+    that silently never sends.
+
+    ``user_token_getter`` returns the request's OBO token (or None);
+    ``send_logfood`` is the coroutine function that posts one usage record.
+    Every call replaces both, so the latest caller wins.
+    """
+    global _registered, _user_token_getter, _send_logfood
+    _user_token_getter = user_token_getter
+    _send_logfood = send_logfood
     if _registered:
         return
     event_bus.register_handler(LLMCallCompletedEvent, _on_llm_call_completed)

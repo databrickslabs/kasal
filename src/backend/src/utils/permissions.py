@@ -8,16 +8,19 @@ This module provides decorators for enforcing the three-tier authorization model
 """
 
 from functools import wraps
-from typing import Any, Awaitable, Callable, List, Optional
+from typing import Awaitable, Callable, List, Optional, ParamSpec, TypeVar
 
 from fastapi import HTTPException, status
 
 from src.utils.user_context import GroupContext
 
-_Endpoint = Callable[..., Awaitable[Any]]
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 
-def require_roles(allowed_roles: List[str]) -> Callable[[_Endpoint], _Endpoint]:
+def require_roles(
+    allowed_roles: List[str],
+) -> Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]:
     """
     Decorator to enforce role-based access control on API endpoints.
 
@@ -33,9 +36,9 @@ def require_roles(allowed_roles: List[str]) -> Callable[[_Endpoint], _Endpoint]:
             ...
     """
 
-    def decorator(func: _Endpoint) -> _Endpoint:
+    def decorator(func: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[_R]]:
         @wraps(func)
-        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             # Get group_context from kwargs (injected by FastAPI dependency)
             group_context = None
             for key, value in kwargs.items():
@@ -73,7 +76,9 @@ def require_roles(allowed_roles: List[str]) -> Callable[[_Endpoint], _Endpoint]:
     return decorator
 
 
-def require_admin() -> Callable[[_Endpoint], _Endpoint]:
+def require_admin() -> (
+    Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]
+):
     """
     Decorator to require admin role for accessing an endpoint.
 
@@ -86,7 +91,9 @@ def require_admin() -> Callable[[_Endpoint], _Endpoint]:
     return require_roles(["admin"])
 
 
-def require_editor_or_admin() -> Callable[[_Endpoint], _Endpoint]:
+def require_editor_or_admin() -> (
+    Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]
+):
     """
     Decorator to require editor or admin role for accessing an endpoint.
 
@@ -99,7 +106,9 @@ def require_editor_or_admin() -> Callable[[_Endpoint], _Endpoint]:
     return require_roles(["admin", "editor"])
 
 
-def require_operator_or_above() -> Callable[[_Endpoint], _Endpoint]:
+def require_operator_or_above() -> (
+    Callable[[Callable[_P, Awaitable[_R]]], Callable[_P, Awaitable[_R]]]
+):
     """
     Decorator to require operator, editor, or admin role for accessing an endpoint.
     This is for endpoints that all authenticated users can access.

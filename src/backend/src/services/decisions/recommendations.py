@@ -5,12 +5,12 @@ from typing import Any, cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.llm.effort import EFFORT_PROFILES
+from src.core.llm.request_params import model_supports_reasoning_effort
 from src.schemas.decision_config import DecisionRecommendationResponse
 from src.services.decisions.model_selection import describe_model
 from src.services.decisions.policies import question
 from src.services.decisions.runtime import decide
 from src.services.settings.models import ModelConfigService
-from src.utils.model_config import model_supports_reasoning_effort
 
 
 async def recommend(

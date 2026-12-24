@@ -32,15 +32,13 @@ import logging
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from src.utils.auth_store import AuthStoreNotRegistered, Membership, auth_store
 from src.utils.request_identity import identity_from_headers
-
-if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +66,7 @@ _group_context: ContextVar[Optional["GroupContext"]] = ContextVar(
 # bounds staleness for anything that mutates outside this process.
 _MEMBERSHIP_CACHE_TTL = 30.0
 # email -> (expires_at_monotonic, (user, groups_with_roles))
-_membership_cache: Dict[str, Tuple[float, Tuple[Any, List[Any]]]] = {}
+_membership_cache: Dict[str, Tuple[float, Membership]] = {}
 
 
 def clear_membership_cache(email: Optional[str] = None) -> None:
@@ -286,6 +284,10 @@ class GroupContext:
         except ValueError:
             # SECURITY: Re-raise authorization errors - do not fallback
             raise
+        except AuthStoreNotRegistered:
+            # A missing registration is a deployment fault, not an unresolvable
+            # user: it reaches the API as a resolver failure (503), not a 403.
+            raise
         except Exception as e:
             # No fallback to a DERIVED personal workspace: the derived id is not
             # one-to-one, so a request that could not resolve its user would be
@@ -312,7 +314,7 @@ class GroupContext:
 
         - A team workspace selected: that workspace only, with its role.
         - The personal workspace selected: the personal workspace only, and no
-          team role. ``core.permissions.get_effective_role`` gives the personal
+          team role. ``utils.permissions.get_effective_role`` gives the personal
           role (admin for a personal-workspace manager, otherwise editor), as it
           does for users in no group and as the frontend's permission store does.
           It used to add every team id with the HIGHEST team role, so a viewer
@@ -424,44 +426,9 @@ class GroupContext:
             _membership_cache.pop(email, None)
 
         try:
-            # Import here to avoid circular imports
-            from src.services.groups.groups import GroupService
-            from src.services.groups.users import UserService
-            from src.utils.asyncio_utils import execute_db_operation_smart
-
-            async def _lookup(session: "AsyncSession") -> Tuple[Any, List[Any]]:
-                # Get or create the user
-                logger.debug(
-                    f"[USER CONTEXT] Creating UserService and calling get_or_create_user_by_email for {email}"
-                )
-                user_service = UserService(session)
-                # Don't update last_login to prevent locking
-                user = await user_service.get_or_create_user_by_email(
-                    email, update_login=False
-                )
-                logger.debug(
-                    f"[USER CONTEXT] get_or_create_user_by_email returned user: {user.email if user else 'None'}, is_system_admin: {user.is_system_admin if user else 'N/A'}"
-                )
-
-                if not user:
-                    logger.error(f"Failed to get or create user for email: {email}")
-                    return None, []
-
-                group_service = GroupService(session)
-                # This returns list of tuples: (group, role)
-                groups_with_roles = await group_service.get_user_groups_with_roles(
-                    user.id
-                )
-
-                # Single commit at the end for all changes
-                await session.commit()
-                logger.debug(f"[USER CONTEXT] Session committed for user {user.email}")
-
-                return user, groups_with_roles
-
-            # Use the smart session which routes to Lakebase when active
-            # (where groups/users live) and falls back to local SQLite otherwise.
-            result = await execute_db_operation_smart(_lookup)
+            # Membership is read through the registered auth store (the groups and
+            # users services live behind it). Only a successful resolution is cached.
+            result = await auth_store().memberships(email)
 
             # Cache only successful resolutions so a transient DB failure isn't
             # pinned for the whole TTL. result is (user, groups_with_roles).
@@ -473,6 +440,8 @@ class GroupContext:
 
             return result
 
+        except AuthStoreNotRegistered:
+            raise
         except Exception as e:
             logger.error(
                 f"Error getting user group memberships with roles for {email}: {e}"

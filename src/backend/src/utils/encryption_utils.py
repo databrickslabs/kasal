@@ -15,6 +15,8 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from src.utils.decrypted_value_cache import forget_decrypted_values
+
 # Initialize logger
 logger = logging.getLogger(__name__)
 
@@ -94,9 +96,6 @@ class EncryptionUtils:
 
     @staticmethod
     def _forget_decrypted_values() -> None:
-        # Lazy: sensitive_data_utils imports this module.
-        from src.utils.sensitive_data_utils import forget_decrypted_values
-
         forget_decrypted_values()
 
     @staticmethod

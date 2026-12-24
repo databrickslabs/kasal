@@ -26,14 +26,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
-from kasal.sdk.client import (
-    ExistsError,
-    ImportedCrew,
-    KasalClient,
-    KasalError,
-    _id_of,
-    _rows,
-)
+from kasal.sdk.answers import ImportedCrew, Requester, _id_of, _rows
+from kasal.sdk.errors import ExistsError, KasalError
 from kasal.sdk.imports import named
 
 if TYPE_CHECKING:
@@ -248,7 +242,7 @@ def _repointed(
 
 
 async def import_flow(
-    client: KasalClient,
+    client: Requester,
     defn: "Definition",
     crews: Sequence[ImportedCrew],
     *,

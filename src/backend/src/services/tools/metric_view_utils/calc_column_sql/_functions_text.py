@@ -8,10 +8,9 @@ case-sensitive, so ``lower()`` is applied to SEARCH only.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Callable
-
-import re
 
 from ._common import (
     KIND_BLANK,
@@ -42,11 +41,11 @@ _SPARK_DATE_TOKEN = {
 _SEARCH_WILDCARDS = frozenset("?*~")
 
 if TYPE_CHECKING:
-    from ._emitter import RowEmitter
+    from ._emitter_port import Emitter
 
 
 def _start_position(
-    em: RowEmitter, node: object, env: Mapping[str, Val], name: str
+    em: Emitter, node: object, env: Mapping[str, Val], name: str
 ) -> str:
     """An optional 1-based start position: a literal >= 1, or BLANK (which means 1)."""
     value = em.emit(node, env)
@@ -59,10 +58,8 @@ def _start_position(
 
 def _left_or_right(
     name: str,
-) -> Callable[[RowEmitter, tuple[object, ...], Mapping[str, Val]], Val]:
-    def function(
-        em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]
-    ) -> Val:
+) -> Callable[[Emitter, tuple[object, ...], Mapping[str, Val]], Val]:
+    def function(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
         arity(args, 2, 2, name.upper())
         text = as_text(em.emit(args[0], env), name.upper())
         count = as_number(em.emit(args[1], env), name.upper())
@@ -71,7 +68,7 @@ def _left_or_right(
     return function
 
 
-def _mid(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _mid(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 3, 3, "MID")
     text = as_text(em.emit(args[0], env), "MID")
     start = _start_position(em, args[1], env, "MID")
@@ -79,17 +76,15 @@ def _mid(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Va
     return Val(f"substring({text}, {start}, CAST({count} AS INT))", KIND_TEXT, False)
 
 
-def _len(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _len(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 1, 1, "LEN")
     return Val(f"length({as_text(em.emit(args[0], env), 'LEN')})", KIND_INTEGER, False)
 
 
 def _case_function(
     fn: str,
-) -> Callable[[RowEmitter, tuple[object, ...], Mapping[str, Val]], Val]:
-    def function(
-        em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]
-    ) -> Val:
+) -> Callable[[Emitter, tuple[object, ...], Mapping[str, Val]], Val]:
+    def function(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
         arity(args, 1, 1, fn.upper())
         text = as_text(em.emit(args[0], env), fn.upper())
         return Val(f"{fn}({text})", KIND_TEXT, False)
@@ -97,7 +92,7 @@ def _case_function(
     return function
 
 
-def _trim(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _trim(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """DAX TRIM removes spaces except single spaces between words (documented), so runs
     of inner spaces collapse to one. Spark's ``trim`` only strips the ends."""
     arity(args, 1, 1, "TRIM")
@@ -106,18 +101,14 @@ def _trim(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> V
     return Val(sql, KIND_TEXT, False)
 
 
-def _concatenate(
-    em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]
-) -> Val:
+def _concatenate(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 2, 2, "CONCATENATE")
     left = as_text(em.emit(args[0], env), "CONCATENATE")
     right = as_text(em.emit(args[1], env), "CONCATENATE")
     return Val(f"concat({left}, {right})", KIND_TEXT, False)
 
 
-def _substitute(
-    em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]
-) -> Val:
+def _substitute(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """Three-argument SUBSTITUTE: every occurrence, case-sensitive. An empty search text
     leaves the text unchanged (checked against the warehouse)."""
     arity(args, 3, 3, "SUBSTITUTE")
@@ -129,10 +120,8 @@ def _substitute(
 
 def _search_or_find(
     name: str, case_insensitive: bool
-) -> Callable[[RowEmitter, tuple[object, ...], Mapping[str, Val]], Val]:
-    def function(
-        em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]
-    ) -> Val:
+) -> Callable[[Emitter, tuple[object, ...], Mapping[str, Val]], Val]:
+    def function(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
         if len(args) != 4:
             raise DaxRefusal(
                 f"{name} without NotFoundValue (a fourth argument) returns an error when the "
@@ -144,7 +133,7 @@ def _search_or_find(
 
 
 def _position(
-    em: RowEmitter,
+    em: Emitter,
     args: tuple[object, ...],
     env: Mapping[str, Val],
     case_insensitive: bool,
@@ -179,7 +168,7 @@ def _position(
     return Val(sql, kind, not_found.kind == KIND_BLANK)
 
 
-def _value(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _value(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """VALUE(text). Documented: a text in a number format converts, anything else is an
     error. Here non-numeric text and empty text become BLANK instead of an error, which is
     not faithful; the refusal is in the module docstring."""
@@ -217,7 +206,7 @@ def _spark_date_pattern(text: str) -> str:
     return "".join(out)
 
 
-def _format(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _format(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """FORMAT(date, pattern) for numeric date patterns only. A BLANK value gives "" (DAX
     documentation). Numeric formats are refused (rounding and locale rules)."""
     arity(args, 2, 2, "FORMAT")

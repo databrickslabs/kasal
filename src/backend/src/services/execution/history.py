@@ -482,24 +482,24 @@ class ExecutionHistoryService:
             from src.services.execution.kasal_service import (
                 executions as crewai_executions,
             )
-            from src.services.execution.service import ExecutionService
+            from src.services.execution.run_records import RunRecordService
 
             if group_ids and len(group_ids) > 0:
                 # Only clear in-memory executions that match the deleted job_ids
                 execution_count_before = 0
                 crewai_execution_count_before = 0
                 for job_id in job_ids:
-                    if job_id in ExecutionService.executions:
-                        del ExecutionService.executions[job_id]
+                    if job_id in RunRecordService.executions:
+                        del RunRecordService.executions[job_id]
                         execution_count_before += 1
                     if job_id in crewai_executions:
                         del crewai_executions[job_id]
                         crewai_execution_count_before += 1
             else:
                 # Clear all in-memory executions
-                execution_count_before = len(ExecutionService.executions)
+                execution_count_before = len(RunRecordService.executions)
                 crewai_execution_count_before = len(crewai_executions)
-                ExecutionService.executions.clear()
+                RunRecordService.executions.clear()
                 crewai_executions.clear()
 
             logger.info(
@@ -578,11 +578,11 @@ class ExecutionHistoryService:
             from src.services.execution.kasal_service import (
                 executions as crewai_executions,
             )
-            from src.services.execution.service import ExecutionService
+            from src.services.execution.run_records import RunRecordService
 
             # Remove from ExecutionService memory
-            if job_id in ExecutionService.executions:
-                del ExecutionService.executions[job_id]
+            if job_id in RunRecordService.executions:
+                del RunRecordService.executions[job_id]
                 logger.info(f"Removed execution {job_id} from ExecutionService memory")
 
             # Remove from KasalExecutionService memory
@@ -661,11 +661,11 @@ class ExecutionHistoryService:
             from src.services.execution.kasal_service import (
                 executions as crewai_executions,
             )
-            from src.services.execution.service import ExecutionService
+            from src.services.execution.run_records import RunRecordService
 
             # Remove from ExecutionService memory
-            if job_id in ExecutionService.executions:
-                del ExecutionService.executions[job_id]
+            if job_id in RunRecordService.executions:
+                del RunRecordService.executions[job_id]
                 logger.info(f"Removed execution {job_id} from ExecutionService memory")
 
             # Remove from KasalExecutionService memory

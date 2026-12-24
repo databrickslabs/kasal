@@ -39,7 +39,7 @@ def clock(monkeypatch):
     config = FakeProfileConfig(fake)
     monkeypatch.setattr(local_profile_auth, "_profile_config", lambda profile: config)
     monkeypatch.setattr(local_profile_auth.settings, "KASAL_LOCAL_PROFILE", "work")
-    monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: False)
+    monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: False)
     monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
     monkeypatch.delenv("DATABRICKS_API_KEY", raising=False)
     return fake
@@ -67,7 +67,7 @@ def test_an_exported_pat_still_wins_over_the_profile(monkeypatch):
 
 def test_no_profile_configured_means_no_token(monkeypatch):
     monkeypatch.setattr(local_profile_auth.settings, "KASAL_LOCAL_PROFILE", "")
-    monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: False)
+    monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: False)
     monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
     monkeypatch.delenv("DATABRICKS_API_KEY", raising=False)
     assert local_profile_auth.local_profile_token() is None
@@ -87,7 +87,7 @@ def test_a_profile_that_cannot_sign_in_gives_none_without_its_text(monkeypatch, 
 
 
 def test_inside_databricks_apps_the_profile_is_never_used(monkeypatch):
-    monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: True)
+    monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: True)
     monkeypatch.setattr(local_profile_auth.settings, "KASAL_LOCAL_PROFILE", "work")
     monkeypatch.setattr(
         local_profile_auth,

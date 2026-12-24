@@ -26,15 +26,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# Registering EVERY model matters here: workflow_recipes lives in a module that
-# nothing else in this file imports, and an unregistered model is invisible to the
-# metadata-derived table list — which would make this suite pass while the real
-# app still missed the column.
-import src.models.all_models  # noqa: F401
 from src.db.self_heal.vectors import (
     _ensure_pgvector_embedding_columns,
     _vector_embedding_tables,
 )
+
+# Registering EVERY model matters here: workflow_recipes lives in a module that
+# nothing else in this file imports, and an unregistered model is invisible to the
+# metadata-derived table list — which would make this suite pass while the real
+# app still missed the column.
+from src.models.all_models import Base
 
 
 class _Catalogue:
@@ -44,7 +45,7 @@ class _Catalogue:
     """
 
     def __init__(self, pgvector=True, embedding=False, indexed=False, fail=None):
-        tables = _vector_embedding_tables()
+        tables = _vector_embedding_tables(Base.metadata)
         self.columns = {
             t: {"id"} | ({"embedding"} if embedding else set()) for t in tables
         }
@@ -100,9 +101,9 @@ def _statements(conn) -> list[str]:
 class TestWithPgvectorAvailable:
     async def test_both_vector_tables_get_the_column(self):
         conn = _conn()
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         sql = " ".join(_statements(conn))
-        for table in _vector_embedding_tables():
+        for table in _vector_embedding_tables(Base.metadata):
             assert f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS embedding" in sql
 
     async def test_every_model_with_a_vector_column_is_covered(self):
@@ -113,7 +114,6 @@ class TestWithPgvectorAvailable:
         workflow_recipes.embedding does not exist". Third time a hand-maintained
         list of models has drifted in this codebase.
         """
-        from src.models.base import Base
         from src.models.documentation_embedding import Vector
 
         expected = {
@@ -121,7 +121,7 @@ class TestWithPgvectorAvailable:
             for table in Base.metadata.sorted_tables
             if any(isinstance(column.type, Vector) for column in table.columns)
         }
-        assert set(_vector_embedding_tables()) == expected
+        assert set(_vector_embedding_tables(Base.metadata)) == expected
         # The three that exist today, named so a silent shrink is caught.
         assert expected >= {
             "documentation_embeddings",
@@ -131,20 +131,20 @@ class TestWithPgvectorAvailable:
 
     async def test_the_column_type_matches_the_model(self):
         conn = _conn()
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         assert all("vector(1024)" in s for s in _statements(conn) if "ADD COLUMN" in s)
 
     async def test_an_hnsw_index_is_created(self):
         """Without it, similarity search degrades to a full scan per query."""
         conn = _conn()
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         sql = " ".join(_statements(conn))
         assert "USING hnsw (embedding public.vector_cosine_ops)" in sql
 
     async def test_it_is_idempotent(self):
         """Runs on every startup, so it must be safe to repeat."""
         conn = _conn()
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         for stmt in _statements(conn):
             if stmt.startswith(("ALTER", "CREATE")):
                 assert "IF NOT EXISTS" in stmt, stmt
@@ -152,8 +152,10 @@ class TestWithPgvectorAvailable:
     async def test_each_statement_is_savepointed(self):
         """An orphaned-owner table (42501) must not abort the whole self-heal."""
         conn = _conn()
-        await _ensure_pgvector_embedding_columns(conn)
-        assert conn.begin_nested.call_count >= 2 * len(_vector_embedding_tables())
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
+        assert conn.begin_nested.call_count >= 2 * len(
+            _vector_embedding_tables(Base.metadata)
+        )
 
     async def test_one_failing_table_does_not_stop_the_other(self):
         # The first table's ALTER blows up; everything after must still be attempted.
@@ -164,7 +166,7 @@ class TestWithPgvectorAvailable:
                 else None
             )
         )
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         sql = " ".join(_statements(conn))
         assert "ALTER TABLE knowledge_embeddings ADD COLUMN" in sql
 
@@ -179,7 +181,7 @@ class TestWithPgvectorAvailable:
 
         conn = _conn(embedding=True, indexed=True, fail=_ddl_fails)
         with report.heal_pass(conn, record=False) as gaps:
-            await _ensure_pgvector_embedding_columns(conn)
+            await _ensure_pgvector_embedding_columns(conn, Base.metadata)
 
         assert gaps == []
         assert not any(s.startswith(("ALTER", "CREATE")) for s in _statements(conn))
@@ -189,7 +191,7 @@ class TestWithPgvectorAvailable:
         conn = _conn()
         catalogue = conn.exec_driver_sql.side_effect.__self__
         catalogue.columns["workflow_recipes"] = set()
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         assert not any(
             "workflow_recipes" in s and "ALTER" in s for s in _statements(conn)
         )
@@ -199,14 +201,14 @@ class TestWithPgvectorAvailable:
 class TestWithoutPgvector:
     async def test_the_probe_asks_which_schema_holds_the_extension(self):
         conn = _conn()
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         probe = _statements(conn)[0]
         assert "extnamespace" in probe and "nspname" in probe, probe
 
     async def test_no_ddl_is_attempted(self):
         """`ADD COLUMN ... vector(1024)` would fail; skip and say why."""
         conn = _conn(pgvector=False)
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         statements = _statements(conn)
         assert len(statements) == 1  # just the pg_extension probe
         assert "pg_extension" in statements[0]
@@ -218,7 +220,7 @@ class TestWithoutPgvector:
         conn = _conn()
         conn.exec_driver_sql = AsyncMock(side_effect=Exception("connection reset"))
         with pytest.raises(Exception, match="connection reset"):
-            await _ensure_pgvector_embedding_columns(conn)
+            await _ensure_pgvector_embedding_columns(conn, Base.metadata)
 
 
 @pytest.mark.asyncio
@@ -230,7 +232,7 @@ class TestSqlite:
         DDL is meaningless — issuing it would just error.
         """
         conn = _conn(dialect="sqlite")
-        await _ensure_pgvector_embedding_columns(conn)
+        await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         conn.exec_driver_sql.assert_not_awaited()
 
 
@@ -261,14 +263,14 @@ class TestTheLogTellsTheTruth:
     async def test_success_is_logged_only_when_everything_applied(self):
         conn = _conn()
         with patch("src.db.self_heal.vectors.logger") as mock_logger:
-            await _ensure_pgvector_embedding_columns(conn)
+            await _ensure_pgvector_embedding_columns(conn, Base.metadata)
         messages = [c.args[0] for c in mock_logger.info.call_args_list]
         assert any("Ensured pgvector embedding columns" in m for m in messages)
 
     async def test_a_failure_is_reported_as_incomplete(self):
         conn = _conn(fail=_ddl_fails)
         with patch("src.db.self_heal.vectors.logger") as mock_logger:
-            await _ensure_pgvector_embedding_columns(conn)
+            await _ensure_pgvector_embedding_columns(conn, Base.metadata)
 
         infos = [c.args[0] for c in mock_logger.info.call_args_list]
         warnings = [c.args[0] for c in mock_logger.warning.call_args_list]

@@ -1,0 +1,60 @@
+"""The part of ``MetricViewPipeline`` that the pipeline's helper modules read and write.
+
+The helpers (multi-fact views and their builder, the cross-table source planner, the results
+assembly, the source-column pass) take the pipeline as an argument and work on its state. They
+used to import ``MetricViewPipeline`` for the annotation, while ``pipeline`` imports them: each
+annotation closed a loop. This protocol is the contract they use; ``MetricViewPipeline``
+satisfies it structurally. This module imports no pipeline code.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from .data_classes import MetricViewSpec, TableInfo, TranslationResult
+from .replacing_filters import ReplacingFilter
+from .source_layer_binding import SourceLayerBinding
+
+
+class PipelinePort(Protocol):
+    """State and per-table steps of a ``MetricViewPipeline`` run, as the helpers use them."""
+
+    mapping: list[dict]
+    mquery_tables: dict[str, TableInfo]
+    config: dict
+    source_columns: dict[str, list[str]]
+    all_specs: dict[str, MetricViewSpec]
+    stats: dict[str, dict]
+    unplaced: list[tuple[str, TranslationResult]]
+    cross_table_measures: list[TranslationResult]
+    replacing_rows: list[tuple[str, str, ReplacingFilter]]
+    combined_sources: dict
+    multi_fact_groups: dict[str, list[str]]
+    multi_fact_layouts: dict
+    source_layer_binding: SourceLayerBinding | None
+    _limitations: dict[str, object]
+    _enrichment_joins: dict
+    _model_relationships: list[dict]
+    _inactive_rels: list[dict]
+    _mquery_expressions: dict[str, str]
+    _filter_warnings: list[str]
+
+    def _written_yaml(
+        self, table_key: str, spec: MetricViewSpec, dropped: dict | None = None
+    ) -> str: ...
+
+    def _process_table(
+        self, table_key: str, table_info: TableInfo, dax_measures: list[dict]
+    ) -> MetricViewSpec: ...
+
+    def _exposed_columns(self) -> dict[str, list[str]]: ...
+
+    def _untranslated_calc_columns(self) -> dict[str, frozenset[str]]: ...
+
+    def _guard_source_columns(
+        self, bound: dict[str, MetricViewSpec], views: dict[str, str]
+    ) -> dict[str, MetricViewSpec]: ...
+
+    def _record_source_gaps(self) -> None: ...
+
+    def _plan_cross_table_specs(self) -> None: ...

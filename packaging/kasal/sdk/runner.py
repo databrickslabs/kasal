@@ -51,14 +51,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 
+from kasal.sdk.answers import ImportedCrew
 from kasal.sdk.artifacts import OutputError, write_run_outputs
-from kasal.sdk.client import (
-    ApprovalRequired,
-    ExistsError,
-    ImportedCrew,
-    KasalClient,
-    KasalError,
-)
+from kasal.sdk.client import KasalClient
 from kasal.sdk.dashboard_chain import DASHBOARD_STEPS, chained
 from kasal.sdk.dashboard_files import dashboard_info, step_failures
 from kasal.sdk.definitions import (
@@ -69,6 +64,7 @@ from kasal.sdk.definitions import (
     required_tool_ids,
     with_tool_configs,
 )
+from kasal.sdk.errors import ApprovalRequired, ExistsError, KasalError
 from kasal.sdk.fanout import fan_out, label
 from kasal.sdk.models import (
     ModelResolver,

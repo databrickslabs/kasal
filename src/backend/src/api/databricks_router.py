@@ -3,7 +3,6 @@ from typing import Annotated, Any, Dict, List
 from fastapi import APIRouter, Depends, Query
 
 from src.core.exceptions import ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context, is_workspace_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.databricks_config import (
     AIGatewayStatusUpdate,
@@ -11,6 +10,7 @@ from src.schemas.databricks_config import (
     DatabricksConfigResponse,
 )
 from src.services.databricks.workspace.service import DatabricksService
+from src.utils.permissions import check_role_in_context, is_workspace_admin
 
 router = APIRouter(
     prefix="/databricks",

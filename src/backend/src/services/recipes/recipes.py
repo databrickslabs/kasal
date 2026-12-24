@@ -226,10 +226,10 @@ class WorkflowRecipeService:
         # Cross-domain reads go through the OWNING SERVICE, not its repository:
         # runs and traces are execution's/trace's data, and their services are where
         # scoping and shaping live (see tests/unit/architecture/).
-        from src.services.execution.service import ExecutionService
+        from src.services.execution.run_records import RunRecordService
         from src.services.trace.service import ExecutionTraceService
 
-        self.execution_service = ExecutionService(session)
+        self.execution_service = RunRecordService(session)
         self.trace_service = ExecutionTraceService(session)
 
     # ------------------------------------------------------------------ mining

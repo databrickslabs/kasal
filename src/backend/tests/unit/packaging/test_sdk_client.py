@@ -11,11 +11,9 @@ from kasal.sdk.client import (
     MAX_POLL_FAILURES,
     MAX_UNSEEN_GATE_POLLS,
     TERMINAL_STATUSES,
-    ApprovalRequired,
-    ExistsError,
     KasalClient,
-    KasalError,
 )
+from kasal.sdk.errors import ApprovalRequired, ExistsError, KasalError
 from tests.unit.packaging.fake_kasal import FakeKasal
 
 CREW_ID = "00000000-0000-4000-8000-0000000000c1"

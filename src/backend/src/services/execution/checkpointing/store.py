@@ -49,11 +49,11 @@ async def record_unit(
 
     Returns False on any failure rather than raising.
     """
+    from src.db.loop_operations import execute_db_operation_smart
     from src.repositories.execution_history_repository import (
         ExecutionHistoryRepository,
     )
     from src.services.execution.checkpointing.lifecycle import CheckpointStatus
-    from src.utils.asyncio_utils import execute_db_operation_smart
 
     async def _op(session: AsyncSession) -> bool:
         repo = ExecutionHistoryRepository(session)

@@ -11,19 +11,17 @@ from typing import Any, AsyncGenerator, Dict, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.databricks_app import (
-    LakebaseAppResource,
-    lakebase_instance_from_config,
-)
 from src.core.exceptions import LakebaseUnavailableError
 from src.core.logger import LoggerManager
-from src.db.lakebase_session import get_lakebase_session
-from src.db.lakebase_state import is_fallback_allowed, record_successful_connection
-from src.db.session import (
+from src.db.engine_state import (
     _enter_request_session,
     _exit_request_session,
     async_session_factory,
 )
+from src.db.lakebase_instance import lakebase_instance_from_config
+from src.db.lakebase_session import get_lakebase_session
+from src.db.lakebase_state import is_fallback_allowed, record_successful_connection
+from src.utils.databricks_app import LakebaseAppResource
 
 logger_manager = LoggerManager.get_instance()
 logger = logger_manager.database
@@ -65,7 +63,7 @@ async def get_lakebase_config_from_db() -> Optional[Dict[str, Any]]:
     if installed:
         return installed.configuration()
     try:
-        from src.db.session import settings
+        from src.config.settings import settings
 
         db_path = settings.SQLITE_DB_PATH or "./app.db"
         # Blocking sqlite I/O: keep it off the event loop.

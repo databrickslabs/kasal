@@ -19,7 +19,6 @@ from sqlalchemy import MetaData, Table, text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from src.core.databricks_app import database_schema, pgvector_schema
 from src.db.installation_schema import installation_search_path, search_path_setting
 from src.models.base import Base
 from src.services.base import BaseService
@@ -27,6 +26,7 @@ from src.services.databricks.lakebase.installation_guard import (
     SCHEMA_DROP_REFUSED,
     refuse_when_installation_managed,
 )
+from src.utils.databricks_app import database_schema, pgvector_schema
 from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 logger = logging.getLogger(__name__)
@@ -725,7 +725,7 @@ class LakebaseSchemaService(BaseService):
         Args:
             connection: Async database connection
             schema: Schema name to set as search path (default: this
-                installation's schema, ``core/databricks_app.database_schema``)
+                installation's schema, ``utils/databricks_app.database_schema``)
 
         Raises:
             ValueError: If schema name is not a valid identifier

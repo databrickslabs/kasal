@@ -12,7 +12,7 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
-from src.core.paths import BACKEND_ROOT
+from src.utils.paths import BACKEND_ROOT
 
 #: The ONLY fields the environment (or a local .env file) may set. Every one is
 #: set by the Databricks Apps launcher (``entrypoint.py``), by Kasal itself for a
@@ -220,7 +220,7 @@ class Settings(BaseSettings):
         localhost default only outside Apps. Hosting is DERIVED from the
         platform's own variables, never from ``ENVIRONMENT``.
         """
-        from src.core.databricks_app import on_databricks_apps
+        from src.utils.databricks_app import on_databricks_apps
 
         if not on_databricks_apps():
             return self

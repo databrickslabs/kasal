@@ -342,77 +342,36 @@ layers = [
     "src.repositories",
     "src.models",
 ]
-# Every one of these is repositories -> services, direct or through utils. They
-# are listed again here because import-linter evaluates each contract
-# independently; the "Repositories never import services" contract below is
-# where the reasoning lives.
-ignore_imports = [
-    "src.utils.databricks_auth -> src.services.databricks.workspace.service",
-    "src.utils.databricks_auth -> src.services.settings.api_keys",
-    "src.utils.user_context -> src.services.groups.groups",
-    "src.utils.user_context -> src.services.groups.users",
-    "src.utils.prompt_utils -> src.services.catalog.templates",
-]
+# The auth chain no longer reaches services (it reads the database through the
+# auth store port, utils/auth_store.py), so this contract has no known exceptions.
 
 [[tool.importlinter.contracts]]
 name = "Repositories never import services"
 type = "forbidden"
 source_modules = ["src.repositories"]
 forbidden_modules = ["src.services"]
-# What is left is all transitive, via utils. The repositories are innocent: they
-# import src.utils.databricks_auth / src.utils.user_context, and those reach for
-# a service. Fixing the three utils modules clears every entry here.
-ignore_imports = [
-    # Transitive, via utils. The repositories are innocent here: they import
-    # src.utils.databricks_auth / src.utils.user_context, which reach for a
-    # service. Fixing the three utils modules below clears all of these at once.
-    "src.utils.databricks_auth -> src.services.databricks.workspace.service",
-    "src.utils.databricks_auth -> src.services.settings.api_keys",
-    "src.utils.user_context -> src.services.groups.groups",
-    "src.utils.user_context -> src.services.groups.users",
-    "src.utils.prompt_utils -> src.services.catalog.templates",
-]
+# The repositories import src.utils.databricks_auth / src.utils.user_context. Those
+# no longer reach a service: the auth chain reads through the auth store port
+# (utils/auth_store.py), registered by each entry point. No ignores remain.
 
 [[tool.importlinter.contracts]]
 name = "Core and utils never import services"
 type = "forbidden"
 source_modules = ["src.core", "src.utils"]
 forbidden_modules = ["src.services"]
-# ACCEPTED EXCEPTIONS — reviewed and kept deliberately, not a backlog.
+# core and utils import nothing from services. The auth chain used to be the
+# exception (databricks_auth and user_context reached into services for workspace
+# config, PATs and group memberships). It now depends on the AuthStore port in
+# utils/auth_store.py; services/settings/auth_store.py implements it, and each
+# process that can reach auth registers it. A process that does not register
+# fails closed (AuthStoreNotRegistered), so the port is not a silent fallback.
 #
-# core -> services is now ZERO. These five are all utils -> services, and all
-# five are LAZY (the import sits inside the function that needs it), so none of
-# them forms an import cycle. What they violate is the layering in principle,
-# not the build.
+# Do not "fix" the port by pointing it at the repositories instead: ApiKeysService
+# .find_by_name RAISES when group_id is None, which is the multi-tenant isolation
+# guarantee that reaching past it into ApiKeyRepository would silently drop.
 #
-# The correct fix is dependency inversion: a CredentialProvider protocol in
-# core, implemented in services so ApiKeysService still runs, registered at
-# startup. It was weighed and NOT taken, for one reason worth writing down:
-# this is the auth path for every Databricks call and it runs inside the crew
-# and flow SUBPROCESSES. A global provider registry adds a failure mode that
-# does not exist today — miss the registration in any entry point and PAT
-# lookup silently falls through to environment variables, degrading auth with
-# no error. A lazy import cannot fail that way.
-#
-# Do not "fix" these by pointing them at the repositories instead. ApiKeysService
-# .find_by_name RAISES when group_id is None; that is the multi-tenant isolation
-# guarantee, and reaching past it into ApiKeyRepository would silently drop the
-# check this whole contract exists to protect.
-#
-#   user_context   -> resolves a user's group membership on first access
-#   databricks_auth-> the OBO -> PAT -> SPN chain; needs workspace config + keys
-#   prompt_utils   -> fetches a DB-backed prompt template
-#
-# prompt_utils is the weakest of the three — a "util" doing a database read is
-# misfiled, and moving it into services would cost nothing. Left alone only
-# because it was reviewed together with the other four.
-ignore_imports = [
-    "src.utils.user_context -> src.services.groups.groups",
-    "src.utils.user_context -> src.services.groups.users",
-    "src.utils.databricks_auth -> src.services.databricks.workspace.service",
-    "src.utils.databricks_auth -> src.services.settings.api_keys",
-    "src.utils.prompt_utils -> src.services.catalog.templates",
-]
+# prompt_utils (a DB-backed template read) was misfiled in utils and moved to
+# services/catalog/prompt_utils.py, so its edge is gone.
 
 [[tool.importlinter.contracts]]
 name = "Routers never import repositories or db"
@@ -474,8 +433,6 @@ allow_indirect_imports = true
 # helper it needs down into the kernel. Never add to this list.
 ignore_imports = [
     "src.services.execution.config.manager_config_builder -> src.services.agent_builder.agent_adapter",
-    "src.services.execution.kernel.output_contract -> src.services.agent_builder.schema_converter",
-    "src.services.execution.kernel.task_builder -> src.services.agent_builder.task_adapter",
     "src.services.execution.checkpointing.resume_config -> src.services.flow_builder.flow_service",
 ]
 

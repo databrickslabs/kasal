@@ -14,9 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.process_role import in_run_subprocess
 from src.core.sse_manager import SSEEvent, sse_manager
+from src.db.loop_operations import execute_db_operation_smart
 from src.models.execution_status import ExecutionStatus
 from src.repositories.execution_repository import ExecutionRepository
-from src.utils.asyncio_utils import execute_db_operation_smart
 
 if TYPE_CHECKING:
     from src.utils.user_context import GroupContext

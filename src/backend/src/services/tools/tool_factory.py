@@ -436,7 +436,7 @@ class ToolFactory:
             # (verified: the row was in Lakebase, saved 10s before the run).
             # _smart honours the router and falls back to this same local engine
             # when Lakebase is off, so local/SQLite behaviour is unchanged.
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             # Get group_id from config or api_keys_service
             group_id = (

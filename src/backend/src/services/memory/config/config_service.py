@@ -146,7 +146,7 @@ class MemoryConfigService:
                 )
                 return config
 
-        from src.core.databricks_app import LakebaseAppResource
+        from src.utils.databricks_app import LakebaseAppResource
 
         installed = LakebaseAppResource.from_env()
         if installed and group_id:

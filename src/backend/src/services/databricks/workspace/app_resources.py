@@ -9,7 +9,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 
-from src.core.databricks_app import DatabricksAppInstallation
+from src.utils.databricks_app import DatabricksAppInstallation
 
 logger = logging.getLogger(__name__)
 

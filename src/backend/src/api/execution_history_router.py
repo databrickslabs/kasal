@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from src.config.settings import settings
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from src.core.logger import LoggerManager
-from src.core.permissions import can_clear_workspace_history, check_role_in_context
 from src.dependencies.providers import GroupContextDep, RequestEmailDep, SessionDep
 from src.schemas.execution_history import (
     DeleteResponse,
@@ -29,6 +28,7 @@ from src.services.execution.history import (
 )
 from src.services.groups.groups import GroupService
 from src.services.groups.users import UserService
+from src.utils.permissions import can_clear_workspace_history, check_role_in_context
 from src.utils.user_context import GroupContext
 
 # Get logger from the centralized logging system

@@ -92,7 +92,7 @@ class RecipeHooksMixin(CrewGenerationBase):
 
         if await is_lakebase_enabled():
             lb_config = await get_lakebase_config_from_db()
-            from src.core.databricks_app import lakebase_instance_from_config
+            from src.db.lakebase_instance import lakebase_instance_from_config
 
             return get_lakebase_session(lakebase_instance_from_config(lb_config))
         return get_isolated_db_session()

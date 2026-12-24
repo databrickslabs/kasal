@@ -4,6 +4,12 @@ import sys
 
 import pytest
 
+from src.services.settings.auth_store import register_service_auth_store
+
+# Every unit-test process registers the production auth store, so existing tests keep
+# production behaviour. Fail-closed tests take the `no_auth_store` fixture instead.
+register_service_auth_store()
+
 _EXECUTOR = "src.services.execution.runtime.executor"
 _HOOK_LISTS = ("_TOOL_PRE_HOOKS", "_TOOL_POST_HOOKS")
 
@@ -77,3 +83,19 @@ def forget_decrypted_values():
     if forget is not None:
         forget()
     yield
+
+
+@pytest.fixture
+def no_auth_store():
+    """No auth store registered for the test; the prior registration is restored after."""
+    from src.utils.auth_store import (
+        clear_auth_store,
+        register_auth_store,
+        registered_auth_store,
+    )
+
+    previous = registered_auth_store()
+    clear_auth_store()
+    yield
+    if previous is not None:
+        register_auth_store(previous)

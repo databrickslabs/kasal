@@ -14,7 +14,6 @@ from fastapi import APIRouter, Body, Depends, File, Query, UploadFile, status
 from fastapi.responses import Response
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.models.skill import Skill
 from src.schemas.skill import (
@@ -32,6 +31,7 @@ from src.services.skills import draft_job, packaging, parser
 from src.services.skills.generation import SkillGenerationService
 from src.services.skills.service import SkillService
 from src.services.skills.uc_sync import SkillUcSyncService
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 router = APIRouter(

@@ -203,7 +203,7 @@ class TestRunFlow:
         svc = self._service_with_mocks()
         svc.db.commit = AsyncMock()
 
-        with patch("src.services.execution.service.ExecutionService") as MockRepo:
+        with patch("src.services.execution.run_records.RunRecordService") as MockRepo:
             repo_instance = MagicMock()
             # resume_from_execution_id is resolved by job_id first, then int PK fallback.
             repo_instance.get_run_by_job_id = AsyncMock(return_value=None)
@@ -229,7 +229,7 @@ class TestRunFlow:
         svc = self._service_with_mocks()
         svc.db.commit = AsyncMock()
 
-        with patch("src.services.execution.service.ExecutionService") as MockRepo:
+        with patch("src.services.execution.run_records.RunRecordService") as MockRepo:
             repo_instance = MagicMock()
             existing = MagicMock()
             existing.id = 42
@@ -387,7 +387,7 @@ class TestRunFlow:
         svc = self._service_with_mocks()
         svc.db.commit = AsyncMock()
 
-        with patch("src.services.execution.service.ExecutionService") as MockRepo:
+        with patch("src.services.execution.run_records.RunRecordService") as MockRepo:
             repo_instance = MagicMock()
 
             own = MagicMock()
@@ -597,7 +597,7 @@ class TestRunDynamicFlow:
             ) as MockFlowSvc,
             patch("src.services.flow_builder.backend_flow.BackendFlow") as MockBF,
             patch("src.services.flow_builder.flow_runner_service.FlowRepository"),
-            patch("src.services.execution.service.ExecutionService"),
+            patch("src.services.execution.run_records.RunRecordService"),
             patch("src.services.settings.api_keys.ApiKeysService") as MockApiSvc,
             patch(
                 "src.services.flow_builder.flow_runner_service._smart_db_session",
@@ -652,7 +652,7 @@ class TestRunDynamicFlow:
             ) as MockFlowSvc,
             patch("src.services.flow_builder.backend_flow.BackendFlow") as MockBF,
             patch("src.services.flow_builder.flow_runner_service.FlowRepository"),
-            patch("src.services.execution.service.ExecutionService"),
+            patch("src.services.execution.run_records.RunRecordService"),
             patch("src.services.settings.api_keys.ApiKeysService") as MockApiSvc,
             patch(
                 "src.services.flow_builder.flow_runner_service._smart_db_session",
@@ -694,7 +694,7 @@ class TestRunDynamicFlow:
             ) as MockFlowSvc,
             patch("src.services.flow_builder.backend_flow.BackendFlow") as MockBF,
             patch("src.services.flow_builder.flow_runner_service.FlowRepository"),
-            patch("src.services.execution.service.ExecutionService"),
+            patch("src.services.execution.run_records.RunRecordService"),
             patch("src.services.settings.api_keys.ApiKeysService") as MockApiSvc,
             patch(
                 "src.services.flow_builder.flow_runner_service._smart_db_session",
@@ -753,7 +753,7 @@ class TestRunDynamicFlow:
             ) as MockFlowSvc,
             patch("src.services.flow_builder.backend_flow.BackendFlow") as MockBF,
             patch("src.services.flow_builder.flow_runner_service.FlowRepository"),
-            patch("src.services.execution.service.ExecutionService"),
+            patch("src.services.execution.run_records.RunRecordService"),
             patch("src.services.settings.api_keys.ApiKeysService") as MockApiSvc,
             patch(
                 "src.services.flow_builder.flow_runner_service._smart_db_session",
@@ -830,7 +830,7 @@ class TestRunFlowExecutionResultConversion:
                 "src.services.flow_builder.flow_runner_service.FlowExecutionService"
             ) as MockFlowSvc,
             patch("src.services.flow_builder.flow_runner_service.FlowRepository"),
-            patch("src.services.execution.service.ExecutionService"),
+            patch("src.services.execution.run_records.RunRecordService"),
         ):
             flow_svc_instance = MagicMock()
             flow_svc_instance.update_execution_status = AsyncMock()
@@ -867,7 +867,7 @@ class TestRunFlowExecutionResultConversion:
             ) as MockBF,
             patch("src.services.flow_builder.backend_flow.BackendFlow", MockBF),
             patch("src.services.flow_builder.flow_runner_service.FlowRepository"),
-            patch("src.services.execution.service.ExecutionService"),
+            patch("src.services.execution.run_records.RunRecordService"),
             patch("src.services.settings.api_keys.ApiKeysService") as MockApiSvc,
             patch(
                 "src.services.flow_builder.flow_runner_service._smart_db_session",

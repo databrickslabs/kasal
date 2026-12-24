@@ -540,7 +540,7 @@ class TestDeleteAllExecutions:
                 "src.services.execution.logs.writer.ExecutionLogsService"
             ) as mock_logs_service,
             patch(
-                "src.services.execution.service.ExecutionService"
+                "src.services.execution.run_records.RunRecordService"
             ) as mock_exec_service,
         ):
             mock_trace_instance = MagicMock()
@@ -585,7 +585,7 @@ class TestDeleteAllExecutions:
                 "src.services.execution.logs.writer.ExecutionLogsService"
             ) as mock_logs_service,
             patch(
-                "src.services.execution.service.ExecutionService"
+                "src.services.execution.run_records.RunRecordService"
             ) as mock_exec_service,
         ):
             mock_trace_instance = MagicMock()
@@ -642,7 +642,7 @@ class TestDeleteAllExecutions:
             ) as mock_logs_service,
             patch("src.services.recipes.recipes.WorkflowRecipeService") as mock_recipes,
             patch(
-                "src.services.execution.service.ExecutionService"
+                "src.services.execution.run_records.RunRecordService"
             ) as mock_exec_service,
         ):
             trace_instance = MagicMock()
@@ -737,7 +737,7 @@ class TestDeleteExecution:
                 "src.services.execution.logs.writer.ExecutionLogsService"
             ) as mock_logs_service,
             patch(
-                "src.services.execution.service.ExecutionService"
+                "src.services.execution.run_records.RunRecordService"
             ) as mock_exec_service,
         ):
             mock_trace_instance = MagicMock()
@@ -809,7 +809,7 @@ class TestDeleteExecutionByJobId:
                 "src.services.execution.logs.writer.ExecutionLogsService"
             ) as mock_logs_service,
             patch(
-                "src.services.execution.service.ExecutionService"
+                "src.services.execution.run_records.RunRecordService"
             ) as mock_exec_service,
         ):
             mock_trace_instance = MagicMock()

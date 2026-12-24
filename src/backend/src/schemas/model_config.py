@@ -128,8 +128,8 @@ class ModelConfigResponse(ModelConfigBase):
     @model_validator(mode="after")
     def _derive_reasoning_support(self) -> "ModelConfigResponse":
         from src.core.llm.model_capabilities import model_capability
+        from src.core.llm.request_params import model_supports_reasoning_effort
         from src.core.llm.transport.completion import thinking_mode
-        from src.utils.model_config import model_supports_reasoning_effort
 
         self.supports_reasoning_effort = model_supports_reasoning_effort(self.key)
         # Keyed off `name` (the SERVED model) with the catalogue key as a
@@ -172,8 +172,8 @@ class ModelListResponse(BaseModel):
 
 
 def _default_engine_model() -> str:
-    # Imported lazily: src.utils.model_config imports SQLAlchemy, and schemas are
-    # loaded early enough that a module-level import here risks a cycle.
+    # Imported lazily: schemas are loaded early enough that a module-level import
+    # here risks a cycle.
     from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
     return DEFAULT_ENGINE_MODEL

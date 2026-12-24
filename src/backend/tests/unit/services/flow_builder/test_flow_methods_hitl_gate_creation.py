@@ -569,7 +569,9 @@ class TestFlowMethodFactoryCreateHitlGate:
         with (
             patch("src.db.session.routed_scoped_session", return_value=session_ctx),
             patch("src.services.hitl.service.HITLService") as MockRepo,
-            patch("src.services.execution.service.ExecutionService") as MockExecRepo,
+            patch(
+                "src.services.execution.run_records.RunRecordService"
+            ) as MockExecRepo,
         ):
 
             repo_instance = MagicMock()
@@ -627,7 +629,9 @@ class TestFlowMethodFactoryCreateHitlGate:
         with (
             patch("src.db.session.routed_scoped_session", return_value=session_ctx),
             patch("src.services.hitl.service.HITLService") as MockRepo,
-            patch("src.services.execution.service.ExecutionService") as MockExecRepo,
+            patch(
+                "src.services.execution.run_records.RunRecordService"
+            ) as MockExecRepo,
         ):
 
             repo_instance = MagicMock()

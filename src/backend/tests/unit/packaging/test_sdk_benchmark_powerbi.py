@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from kasal.sdk.benchmark import cli
-from kasal.sdk.benchmark.powerbi_api import ApiError, PowerBiApi
+from kasal.sdk.benchmark.powerbi_api import ApiError, PowerBiApi, http_transport
 from kasal.sdk.benchmark.powerbi_model import (
     ModelColumn,
     PowerBiModelError,
@@ -491,3 +491,9 @@ def test_cli_publish_needs_the_service_principal_in_the_environment(monkeypatch,
         ]
     )
     assert code == cli.EXIT_USAGE
+
+
+def test_http_transport_refuses_a_non_http_scheme_before_any_request():
+    # The scheme check runs before httpx is asked for anything.
+    with pytest.raises(ValueError, match="non-HTTP"):
+        http_transport("GET", "file:///etc/passwd", {}, None)

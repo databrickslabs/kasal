@@ -112,6 +112,15 @@ def is_local_dev() -> bool:
     )
 
 
+def lakebase_resource_name() -> str:
+    """The Lakebase endpoint the app's resource binding names, or ``""``.
+
+    ``KASAL_LAKEBASE_RESOURCE`` is injected from the app.yaml resource; it is a
+    platform fact, so it is read here and nowhere else.
+    """
+    return os.getenv("KASAL_LAKEBASE_RESOURCE", "").strip()
+
+
 @dataclass(frozen=True)
 class LakebaseAppResource:
     host: str
@@ -136,9 +145,7 @@ class LakebaseAppResource:
         port = int(os.getenv("PGPORT", "5432"))
         if not 1 <= port <= 65535:
             raise ValueError("Invalid PGPORT in the Lakebase app resource")
-        return cls(
-            host, database, user, port, os.getenv("KASAL_LAKEBASE_RESOURCE", "").strip()
-        )
+        return cls(host, database, user, port, lakebase_resource_name())
 
     def configuration(self) -> dict:
         return {
@@ -183,43 +190,9 @@ def apps_data_dir(name: str) -> Optional[Path]:
     """
     if not on_databricks_apps():
         return None
-    from src.core.paths import BACKEND_ROOT
+    from src.utils.paths import BACKEND_ROOT
 
     return BACKEND_ROOT / "data" / name
-
-
-def resolve_lakebase_instance_name(configured: Optional[str] = None) -> str:
-    """The Lakebase instance to connect to. The ONE place this is decided.
-
-    1. ``configured``: the database setting (the ``database_configs`` Lakebase
-       row, or a memory backend's ``lakebase_config.instance_name``);
-    2. the Databricks Apps binding: ``KASAL_LAKEBASE_RESOURCE``, else the bound
-       resource's ``PGHOST``.
-
-    There is no invented fallback (it used to be ``"kasal-lakebase"``, which
-    matched nothing a user created): with neither, this raises
-    :class:`~src.core.exceptions.LakebaseNotConfiguredError`.
-    """
-    name = (configured or "").strip()
-    if name:
-        return name
-    binding = os.getenv("KASAL_LAKEBASE_RESOURCE", "").strip()
-    if binding:
-        return binding
-    installed = LakebaseAppResource.from_env()
-    if installed is not None:
-        return installed.endpoint or installed.host
-    from src.core.exceptions import LakebaseNotConfiguredError
-
-    raise LakebaseNotConfiguredError()
-
-
-def lakebase_instance_from_config(config: Optional[Mapping[str, object]]) -> str:
-    """:func:`resolve_lakebase_instance_name` for a Lakebase config dict."""
-    configured = (config or {}).get("instance_name")
-    return resolve_lakebase_instance_name(
-        configured if isinstance(configured, str) else None
-    )
 
 
 # ---------------------------------------------------------------------------

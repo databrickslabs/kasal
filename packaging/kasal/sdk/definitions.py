@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
+from kasal.sdk.errors import DefinitionError
 from kasal.sdk.import_rows import UNNAMED_AGENT
 from kasal.sdk.settings import is_secret_key
 from kasal.sdk.tool_options import TOOL_OPTIONS, TOOL_TITLES
@@ -59,10 +60,6 @@ _PLACEHOLDER = re.compile(r"<[A-Z][A-Z0-9_]*>")
 _INPUT = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)\}(?!\})")
 _AGENT_TEXTS = ("role", "goal", "backstory")
 _TASK_TEXTS = ("description", "expected_output")
-
-
-class DefinitionError(ValueError):
-    """A file is not a crew or flow definition, or is asked for something it cannot do."""
 
 
 @dataclass(frozen=True)

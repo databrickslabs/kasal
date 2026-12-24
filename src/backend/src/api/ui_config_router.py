@@ -4,10 +4,10 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import is_workspace_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.ui_config import UIConfigResponse, UIConfigUpdate
 from src.services.settings.ui import UIConfigService
+from src.utils.permissions import is_workspace_admin
 
 logger = logging.getLogger(__name__)
 

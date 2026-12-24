@@ -38,7 +38,7 @@ from .utils import col_to_readable, to_snake_case
 
 if TYPE_CHECKING:
     from .multi_fact_builder import _Join
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 _AND = re.compile(r"\bAND\b", re.IGNORECASE)
 
@@ -213,7 +213,7 @@ def refuse_unknown_identifiers(
 
 
 def settle(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     key: str,
     spec: MetricViewSpec,
     names: set[str],

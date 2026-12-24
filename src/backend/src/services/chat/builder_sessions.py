@@ -7,11 +7,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import ConflictError, ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context
 from src.repositories.chat_history_repository import ChatHistoryRepository
 from src.repositories.chat_session_repository import ChatSessionRepository
 from src.schemas.builder_session import BuilderCanvasRequest, BuilderCanvasResponse
 from src.utils.encryption_utils import EncryptionUtils
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 

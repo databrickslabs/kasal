@@ -45,9 +45,9 @@ class FlowExecutionService:
         self.session = session
         # Runs belong to ExecutionService; this service adds the FLOW-specific view
         # of them (type filtering, checkpointing) on top.
-        from src.services.execution.service import ExecutionService
+        from src.services.execution.run_records import RunRecordService
 
-        self.execution_service = ExecutionService(session)
+        self.execution_service = RunRecordService(session)
 
     async def get_owned_existing_execution(
         self, job_id: str, group_id: Optional[str]
@@ -159,9 +159,11 @@ class FlowExecutionService:
             # it.
             # Local import: execution/service.py lazily imports flow_builder's
             # process_executor, so a module-level import here would risk a cycle.
-            from src.services.execution.service import ExecutionService
+            from src.services.execution.harness_choice import resolve_run_harness
+            from src.services.execution.run_records import RunRecordService
 
-            execution = await ExecutionService.create_run_record(
+            harness = (await resolve_run_harness(iso_session)).value
+            execution = await RunRecordService.insert_run_record(
                 iso_session,
                 job_id=job_id,
                 run_name=run_name,
@@ -169,6 +171,7 @@ class FlowExecutionService:
                 execution_type="flow",
                 flow_id=flow_id,
                 group_id=group_id,
+                harness=harness,
             )
             logger.info(
                 f"Flow execution {execution.id} (job_id={job_id}) ready for group {group_id}"

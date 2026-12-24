@@ -22,8 +22,8 @@ import os
 from typing import Iterable, Optional
 from urllib.parse import urlparse
 
-from src.core.databricks_app import DatabricksAppInstallation
 from src.core.exceptions import ForbiddenError
+from src.utils.databricks_app import DatabricksAppInstallation
 from src.utils.url_security import _extract_hostname, is_trusted_databricks_host
 
 __all__ = [

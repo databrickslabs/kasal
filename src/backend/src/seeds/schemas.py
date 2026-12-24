@@ -14,9 +14,10 @@ task as needed; this seed set targets decision/outcome workloads.
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.session import async_session_factory
 from src.models.schema import Schema
@@ -289,6 +290,17 @@ SAMPLE_SCHEMAS: List[Dict[str, Any]] = [
 ]
 
 
+async def _schemas_by_name(
+    session: AsyncSession, names: List[str]
+) -> Dict[str, Schema]:
+    """The existing schema rows for ``names``, read in ONE query (first row per name)."""
+    result = await session.execute(select(Schema).where(Schema.name.in_(names)))
+    rows: Dict[str, Schema] = {}
+    for row in result.scalars().all():
+        rows.setdefault(row.name, row)
+    return rows
+
+
 async def seed_async() -> None:
     """Seed schemas into the database (upsert by name) and prune obsolete ones."""
     logger.info("Seeding schemas...")
@@ -297,16 +309,30 @@ async def seed_async() -> None:
     schemas_updated = 0
     schemas_removed = 0
     schemas_failed = 0
+    total = len(SAMPLE_SCHEMAS) + len(OBSOLETE_SCHEMA_NAMES)
 
-    for schema_data in SAMPLE_SCHEMAS:
+    # One read for every shipped and obsolete name. Each write below still runs
+    # in its own session, so one failing schema does not poison the others.
+    existing_rows: Optional[Dict[str, Schema]] = None
+    try:
+        async with async_session_factory() as session:
+            existing_rows = await _schemas_by_name(
+                session,
+                [s["name"] for s in SAMPLE_SCHEMAS] + list(OBSOLETE_SCHEMA_NAMES),
+            )
+    except Exception as e:  # noqa: BLE001 — per item
+        # Every item would have failed the same way: count them all.
+        logger.exception("Error reading existing schemas: %s", e)
+        schemas_failed = total
+    rows = existing_rows or {}
+
+    for schema_data in SAMPLE_SCHEMAS if existing_rows is not None else []:
         try:
+            existing = rows.get(schema_data["name"])
             async with async_session_factory() as session:
-                result = await session.execute(
-                    select(Schema).filter(Schema.name == schema_data["name"])
-                )
-                existing = result.scalars().first()
-
-                if existing:
+                if existing is not None:
+                    # Re-attach the row read above; its changes flush as an UPDATE.
+                    session.add(existing)
                     existing.description = schema_data["description"]
                     existing.schema_type = schema_data["schema_type"]
                     existing.schema_definition = schema_data["schema_definition"]
@@ -330,14 +356,12 @@ async def seed_async() -> None:
             schemas_failed += 1
 
     # Prune schemas from earlier seed versions that no longer fit the routing model.
-    for name in OBSOLETE_SCHEMA_NAMES:
+    for name in OBSOLETE_SCHEMA_NAMES if existing_rows is not None else []:
         try:
-            async with async_session_factory() as session:
-                result = await session.execute(
-                    select(Schema).filter(Schema.name == name)
-                )
-                existing = result.scalars().first()
-                if existing:
+            existing = rows.get(name)
+            if existing is not None:
+                async with async_session_factory() as session:
+                    session.add(existing)
                     await session.delete(existing)
                     await session.commit()
                     schemas_removed += 1
@@ -350,11 +374,7 @@ async def seed_async() -> None:
         f"{schemas_removed} removed, {schemas_failed} failed"
     )
     if schemas_failed:
-        raise SeederIncomplete(
-            "schemas",
-            schemas_failed,
-            len(SAMPLE_SCHEMAS) + len(OBSOLETE_SCHEMA_NAMES),
-        )
+        raise SeederIncomplete("schemas", schemas_failed, total)
 
 
 async def seed() -> None:

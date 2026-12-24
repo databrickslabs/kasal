@@ -100,7 +100,7 @@ class TestSettings:
         started from — three such strays existed in the tree."""
         import os
 
-        from src.core.paths import BACKEND_ROOT
+        from src.utils.paths import BACKEND_ROOT
 
         # The field default is captured from the environment at class creation,
         # and the suite sets SQLITE_DB_PATH — so assert on the expression's

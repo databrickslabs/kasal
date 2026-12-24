@@ -71,7 +71,7 @@ async def test_create_execution_writes_utc():
 
 def test_in_memory_defaults_are_utc():
     with (
-        _clock("src.services.execution.service"),
+        _clock("src.services.execution.run_records"),
         _clock("src.services.execution.kasal_service"),
     ):
         ExecutionService.add_execution_to_memory("utc-1", "RUNNING", "r")

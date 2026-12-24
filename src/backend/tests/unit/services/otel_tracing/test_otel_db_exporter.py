@@ -981,7 +981,7 @@ class TestWriteBatch:
                 loop.close()
 
         # _write_batch uses local imports: `from src.db.session import routed_scoped_session`
-        # and `from src.utils.asyncio_utils import create_and_run_loop`.
+        # and `from src.db.loop_operations import create_and_run_loop`.
         # Patch at the source module so the local import picks up the mock.
         patches = [
             patch(
@@ -992,7 +992,7 @@ class TestWriteBatch:
                 ),
             ),
             patch(
-                "src.utils.asyncio_utils.create_and_run_loop",
+                "src.db.loop_operations.create_and_run_loop",
                 side_effect=fake_create_and_run_loop,
             ),
         ]
@@ -1057,7 +1057,7 @@ class TestWriteBatch:
                 ),
             ),
             patch(
-                "src.utils.asyncio_utils.create_and_run_loop",
+                "src.db.loop_operations.create_and_run_loop",
                 side_effect=fake_create_and_run_loop,
             ),
             patch(

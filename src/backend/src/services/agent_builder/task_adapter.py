@@ -5,13 +5,9 @@ This module provides utility functions for working with CrewAI tasks.
 """
 
 import traceback
-from typing import Any, Callable, Dict, List, Optional, Type
+from typing import Any, Callable, Dict, List, Optional
 
-from pydantic import BaseModel
-
-from src.core.exceptions import NotFoundError
 from src.core.logger import LoggerManager
-from src.services.agent_builder.schema_converter import build_model_from_schema
 from src.services.execution.harnesses import active_harness
 from src.services.execution.kernel.task_builder import build_task_args
 from src.services.execution.kernel.tool_helpers import resolve_tool_ids_to_names
@@ -61,53 +57,6 @@ def is_data_missing(output: Any) -> bool:
     return result
 
 
-async def get_pydantic_class_from_name(schema_name: str) -> Optional[Type[BaseModel]]:
-    """
-    Get a Pydantic model class by its name from the schema database.
-
-    The JSON-Schema→Pydantic conversion itself lives in ``schema_converter`` and
-    is shared with inline (non-DB) schemas — a deep-research task mints its
-    envelope per run and has no row to look up.
-
-    Args:
-        schema_name: Name of the schema to retrieve
-
-    Returns:
-        Pydantic model class if found, else None
-    """
-    logger.info(f"Looking up schema '{schema_name}' in the database")
-
-    try:
-        # Schemas are the catalog domain's data, so go through its SERVICE rather
-        # than building SchemaRepository here — agent_builder does not own that
-        # repository (see tests/unit/architecture/test_service_repository_ownership.py).
-        from src.db.session import routed_scoped_session
-        from src.services.catalog.schemas import SchemaService
-
-        try:
-            async with routed_scoped_session() as session:
-                schema = await SchemaService(session).get_schema_by_name(schema_name)
-        except NotFoundError:
-            logger.warning(f"Schema '{schema_name}' not found in database")
-            return None
-
-        schema_def = schema.schema_definition
-        if not schema_def or not isinstance(schema_def, dict):
-            logger.error(f"Invalid schema definition for '{schema_name}': {schema_def}")
-            return None
-
-        return build_model_from_schema(schema_name, schema_def)
-
-    except Exception as e:
-        logger.error(
-            f"Error getting Pydantic model class for '{schema_name}': {str(e)}"
-        )
-        logger.error(f"Stack trace: {traceback.format_exc()}")
-        return None
-    finally:
-        pass
-
-
 # Removed duplicate functions - now using centralized MCPIntegration module
 # The MCPIntegration.create_mcp_tools_for_task function handles both
 # explicit MCP servers from task config and global MCP servers
@@ -139,10 +88,10 @@ def create_callback_from_string(
 
     if callback_name == "DatabricksVolumeCallback":
         try:
-            from src.core.databricks_app import DatabricksAppInstallation
             from src.services.databricks.volumes.volume_callback import (
                 DatabricksVolumeCallback,
             )
+            from src.utils.databricks_app import DatabricksAppInstallation
 
             installation = DatabricksAppInstallation.from_env()
             installed_path = (

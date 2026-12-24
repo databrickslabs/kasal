@@ -22,8 +22,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple, cast
 
 from src.config.settings import settings
-from src.core.databricks_app import DatabricksAppInstallation, is_databricks_app
 from src.services.mlflow.trace_storage import log_trace_storage, select_experiment
+from src.utils.databricks_app import DatabricksAppInstallation, is_databricks_app
 
 logger = logging.getLogger(__name__)
 
@@ -1121,7 +1121,7 @@ async def capture_trace_and_update_execution(
         last_trace_id = _get_last_id()
         if last_trace_id:
             alog.info(f"[SUBPROCESS] - Last active trace id: {last_trace_id}")
-            from src.core.databricks_app import fallback_trace_experiment
+            from src.utils.databricks_app import fallback_trace_experiment
 
             exp = experiment_name or fallback_trace_experiment(group_id) or ""
             await _update_trace(

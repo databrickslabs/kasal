@@ -514,9 +514,7 @@ def test_reevaluation_runs_the_full_deterministic_rule_set_and_no_llm():
         "dax_expression": "CALCULATE(SUM(Sales[Amount]), "
         "USERELATIONSHIP(Sales[ShipDate], Dates[Date]))",
     }
-    with patch(
-        "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm"
-    ) as llm:
+    with patch("src.services.tools.metric_view_utils.dax_llm_endpoint.call_llm") as llm:
         out = reevaluate_measures([item], {})
 
     assert [r["original_name"] for r in out["newly_translatable"]] == ["Shipped"]

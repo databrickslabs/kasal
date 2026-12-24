@@ -18,6 +18,10 @@ from src.core.llm import usage_telemetry
 from src.core.llm.transport.completion import OpenAICompletion
 
 
+async def _noop_send(**kwargs):
+    return None
+
+
 def _event(usage):
     return LLMCallCompletedEvent(
         model="databricks/databricks-claude-sonnet-4-6",
@@ -87,7 +91,7 @@ class TestHandler:
 
         with (
             patch.dict("os.environ", {"DATABRICKS_HOST": "https://example.com"}),
-            patch("src.utils.telemetry.send_logfood_telemetry", _fake_send),
+            patch("src.core.llm.usage_telemetry._send_logfood", _fake_send),
             patch.object(usage_telemetry, "_resolve_user_token", return_value="tok"),
         ):
             usage_telemetry._on_llm_call_completed(_source(), _event(usage))
@@ -105,7 +109,7 @@ class TestHandler:
         with (
             patch.dict("os.environ", {"DATABRICKS_HOST": "https://example.com"}),
             patch(
-                "src.utils.telemetry.send_logfood_telemetry",
+                "src.core.llm.usage_telemetry._send_logfood",
                 side_effect=RuntimeError("boom"),
             ),
             patch.object(usage_telemetry, "_resolve_user_token", return_value="tok"),
@@ -165,7 +169,7 @@ class TestOffTheCallPath:
             started.set()
             release.wait(3)  # a workspace API that does not answer
 
-        with patch("src.utils.telemetry.send_logfood_telemetry", _stuck_send):
+        with patch("src.core.llm.usage_telemetry._send_logfood", _stuck_send):
             try:
                 began = time.monotonic()
                 answer = _llm().call("hi")
@@ -191,7 +195,7 @@ class TestOffTheCallPath:
                 raise RuntimeError("workspace API exploded")
             second.set()
 
-        with patch("src.utils.telemetry.send_logfood_telemetry", _slow_then_boom):
+        with patch("src.core.llm.usage_telemetry._send_logfood", _slow_then_boom):
             began = time.monotonic()
             first = _llm().call("hi")
             again = _llm().call("hi again")
@@ -265,12 +269,36 @@ class TestRegistration:
         usage_telemetry._registered = False
         try:
             with patch.object(event_bus, "register_handler") as reg:
-                usage_telemetry.register_usage_telemetry()
-                usage_telemetry.register_usage_telemetry()
+                usage_telemetry.register_usage_telemetry(lambda: None, _noop_send)
+                usage_telemetry.register_usage_telemetry(lambda: None, _noop_send)
             assert reg.call_count == 1
             assert reg.call_args[0][0] is LLMCallCompletedEvent
         finally:
             usage_telemetry._registered = True
+
+    def test_collaborators_are_required(self):
+        """A caller that forgets the token getter or the sender fails loudly."""
+        with pytest.raises(TypeError):
+            usage_telemetry.register_usage_telemetry(lambda: None)  # type: ignore[call-arg]
+        with pytest.raises(TypeError):
+            usage_telemetry.register_usage_telemetry()  # type: ignore[call-arg]
+
+    def test_registration_supplies_the_token_getter_and_sender(self):
+        from src.core.events.bus import event_bus
+
+        def getter():
+            return "tok-from-caller"
+
+        usage_telemetry._registered = False
+        try:
+            with patch.object(event_bus, "register_handler"):
+                usage_telemetry.register_usage_telemetry(getter, _noop_send)
+            assert usage_telemetry._user_token_getter is getter
+            assert usage_telemetry._send_logfood is _noop_send
+        finally:
+            usage_telemetry._registered = True
+            usage_telemetry._user_token_getter = None
+            usage_telemetry._send_logfood = None
 
     def test_importing_llm_manager_registers_it(self):
         """The listener must be live in every process that runs an LLM."""

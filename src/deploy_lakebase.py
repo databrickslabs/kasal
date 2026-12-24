@@ -22,8 +22,7 @@ import shutil
 import socket
 import ssl
 import subprocess
-from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
 from databricks.sdk.common.types.fieldmask import FieldMask
 from databricks.sdk.errors import AlreadyExists, NotFound, ResourceAlreadyExists
@@ -36,6 +35,9 @@ from databricks.sdk.service.postgres import (
     RoleMembershipRole,
     RoleRoleSpec,
 )
+
+import deploy_shared_owner
+from deploy_lakebase_common import LakebasePlan, _grant, _has, _message
 
 logger = logging.getLogger("deploy")
 
@@ -50,21 +52,6 @@ PGVECTOR_SCHEMA = "public"
 _DATABASE_PATH = re.compile(r"(projects/[^/]+/branches/[^/]+)/databases/([^/]+)")
 _DATABASE_ID = re.compile(r"[a-z0-9][a-z0-9-]{2,61}[a-z0-9]")  # RFC 1123, 4-63
 _IPV4 = re.compile(r"\d+\.\d+\.\d+\.\d+")
-
-
-@dataclass
-class LakebasePlan:
-    resource: str  # the app resource key, e.g. "postgres"
-    branch: str  # projects/<project>/branches/<branch>
-    database: str  # projects/<project>/branches/<branch>/databases/<id>
-    exists: bool
-    settings: dict
-    user_name: str = ""  # the deployer, when a step needs to act as them
-    deployer: Any = None  # the deployer's Role on the branch
-
-    @property
-    def database_id(self) -> str:
-        return self.database.rsplit("/", 1)[-1]
 
 
 def lakebase_settings(raw: Optional[dict]) -> dict:
@@ -142,9 +129,10 @@ def describe(plan: LakebasePlan) -> str:
         if plan.settings["app_superuser"]:
             steps.append("app role joins databricks_superuser")
         if plan.settings["shared"]:
-            from deploy_shared_owner import OWNER_ROLE, SHARED_SCHEMA
-
-            steps.append(f"shared schema {SHARED_SCHEMA}, apps act as role {OWNER_ROLE}")
+            steps.append(
+                f"shared schema {deploy_shared_owner.SHARED_SCHEMA}, apps act as role "
+                f"{deploy_shared_owner.OWNER_ROLE}"
+            )
     return f"Lakebase {plan.database}: " + "; ".join(steps)
 
 
@@ -215,36 +203,6 @@ def connect(client, plan: LakebasePlan, database_name: str, user_name: str):
         sock=_socket(host),
         ssl_context=ssl.create_default_context(),
     )
-
-
-def _has(conn, check: str, *args: str) -> bool:
-    placeholders = ", ".join(f":a{i}" for i in range(len(args)))
-    rows = conn.run(f"SELECT {check}({placeholders})", **{f"a{i}": a for i, a in enumerate(args)})
-    return bool(rows[0][0])
-
-
-def _message(exc) -> str:
-    detail = exc.args[0] if exc.args else exc
-    return detail.get("M", str(detail)) if isinstance(detail, dict) else str(detail)
-
-
-def _grant(conn, statement: str, owner_query: str, **params) -> None:
-    """Run a GRANT; when this role may not, stop with who must run it instead.
-
-    Startup fails without the privilege, so deploying anyway would only trade
-    this message for a slower, vaguer one in the app logs.
-    """
-    from pg8000.native import DatabaseError
-
-    try:
-        conn.run(statement)
-    except DatabaseError as exc:
-        owner = conn.run(owner_query, **params)[0][0]
-        raise ValueError(
-            f"Could not run `{statement}` ({_message(exc)}). Your Postgres role may "
-            f"not grant it. Have the owner ({owner}), or a member of "
-            f"databricks_superuser, run it once, then deploy again."
-        ) from exc
 
 
 def grant_sql(conn, database_name: str, app_role: str) -> None:
@@ -340,15 +298,11 @@ def grant_app_access(
     ensure_app_role(client, plan, app_role)
     database_name = client.postgres.get_database(name=plan.database).status.postgres_database
     if plan.settings["shared"]:
-        from deploy_shared_owner import ensure_owner_role
-
-        ensure_owner_role(client, plan, database_name, connect_fn)
+        deploy_shared_owner.ensure_owner_role(client, plan, database_name, connect_fn)
     conn = connect_fn(client, plan, database_name, plan.user_name)
     try:
         grant_sql(conn, database_name, app_role)
         if plan.settings["shared"]:
-            from deploy_shared_owner import share_with_app
-
-            share_with_app(conn, app_role)
+            deploy_shared_owner.share_with_app(conn, app_role)
     finally:
         conn.close()

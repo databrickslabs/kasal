@@ -59,13 +59,14 @@ ROUTER_REQUIRED = {
     # and the rows simply land where no search will read them.
     "services/knowledge/embedding_queue.py",
     # The GEPA optimizer poll and its run-status writes — where this was found.
-    "services/prompt_optimization/gepa/reflection.py",
+    "services/prompt_optimization/gepa/candidate_run.py",
     "services/prompt_optimization/run_state.py",
     # PAT / workspace-host lookups from `apikey` and `databricksconfig`. Same bug
     # class as the tool-credential miss: the query succeeds against the wrong
     # database, returns nothing, and auth silently degrades to environment
-    # variables — which on a deployed app means no PAT at all.
-    "utils/databricks_auth.py",
+    # variables — which on a deployed app means no PAT at all. They are made by the
+    # auth store's implementation, which reads through the auth-scoped session.
+    "services/settings/auth_store.py",
 }
 
 #: Modules that must ROUTE but are also allowed to hold the raw factory, with the
@@ -76,13 +77,13 @@ ROUTER_REQUIRED = {
 #: deployed app logged 1,287 "maximum recursion depth exceeded", killing every
 #: crew and flow subprocess.
 #:
-#: ``_auth_scoped_session`` resolves it: route on the OUTERMOST entry (so the
-#: Lakebase split is still fixed) and use the raw factory only for a read made
-#: while already resolving auth — which wants the local database anyway, since the
-#: Lakebase config row lives there. Hence the factory import is correct HERE and
-#: nowhere else on this list.
+#: ``db.auth_session.auth_scoped_session`` resolves it: route on the OUTERMOST
+#: entry (so the Lakebase split is still fixed) and use the raw factory only for a
+#: read made while already resolving auth — which wants the local database anyway,
+#: since the Lakebase config row lives there. Hence the factory import is correct
+#: HERE and nowhere else on this list.
 RAW_FACTORY_ALLOWED = {
-    "utils/databricks_auth.py": "_auth_scoped_session, for the reentrant case",
+    "db/auth_session.py": "auth_scoped_session, for the reentrant case",
 }
 
 

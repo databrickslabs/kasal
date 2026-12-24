@@ -19,11 +19,11 @@ from .calc_column_views import plan_calc_columns
 
 if TYPE_CHECKING:
     from .data_classes import MetricViewSpec
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 
 def note_calc_key_joins(
-    pipeline: MetricViewPipeline, table_key: str, spec: MetricViewSpec
+    pipeline: PipelinePort, table_key: str, spec: MetricViewSpec
 ) -> None:
     """Record each join keyed on a calculated column the source view does not define.
 
@@ -48,7 +48,9 @@ def note_calc_key_joins(
         alias = str(jk.get("alias") or "")
         key = str(jk.get("join_key") or "")
         if key in untranslated and alias and alias not in present:
-            notes = pipeline._limitations.setdefault("calculated_column_joins", [])
+            notes = pipeline._limitations.get("calculated_column_joins")
+            if not isinstance(notes, list):
+                notes = pipeline._limitations["calculated_column_joins"] = []
             notes.append(
                 {
                     "fact": table_key,
@@ -61,7 +63,7 @@ def note_calc_key_joins(
 
 
 def absent_todo_columns(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     views: Mapping[str, str],
     known: Mapping[str, frozenset[str]],
 ) -> dict[str, frozenset[str]]:
@@ -81,7 +83,7 @@ def absent_todo_columns(
 
 
 def guard_combined_views(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     emit_specs: dict[str, MetricViewSpec],
     combined: Mapping[str, MetricViewSpec],
 ) -> dict[str, MetricViewSpec]:

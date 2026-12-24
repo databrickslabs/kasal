@@ -8,7 +8,10 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback, ratio_under_removal
+from src.services.tools.metric_view_utils import (
+    dax_llm_endpoint,
+    ratio_under_removal,
+)
 from src.services.tools.metric_view_utils.mquery_parser import MQueryParser
 from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 
@@ -66,7 +69,7 @@ def _run(mapping: list[dict]):
         config={},
         llm_config=None,
     )
-    with patch.object(dax_llm_fallback, "_call_llm", _Declines()):
+    with patch.object(dax_llm_endpoint, "call_llm", _Declines()):
         spec = pipeline.run()["Sales"]
     # A helper shares the ratio's name in the view, so it is keyed by its measure name.
     return {

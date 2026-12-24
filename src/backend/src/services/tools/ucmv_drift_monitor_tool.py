@@ -294,11 +294,11 @@ class UCMVDriftMonitorTool(BaseTool):
 
     def _complete_fn(self, model: str) -> Callable[[str, str], Optional[str]]:
         from src.services.tools.async_bridge import run_async_with_context
-        from src.services.tools.metric_view_utils.dax_llm_fallback import _call_llm
+        from src.services.tools.metric_view_utils.dax_llm_endpoint import call_llm
 
         def _complete(system_prompt: str, user_prompt: str) -> Optional[str]:
             res = run_async_with_context(
-                _call_llm(user_prompt, system_prompt, model, max_tokens=4000),
+                call_llm(user_prompt, system_prompt, model, max_tokens=4000),
                 timeout=300,
             )
             content = as_map(res).get("content")

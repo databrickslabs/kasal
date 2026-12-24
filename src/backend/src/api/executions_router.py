@@ -20,7 +20,6 @@ from fastapi import (
 from src.config.settings import settings
 from src.core.exceptions import ForbiddenError, NotFoundError
 from src.core.logger import LoggerManager
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.execution import (
     CrewConfig,
@@ -41,6 +40,7 @@ from src.services.execution.checkpointing.service import CheckpointService
 from src.services.execution.config_adapter import get_execution_logger
 from src.services.execution.service import ExecutionService
 from src.services.flow_builder.flow_service import FlowService
+from src.utils.permissions import check_role_in_context
 
 # Get logger from the centralized logging system
 logger = LoggerManager.get_instance().crew
@@ -85,7 +85,7 @@ async def create_execution(
     Returns:
         Dict with execution_id, status, and run_name
     """
-    # Admins, editors and operators: every role may run (core/permissions.py),
+    # Admins, editors and operators: every role may run (utils/permissions.py),
     # whatever the execution_type (a chat turn, a crew, a flow). What this
     # refuses is a caller with NO resolved role, for whom the resolver failed
     # closed (utils/user_context._least_privileged_role). Runs started inside

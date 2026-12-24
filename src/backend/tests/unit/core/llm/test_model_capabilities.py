@@ -172,7 +172,7 @@ class TestRefusedParams:
     @pytest.mark.parametrize("model", ["databricks-claude-opus-5-5", "claude-opus-5-5"])
     def test_opus_5_5_refuses_temperature(self, model):
         """Anthropic removed temperature/top_p/top_k on Opus 5.5 (a 400)."""
-        from src.utils.model_config import model_rejects_temperature
+        from src.core.llm.request_params import model_rejects_temperature
 
         assert set(refused_params(model)) == {
             "temperature",
@@ -314,7 +314,7 @@ class TestDecember2026Models:
         ],
     )
     def test_temperature_is_never_sent_where_it_400s(self, model):
-        from src.utils.model_config import model_rejects_temperature
+        from src.core.llm.request_params import model_rejects_temperature
 
         assert "temperature" in refused_params(model)
         assert model_rejects_temperature(model)

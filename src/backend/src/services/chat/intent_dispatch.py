@@ -1,16 +1,32 @@
 """Shared request-level intent policy for dispatch and its preview endpoint."""
 
-from typing import TYPE_CHECKING, Any
+from typing import Any, Dict, List, Optional, Protocol
 
 from src.schemas.dispatcher import DispatcherRequest
 from src.utils.user_context import GroupContext
 
-if TYPE_CHECKING:
-    from src.services.chat.dispatcher import DispatcherService
+
+class IntentDetector(Protocol):
+    """The one dispatcher capability intent policy needs.
+
+    Declared here rather than importing ``DispatcherService``: the dispatcher
+    imports this module, so a reverse import would close a cycle.
+    """
+
+    async def detect_intent_logged(
+        self,
+        message: str,
+        model: str,
+        group_context: Optional[GroupContext] = None,
+        available_tools: Optional[List[Dict[str, str]]] = None,
+        chat_mode: bool = False,
+        last_resort_model: Optional[str] = None,
+        prefer_existing: bool = False,
+    ) -> Dict[str, object]: ...
 
 
 async def detect_request_intent(
-    service: "DispatcherService",
+    service: IntentDetector,
     request: DispatcherRequest,
     group_context: GroupContext | None,
     available_tools: list[dict[str, str]] | None,

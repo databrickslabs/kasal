@@ -30,7 +30,7 @@ Paths below are relative to the repository root. Boolean flags accept `true`/`fa
 
 Kasal reads configuration from three places:
 
-- **Process environment.** Only platform facts, the database connection, logging and process plumbing are still read from the environment, mostly in `src/backend/src/config/settings.py`, `src/backend/src/config/logging.py` and `src/backend/src/core/databricks_app.py`; the remaining reads elsewhere are frozen by a ratchet (see [Settings that moved from environment variables to the UI](#settings-that-moved-from-environment-variables-to-the-ui)). Set them in your shell, in `run.sh`'s environment, or in `src/app.yaml` for a Databricks App. Everything tunable is a setting in the UI.
+- **Process environment.** Only platform facts, the database connection, logging and process plumbing are still read from the environment, mostly in `src/backend/src/config/settings.py`, `src/backend/src/config/logging.py` and `src/backend/src/utils/databricks_app.py`; the remaining reads elsewhere are frozen by a ratchet (see [Settings that moved from environment variables to the UI](#settings-that-moved-from-environment-variables-to-the-ui)). Set them in your shell, in `run.sh`'s environment, or in `src/app.yaml` for a Databricks App. Everything tunable is a setting in the UI.
 - **`src/backend/src/config/settings.py`.** The pydantic `Settings` class declares `env_file=".env"`, resolved against the **current working directory**, with case-sensitive names. A `.env` file (like the environment) only affects the fields in `Settings.ENV_FIELDS`: `DATABASE_TYPE`, `DATABASE_URI`, `SYNC_DATABASE_URI`, `SQLITE_DB_PATH`, `POSTGRES_*`, `DEBUG_MODE` and `KASAL_EVENT_TRIGGERS_ALLOW_PRIVATE_WEBHOOKS`. Nothing calls `load_dotenv`, so a `.env` file does **not** set any variable read with `os.getenv`. In particular, `LOCAL_DEV_AUTH` in `.env` has no effect: export it instead.
 - **Vite `.env` files in `src/frontend/`.** Only `VITE_*` variables reach the browser bundle.
 
@@ -73,7 +73,7 @@ Every protected API route depends on `get_group_context` (`src/backend/src/depen
 | Variable | Default | What it does | Read in |
 |---|---|---|---|
 | `LOCAL_DEV_AUTH` | Unset (`run.sh` sets `true`) | Opt-in. When `1`/`true`/`yes`/`on`, `LocalDevAuthMiddleware` adds `X-Forwarded-Email` to any request that has no identity header. Ignored, with an error log, when `DATABRICKS_APP_NAME` is set or `ENVIRONMENT` is `production`/`prod` | `src/backend/src/main.py` |
-| `ENVIRONMENT` | Unset; treated as `development` where a default is needed | Outside Databricks Apps only: `production`/`prod` disables `LOCAL_DEV_AUTH` and the loopback SSE identity fallback; `development`/`dev`/`local` (the default) also allows synthetic emails without a TLD. Inside Apps Kasal is always production and a different value is ignored with a warning. Consumed through `is_production()`/`is_local_dev()` by `src/backend/src/main.py`, `src/backend/src/dependencies/providers.py` and `src/backend/src/schemas/group.py` | `src/backend/src/core/databricks_app.py`, `src/backend/src/config/settings.py` |
+| `ENVIRONMENT` | Unset; treated as `development` where a default is needed | Outside Databricks Apps only: `production`/`prod` disables `LOCAL_DEV_AUTH` and the loopback SSE identity fallback; `development`/`dev`/`local` (the default) also allows synthetic emails without a TLD. Inside Apps Kasal is always production and a different value is ignored with a warning. Consumed through `is_production()`/`is_local_dev()` by `src/backend/src/main.py`, `src/backend/src/dependencies/providers.py` and `src/backend/src/schemas/group.py` | `src/backend/src/utils/databricks_app.py`, `src/backend/src/config/settings.py` |
 
 If you start uvicorn yourself instead of through `run.sh`, export `LOCAL_DEV_AUTH=true` or send an `X-Forwarded-Email` header, or every API call returns 401. In development the frontend sends `X-Forwarded-Email` itself (see `VITE_DEV_USER_EMAIL`), and native `EventSource` streams carry the identity as `_sse_email` / `_sse_group_id` query parameters, which the backend honors only on `/sse/` routes from a loopback client outside production. For more information, see the [security guide](./SECURITY.md).
 
@@ -106,25 +106,25 @@ The database variables are:
 | `POSTGRES_PASSWORD` | `postgres` | PostgreSQL password | `src/backend/src/config/settings.py` |
 | `POSTGRES_DB` | `kasal` | PostgreSQL database name | `src/backend/src/config/settings.py` |
 | `KASAL_REQUIRE_LAKEBASE_RESOURCE` | Unset (commented out in `src/app.yaml`) | When `true` inside Databricks Apps, startup fails unless the `lakebase` resource is attached, and `src/deploy.py` refuses to deploy without it. Unset, Kasal starts on the container's SQLite file and logs a warning | `src/backend/src/db/session.py`, `src/deployment_resources.py` |
-| `KASAL_LAKEBASE_RESOURCE` | Empty | Lakebase endpoint name, injected from the app resource by `src/app.yaml` | `src/backend/src/core/databricks_app.py` |
-| `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPORT` | Unset; `PGPORT` `5432` | Injected by Databricks Apps for an attached Lakebase resource. All of host, database and user are required once any is set | `src/backend/src/core/databricks_app.py` |
+| `KASAL_LAKEBASE_RESOURCE` | Empty | Lakebase endpoint name, injected from the app resource by `src/app.yaml` | `src/backend/src/utils/databricks_app.py` |
+| `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPORT` | Unset; `PGPORT` `5432` | Injected by Databricks Apps for an attached Lakebase resource. All of host, database and user are required once any is set | `src/backend/src/utils/databricks_app.py` |
 
 For more information, see the [Lakebase deployment guide](./lakebase-deployment.md).
 
 ## Databricks and authentication
 
-Inside Databricks Apps the platform injects the app variables below. Kasal treats itself as hosted only when `DATABRICKS_APP_NAME`, `DATABRICKS_APP_PORT`, `DATABRICKS_WORKSPACE_ID` and `DATABRICKS_HOST` are all set and `KASAL_DEPLOYMENT_MODE` is not `local` (`src/backend/src/core/databricks_app.py`). Locally, configure the workspace in the UI instead.
+Inside Databricks Apps the platform injects the app variables below. Kasal treats itself as hosted only when `DATABRICKS_APP_NAME`, `DATABRICKS_APP_PORT`, `DATABRICKS_WORKSPACE_ID` and `DATABRICKS_HOST` are all set and `KASAL_DEPLOYMENT_MODE` is not `local` (`src/backend/src/utils/databricks_app.py`). Locally, configure the workspace in the UI instead.
 
 | Variable | Default | What it does | Read in |
 |---|---|---|---|
-| `DATABRICKS_HOST` | Unset | Workspace URL, for example `https://<workspace>.cloud.databricks.com`. Injected by Databricks Apps; used as a fallback when no workspace is configured in the UI | `src/backend/src/core/databricks_app.py`, `src/backend/src/utils/databricks_auth.py`, many services |
-| `DATABRICKS_APP_NAME`, `DATABRICKS_APP_PORT`, `DATABRICKS_WORKSPACE_ID` | Unset | Injected by Databricks Apps; together with `DATABRICKS_HOST` they mark the process as hosted. `DATABRICKS_APP_NAME` alone also marks it as production for `LOCAL_DEV_AUTH` | `src/backend/src/core/databricks_app.py`, `src/backend/src/main.py` |
-| `KASAL_DEPLOYMENT_MODE` | Unset | `local` forces "not hosted" even when the app variables are present | `src/backend/src/core/databricks_app.py` |
+| `DATABRICKS_HOST` | Unset | Workspace URL, for example `https://<workspace>.cloud.databricks.com`. Injected by Databricks Apps; used as a fallback when no workspace is configured in the UI | `src/backend/src/utils/databricks_app.py`, `src/backend/src/utils/databricks_auth.py`, many services |
+| `DATABRICKS_APP_NAME`, `DATABRICKS_APP_PORT`, `DATABRICKS_WORKSPACE_ID` | Unset | Injected by Databricks Apps; together with `DATABRICKS_HOST` they mark the process as hosted. `DATABRICKS_APP_NAME` alone also marks it as production for `LOCAL_DEV_AUTH` | `src/backend/src/utils/databricks_app.py`, `src/backend/src/main.py` |
+| `KASAL_DEPLOYMENT_MODE` | Unset | `local` forces "not hosted" even when the app variables are present | `src/backend/src/utils/databricks_app.py` |
 | `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET` | Unset | The app service principal's OAuth credentials, injected by Databricks Apps. Used for service-principal calls when no user token applies | `src/backend/src/utils/databricks_auth.py`, `src/backend/src/utils/databricks_app_auth.py` |
 | `DATABRICKS_TOKEN`, `DATABRICKS_API_KEY` | Unset | Personal access token fallback for a local, single-user run. Ignored inside Databricks Apps, where the environment is shared by every workspace and a token comes only from the workspace's API keys. Prefer configuring the token in the UI | `src/backend/src/utils/databricks_auth.py` |
-| `KASAL_SQL_WAREHOUSE_ID` | Empty | Default SQL warehouse, injected from the `sql-warehouse` app resource by `src/app.yaml` | `src/backend/src/core/databricks_app.py` |
-| `KASAL_OUTPUT_VOLUME` | Empty | Unity Catalog volume (`/Volumes/...`) for run outputs, injected from the `volume` app resource | `src/backend/src/core/databricks_app.py` |
-| `KASAL_DEFAULT_MODEL` | Empty | Default model endpoint, injected from the `serving-endpoint` app resource. The installed default model when no model is chosen in the UI | `src/backend/src/core/databricks_app.py` |
+| `KASAL_SQL_WAREHOUSE_ID` | Empty | Default SQL warehouse, injected from the `sql-warehouse` app resource by `src/app.yaml` | `src/backend/src/utils/databricks_app.py` |
+| `KASAL_OUTPUT_VOLUME` | Empty | Unity Catalog volume (`/Volumes/...`) for run outputs, injected from the `volume` app resource | `src/backend/src/utils/databricks_app.py` |
+| `KASAL_DEFAULT_MODEL` | Empty | Default model endpoint, injected from the `serving-endpoint` app resource. The installed default model when no model is chosen in the UI | `src/backend/src/utils/databricks_app.py` |
 | `DATABRICKS_ENABLE_AI_GATEWAY` | `false` | Routes LLM and embedding traffic through the AI Gateway instead of `/serving-endpoints`. Set by Kasal from the UI's Databricks configuration; do not set it by hand | `src/backend/src/utils/databricks_url_utils.py` |
 
 The workspace URL you save in the UI's Databricks configuration (`POST /databricks/config`) is validated on save: it must use `https`, and its host must equal the credentialed host, which is the installation host inside Databricks Apps and the auth context's workspace elsewhere. Kasal only ever sends a Databricks credential to that host, including from a tool's `databricks_host` argument. For more information, see [Databricks credential hosts](./SECURITY.md#databricks-credential-hosts).
@@ -224,7 +224,7 @@ A Databricks App sets only the variables its deployment injects, so every tunabl
 
 Some former variables are now fixed in code, because nothing in Databricks Apps sets them and none is worth a Configuration field: the rate limit (`600/minute`, in memory), the group-membership cache (30 s), the SSE heartbeat (15 s), the LiteLLM response cache (in memory, 1 h), the local development identity (`dev@localhost`), the API docs (on locally, off in Apps), CORS (the local dev-server origins outside Apps, none inside), seeding (always) and the project name, version and API prefix. `KASAL_OTEL_TRACING`, `KASAL_DEBUG_TRACES`, `BACKEND_CORS_ORIGINS`, `DB_FILE_PATH` and `INSTRUCTOR_MODEL_NAME` were never used and are gone. `Settings` (`src/backend/src/config/settings.py`) reads the environment only for the fields in its `ENV_FIELDS` allow-list: the database connection, which the Apps launcher and local development set, and two development switches that Apps refuses.
 
-The architecture test `src/backend/tests/unit/architecture/test_env_reads_stay_in_config.py` keeps it this way: outside `config/settings.py`, `config/logging.py` and `core/databricks_app.py`, a file may not gain an environment read beyond its count in `env_read_baseline.json`, and the retired settings the test names (the moved `A2UI_*`, `CHAT_*`, `KASAL_EVENT_TRIGGERS_*`, `WORKFLOW_RECIPE_*`, memory, knowledge, tool and budget variables, and `JEV_API_BASE`) may not be read again. For how the ratchet runs and how to lower its baseline, see [ratchets](./continuous-integration.md#ratchets).
+The architecture test `src/backend/tests/unit/architecture/test_env_reads_stay_in_config.py` keeps it this way: outside `config/settings.py`, `config/logging.py` and `utils/databricks_app.py`, a file may not gain an environment read beyond its count in `env_read_baseline.json`, and the retired settings the test names (the moved `A2UI_*`, `CHAT_*`, `KASAL_EVENT_TRIGGERS_*`, `WORKFLOW_RECIPE_*`, memory, knowledge, tool and budget variables, and `JEV_API_BASE`) may not be read again. For how the ratchet runs and how to lower its baseline, see [ratchets](./continuous-integration.md#ratchets).
 
 ## Memory, knowledge and recipes
 
@@ -318,7 +318,7 @@ These only matter for tests and CI:
 
 Kasal sets these itself, mostly for spawned crew and flow subprocesses. Do not set them:
 
-- `KASAL_EXECUTION_ID`, `KASAL_HARNESS`: mark and configure a child interpreter. A child keeps only an allow-list of the parent's environment (`child_environment` in `src/backend/src/core/databricks_app.py`).
+- `KASAL_EXECUTION_ID`, `KASAL_HARNESS`: mark and configure a child interpreter. A child keeps only an allow-list of the parent's environment (`child_environment` in `src/backend/src/utils/databricks_app.py`).
 - `KASAL_LOCKED_ENTRYPOINT`: guards against re-executing `src/entrypoint.py`.
 - `USE_NULLPOOL`, `CREWAI_DISABLE_TELEMETRY`, `CREWAI_VERBOSE`, `PYTHONUNBUFFERED`, `MLFLOW_DISABLE_TELEMETRY`, `OTEL_SDK_DISABLED`: forced by `main.py`, `run.sh`, the subprocess bootstrap or the MLflow setup.
 - `DATABRICKS_AUTH_TYPE` and the `DATABRICKS_BASE_URL`/`DATABRICKS_API_BASE`/`DATABRICKS_ENDPOINT` URL variables: set and restored around a single MLflow or evaluation call.

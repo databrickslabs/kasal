@@ -72,7 +72,7 @@ def _model_rejects_temperature(model_name: str) -> bool:
         return False
 
     # The vendored capability registry is the single source of truth, exactly as
-    # in the backend (src/utils/model_config.model_rejects_temperature). Keeping a
+    # in the backend (src/core/llm/request_params.model_rejects_temperature). Keeping a
     # second hand-maintained list here is what let claude-opus-5 and then
     # claude-sonnet-5 slip through — each 400'd every request while silently
     # falling back to another model, so runs "succeeded" with answers from a model

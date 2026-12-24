@@ -93,7 +93,7 @@ def profile_clock(monkeypatch) -> FakeClock:
     config = FakeProfileConfig(clock)
     monkeypatch.setattr(local_profile_auth, "_profile_config", lambda profile: config)
     monkeypatch.setattr(local_profile_auth.settings, "KASAL_LOCAL_PROFILE", "work")
-    monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: False)
+    monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: False)
     monkeypatch.delenv("DATABRICKS_TOKEN", raising=False)
     monkeypatch.delenv("DATABRICKS_API_KEY", raising=False)
     return clock

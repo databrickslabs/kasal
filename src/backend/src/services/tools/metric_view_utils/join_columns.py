@@ -16,6 +16,7 @@ import re
 from collections.abc import Iterable, Mapping
 
 from .data_classes import MetricViewSpec, TableInfo
+from .m_native_query import extract_native_query_sql
 
 _SOURCE_COLUMN = re.compile(r"\bsource\.`?([A-Za-z_]\w*)`?")
 _SELECT = re.compile(
@@ -124,12 +125,25 @@ def native_output_columns(sql: str) -> set[str] | None:
     return select_list_columns(final_select(sql))
 
 
+def keep_output_aggregates(info: TableInfo, native_sql: str) -> None:
+    """Drop aggregate columns a native query computes only inside a CTE.
+
+    ``WITH a AS (SELECT SUM(kbi_value) AS value ...) SELECT ... AS result FROM a`` has no
+    ``value`` column: a base measure ``SUM(source.value)`` on it cannot deploy.
+    """
+    columns = native_output_columns(native_sql) if native_sql else None
+    if columns:
+        info.aggregate_columns = [
+            a
+            for a in info.aggregate_columns
+            if str(a.get("name", "")).lower() in columns
+        ]
+
+
 def known_fact_columns(info: TableInfo | None) -> list[str]:
     """The fact's columns when they are fully known (its native SQL's select list), else []."""
     if info is None:
         return []
-    from .mquery_parser import extract_native_query_sql
-
     m_text = info.raw_transpiled_sql or ""
     if _RESHAPING_M_STEP.search(m_text):
         return []  # Power Query adds or renames columns after the native query

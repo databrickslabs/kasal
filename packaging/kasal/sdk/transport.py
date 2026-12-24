@@ -363,6 +363,24 @@ def _private_files() -> Iterator[None]:
         os.umask(before)
 
 
+def _prepare_data_directory(data_dir: Path) -> tuple[Path, Path, Path]:
+    """Make the data directory ready for a run; return it with its database and logs.
+
+    Blocking file calls: run it in a worker thread, not on the event loop.
+    """
+    given = Path(data_dir).expanduser().absolute()
+    data_dir = _data_directory(given)
+    database = data_dir / KASAL_DATABASE
+    logs = data_dir / "logs"
+    logs.mkdir(exist_ok=True, mode=_PRIVATE_DIR)  # made by this run, in its folder
+    if database.is_file():  # left by an earlier version, or copied in
+        try:
+            database.chmod(_PRIVATE_FILE)
+        except OSError:
+            pass
+    return data_dir, database, logs
+
+
 def _data_directory(path: Path) -> Path:
     """Create the data directory for its owner only, or accept one that is Kasal's.
 
@@ -542,20 +560,14 @@ async def local_app(
             directory, or this is the child process of a run (no main guard).
     """
     _refuse_run_child()
-    given = Path(data_dir).expanduser().absolute()
     extra = dict(extra_env or {})
     reserved = sorted(set(extra) & set(OWNED_ENV))
     if reserved:
         raise TransportError(f"extra_env may not set {', '.join(reserved)}")
-    data_dir = _data_directory(given)
-    database = data_dir / KASAL_DATABASE
-    logs = data_dir / "logs"
-    logs.mkdir(exist_ok=True, mode=_PRIVATE_DIR)  # made by this run, in its folder
-    if database.is_file():  # left by an earlier version, or copied in
-        try:
-            await asyncio.to_thread(database.chmod, _PRIVATE_FILE)
-        except OSError:
-            pass
+    # Filesystem work (stat, mkdir, chmod) stays off the event loop.
+    data_dir, database, logs = await asyncio.to_thread(
+        _prepare_data_directory, data_dir
+    )
     backend = app_dir()
     owned = {
         "DATABASE_TYPE": "sqlite",

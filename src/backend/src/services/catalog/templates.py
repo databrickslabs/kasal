@@ -2,11 +2,11 @@ import logging
 from typing import Any, List, Optional
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import is_system_admin
 from src.models.template import PromptTemplate
 from src.repositories.template_repository import TemplateRepository
 from src.schemas.template import PromptTemplateCreate, PromptTemplateUpdate
 from src.seeds.prompt_templates import DEFAULT_TEMPLATES
+from src.utils.permissions import is_system_admin
 from src.utils.user_context import GroupContext
 
 # Configure logging

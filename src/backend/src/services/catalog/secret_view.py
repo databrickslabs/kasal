@@ -17,7 +17,7 @@ from typing import Optional, Tuple, Type, TypeVar
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.permissions import get_effective_role
+from src.utils.permissions import get_effective_role
 from src.utils.sensitive_data_utils import mask_sensitive_strings
 from src.utils.user_context import GroupContext
 

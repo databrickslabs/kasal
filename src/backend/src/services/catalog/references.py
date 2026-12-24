@@ -10,30 +10,16 @@ Lookups go through the owning services' ``get_with_group_check``, so an id
 from another workspace reads as missing rather than leaking that it exists.
 """
 
-from typing import Iterable, List, Optional
+from typing import Iterable, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import UnprocessableEntityError
+from src.services.catalog.agent_refs import distinct_ids, require_agents
+from src.services.catalog.tasks import TaskService
 from src.utils.user_context import GroupContext
 
-
-async def require_agents(
-    session: AsyncSession,
-    agent_ids: Iterable[Optional[str]],
-    group_context: Optional[GroupContext],
-) -> None:
-    """Raise 422 unless every non-empty id is an agent in the workspace."""
-    from src.services.catalog.agents import AgentService
-
-    service = AgentService(session)
-    missing = [
-        agent_id
-        for agent_id in _distinct(agent_ids)
-        if await service.get_with_group_check(agent_id, group_context) is None
-    ]
-    if missing:
-        raise UnprocessableEntityError(detail=f"Unknown agent id(s): {missing}")
+__all__ = ["require_agents", "require_tasks"]
 
 
 async def require_tasks(
@@ -42,22 +28,11 @@ async def require_tasks(
     group_context: Optional[GroupContext],
 ) -> None:
     """Raise 422 unless every non-empty id is a task in the workspace."""
-    from src.services.catalog.tasks import TaskService
-
     service = TaskService(session)
     missing = [
         task_id
-        for task_id in _distinct(task_ids)
+        for task_id in distinct_ids(task_ids)
         if await service.get_with_group_check(task_id, group_context) is None
     ]
     if missing:
         raise UnprocessableEntityError(detail=f"Unknown task id(s): {missing}")
-
-
-def _distinct(ids: Iterable[Optional[str]]) -> List[str]:
-    seen: List[str] = []
-    for value in ids:
-        text = str(value) if value is not None else ""
-        if text and text not in seen:
-            seen.append(text)
-    return seen

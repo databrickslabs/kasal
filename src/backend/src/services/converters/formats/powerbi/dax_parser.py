@@ -11,48 +11,14 @@ This module handles:
 - Advanced parsing for transpilation support
 """
 
-import json
 import logging
 import re
-from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from .dax_to_sql import DaxToSqlTranspiler
+from .dax_token import DaxToken
+
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class DaxToken:
-    """
-    Represents a single token in a DAX expression.
-
-    Attributes:
-        type: Token type (operator, column, function, etc.)
-        value: Token value
-        group: Group number for nested expressions
-        parent_group: Parent group number
-        sequence: Position in token sequence
-        group_type: Type of group (comparison, function, etc.)
-    """
-
-    type: str
-    value: str
-    group: int = 0
-    parent_group: int = 0
-    sequence: int = 0
-    group_type: str = ""
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary for serialization."""
-        return asdict(self)
-
-    def to_json(self) -> str:
-        """Convert to JSON string."""
-        return json.dumps(self.to_dict())
-
-    @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "DaxToken":
-        """Create token from dictionary."""
-        return cls(**data)
 
 
 class DAXExpressionParser:
@@ -90,9 +56,6 @@ class DAXExpressionParser:
     def __init__(self) -> None:
         """Initialize parser with transpilation engine."""
         self.logger = logging.getLogger(__name__)
-        # Lazy import to avoid circular dependency
-        from .dax_to_sql import DaxToSqlTranspiler
-
         self.transpilation_engine = DaxToSqlTranspiler()
 
     def parse(self, expression: str) -> Dict[str, Any]:

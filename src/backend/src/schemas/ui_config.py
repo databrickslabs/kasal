@@ -30,7 +30,7 @@ class UIConfigBase(BaseModel):
     @field_validator("settings_json")
     @classmethod
     def _valid_overrides(cls, value: Optional[str]) -> Optional[str]:
-        from src.services.a2ui.settings import validate_overrides
+        from src.services.a2ui.overrides import validate_overrides
 
         return validate_overrides(value)
 

@@ -16,12 +16,12 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from src.api.database_management_router import router
-from src.core.databricks_app import LakebaseAppResource
 from src.core.exceptions import BadRequestError, KasalError
 from src.dependencies.admin_auth import get_system_admin_user
 from src.dependencies.providers import get_group_context, get_local_db
 from src.services.databricks.lakebase.schema import LakebaseSchemaService
 from src.services.databricks.lakebase.service import LakebaseService
+from src.utils.databricks_app import LakebaseAppResource
 
 _RESOURCE = LakebaseAppResource(
     "instance.example.com", "databricks_postgres", "app-sp", 5432, "lakebase"

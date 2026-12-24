@@ -13,7 +13,6 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.prompt_optimization import (
     BuiltinJudgeInfo,
@@ -29,6 +28,7 @@ from src.schemas.prompt_optimization import (
 )
 from src.services.prompt_optimization.builtin_judges import catalog as builtin_catalog
 from src.services.prompt_optimization.service import PromptOptimizationService
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

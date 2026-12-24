@@ -1,6 +1,6 @@
 """Serializable results and metadata lint for a finished pipeline run.
 
-``build_results`` assembles the dict ``MetricViewPipeline.get_results`` returns:
+``build_results`` assembles the dict ``PipelinePort.get_results`` returns:
 per-table specs with their measures, the business-coverage summary, the lint
 findings and the migration report.
 """
@@ -17,12 +17,12 @@ from .translation_source import translation_source
 from .unplaced_measures import unplaced_items
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 logger = logging.getLogger(__name__)
 
 
-def build_results(pipeline: MetricViewPipeline) -> dict:
+def build_results(pipeline: PipelinePort) -> dict:
     """Return pipeline results as a serializable dict."""
     """Return pipeline results as a serializable dict."""
     from .recovery_recommender import draft_source_view as _draft_source_view
@@ -32,9 +32,11 @@ def build_results(pipeline: MetricViewPipeline) -> dict:
     # — used to recommend an EXISTS-precompute recovery (Gap 4) instead of a
     # generic decline.
     _m2n_tables: set[str] = set()
-    for _r in pipeline._limitations.get("m2n_relationships", []) or []:
-        _m2n_tables.add(_r.get("from_table", ""))
-        _m2n_tables.add(_r.get("to_table", ""))
+    m2n_rows = pipeline._limitations.get("m2n_relationships")
+    for _r in m2n_rows if isinstance(m2n_rows, list) else []:
+        if isinstance(_r, dict):
+            _m2n_tables.add(_r.get("from_table", ""))
+            _m2n_tables.add(_r.get("to_table", ""))
     _m2n_tables.discard("")
     results: dict = {
         "specs": {},

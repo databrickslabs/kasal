@@ -4,6 +4,9 @@ Steps are imported by name into this module so a test can
 ``patch.multiple("src.db.self_heal.runner", …)`` the ones it wants to observe.
 """
 
+from collections.abc import Awaitable, Callable
+
+from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.db.self_heal.columns import (
@@ -61,7 +64,7 @@ from src.db.self_heal.vectors import _ensure_pgvector_embedding_columns
 
 
 async def run_schema_self_heal(
-    conn: AsyncConnection, *, record: bool = True
+    conn: AsyncConnection, *, metadata: MetaData, record: bool = True
 ) -> tuple[HealGap, ...]:
     """Create missing tables and add missing columns on an existing DB.
 
@@ -94,6 +97,10 @@ async def run_schema_self_heal(
     ``GET /health/db``; they never stop startup. Pass ``record=False`` when
     healing a database the app does not run on yet (a migration target), so its
     result does not stand in for the active database's.
+
+    ``metadata`` is the models' ``Base.metadata`` (``src.models.all_models``),
+    passed in by the caller: ``db`` sits beside ``models`` and does not import
+    them.
     """
     with heal_pass(conn, record=record) as gaps:
         # Each installation owns the tables in its own schema
@@ -117,7 +124,7 @@ async def run_schema_self_heal(
 
         steps: tuple[Step, ...] = (
             _ensure_decision_config_table,
-            _drop_decision_config_group_fk,
+            _with_metadata(_drop_decision_config_group_fk, metadata),
             _ensure_documentation_embeddings_columns,
             _ensure_knowledge_embeddings_table,
             _ensure_databricks_config_columns,
@@ -155,7 +162,7 @@ async def run_schema_self_heal(
             _ensure_modelconfig_columns,
             # After every table step, so a vector table created on this pass
             # (workflow_recipes, knowledge_embeddings) gets its column too.
-            _ensure_pgvector_embedding_columns,
+            _with_metadata(_ensure_pgvector_embedding_columns, metadata),
             _ensure_hot_polling_indexes,
             _heal_personal_group_names,
             _assign_personal_workspace_ids,
@@ -166,6 +173,19 @@ async def run_schema_self_heal(
         for step in steps:
             await _run_self_heal_step(conn, step)
     return tuple(gaps)
+
+
+def _with_metadata(
+    step: Callable[[AsyncConnection, MetaData], Awaitable[None]], metadata: MetaData
+) -> Step:
+    """``step`` with the models' metadata bound, under the step's own name so the
+    heal report and ``GET /health/db`` still name the step that failed."""
+
+    async def bound(conn: AsyncConnection) -> None:
+        await step(conn, metadata)
+
+    bound.__name__ = getattr(step, "__name__", "step")
+    return bound
 
 
 async def _run_self_heal_step(conn: AsyncConnection, step: Step) -> bool:

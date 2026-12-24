@@ -12,8 +12,9 @@ from typing import Any
 import httpx
 import pytest
 
-from kasal.sdk.client import ImportedCrew, KasalClient, KasalError
+from kasal.sdk.client import ImportedCrew, KasalClient
 from kasal.sdk.definitions import Definition, DefinitionError
+from kasal.sdk.errors import KasalError
 from kasal.sdk.import_rows import (
     AGENT_NOT_CLEARABLE,
     AGENT_UPDATE_DEFAULTS,

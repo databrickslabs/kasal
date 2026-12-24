@@ -51,9 +51,9 @@ class ExecutionTraceService:
         self.repository = ExecutionTraceRepository(session)
         # Runs are ExecutionService's domain — traces only READ them to authorize
         # access and to resolve a run id.
-        from src.services.execution.service import ExecutionService
+        from src.services.execution.run_records import RunRecordService
 
-        self.execution_service = ExecutionService(
+        self.execution_service = RunRecordService(
             auth_session if auth_session is not None else session
         )
 

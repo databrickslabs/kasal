@@ -15,7 +15,7 @@ than the runtime wrote.
 
 We pin an **absolute** root *outside* the source tree so the writer and the
 browser always agree. Local dev: ``~/.kasal/memory``. Inside Databricks Apps the
-default is app-relative (``core.databricks_app.apps_data_dir``) — and a warning
+default is app-relative (``utils.databricks_app.apps_data_dir``) — and a warning
 is logged, because that filesystem does not survive a redeploy: configure the
 Lakebase memory backend there. ``KASAL_MEMORY_DIR`` overrides both.
 
@@ -30,7 +30,7 @@ import os
 import re
 from pathlib import Path
 
-from src.core.databricks_app import apps_data_dir
+from src.utils.databricks_app import apps_data_dir
 
 # Default root when KASAL_MEMORY_DIR is unset. Outside the backend source tree
 # and writable on Linux; set KASAL_MEMORY_DIR to your data folder in production.

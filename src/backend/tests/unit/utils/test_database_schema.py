@@ -13,7 +13,7 @@ import hashlib
 
 import pytest
 
-from src.core import databricks_app as app
+from src.utils import databricks_app as app
 
 _APP = {
     "DATABRICKS_APP_NAME": "kasal",

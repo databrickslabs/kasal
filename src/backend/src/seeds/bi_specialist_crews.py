@@ -998,25 +998,32 @@ async def seed() -> None:
 
             from sqlalchemy import select as _select
 
-            for _tool_id in BI_TOOLS:
-                _exists = await session.execute(
-                    _select(GroupTool).where(
-                        GroupTool.tool_id == _tool_id,
-                        GroupTool.group_id == BI_GROUP_ID,
-                    )
-                )
-                if not _exists.scalar_one_or_none():
-                    session.add(
-                        GroupTool(
-                            tool_id=_tool_id,
-                            group_id=BI_GROUP_ID,
-                            enabled=True,
-                            config={},
-                            credentials_status="unknown",
-                            created_at=_dt.utcnow(),
-                            updated_at=_dt.utcnow(),
+            # One read for every required tool, not one per tool.
+            existing_tool_ids = set(
+                (
+                    await session.execute(
+                        _select(GroupTool.tool_id).where(
+                            GroupTool.tool_id.in_(BI_TOOLS),
+                            GroupTool.group_id == BI_GROUP_ID,
                         )
                     )
+                ).scalars()
+            )
+            for _tool_id in BI_TOOLS:
+                if _tool_id in existing_tool_ids:
+                    continue
+                session.add(
+                    GroupTool(
+                        tool_id=_tool_id,
+                        group_id=BI_GROUP_ID,
+                        enabled=True,
+                        config={},
+                        credentials_status="unknown",
+                        created_at=_dt.utcnow(),
+                        updated_at=_dt.utcnow(),
+                    )
+                )
+                existing_tool_ids.add(_tool_id)
 
             await session.commit()
             logger.info(

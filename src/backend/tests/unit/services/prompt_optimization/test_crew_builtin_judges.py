@@ -21,6 +21,7 @@ import pytest
 from src.schemas.prompt_optimization import CrewOptimizationRequest
 from src.services.prompt_optimization import service as svc_module
 from src.services.prompt_optimization.builtin_judges import bridge
+from src.services.prompt_optimization.gepa import candidate_run as gepa_candidate_run
 from src.services.prompt_optimization.gepa import reflection as gepa_reflection
 from src.services.prompt_optimization.labels.review import ReviewHarvest
 from src.services.prompt_optimization.service import PromptOptimizationService
@@ -94,7 +95,7 @@ def _drive(real_scorers, builtin_judges, safety="yes"):
             setattr(
                 stack.modules["mlflow.genai.scorers"], name, getattr(real_scorers, name)
             )
-        with patch.object(gepa_reflection, "_sync_run_crew", run_crew):
+        with patch.object(gepa_candidate_run, "_sync_run_crew", run_crew):
             PromptOptimizationService._execute_crew_optimization_sync(
                 loop=MagicMock(),
                 baseline_doc=baseline_doc,

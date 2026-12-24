@@ -142,7 +142,7 @@ ORM entities, Pydantic schemas, and repository boundaries.
 
 - ORM entities live in `models/`; API contracts live in `schemas/`.
 - Repositories encapsulate SQL and external calls (Databricks APIs, Vector Search, MLflow).
-- `db/session.py` provides the async engine and session factory, SQLite WAL mode with lock retry and backoff, and SQL echo when `SQL_DEBUG=true`.
+- `db/engine_state.py` builds the async engine and session factory (re-exported by `db/session.py`, which owns routing), SQLite WAL mode with lock retry and backoff, and SQL echo when `SQL_DEBUG=true`.
 - `db/database_router.py` routes sessions to Lakebase when it is enabled.
 
 ### Auth, identity, and tenancy
@@ -152,7 +152,7 @@ User context, group isolation, and authorization controls.
 - Kasal does not authenticate users itself. A reverse proxy does, and `utils/request_identity.py` is the one place that reads the identity it forwards. Inside Databricks Apps only `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Access-Token` are trusted, and `UntrustedIdentityHeadersMiddleware` strips `X-Auth-Request-*` headers.
 - `get_group_context` (`dependencies/providers.py`) turns the identity into a `GroupContext`. A request without an identity gets 401.
 - For local development, `LOCAL_DEV_AUTH` (set by `run.sh`) injects a development identity through `LocalDevAuthMiddleware` in `main.py`.
-- Role checks live in `core/permissions.py`; admin-only routes use `dependencies/admin_auth.py`.
+- Role checks live in `utils/permissions.py`; admin-only routes use `dependencies/admin_auth.py`.
 
 For the full security model, see [Security](./SECURITY.md).
 

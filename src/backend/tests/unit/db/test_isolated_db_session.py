@@ -21,6 +21,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool, StaticPool
 
+from src.db import engine_state
+
 
 def _make_engine(tmp_path, name, poolclass):
     uri = f"sqlite+aiosqlite:///{tmp_path / name}"
@@ -134,8 +136,8 @@ async def test_get_isolated_db_session_uses_private_nullpool_engine_for_sqlite(
         sess_mod.settings, "DATABASE_URI", f"sqlite+aiosqlite:///{db_file}"
     )
     # Force a fresh isolated engine bound to the temp DB (module-level cache).
-    monkeypatch.setattr(sess_mod, "_isolated_sqlite_engine", None)
-    monkeypatch.setattr(sess_mod, "_isolated_sqlite_session_factory", None)
+    monkeypatch.setattr("src.db.engine_state._isolated_sqlite_engine", None)
+    monkeypatch.setattr("src.db.engine_state._isolated_sqlite_session_factory", None)
     # Ensure the factory does not believe Lakebase is active.
     monkeypatch.setattr(
         sess_mod.async_session_factory, "_is_lakebase", False, raising=False
@@ -159,7 +161,7 @@ async def test_get_isolated_db_session_uses_private_nullpool_engine_for_sqlite(
             # And it is usable.
             assert (await session.execute(text("SELECT 1"))).scalar() == 1
     finally:
-        iso = sess_mod._isolated_sqlite_engine
+        iso = engine_state._isolated_sqlite_engine
         if iso is not None:
             await iso.dispose()
 
@@ -195,8 +197,8 @@ async def test_get_isolated_db_session_routes_to_lakebase_when_enabled_but_not_s
         sess_mod.async_session_factory, "_is_lakebase", False, raising=False
     )
     # ...so we'd otherwise fall to the private SQLite engine. Prove we don't build it.
-    monkeypatch.setattr(sess_mod, "_isolated_sqlite_engine", None)
-    monkeypatch.setattr(sess_mod, "_isolated_sqlite_session_factory", None)
+    monkeypatch.setattr("src.db.engine_state._isolated_sqlite_engine", None)
+    monkeypatch.setattr("src.db.engine_state._isolated_sqlite_session_factory", None)
 
     # ...but Lakebase IS enabled per the DB config (the signal reads key off).
     async def _enabled():
@@ -224,4 +226,4 @@ async def test_get_isolated_db_session_routes_to_lakebase_when_enabled_but_not_s
     # Used the instance_name from config, matching get_smart_db_session's read path.
     assert captured["instance_name"] == "kasal-test-instance"
     # The private local-SQLite engine must NOT have been built for a Lakebase write.
-    assert sess_mod._isolated_sqlite_engine is None
+    assert engine_state._isolated_sqlite_engine is None

@@ -10,13 +10,13 @@ from typing import Any, Dict, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.databricks_app import database_schema
 from src.core.logger import LoggerManager
 from src.db.lakebase_session import get_lakebase_session
 
 # Table names are interpolated into DDL here, and the initialize-tables route
 # takes them from a raw request body: every method validates at the sink.
 from src.services.memory.storage.lakebase_graph import validate_table_name
+from src.utils.databricks_app import database_schema
 
 logger = LoggerManager.get_instance().system
 

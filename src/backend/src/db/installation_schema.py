@@ -8,7 +8,7 @@ created, its schema repair failed with ``must be owner of table`` and startup
 exited.
 
 By default the apps on a database share the schema ``kasal_shared`` by acting
-as one NOLOGIN owner role (:func:`choose_owner_role`, ``core/databricks_app.py``):
+as one NOLOGIN owner role (:func:`choose_owner_role`, ``utils/databricks_app.py``):
 every connection runs ``SET ROLE`` to it (:func:`act_as`), so all of them own,
 and can alter, the same objects. That needs the role to exist and each app's
 role to be a member WITH SET; ``src/deploy.py`` (or an administrator) sets that
@@ -18,7 +18,7 @@ create": CREATE on the database. When it later becomes a member it hands what
 it owns to the role (:func:`hand_over_to`), so it keeps its data.
 
 With sharing switched off an installation builds in a schema of its own
-(``core/databricks_app.py`` names it), where it owns everything it creates.
+(``utils/databricks_app.py`` names it), where it owns everything it creates.
 """
 
 from __future__ import annotations
@@ -26,11 +26,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
-from sqlalchemy import text
+from sqlalchemy import MetaData, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from src.core.databricks_app import (
+from src.utils.databricks_app import (
     DEFAULT_OWNER_ROLE,
     LEGACY_DATABASE_SCHEMA,
     PGVECTOR_HOME,
@@ -177,7 +177,7 @@ async def ensure_pgvector(conn: AsyncConnection) -> str:
 
 
 def set_role_statement(role: str) -> str:
-    """``SET ROLE`` for a checked identifier (``core/databricks_app.py``)."""
+    """``SET ROLE`` for a checked identifier (``utils/databricks_app.py``)."""
     return f'SET ROLE "{role}"'
 
 
@@ -437,7 +437,7 @@ async def _comment(conn: AsyncConnection, schema: str) -> None:
 async def prepare_installation_schema(conn: AsyncConnection, schema: str) -> None:
     """Create ``schema`` if needed, and make sure this role can build in it.
 
-    ``schema`` is a checked identifier (``core/databricks_app.py``), so it is
+    ``schema`` is a checked identifier (``utils/databricks_app.py``), so it is
     safe to put in the statement. Raises :class:`InstallationSchemaError` with
     the fix when the role may not create schemas, or when the schema belongs to
     a role whose tables this one cannot alter.
@@ -494,16 +494,16 @@ async def prepare_installation_schema(conn: AsyncConnection, schema: str) -> Non
 
 
 async def initialize_installation_tables(
-    conn: AsyncConnection, schema: str
+    conn: AsyncConnection, schema: str, metadata: MetaData
 ) -> tuple[HealGap, ...]:
     """Startup's table work for one installation, in the caller's transaction.
 
     The connection's search path must start with ``schema``
     (:func:`search_path_setting`): the schema repair emits unqualified DDL.
-    Returns the repair steps that did not apply.
+    ``metadata`` is the models' ``Base.metadata``, passed in because ``db`` does
+    not import the models. Returns the repair steps that did not apply.
     """
-    from src.db.session import run_schema_self_heal
-    from src.models.all_models import Base
+    from src.db.self_heal import run_schema_self_heal
 
     # Replicas of one installation start together: one at a time builds the
     # schema. Held until the caller's transaction ends.
@@ -515,8 +515,8 @@ async def initialize_installation_tables(
     # treats a same-named table visible further down the search path (public,
     # where older releases kept theirs) as already there and skips its own.
     await conn.run_sync(
-        lambda sync: Base.metadata.create_all(
+        lambda sync: metadata.create_all(
             sync.execution_options(schema_translate_map={None: schema})
         )
     )
-    return await run_schema_self_heal(conn)
+    return await run_schema_self_heal(conn, metadata=metadata)

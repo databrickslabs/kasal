@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Request
 
 from src.core.exceptions import ForbiddenError, KasalError, NotFoundError
-from src.core.permissions import is_workspace_admin
 from src.dependencies.providers import GroupContextDep, require_group_id
 from src.schemas.memory_backend import (
     MemoryBackendConfig,
@@ -23,6 +22,7 @@ from src.schemas.memory_backend import (
     MemoryBackendType,
     MemoryBackendUpdate,
 )
+from src.utils.permissions import is_workspace_admin
 
 from .dependencies import MemoryBackendServiceDep, logger
 

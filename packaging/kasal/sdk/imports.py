@@ -58,15 +58,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from kasal.sdk.client import (
-    ExistsError,
-    ImportedCrew,
-    KasalClient,
-    KasalError,
-    _id_of,
-    _object,
-    _rows,
-)
+from kasal.sdk.answers import ImportedCrew, Requester, _id_of, _object, _rows
+from kasal.sdk.errors import ExistsError, KasalError
 from kasal.sdk.import_rows import (
     _AGENT_CLEARED_WITH_NULL,
     _CREW_COPIED,
@@ -159,7 +152,7 @@ def named(
 class _CrewImport:
     """One crew import: which row holds each node, and what was created for it."""
 
-    def __init__(self, client: KasalClient, raw: Mapping[str, Any]) -> None:
+    def __init__(self, client: Requester, raw: Mapping[str, Any]) -> None:
         self.client = client
         self.nodes: list[dict[str, Any]] = [dict(n) for n in raw.get("nodes") or []]
         self.edges: list[dict[str, Any]] = [dict(e) for e in raw.get("edges") or []]
@@ -496,7 +489,7 @@ def _other_crews(
 
 
 async def import_crew(
-    client: KasalClient, defn: "Definition", *, replace: bool = True
+    client: Requester, defn: "Definition", *, replace: bool = True
 ) -> ImportedCrew:
     """Save the crew with agent and task rows of its own; update it when it exists.
 

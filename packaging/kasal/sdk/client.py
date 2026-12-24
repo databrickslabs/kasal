@@ -28,6 +28,13 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Sequence
 
 import httpx
 
+from kasal.sdk.answers import ImportedCrew, _id_of, _object, _rows
+from kasal.sdk.errors import ApprovalRequired
+from kasal.sdk.errors import ExistsError as ExistsError  # raised by import_*
+from kasal.sdk.errors import KasalError
+from kasal.sdk.flow_imports import import_flow
+from kasal.sdk.imports import import_crew, named
+
 if TYPE_CHECKING:  # the client reads .kind/.name/.raw only; no import at runtime
     from kasal.sdk.definitions import Definition
 
@@ -60,88 +67,6 @@ MAX_UNSEEN_GATE_POLLS = 15
 _DECIDED_ELSEWHERE = frozenset({404, 409, 410})
 
 Sleep = Callable[[float], Awaitable[None]]
-
-
-class KasalError(RuntimeError):
-    """A request to Kasal failed.
-
-    ``status_code`` is the HTTP status, or None when no response arrived (the
-    server could not be reached) or the failure is the client's own finding
-    (a flow that names a crew nobody imported).
-    """
-
-    def __init__(
-        self,
-        status_code: int | None,
-        detail: str,
-        *,
-        retry_after: float | None = None,
-    ) -> None:
-        self.status_code = status_code
-        self.detail = detail
-        #: Seconds the server asked to wait before trying again (429 / 503).
-        self.retry_after = retry_after
-        prefix = f"Kasal answered {status_code}" if status_code else "Kasal"
-        super().__init__(f"{prefix}: {detail}")
-
-
-class ExistsError(KasalError):
-    """A crew or flow of this name exists and the import may not replace it.
-
-    Nothing was changed on the server. ``kind`` is ``"crew"`` or ``"flow"``.
-    """
-
-    def __init__(self, kind: str, name: str, existing_id: str) -> None:
-        self.kind = kind
-        self.name = name
-        self.existing_id = existing_id
-        super().__init__(
-            409,
-            f"a {kind} named {name!r} already exists on this server "
-            f"(id {existing_id}) and replacing it was not allowed",
-        )
-
-
-class ApprovalRequired(KasalError):
-    """A flow stopped at a human-approval gate and nobody may approve it here.
-
-    The run is still waiting on the server: approve it in the UI, or run again
-    with approval switched on.
-    """
-
-    def __init__(
-        self,
-        execution_id: str,
-        approval_ids: Sequence[int],
-        detail: str | None = None,
-    ) -> None:
-        self.execution_id = execution_id
-        self.approval_ids = tuple(approval_ids)
-        super().__init__(
-            None,
-            detail
-            or f"run {execution_id} is waiting for a human approval "
-            f"(approval {', '.join(str(a) for a in self.approval_ids) or 'unknown'})",
-        )
-
-
-@dataclass(frozen=True)
-class ImportedCrew:
-    """A crew file as it now exists on the server.
-
-    ``agent_ids`` and ``task_ids`` map every way the file names a row (the
-    node id, the id without its ``agent-``/``task-`` prefix, ``data.agentId``
-    / ``data.taskId``) to the id of the row that now holds it. ``task_names``
-    maps a task's name to that id: a flow file often names a crew's tasks by
-    ids of the installation it was drawn in, and the name is then the only link.
-    """
-
-    crew_id: str
-    name: str
-    agent_ids: dict[str, str]
-    task_ids: dict[str, str]
-    source_id: str
-    task_names: dict[str, str] = field(default_factory=dict)
 
 
 def _detail(response: httpx.Response) -> str:
@@ -320,8 +245,6 @@ class KasalClient:
             KasalError: the server holds more than one crew (or flow) of a
                 name, so "the existing one" has no single meaning.
         """
-        from kasal.sdk.imports import named
-
         found: list[str] = []
         wanted = list(dict.fromkeys(name.strip() for name in crews if name.strip()))
         if wanted:
@@ -352,8 +275,6 @@ class KasalClient:
             ExistsError: a crew of this name exists and ``replace`` is False.
                 Nothing was changed.
         """
-        from kasal.sdk.imports import import_crew
-
         return await import_crew(self, defn, replace=replace)
 
     async def import_flow(
@@ -369,8 +290,6 @@ class KasalClient:
             ExistsError: a flow of this name exists and ``replace`` is False.
                 Nothing was changed.
         """
-        from kasal.sdk.flow_imports import import_flow
-
         return await import_flow(self, defn, crews, replace=replace)
 
     # ------------------------------------------------------------------ runs
@@ -700,32 +619,6 @@ def _append_new(
         rows.append(dict(row))
         added += 1
     return added
-
-
-def _object(answer: Any, what: str) -> dict[str, Any]:
-    """An answer that must be a JSON object; no answer is an empty object."""
-    if answer is None:
-        return {}
-    if not isinstance(answer, dict):
-        raise KasalError(None, f"{what}: the answer is not an object")
-    return answer
-
-
-def _rows(answer: Any, what: str) -> list[dict[str, Any]]:
-    """An answer that must be a JSON list of objects; no answer is an empty list."""
-    if answer is None:
-        return []
-    if not isinstance(answer, list) or not all(isinstance(row, dict) for row in answer):
-        raise KasalError(None, f"{what}: the answer is not a list of objects")
-    return answer
-
-
-def _id_of(answer: Any, what: str) -> str:
-    """The id an answer carries; an answer without one is a KasalError."""
-    identifier = answer.get("id") if isinstance(answer, dict) else None
-    if identifier is None or identifier == "":
-        raise KasalError(None, f"{what}: the answer names no id")
-    return str(identifier)
 
 
 def _tool_label(tool_id: str) -> str:

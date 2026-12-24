@@ -291,7 +291,7 @@ class TestSpSingleAuth:
         monkeypatch.delenv("DATABRICKS_CLIENT_SECRET", raising=False)
         monkeypatch.setenv("DATABRICKS_HOST", "https://dev.example.com")
         monkeypatch.setenv("DATABRICKS_TOKEN", "dev-pat")
-        monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: False)
+        monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: False)
         with sp_auth.pat_auth_env() as active:
             assert active is True
             assert sp_auth.current_credentials().token == "dev-pat"
@@ -299,7 +299,7 @@ class TestSpSingleAuth:
     def test_an_env_token_inside_apps_is_nobodys(self, monkeypatch):
         monkeypatch.delenv("DATABRICKS_CLIENT_ID", raising=False)
         monkeypatch.setenv("DATABRICKS_TOKEN", "leaked")
-        monkeypatch.setattr("src.core.databricks_app.is_databricks_app", lambda: True)
+        monkeypatch.setattr("src.utils.databricks_app.is_databricks_app", lambda: True)
         with sp_auth.pat_auth_env() as active:
             assert active is False
             assert sp_auth.current_credentials() is None

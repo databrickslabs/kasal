@@ -10,7 +10,7 @@ import re
 from collections import OrderedDict
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint, dax_llm_fallback
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
 from src.services.tools.metric_view_utils.dax_llm_batch_round import BatchRound
 from src.services.tools.metric_view_utils.llm_answer_checks import KnownNames
@@ -76,7 +76,7 @@ def _run(measures, endpoint, measure_dax=None, base_names=("base_sales",)):
     dax_map = {m.original_name: m.dax_expression for m in measures}
     dax_map.update(measure_dax or {})
     with (
-        patch.object(dax_llm_fallback, "_call_llm", endpoint),
+        patch.object(dax_llm_endpoint, "call_llm", endpoint),
         patch.object(dax_llm_fallback, "_dax_llm_batch_size", lambda: 12),
     ):
         asyncio.run(

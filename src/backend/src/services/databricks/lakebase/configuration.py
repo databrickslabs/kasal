@@ -3,8 +3,8 @@
 import logging
 from typing import Any, Dict
 
-from src.core.databricks_app import LakebaseAppResource
 from src.repositories.database_config_repository import DatabaseConfigRepository
+from src.utils.databricks_app import LakebaseAppResource
 
 logger = logging.getLogger(__name__)
 

@@ -210,7 +210,7 @@ class TestAsyncSeeding:
 
         # Mock query result - no existing schema
         mock_result = MagicMock()
-        mock_result.scalars.return_value.first.return_value = None
+        mock_result.scalars.return_value.all.return_value = []
         mock_session.execute.return_value = mock_result
 
         # Mock Schema model creation
@@ -243,9 +243,10 @@ class TestAsyncSeeding:
         mock_context.__aexit__ = AsyncMock(return_value=None)
         mock_session_factory.return_value = mock_context
 
-        # Mock query result - schema exists
+        # Mock query result - schema exists (read in one batched query by name)
+        mock_schema_model.name = sample_schema_data["name"]
         mock_result = MagicMock()
-        mock_result.scalars.return_value.first.return_value = mock_schema_model
+        mock_result.scalars.return_value.all.return_value = [mock_schema_model]
         mock_session.execute.return_value = mock_result
 
         # Patch SAMPLE_SCHEMAS with our test data
@@ -255,7 +256,8 @@ class TestAsyncSeeding:
         # Verify schema was updated (not added)
         assert mock_schema_model.description == sample_schema_data["description"]
         assert mock_schema_model.schema_type == sample_schema_data["schema_type"]
-        mock_session.add.assert_not_called()
+        # The only add is re-attaching the row that was read; no new Schema.
+        mock_session.add.assert_called_once_with(mock_schema_model)
         mock_session.commit.assert_called()
 
     @pytest.mark.asyncio
@@ -399,3 +401,33 @@ class TestSchemaCount:
             assert (
                 len(schema["description"]) > 10
             ), f"Schema '{schema['name']}' description too short"
+
+
+@pytest.mark.asyncio
+@patch("src.seeds.schemas.async_session_factory")
+async def test_seed_async_reads_all_existing_schemas_in_one_query(mock_session_factory):
+    """Existing schemas are read in ONE query for every name, not one per schema."""
+    mock_session = AsyncMock()
+    mock_context = AsyncMock()
+    mock_context.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_context.__aexit__ = AsyncMock(return_value=None)
+    mock_session_factory.return_value = mock_context
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    mock_session.execute.return_value = mock_result
+
+    samples = [
+        {
+            "name": f"s{i}",
+            "description": "d",
+            "schema_type": "t",
+            "schema_definition": {},
+        }
+        for i in range(3)
+    ]
+    with patch("src.seeds.schemas.SAMPLE_SCHEMAS", samples):
+        await seed_async()
+
+    # One batched read for all names; each new schema is written in its own session.
+    assert mock_session.execute.await_count == 1
+    assert mock_session.add.call_count == len(samples)

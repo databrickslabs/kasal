@@ -9,8 +9,9 @@ from typing import Any
 import httpx
 import pytest
 
-from kasal.sdk.client import ExistsError, ImportedCrew, KasalClient, KasalError
+from kasal.sdk.client import ImportedCrew, KasalClient
 from kasal.sdk.definitions import Definition, DefinitionError, load_definition
+from kasal.sdk.errors import ExistsError, KasalError
 from kasal.sdk.flow_imports import _repointed
 from kasal.sdk.imports import _agent_body, _task_body
 from tests.unit.packaging.fake_kasal import FakeKasal

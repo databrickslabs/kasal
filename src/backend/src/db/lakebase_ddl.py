@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from src.core.databricks_app import database_role
+from src.utils.databricks_app import database_role
 
 logger = logging.getLogger("src.services.databricks.lakebase.superuser")
 

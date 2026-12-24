@@ -14,7 +14,7 @@ import json
 import re
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint, dax_llm_fallback
 from src.services.tools.metric_view_utils.dax_llm_approximation import (
     APPROXIMATION_MODE,
     eligible,
@@ -112,7 +112,7 @@ def _run(config):
         config=config,
         llm_config={"use_llm_fallback": True},
     )
-    with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+    with patch.object(dax_llm_endpoint, "call_llm", endpoint):
         spec = pipeline.run()["Sales"]
     by_name = {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}
     return by_name, endpoint, spec, pipeline
@@ -236,7 +236,7 @@ def _allselected_run(config):
         config=config,
         llm_config={"use_llm_fallback": True},
     )
-    with patch.object(dax_llm_fallback, "_call_llm", _reads_the_base):
+    with patch.object(dax_llm_endpoint, "call_llm", _reads_the_base):
         spec = pipeline.run()["Sales"]
     return {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}
 

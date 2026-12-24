@@ -22,6 +22,9 @@ from collections.abc import Mapping
 
 import yaml
 
+from src.services.tools.metric_view_deployer_utils.reconciliation_output import (
+    as_output,
+)
 from src.services.tools.metric_view_utils.raw_fields import as_list, as_map
 from src.services.tools.metric_view_utils.reconciliation.review_list import (
     DEFAULT_BAR_PCT,
@@ -130,11 +133,9 @@ def flag_unreconciled(
     yaml_specs: Mapping[str, object], ucmv_output: object, enabled: object
 ) -> dict[str, object]:
     """The specs to deploy: unchanged unless ``enabled``, then with the notes added."""
-    from .reconciliation_gate import _as_output
-
     if not enabled or str(enabled).lower() in ("false", "0", "no"):
         return dict(yaml_specs)
-    output = _as_output(ucmv_output)
+    output = as_output(ucmv_output)
     bar = output.get("review_bar_pct")
     flags = measure_flags(
         {**output, "yaml": dict(yaml_specs)},

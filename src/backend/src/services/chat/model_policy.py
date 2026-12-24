@@ -1,6 +1,6 @@
 """Intent classification model policy, including installation resource defaults."""
 
-from src.core.databricks_app import DatabricksAppInstallation
+from src.utils.databricks_app import DatabricksAppInstallation
 
 # Fast-model fallback chain for intent detection. Intent is a 6-way
 # classification emitting fixed JSON — it wants small, fast, reliable instruct

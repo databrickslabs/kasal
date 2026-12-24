@@ -8,73 +8,31 @@ They replaced the A2UI_* environment variables, which a Databricks App never set
 ``a2ui_enabled`` is deliberately NOT overridable: the system switch is a kill
 switch (off means off everywhere), and each workspace already has its own on/off
 (``ui_config.enabled``).
+
+The pure rules live in ``overrides.py``; this module adds the one lookup that
+reads a workspace's config (:func:`for_group`) and re-exports the rules so the
+names stay importable from here.
 """
 
-import json
 import logging
 from typing import Any, Dict, Optional
 
-from src.services.settings import engine_settings
+from src.services.a2ui.overrides import (
+    OVERRIDABLE,
+    effective,
+    system_defaults,
+    validate_overrides,
+)
 
 logger = logging.getLogger(__name__)
 
-OVERRIDABLE = (
-    "a2ui_early",
-    "a2ui_streaming",
-    "a2ui_stream_interval_ms",
-    "a2ui_compose_retries",
-    "a2ui_compose_timeout",
-)
-
-
-def _parse(raw: Optional[str]) -> Dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def validate_overrides(raw: Optional[str]) -> Optional[str]:
-    """Reject unknown keys and out-of-range values; ``None``/``""``/``{}`` clear."""
-    if raw is None or raw.strip() in ("", "{}"):
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        raise ValueError(f"settings_json is not valid JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ValueError("settings_json must be a JSON object")
-    for key, value in data.items():
-        if key not in OVERRIDABLE:
-            raise ValueError(f"'{key}' cannot be set per workspace")
-        spec = engine_settings.SETTINGS[key]
-        if isinstance(spec.default, bool) != isinstance(value, bool):
-            raise ValueError(f"'{key}' has the wrong type")
-        if engine_settings.parse(key, str(value)) is None:
-            raise ValueError(
-                f"'{key}' must be from {spec.minimum:g} to {spec.maximum:g}"
-            )
-    return json.dumps(data, sort_keys=True) if data else None
-
-
-def system_defaults() -> Dict[str, Any]:
-    """The system-wide values of every workspace-overridable setting."""
-    return {key: engine_settings.setting(key) for key in OVERRIDABLE}
-
-
-def effective(settings_json: Optional[str] = None) -> Dict[str, Any]:
-    """System defaults with this workspace's valid overrides applied."""
-    values = {key: engine_settings.setting(key) for key in OVERRIDABLE}
-    values["a2ui_enabled"] = engine_settings.setting("a2ui_enabled")
-    for key, value in _parse(settings_json).items():
-        if key in OVERRIDABLE:
-            parsed = engine_settings.parse(key, str(value))
-            if parsed is not None:
-                values[key] = parsed
-    return values
+__all__ = [
+    "OVERRIDABLE",
+    "effective",
+    "for_group",
+    "system_defaults",
+    "validate_overrides",
+]
 
 
 async def for_group(group_id: Optional[str]) -> Dict[str, Any]:

@@ -38,10 +38,12 @@ async def open_run(
     try:
         # Lazy: the execution service is a heavy module, and the callers are
         # capability packages that must stay importable without it.
-        from src.services.execution.service import ExecutionService
+        from src.services.execution.harness_choice import resolve_run_harness
+        from src.services.execution.run_records import RunRecordService
 
-        job_id = ExecutionService.create_execution_id()
-        await ExecutionService.create_run_record(
+        job_id = RunRecordService.create_execution_id()
+        harness = (await resolve_run_harness(session)).value
+        await RunRecordService.insert_run_record(
             session,
             job_id=job_id,
             run_name=run_name,
@@ -51,6 +53,7 @@ async def open_run(
             group_email=getattr(group_context, "group_email", None),
             status=ExecutionStatus.RUNNING.value,
             trigger_type=trigger_type,
+            harness=harness,
         )
         return job_id
     except Exception as exc:  # noqa: BLE001 — the answer must not depend on this

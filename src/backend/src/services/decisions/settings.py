@@ -18,6 +18,7 @@ from src.repositories.decision_config_repository import DecisionConfigRepository
 from src.schemas.decision_config import DecisionConfigResponse, DecisionConfigUpdate
 from src.services.decisions.connection import Connection
 from src.services.decisions.connection import current as current_connection
+from src.services.decisions.workspace_auth import workspace_credential
 from src.services.settings.api_keys import ApiKeysService
 from src.utils.encryption_utils import EncryptionUtils
 
@@ -69,8 +70,6 @@ class DecisionSettingsService:
         workspace host and bearer that resolve (OBO, PAT or service principal).
         """
         if connection.key_name is None:
-            from src.services.decisions.credentials import workspace_credential
-
             return await workspace_credential(self.group_id) is not None
         key = await self.api_keys.find_by_name(connection.key_name)
         return bool(key and key.encrypted_value)

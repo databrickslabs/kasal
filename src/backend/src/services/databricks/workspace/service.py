@@ -5,7 +5,6 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.databricks_app import DatabricksAppInstallation, LakebaseAppResource
 from src.core.exceptions import ForbiddenError, KasalError
 from src.models.databricks_config import DatabricksConfig
 from src.repositories.databricks_config_repository import DatabricksConfigRepository
@@ -17,6 +16,7 @@ from src.services.databricks.workspace.host_guard import (
     assert_host_is_configured_workspace,
     validate_stored_workspace_url,
 )
+from src.utils.databricks_app import DatabricksAppInstallation, LakebaseAppResource
 from src.utils.telemetry import KasalProduct, get_user_agent_header
 
 logger = logging.getLogger(__name__)

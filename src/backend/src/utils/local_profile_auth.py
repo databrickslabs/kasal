@@ -18,7 +18,8 @@ import threading
 from typing import TYPE_CHECKING, Dict, Optional
 
 from src.config.settings import settings
-from src.utils.credential_renewal import RenewalError, Renewer
+from src.utils.auth_context import Renewer
+from src.utils.credential_renewal import RenewalError
 
 if TYPE_CHECKING:
     from databricks.sdk.core import Config

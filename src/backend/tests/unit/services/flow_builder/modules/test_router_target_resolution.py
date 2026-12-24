@@ -350,7 +350,7 @@ async def test_selected_branch_waits_for_human(selected, approved):
             return_value=NS(send_gate_reached_notification=AsyncMock()),
         ),
         patch(
-            "src.services.execution.service.ExecutionService",
+            "src.services.execution.run_records.RunRecordService",
             return_value=NS(get_run_by_job_id=AsyncMock(return_value=None)),
         ),
     ):

@@ -30,15 +30,31 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Set
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-if TYPE_CHECKING:
-    from src.services.databricks.lakebase.service import LakebaseService
+from src.services.databricks.lakebase.connection import LakebaseConnectionService
 
 logger = logging.getLogger(__name__)
+
+
+class PreflightHost(Protocol):
+    """What :func:`preflight_via_service` needs: ``LakebaseService`` provides it.
+
+    Named here rather than imported, because ``LakebaseService`` imports this
+    module to run the preflight.
+    """
+
+    connection_service: LakebaseConnectionService
+
+    async def get_config(self) -> Mapping[str, object]: ...
+
+    async def get_instance(
+        self, instance_name: str
+    ) -> Optional[Mapping[str, object]]: ...
+
 
 STATUS_HEALTHY = "healthy"
 STATUS_ACTION_REQUIRED = "action_required"
@@ -226,20 +242,20 @@ async def run_lakebase_preflight(conn: AsyncConnection) -> Dict[str, Any]:
 
 
 async def preflight_via_service(
-    service: LakebaseService, instance_name: Optional[str] = None
+    service: PreflightHost, instance_name: Optional[str] = None
 ) -> Dict[str, Any]:
     """Build a Lakebase connection the way ``check_lakebase_tables`` does, then
     run the preflight against it. Never raises — returns ``status=error`` on any
     setup failure (instance not found, no endpoint, auth, …).
 
-    ``service`` is a ``LakebaseService`` (passed untyped to avoid an import
-    cycle); it supplies the config, instance lookup and connection helpers.
+    ``service`` (a ``LakebaseService``) supplies the config, instance lookup
+    and connection helpers.
     ``instance_name`` overrides the configured instance (used by test-connection,
     where the operator is trying an instance before saving it).
     """
     try:
         if not instance_name:
-            from src.core.databricks_app import lakebase_instance_from_config
+            from src.db.lakebase_instance import lakebase_instance_from_config
 
             config = await service.get_config()
             instance_name = lakebase_instance_from_config(config)
@@ -259,7 +275,7 @@ async def preflight_via_service(
                 "remediation": None,
             }
         endpoint = instance.get("read_write_dns")
-        if not endpoint:
+        if not isinstance(endpoint, str) or not endpoint:
             return {
                 "status": STATUS_ERROR,
                 "current_user": None,

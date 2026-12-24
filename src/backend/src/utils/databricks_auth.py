@@ -195,19 +195,16 @@ This pattern allows graceful fallback and clear error reporting.
 """
 
 import asyncio
-import contextlib
-import contextvars
 import hashlib
 import logging
 import os
 import time
-from typing import Any, AsyncIterator, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.config import Config
-from sqlalchemy.ext.asyncio import AsyncSession
 
 # Re-exported: callers and tests reach it as src.utils.databricks_auth.*
 from src.utils.auth_caches import (  # noqa: F401 - re-exported for callers
@@ -222,165 +219,18 @@ from src.utils.auth_caches import (  # noqa: F401 - re-exported for callers
     _pat_cache_put,
     invalidate_pat_cache,
 )
-from src.utils.credential_renewal import Renewer, service_principal_renewer
+from src.utils.auth_context import AuthContext, Renewer
+from src.utils.auth_resolution import (  # noqa: F401 - read by db.session and db.database_router
+    _RESOLVING_AUTH,
+)
+from src.utils.auth_store import AuthStoreNotRegistered, auth_store
+from src.utils.credential_renewal import service_principal_renewer
 from src.utils.databricks_mcp_cli import get_mcp_access_token
+from src.utils.run_credential import current_primed_credential, record_primed_credential
 
 logger = logging.getLogger(__name__)
 _OptStr = Optional[str]
-
-#: True while this task is already resolving auth, so a DB read made from INSIDE
-#: the auth path must not go back through the database router.
-#:
-#: The router cannot be used here: reaching Lakebase requires a credential, so
-#: ``get_smart_db_session()`` calls ``get_auth_context()`` to get one. Routing
-#: auth's own reads through it therefore closes a loop —
-#: ``get_auth_context → get_smart_db_session → get_auth_context`` — which the
-#: deployed app hit as::
-#:
-#:     [AUTH PAT] Error during PAT lookup: maximum recursion depth exceeded
-#:
-#: repeated thousands of times, taking every LLM call with it.
-#:
-#: A ContextVar, not a module flag: concurrent requests each resolve auth on their
-#: own task, and a shared bool would let one request's lookup silently disable
-#: routing for another's.
-_RESOLVING_AUTH: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
-    "kasal_resolving_auth", default=False
-)
-
-
-@contextlib.asynccontextmanager
-async def _auth_scoped_session() -> AsyncIterator[AsyncSession]:
-    """A session for a read made from inside the auth path.
-
-    Uses the router when it is safe (so a runtime ``/lakebase/enable`` is picked up
-    — that split is what made a configured Perplexity key read as absent), and the
-    raw factory when we are ALREADY resolving auth, where the router would recurse.
-
-    The bootstrap read is the correct one to serve locally anyway: the Lakebase
-    config row itself lives in the local database.
-
-    NOTE: ``db.session.routed_scoped_session`` now performs the identical
-    three-branch logic (request session / mid-auth snapshot / route), because the
-    ``_RESOLVING_AUTH`` guard moved into it when ``request_scoped_session`` was
-    deleted. This function is therefore redundant and should collapse into it —
-    left in place deliberately rather than folded in as a drive-by, since it has its
-    own test file and two architecture tests name it.
-    """
-    if _RESOLVING_AUTH.get():
-        from src.db.session import async_session_factory
-
-        async with async_session_factory() as session:
-            yield session
-        return
-
-    from src.db.database_router import get_smart_db_session
-
-    token = _RESOLVING_AUTH.set(True)
-    try:
-        # Not `async for ...: yield; break` — see routed_scoped_session.
-        async with contextlib.asynccontextmanager(get_smart_db_session)() as session:
-            yield session
-    finally:
-        _RESOLVING_AUTH.reset(token)
-
-
-class AuthContext:
-    """
-    Authentication context containing all auth artifacts for a request.
-    Provides token, headers, and environment management in a thread-safe manner.
-    """
-
-    def __init__(
-        self,
-        token: str,
-        workspace_url: str,
-        auth_method: str,  # "obo", "pat", "service_principal"
-        user_identity: Optional[str] = None,
-        renew: Optional[Renewer] = None,
-    ):
-        """
-        Initialize authentication context.
-
-        Args:
-            token: Authentication token (PAT or OAuth token)
-            workspace_url: Databricks workspace URL
-            auth_method: Authentication method used ("obo", "pat", "service_principal")
-            user_identity: Optional user identity (email or service principal ID)
-        """
-        self.token = token
-        self.workspace_url = workspace_url.rstrip("/")
-        if not self.workspace_url.startswith("https://"):
-            self.workspace_url = f"https://{self.workspace_url}"
-        self.auth_method = auth_method
-        self.user_identity = user_identity
-        # Asks for the token again on each use (CLI profile, SPN); None = static.
-        self.renew = renew
-
-    def get_headers(self) -> Dict[str, str]:
-        """
-        Get authentication headers for REST API calls.
-
-        Returns:
-            Dictionary with Authorization and Content-Type headers
-        """
-        return {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-        }
-
-    def get_mcp_headers(self, include_sse: bool = False) -> Dict[str, str]:
-        """
-        Get headers for MCP server calls with optional SSE headers.
-
-        Args:
-            include_sse: Whether to include Server-Sent Events headers
-
-        Returns:
-            Dictionary with MCP-appropriate headers
-        """
-        headers = self.get_headers()
-        if include_sse:
-            headers.update(
-                {
-                    "Accept": "text/event-stream",
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                }
-            )
-        return headers
-
-    def get_litellm_params(self) -> Dict[str, Optional[str]]:
-        """
-        Get parameters for liteLLM completion calls.
-        Use these parameters instead of environment variables to avoid race conditions.
-
-        Returns:
-            Dictionary with api_key and api_base for litellm.completion()
-        """
-        from src.utils.databricks_url_utils import DatabricksURLUtils
-
-        return {
-            "api_key": self.token,
-            "api_base": DatabricksURLUtils.construct_llm_base_url(self.workspace_url),
-        }
-
-    def get_workspace_client(self) -> WorkspaceClient:
-        """
-        Get WorkspaceClient using this auth context.
-
-        Returns:
-            Configured WorkspaceClient instance
-        """
-        # auth_type="pat" pins token auth explicitly: the SDK then ignores the
-        # OAuth SP variables that may also be in the env, so nothing has to be
-        # stripped from the process-global environment (issue #8).
-        return WorkspaceClient(
-            host=self.workspace_url, token=self.token, auth_type="pat"
-        )
-
-    def __repr__(self) -> str:
-        return f"AuthContext(method={self.auth_method}, user={self.user_identity or 'service'})"
+PRIME_TIMEOUT_SECONDS = 60.0
 
 
 class DatabricksAuth:
@@ -408,50 +258,38 @@ class DatabricksAuth:
             # First, check for OAuth environment variables (for service principal auth)
             self._check_oauth_environment()
 
-            # Try to load workspace host from database configuration
+            # Workspace host and AI Gateway toggle from the database, through the
+            # registered auth store. An unregistered store raises (fail-closed).
             try:
-                from src.services.databricks.workspace.service import DatabricksService
+                settings = await auth_store().workspace_settings()
+                if (
+                    settings is not None
+                    and settings.workspace_url
+                    and not self._workspace_host
+                ):
+                    self._workspace_host = settings.workspace_url.rstrip("/")
+                    if not self._workspace_host.startswith("https://"):
+                        self._workspace_host = f"https://{self._workspace_host}"
+                    logger.info(
+                        f"Loaded workspace host from database: {self._workspace_host}"
+                    )
 
-                # Router-aware WHERE SAFE — see _auth_scoped_session. Routing this
-                # unconditionally recursed, because the router needs auth to reach
-                # Lakebase.
-                async with _auth_scoped_session() as session:
-                    service = DatabricksService(session)
+                # Mirror the AI Gateway toggle into the environment so
+                # DatabricksURLUtils routes LLM/embedding traffic correctly
+                # (covers both the API server and the execution subprocess,
+                # which both reach this code path via get_auth_context()).
+                if settings is not None:
+                    from src.utils.databricks_url_utils import DatabricksURLUtils
 
-                    try:
-                        config = await service.get_databricks_config()
-                        if config and config.workspace_url and not self._workspace_host:
-                            self._workspace_host = config.workspace_url.rstrip("/")
-                            if not self._workspace_host.startswith("https://"):
-                                self._workspace_host = f"https://{self._workspace_host}"
-                            logger.info(
-                                f"Loaded workspace host from database: {self._workspace_host}"
-                            )
-
-                        # Mirror the AI Gateway toggle into the environment so
-                        # DatabricksURLUtils routes LLM/embedding traffic correctly
-                        # (covers both the API server and the execution subprocess,
-                        # which both reach this code path via get_auth_context()).
-                        if config is not None:
-                            from src.utils.databricks_url_utils import (
-                                DatabricksURLUtils,
-                            )
-
-                            gateway_on = bool(
-                                getattr(config, "ai_gateway_enabled", False)
-                            )
-                            os.environ[DatabricksURLUtils.AI_GATEWAY_ENV_VAR] = (
-                                "true" if gateway_on else "false"
-                            )
-                            logger.debug(
-                                f"AI Gateway routing {'enabled' if gateway_on else 'disabled'} from Databricks config"
-                            )
-
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to get databricks config from database: {e}"
-                        )
-
+                    gateway_on = settings.ai_gateway_enabled
+                    os.environ[DatabricksURLUtils.AI_GATEWAY_ENV_VAR] = (
+                        "true" if gateway_on else "false"
+                    )
+                    logger.debug(
+                        f"AI Gateway routing {'enabled' if gateway_on else 'disabled'} from Databricks config"
+                    )
+            except AuthStoreNotRegistered:
+                raise
             except Exception as e:
                 logger.warning(f"Could not load database configuration: {e}")
 
@@ -474,6 +312,8 @@ class DatabricksAuth:
             self._config_loaded = True
             return True
 
+        except AuthStoreNotRegistered:
+            raise
         except Exception as e:
             logger.error(f"Failed to load configuration: {e}")
             return False
@@ -565,6 +405,8 @@ class DatabricksAuth:
             # tokenless caller (memory sweep, MCP fallback) as this user.
             return await self._get_unified_auth_headers(mcp_server_url, user_token)
 
+        except AuthStoreNotRegistered:
+            raise
         except Exception as e:
             logger.error(f"Error getting auth headers: {e}")
             return None, str(e)
@@ -614,6 +456,8 @@ class DatabricksAuth:
             logger.debug("No authentication method available (tried OBO, PAT, SPN)")
             return None, "No Databricks authentication method available"
 
+        except AuthStoreNotRegistered:
+            raise
         except Exception as e:
             logger.error(f"Error in unified auth: {e}")
             return None, str(e)
@@ -862,6 +706,8 @@ async def validate_databricks_connection() -> Tuple[bool, Optional[str]]:
         else:
             return False, "Token validation failed"
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"Error validating connection: {e}")
         return False, str(e)
@@ -884,7 +730,7 @@ def local_dev_credential() -> Tuple[Optional[str], Optional[Renewer]]:
     for again on each use, so it gets a renewer (see credential_renewal).
     """
     from src.config.settings import settings
-    from src.core.databricks_app import is_databricks_app
+    from src.utils.databricks_app import is_databricks_app
     from src.utils.local_profile_auth import local_profile_token, profile_renewer
 
     if is_databricks_app():
@@ -941,15 +787,16 @@ async def _database_pat(group_id: Optional[str]) -> Optional[str]:
     """Priority 2 of get_auth_context: the PAT from the API keys table.
 
     The candidate groups are the explicit ``group_id`` or the request's groups,
-    primary first. Never raises: a failed lookup is logged and reads as no PAT."""
+    primary first. The per-group read is the registered auth store's
+    (``services/settings/auth_store.py``). A failed lookup is logged and reads as
+    no PAT; an UNREGISTERED store raises instead (fail-closed)."""
+    from src.utils.user_context import UserContext
+
     pat_token = None
     logger.debug(
         "[AUTH] Priority 2: Attempting PAT authentication from API Keys Service"
     )
     try:
-        from src.services.settings.api_keys import ApiKeysService
-        from src.utils.user_context import UserContext
-
         # Build the candidate group_ids to look the PAT up under.
         # Priority: 1. an explicit group_id parameter (background threads);
         #           2. ALL of the request's groups (UserContext), primary
@@ -996,40 +843,48 @@ async def _database_pat(group_id: Optional[str]) -> Optional[str]:
             logger.debug(
                 f"[AUTH PAT] Attempting to load PAT from database with group_id={gid}"
             )
-            # Router-aware: `apikey` lives in Lakebase when it is
-            # enabled, and the raw async_session_factory is a per-process
-            # snapshot that a runtime /lakebase/enable never updates. This
-            # is the same bug class that made a configured Perplexity key
-            # read as absent — the query succeeds against the wrong
-            # database and returns nothing, so the caller reports "no PAT"
-            # and silently degrades to environment variables.
-            async with _auth_scoped_session() as session:
-                api_service = ApiKeysService(session, group_id=gid)
-                for key_name in ["DATABRICKS_TOKEN", "DATABRICKS_API_KEY"]:
-                    try:
-                        api_key = await api_service.find_by_name(key_name)
-                        if api_key and api_key.encrypted_value:
-                            from src.utils.encryption_utils import (
-                                EncryptionUtils,
-                            )
-
-                            pat_token = EncryptionUtils.decrypt_value(
-                                api_key.encrypted_value
-                            )
-                            logger.info(
-                                f"[AUTH] Priority 2: ✓ PAT loaded from database ({key_name}) with group_id={gid}"
-                            )
-                            break
-                    except Exception as e:
-                        logger.warning(f"[AUTH PAT] Error loading {key_name}: {e}")
+            pat_token = await auth_store().pat_for_group(gid)
             _pat_cache_put(gid, pat_token)
             if pat_token:
                 break
             logger.debug(f"[AUTH PAT] No PAT found in database with group_id={gid}")
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"[AUTH PAT] Error during PAT lookup: {e}")
     return pat_token
+
+
+async def prime_run_credential() -> bool:
+    """Resolve this child's credential now, on the calling (owning) loop.
+
+    Moved here from ``run_credential``, which must not depend on this chain: the
+    run credential is resolved by ``get_auth_context`` itself, so the function that
+    does it lives beside it. See ``run_credential`` for what a primed credential is.
+
+    Returns whether a credential was primed. A failure or a timeout leaves the
+    process unprimed: lookups then go the normal way, as they did before. An
+    unregistered auth store is not a failure to prime past: it raises.
+    """
+    from src.utils.user_context import UserContext
+
+    group_context = UserContext.get_group_context()
+    primary = (
+        getattr(group_context, "primary_group_id", None) if group_context else None
+    )
+    try:
+        auth = await asyncio.wait_for(get_auth_context(), PRIME_TIMEOUT_SECONDS)
+    except AuthStoreNotRegistered:
+        raise
+    except Exception as error:  # noqa: BLE001 - priming is an optimisation
+        logger.warning(
+            "[AUTH] run credential not primed (%s); lookups stay per call",
+            type(error).__name__,
+        )
+        return False
+    record_primed_credential(primary, auth)
+    return True
 
 
 async def get_auth_context(
@@ -1075,7 +930,7 @@ async def get_auth_context(
 
         # Ensure workspace host is set
         if not _databricks_auth._workspace_host:
-            from src.core.databricks_app import is_databricks_app
+            from src.utils.databricks_app import is_databricks_app
 
             if is_databricks_app():
                 logger.error("No workspace host available after config load")
@@ -1144,8 +999,6 @@ async def get_auth_context(
         # A spawned run primed its credential on its own loop (run_credential): no
         # PAT lookup from a worker loop, and a renewable token is asked for now.
         if not skip_db_auth:
-            from src.utils.run_credential import current_primed_credential
-
             is_primed, primed = await current_primed_credential(group_id)
             if is_primed:
                 return primed
@@ -1220,6 +1073,8 @@ async def get_auth_context(
         )
         return None
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"Error getting auth context: {e}")
         return None
@@ -1293,6 +1148,8 @@ async def get_workspace_client(
         # Return WorkspaceClient from auth context
         return auth.get_workspace_client()
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"Error creating workspace client: {e}")
         return None
@@ -1333,6 +1190,8 @@ async def get_workspace_client_with_fallback(
 
         return client, effective_token
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"[{operation_name}] Error creating workspace client: {e}")
         return None, None
@@ -1393,6 +1252,8 @@ async def get_current_databricks_user(
             logger.error(f"Error getting current user identity: {e}")
             return None, f"Failed to get current user: {str(e)}"
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"Error in get_current_databricks_user: {e}")
         return None, str(e)
@@ -1458,6 +1319,8 @@ async def get_mcp_auth_headers(
                 else:
                     logger.warning(f"OBO authentication failed: {auth_error}")
                     # Continue to next authentication method
+            except AuthStoreNotRegistered:
+                raise
             except Exception as obo_error:
                 logger.warning(f"Error in OBO authentication: {obo_error}")
                 # Continue to next authentication method
@@ -1502,6 +1365,8 @@ async def get_mcp_auth_headers(
 
         return headers, None
 
+    except AuthStoreNotRegistered:
+        raise
     except Exception as e:
         logger.error(f"Error getting MCP auth headers: {e}")
         return None, str(e)

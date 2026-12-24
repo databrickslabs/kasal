@@ -30,6 +30,8 @@ from __future__ import annotations
 import copy
 from typing import Any, Mapping, Sequence
 
+from kasal.sdk.errors import DefinitionError
+
 AGENT_NODE = "agentNode"
 TASK_NODE = "taskNode"
 
@@ -290,8 +292,6 @@ _KIND_WORDS = {
 
 
 def _problem(where: str, field: str, kind: str, value: Any) -> Exception:
-    from kasal.sdk.definitions import DefinitionError
-
     return DefinitionError(
         f"{where}: {field} must be {_KIND_WORDS[kind]}, the file has "
         f"{_describe(value)}. The server refuses the row otherwise."
@@ -355,8 +355,6 @@ def typed(where: str, field: str, kind: str, value: Any) -> Any:
 
 
 def _bounded(where: str, field: str, value: int) -> int:
-    from kasal.sdk.definitions import DefinitionError
-
     low, high = AGENT_FIELD_BOUNDS.get(field, (None, None))
     if (low is not None and value < low) or (high is not None and value > high):
         limits = (
@@ -420,8 +418,6 @@ def check_unique_names(nodes: Sequence[Mapping[str, Any]]) -> None:
     Raises:
         DefinitionError: naming the names that occur twice and their node ids.
     """
-    from kasal.sdk.definitions import DefinitionError
-
     for kind, node_type in (("agents", AGENT_NODE), ("tasks", TASK_NODE)):
         by_name: dict[str, list[str]] = {}
         for node in nodes:

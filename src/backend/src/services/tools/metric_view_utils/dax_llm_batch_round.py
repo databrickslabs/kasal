@@ -27,13 +27,16 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 
+from . import dax_llm_endpoint as endpoint
 from .data_classes import TranslationResult
-from .dax_llm_decline_retry import RetryBudget, retry_declines
+from .dax_llm_decline_retry import RetryBudget
 from .dax_llm_decline_retry import restore as _restore
+from .dax_llm_decline_retry import retry_declines
 from .dax_llm_decline_retry import snapshot as _snapshot
 from .dax_llm_decline_routes import RouteInfo, parse_needs, route_declines
 from .dax_llm_families import build_families, family_references
 from .dax_llm_prompt_builders import _build_batch_user_prompt
+from .dax_llm_prompts import _SYSTEM_PROMPT_BATCH
 from .dax_llm_shape_tests import shape_test
 from .llm_answer_checks import KnownNames
 from .llm_batch_filter_check import borrowed_filter_violation
@@ -178,8 +181,6 @@ class BatchRound:
     ) -> None:
         """One call for ``batch`` (cache hits first), each answer applied and checked; a refused
         answer is asked once more alone when ``retry``."""
-        from . import dax_llm_fallback as fallback
-
         refused: list[tuple[TranslationResult, str, str]] = []
         need: list[TranslationResult] = []
         for m in batch:
@@ -209,14 +210,14 @@ class BatchRound:
                 references=listed,
                 untranslated_reads=missing,
             )
-            response = await fallback._call_llm(
+            response = await endpoint.call_llm(
                 prompt,
-                fallback._SYSTEM_PROMPT_BATCH,
+                _SYSTEM_PROMPT_BATCH,
                 self.model,
                 max_tokens=min(len(need) * 400 + 800, 16000),
             )
             content = response.get("content") or ""
-            parsed = fallback._parse_batch_response(content)
+            parsed = endpoint.parse_batch_response(content)
             if parsed is None and content and len(need) > 1:
                 # A truncated or malformed answer to many measures: the same measures asked
                 # in two halves, each with the same context, before any falls back to alone.

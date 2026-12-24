@@ -190,12 +190,12 @@ def test_the_pipeline_emits_it_and_the_ratio_that_reads_it():
 def test_the_rule_runs_before_the_llm_so_the_llm_is_not_asked():
     from unittest.mock import patch
 
-    from src.services.tools.metric_view_utils import dax_llm_fallback
+    from src.services.tools.metric_view_utils import dax_llm_endpoint
 
     async def never(*args, **kwargs):  # pragma: no cover - must not run
         raise AssertionError("the LLM was asked")
 
-    with patch.object(dax_llm_fallback, "_call_llm", never):
+    with patch.object(dax_llm_endpoint, "call_llm", never):
         _, spec = _pipeline_measures(
             [
                 _row("Sales Amount", "SUM(Sales[sales_amount])"),

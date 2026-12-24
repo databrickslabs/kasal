@@ -11,6 +11,7 @@ from fastapi import BackgroundTasks
 from src.core.exceptions import BadRequestError, ForbiddenError, KasalError
 from src.schemas.execution import CrewConfig
 from src.services.execution.kasal_service import KasalExecutionService
+from src.services.execution.run_records import RunRecordService
 from src.services.execution.service import ExecutionService
 from src.services.flow_builder.execution_service import FlowExecutionService
 from src.services.flow_builder.flow_runner_service import FlowRunnerService
@@ -75,7 +76,7 @@ async def test_owned_precreated_job_can_be_completed():
 async def test_foreign_job_rejected_before_engine_setup(caller):
     with (
         patch.object(
-            ExecutionService,
+            RunRecordService,
             "get_run_by_job_id",
             new=AsyncMock(return_value=NS(group_id="tenant-b")),
         ),
@@ -398,9 +399,9 @@ async def test_owned_saved_flow_preserves_workspace_through_api_and_runner(calle
         patch("src.services.flow_builder.flow_service.FlowRepository") as repo,
         patch("src.db.session.routed_scoped_session", session_scope),
         patch.object(
-            ExecutionService, "get_run_by_job_id", new=AsyncMock(return_value=record)
+            RunRecordService, "get_run_by_job_id", new=AsyncMock(return_value=record)
         ),
-        patch.object(ExecutionService, "reload_run", new=AsyncMock()),
+        patch.object(RunRecordService, "reload_run", new=AsyncMock()),
         patch.object(ExecutionService, "_generate_run_name_async", new=AsyncMock()),
         patch(
             "src.services.execution.status.ExecutionStatusService.create_execution",

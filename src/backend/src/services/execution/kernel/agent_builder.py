@@ -232,7 +232,7 @@ def _apply_output_cap_override(llm: Any, spec: Dict[str, Any], label: str = "") 
 
 def _apply_reasoning_effort_unsafe(llm: Any, spec: Dict[str, Any], label: str) -> None:
     """Body of :func:`_apply_reasoning_effort`; see it for the contract."""
-    from src.utils.model_config import (
+    from src.core.llm.request_params import (
         VALID_REASONING_EFFORTS,
         model_supports_reasoning_effort,
     )

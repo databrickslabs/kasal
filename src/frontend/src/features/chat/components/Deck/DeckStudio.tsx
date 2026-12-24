@@ -13,7 +13,7 @@ import { createDeckStudioStore, useDeckState, type DeckStudioStore } from './dec
 import RunProgress from '../Chat/RunProgress';
 import StepContent from '../Preview/StepContent';
 import type { RunStep } from '../Preview/traceEventStep';
-import type { TraceEntryData } from '../Chat/ChatMessage';
+import type { TraceEntryData } from '../../types/traceEntry';
 import { DeckService } from '../../../../api/chat/DeckService';
 import { AssetService } from '../../../../api/chat/AssetService';
 import { useAppStore } from '../../store/appStore';

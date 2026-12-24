@@ -2,7 +2,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
-from src.core.databricks_app import is_databricks_app
+from src.utils.databricks_app import is_databricks_app
 
 
 class DatabricksConfigBase(BaseModel):

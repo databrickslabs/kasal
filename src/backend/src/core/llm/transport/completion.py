@@ -29,6 +29,7 @@ from src.core.llm.model_capabilities import (
 
 from .base import BaseLLM
 from .budget import (
+    call_deadline,
     check_deadline,
     check_stopped,
     exhausted_mid_round,
@@ -46,7 +47,7 @@ from .exceptions import (
     is_context_length_exceeded,
 )
 from .prompt_cache import CacheMode, cache_mode, chat_messages_for, without_hints
-from .request_deadline import bounded_params, call_deadline, check_request_deadline
+from .request_deadline import bounded_params, check_request_deadline
 
 # Aliased: `function_calls` is the local variable name throughout the round
 # loops, and a module-level import of the same name would shadow confusingly.

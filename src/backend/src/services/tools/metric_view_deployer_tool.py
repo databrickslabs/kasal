@@ -27,6 +27,9 @@ from src.services.tools.metric_view_deployer_utils.definition import (
     definition_report,
     parse_yaml_spec,
 )
+from src.services.tools.metric_view_deployer_utils.deployer_contract import (
+    _RunOptions,
+)
 from src.services.tools.metric_view_deployer_utils.external_dimensions import (
     annotate,
     dry_run_note,
@@ -67,8 +70,10 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     first_cell,
     sanitize_identifier,
     sanitize_namespace,
-    sql_name,
     view_fqn,
+)
+from src.services.tools.metric_view_deployer_utils.target_schema import (
+    ensure_target_schema,
 )
 from src.services.tools.metric_view_deployer_utils.transient import http_failure
 from src.services.tools.metric_view_deployer_utils.yaml_safety import yaml_is_safe
@@ -89,28 +94,6 @@ _EMPTY_YAML = "no metric view: empty YAML (a table without measures)"
 # facts, emitted as ``source: TODO.<...>`` for a human to place) cannot deploy.
 _PLACEHOLDER_SOURCE = _re.compile(r"^source:\s*['\"]?TODO\b", _re.MULTILINE)
 _PLACEHOLDER_YAML = "no metric view: the source is still a TODO placeholder"
-
-
-@dataclass(frozen=True)
-class _RunOptions:
-    catalog: str
-    schema: str
-    host_override: Optional[str]
-    warehouse_id: str
-    preserve_grants: bool
-    group_by: Optional[str]
-    timing: bool
-    slow_s: float
-    external_dimensions: str = "keep"
-
-    def deploy_base(self) -> dict[str, object]:
-        """The namespace and session settings a source-layer deploy runs under."""
-        return {
-            "catalog": self.catalog,
-            "schema_name": self.schema,
-            "databricks_host": self.host_override or "",
-            "warehouse_id": self.warehouse_id,
-        }
 
 
 @dataclass
@@ -541,14 +524,8 @@ class MetricViewDeployerTool(BaseTool):
 
     @staticmethod
     def _ensure_schema(runner: SqlRunner, cat: str, sch: str) -> None:
-        """Create the target schema once per run (failure is logged, not fatal)."""
-        result = runner(f"CREATE SCHEMA IF NOT EXISTS {sql_name(cat)}.{sql_name(sch)}")
-        if not result.get("success"):
-            logger.warning(
-                "[MVDeployer] Could not ensure schema: %s", result.get("error")
-            )
-        else:
-            logger.info("[MVDeployer] Schema %s.%s ensured", cat, sch)
+        """Create the target schema once per run (see ``target_schema``)."""
+        ensure_target_schema(runner, cat, sch)
 
     def _execute_deploy(
         self,

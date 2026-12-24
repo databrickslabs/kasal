@@ -10,12 +10,12 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Query
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import is_workspace_admin
 from src.dependencies.providers import GroupContextDep, require_group_id
 from src.schemas.memory_backend import (
     MemoryBackendCreate,
     MemoryBackendType,
 )
+from src.utils.permissions import is_workspace_admin
 
 from .dependencies import MemoryBackendServiceDep, logger
 

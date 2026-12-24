@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils import llm_answer_checks as checks
 from src.services.tools.metric_view_utils.llm_answer_checks import KnownNames
 from src.services.tools.metric_view_utils.mquery_parser import MQueryParser
@@ -195,7 +195,7 @@ def _run(answers: dict[str, str]):
         config={},
         llm_config={"use_llm_fallback": True, "translation_mode": "regex_first"},
     )
-    with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+    with patch.object(dax_llm_endpoint, "call_llm", endpoint):
         spec = pipeline.run()["Deals"]
     return {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}, endpoint
 

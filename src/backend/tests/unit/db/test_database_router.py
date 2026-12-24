@@ -73,7 +73,7 @@ class TestGetLakebaseConfigFromDb:
 
         with (
             patch("src.db.database_router.os.path.exists", return_value=True),
-            patch("src.db.session.settings", mock_settings),
+            patch("src.config.settings.settings", mock_settings),
         ):
             from src.db.database_router import get_lakebase_config_from_db
 
@@ -89,7 +89,7 @@ class TestGetLakebaseConfigFromDb:
 
         with (
             patch("src.db.database_router.os.path.exists", return_value=True),
-            patch("src.db.session.settings", mock_settings),
+            patch("src.config.settings.settings", mock_settings),
         ):
             from src.db.database_router import get_lakebase_config_from_db
 
@@ -103,7 +103,7 @@ class TestGetLakebaseConfigFromDb:
         mock_settings = MagicMock()
         mock_settings.SQLITE_DB_PATH = "/tmp/nonexistent_db_file.db"
 
-        with patch("src.db.session.settings", mock_settings):
+        with patch("src.config.settings.settings", mock_settings):
             from src.db.database_router import get_lakebase_config_from_db
 
             result = await get_lakebase_config_from_db()
@@ -126,7 +126,7 @@ class TestGetLakebaseConfigFromDb:
 
         with (
             patch("src.db.database_router.os.path.exists", return_value=True),
-            patch("src.db.session.settings", mock_settings),
+            patch("src.config.settings.settings", mock_settings),
         ):
             from src.db.database_router import get_lakebase_config_from_db
 
@@ -149,7 +149,7 @@ class TestGetLakebaseConfigFromDb:
 
             with (
                 patch("src.db.database_router.os.path.exists", return_value=True),
-                patch("src.db.session.settings", mock_settings),
+                patch("src.config.settings.settings", mock_settings),
             ):
                 from src.db.database_router import get_lakebase_config_from_db
 
@@ -179,7 +179,7 @@ class TestGetLakebaseConfigFromDb:
             patch("src.db.database_router.os.path.exists", return_value=True),
             patch("src.db.database_router.os.path.isabs", return_value=False),
             patch("src.db.database_router.os.path.abspath", return_value=str(db_file)),
-            patch("src.db.session.settings", mock_settings),
+            patch("src.config.settings.settings", mock_settings),
         ):
             from src.db.database_router import get_lakebase_config_from_db
 
@@ -207,7 +207,7 @@ class TestGetLakebaseConfigFromDb:
 
         with (
             patch("src.db.database_router.os.path.exists", return_value=True),
-            patch("src.db.session.settings", mock_settings),
+            patch("src.config.settings.settings", mock_settings),
             patch("sqlite3.connect", return_value=mock_conn),
         ):
             from src.db.database_router import get_lakebase_config_from_db
@@ -432,7 +432,7 @@ class TestGetSmartDbSessionRegularPath:
                 return_value=False,
             ),
             patch("src.db.database_router.async_session_factory", mock_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -468,7 +468,7 @@ class TestGetSmartDbSessionRegularPath:
                 return_value=False,
             ),
             patch("src.db.database_router.async_session_factory", mock_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -507,7 +507,7 @@ class TestGetSmartDbSessionRegularPath:
                 return_value=False,
             ),
             patch("src.db.database_router.async_session_factory", mock_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -541,7 +541,7 @@ class TestGetSmartDbSessionRegularPath:
                 return_value=False,
             ),
             patch("src.db.database_router.async_session_factory", mock_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -578,7 +578,7 @@ class TestGetSmartDbSessionRegularPath:
                 return_value=False,
             ),
             patch("src.db.database_router.async_session_factory", mock_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -639,7 +639,7 @@ class TestGetSmartDbSessionLakebasePath:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -700,7 +700,7 @@ class TestGetSmartDbSessionLakebasePath:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
             patch.dict("os.environ", {"KASAL_LAKEBASE_RESOURCE": "env-instance"}),
         ):
             from src.db.database_router import get_smart_db_session
@@ -757,7 +757,7 @@ class TestGetSmartDbSessionLakebasePath:
                 new_callable=AsyncMock,
                 side_effect=Exception("Auth unavailable"),
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -813,7 +813,7 @@ class TestGetSmartDbSessionLakebasePath:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -891,7 +891,7 @@ class TestGetSmartDbSessionLakebaseFallback:
                 return_value=mock_auth,
             ),
             patch("src.db.database_router.async_session_factory", mock_regular_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
             patch("src.db.database_router.is_fallback_allowed", return_value=True),
             patch("src.db.database_router.asyncio.sleep", new_callable=AsyncMock),
         ):
@@ -1017,7 +1017,7 @@ class TestGetSmartDbSessionLakebaseFallback:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
             patch("src.db.database_router.record_successful_connection") as mock_record,
             patch("src.db.database_router.asyncio.sleep", new_callable=AsyncMock),
         ):
@@ -1133,7 +1133,7 @@ class TestGetSmartDbSessionLakebaseFallback:
                 return_value=None,
             ),
             patch("src.db.database_router.async_session_factory", mock_regular_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
             patch("src.db.database_router.is_fallback_allowed", return_value=True),
             patch("src.db.database_router.asyncio.sleep", new_callable=AsyncMock),
         ):
@@ -1201,7 +1201,7 @@ class TestGetSmartDbSessionLakebasePostYieldError:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -1266,7 +1266,7 @@ class TestGetSmartDbSessionGeneratorExit:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -1298,7 +1298,7 @@ class TestGetSmartDbSessionGeneratorExit:
                 return_value=False,
             ),
             patch("src.db.database_router.async_session_factory", mock_factory),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -1364,7 +1364,7 @@ class TestGetSmartDbSessionLakebaseResetError:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
         ):
             from src.db.database_router import get_smart_db_session
 
@@ -1423,7 +1423,7 @@ class TestGetSmartDbSessionConfigNoneAfterEnabled:
                 new_callable=AsyncMock,
                 return_value=mock_auth,
             ),
-            patch("src.db.session._request_session", mock_request_session),
+            patch("src.db.engine_state._request_session", mock_request_session),
             patch.dict("os.environ", {"KASAL_LAKEBASE_RESOURCE": "env-fallback"}),
         ):
             from src.db.database_router import get_smart_db_session
@@ -1458,7 +1458,7 @@ class TestGetSmartDbSessionConfigNoneAfterEnabled:
             ),
             patch("src.db.database_router.get_lakebase_session") as get_session,
             patch(
-                "src.core.databricks_app.LakebaseAppResource.from_env",
+                "src.utils.databricks_app.LakebaseAppResource.from_env",
                 return_value=None,
             ),
             patch.dict("os.environ", {"KASAL_LAKEBASE_RESOURCE": ""}),
@@ -1583,7 +1583,7 @@ class TestGetLakebaseConfigFromDbEmptyValue:
 
             with (
                 patch("src.db.database_router.os.path.exists", return_value=True),
-                patch("src.db.session.settings", mock_settings),
+                patch("src.config.settings.settings", mock_settings),
             ):
                 from src.db.database_router import get_lakebase_config_from_db
 
@@ -1617,7 +1617,7 @@ class TestGetLakebaseConfigFromDbEmptyValue:
 
             with (
                 patch("src.db.database_router.os.path.exists", return_value=True),
-                patch("src.db.session.settings", mock_settings),
+                patch("src.config.settings.settings", mock_settings),
             ):
                 from src.db.database_router import get_lakebase_config_from_db
 

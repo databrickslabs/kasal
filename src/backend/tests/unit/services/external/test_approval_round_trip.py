@@ -25,8 +25,8 @@ from src.models.execution_history import ExecutionHistory
 from src.models.hitl_approval import HITLApproval, HITLApprovalStatus
 from src.schemas.a2a import Message, Part
 from src.services.a2a.a2a_server import tasks as a2a_tasks
+from src.services.execution.hitl_relaunch import HITLRelauncher
 from src.services.external.identity import ExternalCaller
-from src.services.hitl.service import HITLService
 from src.services.mcp.mcp_server import tools as mcp_tools
 from src.utils.user_context import GroupContext
 
@@ -176,7 +176,7 @@ class TestMcpRespondToRun:
         """Not a run left waiting on nothing, reported as accepted."""
         run_id, approval_id = await _paused_run(maker)
         with patch.object(
-            HITLService, "_resume_flow_execution", new=AsyncMock(return_value=False)
+            HITLRelauncher, "resume_flow_execution", new=AsyncMock(return_value=False)
         ):
             async with maker() as session:
                 answer = await mcp_tools.respond_to_run(

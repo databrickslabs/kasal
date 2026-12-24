@@ -4,7 +4,6 @@ from typing import Annotated, Any, Dict
 from fastapi import APIRouter, Depends, status
 
 from src.core.exceptions import ForbiddenError, KasalError, NotFoundError
-from src.core.permissions import is_system_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.models.engine_config import EngineConfig
 from src.schemas.engine_config import (
@@ -24,6 +23,7 @@ from src.schemas.engine_config import (
 )
 from src.services.settings import engine_settings_view
 from src.services.settings.engine import EngineConfigService
+from src.utils.permissions import is_system_admin
 
 router = APIRouter(
     prefix="/engine-config",

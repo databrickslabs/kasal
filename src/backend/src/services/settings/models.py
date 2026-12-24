@@ -22,7 +22,6 @@ from src.models.model_config import ModelConfig
 from src.repositories.model_config_repository import ModelConfigRepository
 from src.services.llm.endpoints import SELF_HOSTED_DEFAULTS, model_api_base
 from src.services.settings.api_keys import ApiKeysService
-from src.utils.model_config import get_model_config
 from src.utils.user_context import GroupContext
 
 logger = LoggerManager.get_instance().crew
@@ -400,12 +399,9 @@ class ModelConfigService:
                     config = self._as_config(definition)
                     config["enabled"] = row.enabled
                 else:
-                    # Fall back to utility function with normalized key (best-effort; may be None without a sync DB session)
-                    config = get_model_config(normalized_key) or {}
-                    if not config:
-                        raise ValueError(
-                            f"Model configuration not found for model: {model}"
-                        )
+                    raise ValueError(
+                        f"Model configuration not found for model: {model}"
+                    )
                 await model_config_cache.set(
                     cache_group, f"model:{normalized_key}", dict(config)
                 )

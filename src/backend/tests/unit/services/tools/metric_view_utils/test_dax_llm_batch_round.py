@@ -9,7 +9,7 @@ import json
 import re
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint, dax_llm_fallback
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
 from src.services.tools.metric_view_utils.llm_answer_checks import KnownNames
 
@@ -64,7 +64,7 @@ def _run(measures, endpoint, approximate=False, known=None, **kw):
     base: set[str] = set(kw.pop("base_names", set()))
     o2s: dict[str, str] = dict(kw.pop("original_to_snake", {}))
     with (
-        patch.object(dax_llm_fallback, "_call_llm", endpoint),
+        patch.object(dax_llm_endpoint, "call_llm", endpoint),
         patch.object(dax_llm_fallback, "_dax_llm_batch_size", lambda: 12),
     ):
         asyncio.run(

@@ -87,10 +87,17 @@ from src.services.execution.blocking_pools import (
     RUN_WAIT_MAX_WORKERS,
 )
 
+# The setting's identity, its parsing and the signal of its latest write live in
+# settings (a leaf); re-exported here so callers keep one import path.
+from src.services.settings import run_limit_signal
+from src.services.settings.run_limit_signal import (
+    CONFIG_ENGINE_NAME,
+    CONFIG_KEY,
+    configured_limit_of,
+)
+
 logger = logging.getLogger(__name__)
 
-CONFIG_ENGINE_NAME = "kasal"
-CONFIG_KEY = "max_concurrent_runs"
 # Every live run needs a reader thread and a relay thread; above this, one of
 # them would wait inside a pool.
 MAX_CONCURRENT_RUNS_CEILING = min(RUN_WAIT_MAX_WORKERS, EVENT_RELAY_MAX_WORKERS)
@@ -131,21 +138,6 @@ def clamp_limit(value: Optional[int]) -> int:
         )
         return MAX_CONCURRENT_RUNS_CEILING
     return max(1, value)
-
-
-def configured_limit_of(row: Any) -> Optional[int]:
-    """The limit an engine-config row sets, or None (no row, disabled, junk)."""
-    if row is None or getattr(row, "enabled", True) is False:
-        return None
-    try:
-        return int(str(row.config_value).strip())
-    except (TypeError, ValueError):
-        logger.warning(
-            "[run_admission] ignoring non-integer %s=%r",
-            CONFIG_KEY,
-            row.config_value,
-        )
-        return None
 
 
 async def read_configured_limit() -> Optional[int]:
@@ -220,6 +212,7 @@ class RunAdmission:
     # -- the limit ---------------------------------------------------------
 
     async def current_limit(self) -> int:
+        self._consume_signal()
         now = time.monotonic()
         if (
             self._limit_read_at is not None
@@ -239,6 +232,38 @@ class RunAdmission:
             )
         self._set_limit(clamp_limit(configured), now)
         return self._limit
+
+    def _consume_signal(self) -> None:
+        """Apply a write the settings service recorded since the last look.
+
+        A written value applies at once, as a direct call would; a delete makes
+        the next admission re-read the setting.
+        """
+        change = run_limit_signal.take()
+        if change is None:
+            return
+        if change.invalidate:
+            self.invalidate_limit()
+        else:
+            self.apply_limit(change.configured)
+
+    async def _await_admission(self, waiter: "_Waiter") -> bool:
+        """Wait for the waiter's slot, applying limit writes while it queues.
+
+        A raised limit admits queued runs straight away, not when a slot frees:
+        each wake-up consumes the signal, and ``apply_limit`` admits waiters.
+        """
+        while not waiter.future.done():
+            change = run_limit_signal.watch()
+            try:
+                await asyncio.wait(
+                    {waiter.future, change}, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                change.cancel()
+            if not waiter.future.done():
+                self._consume_signal()
+        return await waiter.future
 
     def invalidate_limit(self) -> None:
         """Force the next admission to re-read the configured limit."""
@@ -331,7 +356,7 @@ class RunAdmission:
             await _call_quietly(on_queued, position, limit)
 
         try:
-            admitted = await waiter.future
+            admitted = await self._await_admission(waiter)
         except asyncio.CancelledError:
             # Admitted in the same tick the task was cancelled: give the slot
             # back, or it leaks and the gate shrinks by one for good.

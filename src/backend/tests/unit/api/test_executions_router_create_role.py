@@ -1,7 +1,7 @@
 """``POST /executions`` checks the caller's role, for every kind of run.
 
 Admins, editors and operators may all start a run: executing is what every role
-of the three-tier model has (``core/permissions.py``; operators "execute and
+of the three-tier model has (``utils/permissions.py``; operators "execute and
 monitor"), and it holds for a chat turn (``agent``), a crew and a flow alike. A
 caller with no resolved role is refused before anything is created.
 """

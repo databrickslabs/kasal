@@ -284,7 +284,7 @@ class DatabricksVolumeCallback(KasalCallback):
         schema = path_parts[2]
         volume_name = path_parts[3]
 
-        from src.core.databricks_app import DatabricksAppInstallation
+        from src.utils.databricks_app import DatabricksAppInstallation
 
         installation = DatabricksAppInstallation.from_env()
         if installation.output_volume:

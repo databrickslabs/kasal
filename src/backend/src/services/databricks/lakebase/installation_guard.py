@@ -12,8 +12,9 @@ always used, so every entry point agrees on what "installation-managed" means.
 
 from typing import Optional
 
-from src.core.databricks_app import LakebaseAppResource
 from src.core.exceptions import BadRequestError
+from src.db.lakebase_instance import resolve_lakebase_instance_name
+from src.utils.databricks_app import LakebaseAppResource
 
 MANAGED_BY_INSTALLATION = (
     "Lakebase is managed through the Databricks App installation resources"
@@ -43,3 +44,12 @@ def refuse_when_installation_managed(
     """Raise BadRequestError (400) when the installation binds the database."""
     if is_installation_managed():
         raise BadRequestError(message or MANAGED_BY_INSTALLATION)
+
+
+def migration_instance(requested: Optional[str]) -> str:
+    """The Lakebase instance a migration targets: the requested one, else the Apps binding.
+
+    Never an invented name: with neither, the resolver raises
+    ``LakebaseNotConfiguredError``.
+    """
+    return resolve_lakebase_instance_name(requested)

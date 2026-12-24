@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from src.config.settings import settings
-from src.core.databricks_app import resolve_lakebase_instance_name
 from src.core.exceptions import BadRequestError, ForbiddenError, KasalError
 from src.core.logger import LoggerManager
 from src.dependencies.admin_auth import require_system_admin
@@ -29,6 +28,7 @@ from src.schemas.database_management import (
 from src.schemas.lakebase_preflight import LakebasePreflightReport
 from src.services.databricks.lakebase.installation_guard import (
     MIGRATION_REFUSED,
+    migration_instance,
     refuse_when_installation_managed,
 )
 from src.services.databricks.lakebase.management import DatabaseManagementService
@@ -682,7 +682,7 @@ async def migrate_to_lakebase(
     """
     refuse_when_installation_managed(MIGRATION_REFUSED)
     # The requested instance, else the Apps binding — never an invented name.
-    instance_name = resolve_lakebase_instance_name(request.get("instance_name"))
+    instance_name = migration_instance(request.get("instance_name"))
     endpoint = request.get("endpoint")
     recreate_schema = request.get("recreate_schema", False)
 
@@ -723,7 +723,7 @@ async def migrate_to_lakebase_stream(
             user_email = group_context.group_email if group_context else None
 
             # Get migration parameters
-            instance_name = resolve_lakebase_instance_name(request.get("instance_name"))
+            instance_name = migration_instance(request.get("instance_name"))
             endpoint = request.get("endpoint")
             recreate_schema = request.get("recreate_schema", False)
             migrate_data = request.get(

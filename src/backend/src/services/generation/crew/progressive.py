@@ -13,10 +13,10 @@ import traceback
 from collections import defaultdict
 from typing import Any, ContextManager, Dict, List, Optional, cast
 
-from src.core.databricks_app import lakebase_instance_from_config
 from src.core.exceptions import BadRequestError, KasalError
 from src.core.llm.robust_json import robust_json_parser
 from src.core.sse_manager import SSEEvent, sse_manager
+from src.db.lakebase_instance import lakebase_instance_from_config
 from src.repositories.crew_generator_repository import CrewGeneratorRepository
 from src.repositories.log_repository import LLMLogRepository
 from src.schemas.crew import (

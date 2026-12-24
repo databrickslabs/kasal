@@ -20,6 +20,7 @@ from src.services.execution.finalization import (
     persist_execution_outcome,
     settled_status,
 )
+from src.services.execution.run_records import RunRecordService
 from src.services.execution.run_timeout import resolve_run_timeout
 from src.utils.user_context import GroupContext
 
@@ -345,20 +346,16 @@ async def run_crew_in_process(
                 try:
                     import concurrent.futures
 
-                    from src.services.execution.status import ExecutionStatusService
-
                     # _smart, not _with_fresh_engine: executionhistory lives in
                     # Lakebase when it is enabled, and _with_fresh_engine is pinned
                     # to the local engine — so this recovery read would look in the
                     # wrong DB, find no RUNNING row, and silently skip the fix.
-                    from src.utils.asyncio_utils import execute_db_operation_smart
+                    from src.db.loop_operations import execute_db_operation_smart
+                    from src.services.execution.status import ExecutionStatusService
 
                     async def _recovery() -> None:
                         async def _op(session: AsyncSession) -> None:
-                            # Runs are ExecutionService's domain.
-                            from src.services.execution.service import ExecutionService
-
-                            rec = await ExecutionService(session).get_run_by_job_id(
+                            rec = await RunRecordService(session).get_run_by_job_id(
                                 execution_id
                             )
                             if rec and rec.status and rec.status.upper() == "RUNNING":

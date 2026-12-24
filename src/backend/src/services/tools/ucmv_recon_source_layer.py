@@ -28,6 +28,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+from src.services.tools.metric_view_deployer_utils.deployer_contract import (
+    LayerDeployer,
+    _RunOptions,
+)
 from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     SqlRunner,
     error_text,
@@ -35,6 +39,9 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     sanitize_namespace,
     sql_name,
     string_literal,
+)
+from src.services.tools.metric_view_deployer_utils.target_schema import (
+    ensure_target_schema,
 )
 from src.services.tools.metric_view_utils.raw_fields import RawMap, as_list, as_map
 from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_levels
@@ -167,8 +174,6 @@ def layer_session(
 ) -> tuple[str, str, SqlRunner | None, str]:
     """``(catalog, schema, SQL runner, error)`` for the deployer's session on the layer's
     namespace; the runner is None and the error set when no session opens."""
-    from src.services.tools.metric_view_deployer_tool import _RunOptions
-
     catalog = sanitize_namespace(str(deploy_base.get("catalog") or "main"))
     schema = sanitize_namespace(str(deploy_base.get("schema_name") or "default"))
     opts = _RunOptions(
@@ -284,8 +289,6 @@ def deploy_source_layer(
     The views are created level by level (``deploy_levels``): every view a view reads exists
     before it is created, and the views of one level are created side by side
     (``layer_concurrency``). The report lists them in dependency order either way."""
-    from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
-
     views, failures = planned_views(ddl_map)
     if not views:
         return {"deployed": [], "failures": failures}
@@ -293,7 +296,7 @@ def deploy_source_layer(
         levels = deploy_levels(views)
     except ValueError as error:
         return {"deployed": [], "failures": {**failures, "_order": str(error)}}
-    if not isinstance(deployer, MetricViewDeployerTool):
+    if not isinstance(deployer, LayerDeployer):
         return {
             "deployed": [],
             "failures": {**failures, "_session": "no deployer session"},
@@ -305,7 +308,7 @@ def deploy_source_layer(
             "deployed": [],
             "failures": {**failures, "_session": session_error},
         }
-    MetricViewDeployerTool._ensure_schema(runner, catalog, schema)
+    ensure_target_schema(runner, catalog, schema)
 
     kinds = existing_layer_kinds(runner, catalog, schema)
     deployed: list[str] = []

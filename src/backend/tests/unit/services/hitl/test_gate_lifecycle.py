@@ -21,6 +21,7 @@ from src.models.execution_history import ExecutionHistory
 from src.models.hitl_approval import HITLApproval, HITLApprovalStatus
 from src.repositories.hitl_repository import HITLApprovalRepository
 from src.schemas.hitl import HITLRejectionActionEnum
+from src.services.execution.hitl_relaunch import HITLRelauncher
 from src.services.hitl.service import (
     HITLApprovalAlreadyProcessedError,
     HITLService,
@@ -158,7 +159,10 @@ class TestOneDecisionWins:
             async with maker() as s:
                 try:
                     return await HITLService(s).approve(
-                        approval_id=approval_id, approved_by=email, group_id=GROUP
+                        relauncher=HITLRelauncher(s),
+                        approval_id=approval_id,
+                        approved_by=email,
+                        group_id=GROUP,
                     )
                 finally:
                     await s.commit()
@@ -200,6 +204,7 @@ class TestOneDecisionWins:
             with patch(RELAUNCH, new=launch):
                 async with maker() as other:
                     await HITLService(other).approve(
+                        relauncher=HITLRelauncher(other),
                         approval_id=approval_id,
                         approved_by="a@example.com",
                         group_id=GROUP,
@@ -210,6 +215,7 @@ class TestOneDecisionWins:
                     HITLApprovalAlreadyProcessedError, match="already decided"
                 ):
                     await stale.reject(
+                        relauncher=HITLRelauncher(s),
                         approval_id=approval_id,
                         rejected_by="b@example.com",
                         group_id=GROUP,
@@ -234,10 +240,15 @@ class TestADecisionWhoseRelaunchCannotStart:
         async with maker() as s:
             service = HITLService(s)
             with patch.object(
-                service, "_resume_flow_execution", new=AsyncMock(return_value=False)
+                HITLRelauncher,
+                "resume_flow_execution",
+                new=AsyncMock(return_value=False),
             ):
                 outcome = await service.approve(
-                    approval_id=approval_id, approved_by="a@example.com", group_id=GROUP
+                    relauncher=HITLRelauncher(s),
+                    approval_id=approval_id,
+                    approved_by="a@example.com",
+                    group_id=GROUP,
                 )
             await s.commit()
 
@@ -254,9 +265,10 @@ class TestADecisionWhoseRelaunchCannotStart:
         async with maker() as s:
             service = HITLService(s)
             with patch.object(
-                service, "_retry_previous_crew", new=AsyncMock(return_value=False)
+                HITLRelauncher, "retry_previous_crew", new=AsyncMock(return_value=False)
             ):
                 outcome = await service.reject(
+                    relauncher=HITLRelauncher(s),
                     approval_id=approval_id,
                     rejected_by="a@example.com",
                     group_id=GROUP,

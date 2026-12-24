@@ -6,9 +6,9 @@ import asyncio
 import json
 import os
 import sqlite3
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from src.utils.sql_identifiers import (
     quote_identifier,
     validate_identifier,
 )
+from src.utils.sqlite_backup_values import sqlite_row_values
 
 logger = LoggerManager.get_instance().system
 
@@ -469,25 +470,10 @@ class DatabaseBackupRepository:
                     placeholders = ", ".join(["?" for _ in col_names])
                     insert_sql = f"INSERT INTO {table_name} ({', '.join(col_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
 
-                    # Convert and insert rows
-                    for row in rows:
-                        row_values: List[Any] = []
-                        for i, value in enumerate(row):
-                            if value is None:
-                                row_values.append(None)
-                            elif isinstance(value, bool):
-                                row_values.append(1 if value else 0)
-                            elif isinstance(value, (datetime, date)):
-                                row_values.append(value.isoformat())
-                            elif isinstance(value, (dict, list)):
-                                # Convert dict or list to JSON string
-                                row_values.append(json.dumps(value))
-                            else:
-                                row_values.append(
-                                    str(value)
-                                )  # Convert everything else to string
-
-                        cursor.execute(insert_sql, row_values)
+                    # Convert every row, then insert them in one executemany.
+                    cursor.executemany(
+                        insert_sql, [sqlite_row_values(row) for row in rows]
+                    )
 
                     total_rows += len(rows)
                     logger.info(
@@ -588,6 +574,7 @@ class DatabaseBackupRepository:
 
                 admin_email = current_admin_info["email"]
                 admin_uuid = current_admin_info["id"]
+                prepared_rows: List[List[object]] = []
 
                 for row in rows:
                     row_list = list(row)
@@ -610,7 +597,8 @@ class DatabaseBackupRepository:
                             f"[IMPORT]   Preserving admin UUID: {old_uuid} -> {admin_uuid} for {admin_email}"
                         )
 
-                    target_cursor.execute(insert_sql, row_list)
+                    prepared_rows.append(row_list)
+                target_cursor.executemany(insert_sql, prepared_rows)
             else:
                 # Regular table - insert all rows
                 placeholders = ",".join(["?" for _ in column_names])
@@ -919,15 +907,20 @@ class DatabaseBackupRepository:
                         text(f"TRUNCATE TABLE {table_name} CASCADE")
                     )
 
-                    # Insert rows
+                    # Insert rows: one executemany per column set, not one per row.
+                    by_columns: Dict[Tuple[str, ...], List[Dict[str, object]]] = {}
                     for row_data in rows:
                         # Validate all column names from backup JSON (untrusted source)
                         for col_name in row_data.keys():
                             self._validate_identifier(col_name, "column name")
-                        columns = ", ".join(row_data.keys())
-                        placeholders = ", ".join([f":{k}" for k in row_data.keys()])
+                        by_columns.setdefault(tuple(row_data.keys()), []).append(
+                            row_data
+                        )
+                    for keys, group in by_columns.items():
+                        columns = ", ".join(keys)
+                        placeholders = ", ".join([f":{k}" for k in keys])
                         insert_query = f"INSERT INTO {table_name} ({columns}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                        await db_session.execute(text(insert_query), row_data)
+                        await db_session.execute(text(insert_query), group)
 
                     restored_tables.append(f"{table_name} ({len(rows)} rows)")
                     logger.info(f"Restored {len(rows)} rows to table {table_name}")

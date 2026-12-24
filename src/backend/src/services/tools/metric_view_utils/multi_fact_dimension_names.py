@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 from .physical_name_resolver import _norm_table, physical_table
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 #: The (join alias, source lower-cased) -> the Power BI table it stands for (lower-cased).
 Names = Mapping[tuple[str, str], str]
@@ -54,7 +54,7 @@ def _physical(m_expr: str) -> str | None:
     return _leaf(name).lower() if name else None
 
 
-def _tables(pipeline: MetricViewPipeline) -> tuple[dict[str, str], dict[str, list[str]]]:
+def _tables(pipeline: PipelinePort) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Power BI table name (lower) -> the name; physical name (lower) -> the Power BI tables
     that read it."""
     expressions = getattr(pipeline, "_mquery_expressions", None) or {}
@@ -67,7 +67,7 @@ def _tables(pipeline: MetricViewPipeline) -> tuple[dict[str, str], dict[str, lis
     return by_name, by_physical
 
 
-def dimension_names(pipeline: MetricViewPipeline) -> dict[tuple[str, str], str]:
+def dimension_names(pipeline: PipelinePort) -> dict[tuple[str, str], str]:
     """The mapping (module doc) for every join of every spec of the pipeline; a join with no
     mapping is not in it."""
     by_name, by_physical = _tables(pipeline)

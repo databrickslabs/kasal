@@ -3,7 +3,6 @@
 from fastapi import APIRouter
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import is_workspace_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.decision_config import (
     DecisionConfigResponse,
@@ -12,6 +11,7 @@ from src.schemas.decision_config import (
     DecisionRecommendationResponse,
 )
 from src.services.decisions.settings import DecisionSettingsService
+from src.utils.permissions import is_workspace_admin
 
 router = APIRouter(prefix="/decision-config", tags=["decision-config"])
 

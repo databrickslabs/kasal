@@ -13,6 +13,7 @@ from src.core.exceptions import BadRequestError
 from src.core.logger import LoggerManager
 from src.models.engine_config import EngineConfig
 from src.repositories.engine_config_repository import EngineConfigRepository
+from src.services.settings import run_limit_signal
 
 logger = LoggerManager.get_instance().crew
 
@@ -43,12 +44,6 @@ class EngineConfigService:
         re-read could see the old value); a delete only invalidates. Other
         server processes pick the change up on their next re-read.
         """
-        from src.services.execution.run_admission import (
-            CONFIG_ENGINE_NAME,
-            CONFIG_KEY,
-            configured_limit_of,
-            run_admission,
-        )
         from src.services.settings import engine_settings
 
         # Keep the Configuration → Engines snapshot current too, so a changed
@@ -58,14 +53,11 @@ class EngineConfigService:
         elif engine_name == engine_settings.ENGINE_NAME and deleted_key:
             engine_settings.forget(deleted_key)
 
+        # The run gate consumes this signal; settings never imports the gate.
         if row is not None:
-            if (
-                getattr(row, "engine_name", None) == CONFIG_ENGINE_NAME
-                and getattr(row, "config_key", None) == CONFIG_KEY
-            ):
-                run_admission.apply_limit(configured_limit_of(row))
-        elif engine_name == CONFIG_ENGINE_NAME:
-            run_admission.invalidate_limit()
+            run_limit_signal.record_written(row)
+        else:
+            run_limit_signal.record_deleted(engine_name)
 
     async def find_all(self) -> List[EngineConfig]:
         """

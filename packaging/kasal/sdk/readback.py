@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from kasal.sdk.artifacts import WrittenOutputs
-from kasal.sdk.client import KasalClient, KasalError
+from kasal.sdk.client import KasalClient
 from kasal.sdk.definitions import Definition
+from kasal.sdk.errors import KasalError
 from kasal.sdk.settings import Settings
 from kasal.sdk.tool_flags import degraded_reason
 from kasal.sdk.transport import TransportError

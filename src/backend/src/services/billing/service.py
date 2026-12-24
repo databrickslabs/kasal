@@ -12,7 +12,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import ConflictError, ForbiddenError
-from src.core.permissions import check_role_in_context
 from src.models.model_billing_rate import ModelBillingRate
 from src.repositories.model_billing_rate_repository import ModelBillingRateRepository
 from src.schemas.billing import (
@@ -23,6 +22,7 @@ from src.schemas.billing import (
     UsageTotals,
 )
 from src.services.trace.usage import TraceUsageService
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 

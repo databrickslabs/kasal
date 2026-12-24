@@ -391,6 +391,11 @@ def format_comparison_table(
 
 
 def main():
+    # The UCMV tool reaches Databricks auth: register the auth store first (fail-closed).
+    from src.services.settings.auth_store import register_service_auth_store
+
+    register_service_auth_store()
+
     parser = argparse.ArgumentParser(
         description="A/B test harness for UCMV domain_context impact",
         formatter_class=argparse.RawDescriptionHelpFormatter,

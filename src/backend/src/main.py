@@ -44,7 +44,6 @@ from src.config.settings import (  # noqa: E402 - import follows module initiali
 from src.core.logger import (  # noqa: E402 - import follows module initialization
     LoggerManager,
 )
-from src.core.paths import BACKEND_ROOT  # noqa: E402
 from src.db.session import (  # noqa: E402 - import follows module initialization
     async_session_factory,
 )
@@ -54,7 +53,19 @@ from src.services.execution.cleanup import (  # noqa: E402 - import follows modu
 from src.services.scheduling.scheduler import (  # noqa: E402 - import follows module initialization
     SchedulerService,
 )
+from src.services.settings.auth_store import (  # noqa: E402 - import follows module initialization
+    register_service_auth_store,
+)
 from src.utils.memory_paths import warn_if_local_memory_is_ephemeral  # noqa: E402
+from src.utils.paths import BACKEND_ROOT  # noqa: E402
+
+# Auth store: every Databricks auth read in this process goes through it. Module
+# level, not the lifespan, so it is in place before the first request and for any
+# importer of this module (fail-closed: an unregistered process raises).
+register_service_auth_store()
+
+# Get logger after configuration
+logger = logging.getLogger(__name__)
 
 # Get logger after configuration
 logger = logging.getLogger(__name__)
@@ -134,10 +145,10 @@ async def _heal_activated_lakebase(
     the migrate UI would do. "complete" is logged only when every step applied.
     """
     try:
-        from src.db.session import run_schema_self_heal
+        from src.services.databricks.lakebase.schema_health import heal_schema
 
         async with session_factory() as heal_session:
-            gaps = await run_schema_self_heal(await heal_session.connection())
+            gaps = await heal_schema(await heal_session.connection())
             await heal_session.commit()
     except Exception as heal_err:
         system_logger.warning(f"Lakebase schema self-heal skipped: {heal_err}")
@@ -336,20 +347,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     warn_if_local_memory_is_ephemeral()
 
     # Import needed for DB init
-    # pylint: disable=unused-import,import-outside-toplevel
-    import src.models.all_models  # noqa
+    # pylint: disable=import-outside-toplevel
     from src.db.session import init_db, set_main_event_loop
+    from src.models.all_models import Base
 
     # Capture the main event loop for smart engine selection
     set_main_event_loop()
 
     # Initialize database first - this creates both the file and tables
     system_logger.info("Initializing database during lifespan...")
-    from src.core.databricks_app import LakebaseAppResource, is_databricks_app
+    from src.utils.databricks_app import LakebaseAppResource, is_databricks_app
 
     installed_database = LakebaseAppResource.from_env() is not None
     try:
-        await init_db()
+        await init_db(Base.metadata)
         if installed_database:
             from src.services.memory.config.lakebase_service import (
                 LakebaseMemoryService,
@@ -555,7 +566,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
             if await is_lakebase_enabled():
                 config = await get_lakebase_config_from_db()
-                from src.core.databricks_app import lakebase_instance_from_config
+                from src.db.lakebase_instance import lakebase_instance_from_config
 
                 instance_name = lakebase_instance_from_config(config)
                 from src.db.lakebase_session import LakebaseSessionFactory
@@ -834,7 +845,7 @@ def _local_dev_auth_enabled() -> bool:
     """
     explicit = os.getenv("LOCAL_DEV_AUTH", "").strip().lower()
     wanted = explicit in ("1", "true", "yes", "on")
-    from src.core.databricks_app import is_production
+    from src.utils.databricks_app import is_production
 
     production = is_production()
     if production:

@@ -6,7 +6,7 @@ from src.schemas.deep_research import (
     DEEP_RESEARCH_ENVELOPE_SCHEMA,
     DEFAULT_DEEP_GATE,
 )
-from src.services.agent_builder.schema_converter import build_model_from_schema
+from src.services.catalog.schema_converter import build_model_from_schema
 from src.services.guardrails.core.detection_rule_guardrail import (
     DetectionRuleGuardrail,
 )

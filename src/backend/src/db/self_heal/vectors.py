@@ -7,17 +7,18 @@ success when every statement applied (see the tests).
 
 import logging
 
+from sqlalchemy import MetaData
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from src.core.vector_type import Vector
 from src.db.self_heal.dialect import _conn_is_sqlite, _pg_columns
 from src.db.self_heal.report import run_isolated
 from src.db.self_heal.tables import ensure_index
-from src.models.base import Base
 
 logger = logging.getLogger(__name__)
 
 
-def _vector_embedding_tables() -> tuple[str, ...]:
+def _vector_embedding_tables(metadata: MetaData) -> tuple[str, ...]:
     """Tables whose ``embedding vector(1024)`` column is added AFTER the table.
 
     DERIVED from the models, not listed. The first version of this helper hardcoded
@@ -33,20 +34,21 @@ def _vector_embedding_tables() -> tuple[str, ...]:
 
     Computed locally rather than importing the equivalent helper from
     ``services/databricks/lakebase/schema.py``: ``db`` sits below ``services`` and
-    must not reach up into it.
+    must not reach up into it. The caller passes the models' ``metadata`` in, for
+    the same reason: ``db`` does not import the models.
     """
-    from src.models.documentation_embedding import Vector
-
     return tuple(
         sorted(
             table.name
-            for table in Base.metadata.sorted_tables
+            for table in metadata.sorted_tables
             if any(isinstance(column.type, Vector) for column in table.columns)
         )
     )
 
 
-async def _ensure_pgvector_embedding_columns(conn: AsyncConnection) -> None:
+async def _ensure_pgvector_embedding_columns(
+    conn: AsyncConnection, metadata: MetaData
+) -> None:
     """Add back the ``embedding`` column on PostgreSQL when pgvector is present.
 
     Vector tables are created WITHOUT their vector column, because a deployed app
@@ -91,7 +93,7 @@ async def _ensure_pgvector_embedding_columns(conn: AsyncConnection) -> None:
     ext_schema = row[0]
 
     applied = True
-    for table in _vector_embedding_tables():
+    for table in _vector_embedding_tables(metadata):
         # Catalogue first, as ensure_columns does: PostgreSQL checks ownership
         # before existence, so on a table another role owns ADD COLUMN IF NOT
         # EXISTS and CREATE INDEX IF NOT EXISTS fail with "must be owner" even when

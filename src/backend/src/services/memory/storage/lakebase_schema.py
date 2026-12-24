@@ -103,13 +103,13 @@ async def ensure_memory_columns(session: Any, table_name: str) -> None:
             return
 
         missing = [(c, ddl) for c, ddl in _ADDED_COLUMNS if c not in existing]
-        for column, ddl in missing:
-            await session.execute(
-                text(
-                    f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {column} {ddl}"
-                )
-            )
         if missing:
+            # One ALTER adds every missing column (PostgreSQL takes several ADD
+            # COLUMN clauses in one statement), not one round trip per column.
+            clauses = ", ".join(
+                f"ADD COLUMN IF NOT EXISTS {column} {ddl}" for column, ddl in missing
+            )
+            await session.execute(text(f"ALTER TABLE {table_name} {clauses}"))
             # Recall filters on valid_to and scores on kind, so the index that
             # supports that pattern belongs with the columns.
             await session.execute(

@@ -13,8 +13,7 @@ import threading
 import uuid
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from src.core.databricks_app import fallback_trace_experiment
-from src.services.prompt_optimization.gepa import reflection
+from src.services.prompt_optimization.gepa import candidate_run, reflection
 from src.services.prompt_optimization.gepa.crew_doc import (
     _parse_crew_doc,
     _parse_requirement_lines,
@@ -40,6 +39,7 @@ from src.services.prompt_optimization.gepa.registered_judges import (
 )
 from src.services.prompt_optimization.labels.review import trace_tags
 from src.services.prompt_optimization.run_state import _RUNS
+from src.utils.databricks_app import fallback_trace_experiment
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
@@ -476,7 +476,7 @@ class CrewRunnerMixin:
                         run_entry.get("executions_used", 0) + 1
                     )
                 agents_over, tasks_over = _apply_fields(fields)
-                deliverable = reflection._sync_run_crew(
+                deliverable = candidate_run._sync_run_crew(
                     loop,
                     agents_yaml=agents_over,
                     tasks_yaml=tasks_over,

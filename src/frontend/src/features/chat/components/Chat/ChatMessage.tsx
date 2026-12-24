@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { ChatMessage as ChatMessageType } from '../../types/chat';
+import type { TraceEntryData } from '../../types/traceEntry';
 import {
   CatalogListResult,
   CatalogLoadResult,
@@ -811,15 +812,7 @@ export const GenerationCompleteCard: React.FC<{
   );
 };
 
-export interface TraceEntryData {
-  label: string;
-  sublabel?: string;
-  durationMs?: number;
-  source?: string;
-  kind: 'tool_call' | 'tool_result' | 'event';
-  detail?: string;
-  timestamp: number;
-}
+export type { TraceEntryData } from '../../types/traceEntry';
 
 /** Format a duration in ms as "2.93s" (>=1s) or "640ms". */
 export function formatDurationMs(durationMs: number | undefined): string | null {

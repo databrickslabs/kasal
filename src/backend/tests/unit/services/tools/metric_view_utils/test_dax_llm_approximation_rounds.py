@@ -23,7 +23,7 @@ import re
 from dataclasses import replace
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint, dax_llm_fallback
 from src.services.tools.metric_view_utils.mquery_parser import MQueryParser
 from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 
@@ -116,7 +116,7 @@ def _run(config=None):
         config={"selection_measures": "parameter", **(config or {})},
         llm_config={"use_llm_fallback": True},
     )
-    with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+    with patch.object(dax_llm_endpoint, "call_llm", endpoint):
         spec = pipeline.run()["Ship"]
     return {m.original_name: m for m in [*spec.measures, *spec.untranslatable]}, endpoint, spec
 
@@ -275,7 +275,7 @@ def _two_fact_run(config):
         config=config,
         llm_config={"use_llm_fallback": True},
     )
-    with patch.object(dax_llm_fallback, "_call_llm", _net_endpoint):
+    with patch.object(dax_llm_endpoint, "call_llm", _net_endpoint):
         specs = pipeline.run()
     return specs, pipeline
 
@@ -347,7 +347,7 @@ def test_scope_all_offers_what_the_rules_refused_and_refused_does_not():
             config={"approximation_scope": scope, "selection_measures": "off"},
             llm_config={"use_llm_fallback": True},
         )
-        with patch.object(dax_llm_fallback, "_call_llm", endpoint):
+        with patch.object(dax_llm_endpoint, "call_llm", endpoint):
             spec = pipeline.run()["Ship"]
         found[scope] = ({m.original_name: m for m in spec.measures}, asked)
     placed, asked = found["all"]

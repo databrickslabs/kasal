@@ -4,12 +4,12 @@ from typing import Any, Dict, Optional
 from databricks.sdk.useragent import with_product
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.databricks_app import DatabricksAppInstallation, is_databricks_app
 from src.core.logger import LoggerManager
 from src.repositories.mlflow_repository import MLflowRepository
-from src.services.execution.service import ExecutionService
+from src.services.execution.run_records import RunRecordService
 from src.services.prompt_optimization.gepa.reflection import DEFAULT_JUDGE_SAMPLES
 from src.services.settings.models import ModelConfigService
+from src.utils.databricks_app import DatabricksAppInstallation, is_databricks_app
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct
 from src.utils.user_context import GroupContext
 
@@ -52,7 +52,7 @@ class MLflowService:
         self.repo = MLflowRepository(session, default_enabled=is_databricks_app())
         # Runs belong to ExecutionService — mlflow only reads them to attach traces,
         # so it goes through that service rather than its repository.
-        self.execution_service = ExecutionService(session)
+        self.execution_service = RunRecordService(session)
         # SECURITY: Pass group_id for multi-tenant isolation
         self.model_config_service = ModelConfigService(session, group_id=group_id)
 

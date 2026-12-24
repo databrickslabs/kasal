@@ -122,7 +122,7 @@ def _drill_fields(
 ) -> tuple[list[_DrillField], list[Mapping[str, object]]]:
     """Each drill-through field, settled or with the filter request that settles it."""
     fields: list[_DrillField] = []
-    requests: list[Mapping[str, object]] = []
+    drill_requests: list[Mapping[str, object]] = []
     for page in pages.values():
         for name in page.drillthrough_fields:
             drill = _DrillField(page, name)
@@ -154,7 +154,7 @@ def _drill_fields(
                     continue
                 drill.dimension = max(by_dim, key=lambda d: (len(by_dim[d]), d))
                 drill.request_id = f"drillthrough:{page.id}:{name}"
-                requests.append(
+                drill_requests.append(
                     {
                         "visual_id": drill.request_id,
                         "page_name": page.name,
@@ -168,7 +168,7 @@ def _drill_fields(
                         ],
                     }
                 )
-    return fields, requests
+    return fields, drill_requests
 
 
 def _drill_sources(
@@ -402,15 +402,15 @@ def build_with_features(
     for m in mappings:
         by_page.setdefault(str(m.get("page_name") or "Default"), []).append(m)
     drills: list[_DrillField] = []
-    requests: list[Mapping[str, object]] = []
+    drill_requests: list[Mapping[str, object]] = []
     if features.drillthrough:
         mode = dataset_mode if dataset_mode in (METRIC_VIEW, SQL) else METRIC_VIEW
-        drills, requests = _drill_fields(pages, by_page, dimensions, mode)
+        drills, drill_requests = _drill_fields(pages, by_page, dimensions, mode)
     built = build_pages(
         mappings,
         slicers,
         dataset_mode=dataset_mode,
-        extra_filters=requests,
+        extra_filters=drill_requests,
         page_order=page_order,
     )
     found = _drill_features(drills, built, dimensions)

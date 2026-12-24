@@ -465,12 +465,12 @@ class KasalDBSpanExporter(SpanExporter):
         Runs in a ThreadPoolExecutor, so we create a fresh event loop via
         create_and_run_loop() to execute the async session operations.
         """
+        from src.db.loop_operations import create_and_run_loop
         from src.db.session import routed_scoped_session
         from src.models.execution_trace import ExecutionTrace
         from src.repositories.execution_trace_repository import (
             ExecutionTraceRepository,
         )
-        from src.utils.asyncio_utils import create_and_run_loop
 
         job_id = self._job_id
 

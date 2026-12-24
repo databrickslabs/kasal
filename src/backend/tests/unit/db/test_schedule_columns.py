@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.db.self_heal import columns as heal
 from src.db.self_heal import runner
+from src.models.all_models import Base
 
 MIGRATION = (
     Path(__file__).resolve().parents[3]
@@ -95,7 +96,7 @@ async def test_the_step_runs_in_the_startup_pass():
         ran.append("schedule")
 
     with patch.object(runner, "_ensure_schedule_columns", new=recorder):
-        await runner.run_schema_self_heal(conn)
+        await runner.run_schema_self_heal(conn, metadata=Base.metadata)
     assert ran == ["schedule"]
 
 

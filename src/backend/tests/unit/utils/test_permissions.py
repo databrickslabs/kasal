@@ -68,33 +68,33 @@ class TestIsAdmin:
     """Tests for is_admin()."""
 
     def test_returns_true_for_admin(self):
-        from src.core.permissions import is_admin
+        from src.utils.permissions import is_admin
 
         assert is_admin("admin") is True
 
     def test_returns_true_for_ADMIN_uppercase(self):
-        from src.core.permissions import is_admin
+        from src.utils.permissions import is_admin
 
         assert is_admin("ADMIN") is True
 
     def test_returns_false_for_editor(self):
-        from src.core.permissions import is_admin
+        from src.utils.permissions import is_admin
 
         assert not is_admin("editor")
 
     def test_returns_false_for_operator(self):
-        from src.core.permissions import is_admin
+        from src.utils.permissions import is_admin
 
         assert not is_admin("operator")
 
     def test_returns_falsy_for_none(self):
-        from src.core.permissions import is_admin
+        from src.utils.permissions import is_admin
 
         # The implementation returns `role and …` so None yields None (falsy)
         assert not is_admin(None)
 
     def test_returns_falsy_for_empty_string(self):
-        from src.core.permissions import is_admin
+        from src.utils.permissions import is_admin
 
         assert not is_admin("")
 
@@ -118,31 +118,31 @@ class TestCheckRoleInContext:
     """Tests for check_role_in_context()."""
 
     def test_returns_true_when_role_in_allowed(self):
-        from src.core.permissions import check_role_in_context
+        from src.utils.permissions import check_role_in_context
 
         ctx = _make_ctx(user_role="editor", group_ids=["team_1"])
         assert check_role_in_context(ctx, ["admin", "editor"]) is True
 
     def test_returns_false_when_role_not_allowed(self):
-        from src.core.permissions import check_role_in_context
+        from src.utils.permissions import check_role_in_context
 
         ctx = _make_ctx(user_role="operator", group_ids=["team_1"])
         assert check_role_in_context(ctx, ["admin", "editor"]) is False
 
     def test_system_admin_always_passes(self):
-        from src.core.permissions import check_role_in_context
+        from src.utils.permissions import check_role_in_context
 
         ctx = _make_ctx(is_system_admin=True)
         assert check_role_in_context(ctx, ["admin"]) is True
 
     def test_returns_false_when_no_role(self):
-        from src.core.permissions import check_role_in_context
+        from src.utils.permissions import check_role_in_context
 
         ctx = _make_ctx(user_role=None, include_current_user=False)
         assert check_role_in_context(ctx, ["admin", "editor", "operator"]) is False
 
     def test_case_insensitive_comparison(self):
-        from src.core.permissions import check_role_in_context
+        from src.utils.permissions import check_role_in_context
 
         ctx = _make_ctx(user_role="ADMIN", group_ids=["team_1"])
         assert check_role_in_context(ctx, ["admin"]) is True
@@ -157,25 +157,25 @@ class TestIsSystemAdmin:
     """Tests for is_system_admin()."""
 
     def test_returns_true_when_is_system_admin_flag_set(self):
-        from src.core.permissions import is_system_admin
+        from src.utils.permissions import is_system_admin
 
         ctx = _make_ctx(is_system_admin=True)
         assert is_system_admin(ctx) is True
 
     def test_returns_false_when_flag_not_set(self):
-        from src.core.permissions import is_system_admin
+        from src.utils.permissions import is_system_admin
 
         ctx = _make_ctx(is_system_admin=False)
         assert is_system_admin(ctx) is False
 
     def test_returns_false_when_no_current_user(self):
-        from src.core.permissions import is_system_admin
+        from src.utils.permissions import is_system_admin
 
         ctx = _make_ctx(include_current_user=False)
         assert is_system_admin(ctx) is False
 
     def test_returns_false_for_none_context(self):
-        from src.core.permissions import is_system_admin
+        from src.utils.permissions import is_system_admin
 
         assert is_system_admin(None) is False  # type: ignore[arg-type]
 
@@ -189,13 +189,13 @@ class TestIsWorkspaceAdmin:
     """Tests for is_workspace_admin()."""
 
     def test_system_admin_is_workspace_admin(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(is_system_admin=True)
         assert is_workspace_admin(ctx) is True
 
     def test_personal_workspace_manager_is_admin(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(
             group_ids=["user_123"],
@@ -205,7 +205,7 @@ class TestIsWorkspaceAdmin:
         assert is_workspace_admin(ctx) is True
 
     def test_personal_workspace_non_manager_is_not_admin(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(
             group_ids=["user_123"],
@@ -215,7 +215,7 @@ class TestIsWorkspaceAdmin:
         assert is_workspace_admin(ctx) is False
 
     def test_team_workspace_admin_role_is_admin(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(
             group_ids=["team_456"],
@@ -225,7 +225,7 @@ class TestIsWorkspaceAdmin:
         assert is_workspace_admin(ctx) is True
 
     def test_team_workspace_editor_role_is_not_admin(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(
             group_ids=["team_456"],
@@ -235,12 +235,12 @@ class TestIsWorkspaceAdmin:
         assert is_workspace_admin(ctx) is False
 
     def test_returns_false_for_none_context(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         assert is_workspace_admin(None) is False  # type: ignore[arg-type]
 
     def test_no_current_user_falls_through_to_user_role(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(user_role="admin", include_current_user=False)
         assert is_workspace_admin(ctx) is True
@@ -255,13 +255,13 @@ class TestGetEffectiveRole:
     """Tests for get_effective_role()."""
 
     def test_system_admin_returns_admin(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(is_system_admin=True)
         assert get_effective_role(ctx) == "admin"
 
     def test_personal_workspace_manager_returns_admin(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(
             group_ids=["user_999"],
@@ -271,7 +271,7 @@ class TestGetEffectiveRole:
         assert get_effective_role(ctx) == "admin"
 
     def test_personal_workspace_non_manager_returns_editor(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(
             group_ids=["user_999"],
@@ -281,24 +281,24 @@ class TestGetEffectiveRole:
         assert get_effective_role(ctx) == "editor"
 
     def test_team_workspace_uses_assigned_role(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(user_role="operator", group_ids=["team_1"])
         assert get_effective_role(ctx) == "operator"
 
     def test_returns_none_for_none_context(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         assert get_effective_role(None) is None  # type: ignore[arg-type]
 
     def test_returns_user_role_when_no_current_user(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(user_role="editor", include_current_user=False)
         assert get_effective_role(ctx) == "editor"
 
     def test_returns_none_when_no_user_role_and_no_current_user(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(user_role=None, include_current_user=False)
         assert get_effective_role(ctx) is None
@@ -316,7 +316,7 @@ _PERSONAL = "user_5f0c9e2a7b6d4c1e8f3a2b1c0d9e8f7a"
 
 class TestPersonalWorkspaceMatchesStoredId:
     def test_operator_in_team_named_user_marketing_stays_operator(self):
-        from src.core.permissions import check_role_in_context, get_effective_role
+        from src.utils.permissions import check_role_in_context, get_effective_role
 
         ctx = _make_ctx(
             user_role="operator",
@@ -327,7 +327,7 @@ class TestPersonalWorkspaceMatchesStoredId:
         assert check_role_in_context(ctx, ["admin", "editor"]) is False
 
     def test_admin_of_team_named_user_marketing_is_workspace_admin(self):
-        from src.core.permissions import is_workspace_admin
+        from src.utils.permissions import is_workspace_admin
 
         ctx = _make_ctx(
             user_role="admin",
@@ -337,7 +337,7 @@ class TestPersonalWorkspaceMatchesStoredId:
         assert is_workspace_admin(ctx) is True
 
     def test_personal_space_manager_gets_no_admin_in_that_team(self):
-        from src.core.permissions import get_effective_role, is_workspace_admin
+        from src.utils.permissions import get_effective_role, is_workspace_admin
 
         ctx = _make_ctx(
             user_role="operator",
@@ -349,7 +349,7 @@ class TestPersonalWorkspaceMatchesStoredId:
         assert is_workspace_admin(ctx) is False
 
     def test_own_personal_workspace_is_recognised_by_its_stored_id(self):
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(group_ids=[_PERSONAL], personal_group_id=_PERSONAL)
         assert get_effective_role(ctx) == "editor"
@@ -357,7 +357,7 @@ class TestPersonalWorkspaceMatchesStoredId:
     def test_union_scope_keeps_the_least_privileged_role(self):
         """No workspace selected: the scope is every membership plus the personal
         workspace, and the role is the least privileged one across it."""
-        from src.core.permissions import get_effective_role
+        from src.utils.permissions import get_effective_role
 
         ctx = _make_ctx(
             user_role="operator",
@@ -382,7 +382,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_allows_matching_role(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         ctx = _make_ctx(user_role="admin", group_ids=["team_1"])
 
@@ -395,7 +395,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_denies_non_matching_role(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         ctx = _make_ctx(user_role="operator", include_current_user=False)
 
@@ -409,7 +409,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_raises_500_when_no_group_context_in_kwargs(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         @require_roles(["admin"])
         async def endpoint(name="nobody"):
@@ -421,7 +421,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_raises_403_when_no_effective_role(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         ctx = _make_ctx(user_role=None, include_current_user=False)
 
@@ -436,7 +436,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_case_insensitive_role_comparison(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         ctx = _make_ctx(user_role="EDITOR", include_current_user=False)
 
@@ -449,7 +449,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_system_admin_passes_any_role_gate(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         ctx = _make_ctx(is_system_admin=True)
 
@@ -462,7 +462,7 @@ class TestRequireRoles:
 
     @pytest.mark.asyncio
     async def test_error_detail_mentions_required_roles(self):
-        from src.core.permissions import require_roles
+        from src.utils.permissions import require_roles
 
         ctx = _make_ctx(user_role="operator", include_current_user=False)
 
@@ -485,7 +485,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_admin_allows_admin(self):
-        from src.core.permissions import require_admin
+        from src.utils.permissions import require_admin
 
         ctx = _make_ctx(user_role="admin", include_current_user=False)
 
@@ -497,7 +497,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_admin_denies_editor(self):
-        from src.core.permissions import require_admin
+        from src.utils.permissions import require_admin
 
         ctx = _make_ctx(user_role="editor", include_current_user=False)
 
@@ -511,7 +511,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_editor_or_admin_allows_editor(self):
-        from src.core.permissions import require_editor_or_admin
+        from src.utils.permissions import require_editor_or_admin
 
         ctx = _make_ctx(user_role="editor", include_current_user=False)
 
@@ -523,7 +523,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_editor_or_admin_denies_operator(self):
-        from src.core.permissions import require_editor_or_admin
+        from src.utils.permissions import require_editor_or_admin
 
         ctx = _make_ctx(user_role="operator", include_current_user=False)
 
@@ -537,7 +537,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_operator_or_above_allows_operator(self):
-        from src.core.permissions import require_operator_or_above
+        from src.utils.permissions import require_operator_or_above
 
         ctx = _make_ctx(user_role="operator", include_current_user=False)
 
@@ -549,7 +549,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_operator_or_above_allows_admin(self):
-        from src.core.permissions import require_operator_or_above
+        from src.utils.permissions import require_operator_or_above
 
         ctx = _make_ctx(user_role="admin", include_current_user=False)
 
@@ -561,7 +561,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_editor_or_admin_allows_admin(self):
-        from src.core.permissions import require_editor_or_admin
+        from src.utils.permissions import require_editor_or_admin
 
         ctx = _make_ctx(user_role="admin", include_current_user=False)
 
@@ -573,7 +573,7 @@ class TestConvenienceDecorators:
 
     @pytest.mark.asyncio
     async def test_require_operator_or_above_allows_editor(self):
-        from src.core.permissions import require_operator_or_above
+        from src.utils.permissions import require_operator_or_above
 
         ctx = _make_ctx(user_role="editor", include_current_user=False)
 

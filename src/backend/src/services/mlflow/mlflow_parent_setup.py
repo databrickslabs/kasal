@@ -27,7 +27,7 @@ import os
 import time
 from typing import Any, Optional
 
-from src.core.databricks_app import is_databricks_app
+from src.utils.databricks_app import is_databricks_app
 
 logger = logging.getLogger(__name__)
 

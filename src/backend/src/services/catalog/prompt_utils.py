@@ -1,16 +1,17 @@
-"""Compatibility imports for legacy prompt utilities.
+"""Prompt-template lookup for legacy callers.
 
-New parsing callers use core.llm.robust_json; template lookups use
-services.catalog.templates.TemplateService.get_template_content directly.
+This reads a DB-backed template, so it lives with the services that own the
+data rather than in ``utils``. New parsing callers use core.llm.robust_json;
+template lookups use TemplateService.get_template_content directly.
 """
 
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from src.core.llm.robust_json import robust_json_parser
+from src.services.catalog.templates import TemplateService
 
-__all__ = ["get_prompt_template", "robust_json_parser"]
+__all__ = ["get_prompt_template"]
 
 
 async def get_prompt_template(
@@ -31,9 +32,6 @@ async def get_prompt_template(
         The template as a string, the default template if provided and the template wasn't found,
         or None if no template was found and no default was provided
     """
-    # Import inside function to avoid circular imports
-    from src.services.catalog.templates import TemplateService
-
     # get_template_content is an instance method: calling it on the class passed
     # ``name`` as ``self``. Bind a service to the caller's session.
     return await TemplateService(db).get_template_content(name, default_template)

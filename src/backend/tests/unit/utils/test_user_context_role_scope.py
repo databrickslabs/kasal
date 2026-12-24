@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.core.permissions import check_role_in_context, get_effective_role
+from src.utils.permissions import check_role_in_context, get_effective_role
 from src.utils.user_context import GroupContext, _least_privileged_role
 
 EMAIL = "member@corp.com"

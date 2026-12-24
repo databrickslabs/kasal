@@ -12,7 +12,6 @@ from src.core.exceptions import (
     KasalError,
     NotFoundError,
 )
-from src.core.permissions import is_system_admin
 from src.models.mcp_server import MCPServer
 from src.repositories.mcp_repository import MCPServerRepository, MCPSettingsRepository
 from src.schemas.mcp import (
@@ -27,6 +26,7 @@ from src.schemas.mcp import (
     MCPToggleResponse,
 )
 from src.utils.encryption_utils import EncryptionUtils
+from src.utils.permissions import is_system_admin
 
 logger = logging.getLogger(__name__)
 

@@ -11,9 +11,9 @@ a name can still be told apart.
 from typing import Dict, List, Literal, Optional, Protocol, Sequence, Tuple
 from uuid import UUID
 
-from src.core.permissions import check_role_in_context
 from src.services.catalog.crews import CrewService
 from src.services.flow_builder.flow_service import FlowService
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 CONFIRM_FLAG = "--confirm"

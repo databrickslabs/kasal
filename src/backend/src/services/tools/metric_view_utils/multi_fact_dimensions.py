@@ -39,7 +39,7 @@ from .prior_year import MARK
 from .yaml_scalars import is_pbi_auto_date_table
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 #: Config key: the tables Power BI marks as date tables (``dataCategory: Time``).
 DATE_TABLES_KEY = "date_tables"
@@ -209,9 +209,7 @@ def disconnected_tables(
     return {t for t in views if t not in related}
 
 
-def conformed_dimensions(
-    pipeline: MetricViewPipeline, views: set[str]
-) -> dict[str, str]:
+def conformed_dimensions(pipeline: PipelinePort, views: set[str]) -> dict[str, str]:
     """Table with a view -> why it is a dimension for the grouping (the module's rules)."""
     relationships = list(getattr(pipeline, "_model_relationships", None) or [])
     found = date_tables(pipeline.config, pipeline.mapping)

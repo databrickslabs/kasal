@@ -162,7 +162,7 @@ class GroupUser(Base):
         return f"<GroupUser(group_id='{self.group_id}', user_id='{self.user_id}', role='{self.role}')>"
 
 
-# Simplified role-based access - permissions handled by decorators in src.core.permissions
+# Simplified role-based access - permissions handled by decorators in src.utils.permissions
 # Role hierarchy: admin > editor > operator
 
 

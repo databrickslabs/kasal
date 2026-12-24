@@ -35,7 +35,7 @@ def _pat_lookup(monkeypatch, token="dapi-run"):
 async def test_priming_resolves_the_credential_once_and_tools_reuse_it(monkeypatch):
     calls = _pat_lookup(monkeypatch)
 
-    assert await run_credential.prime_run_credential() is True
+    assert await databricks_auth.prime_run_credential() is True
     assert len(calls) == 1
 
     def no_more_lookups(group_id):
@@ -61,7 +61,7 @@ async def test_a_primed_renewable_credential_keeps_its_renewer(monkeypatch):
         return context
 
     monkeypatch.setattr(databricks_auth, "get_auth_context", fake_get_auth_context)
-    assert await run_credential.prime_run_credential() is True
+    assert await databricks_auth.prime_run_credential() is True
 
     primed = await databricks_auth.get_auth_context()
 
@@ -71,7 +71,7 @@ async def test_a_primed_renewable_credential_keeps_its_renewer(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_different_group_is_not_served_the_primed_credential(monkeypatch):
     _pat_lookup(monkeypatch, token="dapi-run")
-    await run_credential.prime_run_credential()
+    await databricks_auth.prime_run_credential()
     other = _pat_lookup(monkeypatch, token="dapi-other")
 
     context = await databricks_auth.get_auth_context(group_id="other-group")
@@ -83,7 +83,7 @@ async def test_a_different_group_is_not_served_the_primed_credential(monkeypatch
 @pytest.mark.asyncio
 async def test_a_skip_db_auth_call_never_runs_the_pat_lookup(monkeypatch):
     calls = _pat_lookup(monkeypatch)
-    await run_credential.prime_run_credential()
+    await databricks_auth.prime_run_credential()
     primed_lookups = len(calls)
 
     await databricks_auth.get_auth_context(skip_db_auth=True)
@@ -98,7 +98,7 @@ async def test_a_failed_prime_leaves_lookups_on_the_normal_path(monkeypatch):
 
     monkeypatch.setattr(databricks_auth, "get_auth_context", broken)
 
-    assert await run_credential.prime_run_credential() is False
+    assert await databricks_auth.prime_run_credential() is False
     assert run_credential.primed_credential(None) == (False, None)
 
 
@@ -123,7 +123,7 @@ async def test_open_child_database_primes_the_credential(monkeypatch):
         "src.db.database_router.activate_lakebase_in_subprocess", activate
     )
     monkeypatch.setattr(engine_settings_loader, "load", load)
-    monkeypatch.setattr(run_credential, "prime_run_credential", prime)
+    monkeypatch.setattr(databricks_auth, "prime_run_credential", prime)
 
     await subprocess_bootstrap.open_child_database()
 

@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-from src.core.databricks_app import (
+from src.utils.databricks_app import (
     child_env_allowed,
     child_environment,
     restrict_environment_to_child_allow_list,
@@ -92,7 +92,7 @@ class TestChildEnvironment:
     def test_restrict_scrubs_this_process(self, monkeypatch):
         monkeypatch.setenv("SERPER_API_KEY", "leak")
         monkeypatch.setenv("KASAL_LOG_LEVEL", "INFO")
-        with patch("src.core.databricks_app.is_databricks_app", return_value=True):
+        with patch("src.utils.databricks_app.is_databricks_app", return_value=True):
             removed = restrict_environment_to_child_allow_list()
         import os
 
@@ -126,7 +126,7 @@ class TestNoDeadEntries:
         return names
 
     def test_every_kasal_name_and_prefix_is_read(self):
-        from src.core import databricks_app as d
+        from src.utils import databricks_app as d
 
         read = self._read_names()
         dead_names = sorted(n for n in d._KASAL_ENV_NAMES if n not in read)

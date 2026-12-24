@@ -13,7 +13,6 @@ from fastapi import APIRouter, Depends, Path, Query, status
 from sqlalchemy.exc import IntegrityError
 
 from src.core.exceptions import ConflictError, ForbiddenError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.triggers import (
     DispatchResult,
@@ -31,6 +30,7 @@ from src.services.triggers import (
     TriggerQueueConsumerService,
     TriggerQueueService,
 )
+from src.utils.permissions import check_role_in_context
 
 router = APIRouter(
     prefix="/triggers",

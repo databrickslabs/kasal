@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from src.db.self_heal.columns import _ensure_group_users_columns
 from src.db.self_heal.runner import run_schema_self_heal
+from src.models.all_models import Base
 from src.models.group import GroupUser
 
 #: The table as a database created before commit 1e687ed5 has it.
@@ -99,5 +100,5 @@ class TestItIsPartOfThePass:
             ran.append("group_users")
 
         with patch("src.db.self_heal.runner._ensure_group_users_columns", new=recorder):
-            await run_schema_self_heal(conn)
+            await run_schema_self_heal(conn, metadata=Base.metadata)
         assert ran == ["group_users"]

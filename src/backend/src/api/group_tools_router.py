@@ -13,11 +13,11 @@ from typing import Annotated, Any, Dict
 from fastapi import APIRouter, Depends, status
 
 from src.core.exceptions import BadRequestError, NotFoundError
-from src.core.permissions import require_admin
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.group_tool import GroupToolListResponse, GroupToolResponse
 from src.schemas.tool import ToolListResponse
 from src.services.groups.group_tools import GroupToolService
+from src.utils.permissions import require_admin
 
 router = APIRouter(
     prefix="/group-tools",

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
 from src.services.tools.metric_view_utils.dax_llm_fallback import (
     _build_batch_user_prompt,
@@ -123,7 +124,7 @@ class TestTranslateWithLLM:
             category="unassigned",
         )
         with patch(
-            "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm",
+            "src.services.tools.metric_view_utils.dax_llm_endpoint.call_llm",
             new_callable=AsyncMock,
             return_value={"content": None, "error": "unavailable"},
         ):
@@ -154,7 +155,7 @@ class TestTranslateWithLLM:
             "usage": {"total_tokens": 100},
         }
         with patch(
-            "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm",
+            "src.services.tools.metric_view_utils.dax_llm_endpoint.call_llm",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -186,7 +187,7 @@ class TestTranslateWithLLM:
             "usage": {},
         }
         with patch(
-            "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm",
+            "src.services.tools.metric_view_utils.dax_llm_endpoint.call_llm",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -259,7 +260,7 @@ class TestTranslateBatchWithLLM:
             ),
         ]
         with patch(
-            "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm",
+            "src.services.tools.metric_view_utils.dax_llm_endpoint.call_llm",
             new_callable=AsyncMock,
             return_value={"content": None, "error": "unavailable"},
         ):
@@ -329,7 +330,7 @@ class TestTranslateBatchWithLLM:
             }
 
         with patch(
-            "src.services.tools.metric_view_utils.dax_llm_fallback._call_llm",
+            "src.services.tools.metric_view_utils.dax_llm_endpoint.call_llm",
             new=fake_call,
         ):
             result = await translate_batch_with_llm(measures, "fact_test", set(), {})
@@ -392,7 +393,7 @@ class TestBatchConcurrency:
             }
 
         async def go():
-            with patch.object(d, "_call_llm", new=fake_call):
+            with patch.object(dax_llm_endpoint, "call_llm", new=fake_call):
                 t = time.monotonic()
                 out = await d.translate_batch_with_llm(
                     measures, "tbl", set(), {}, model="m"
@@ -419,7 +420,7 @@ class TestBatchConcurrency:
             return {"content": '{"success": true, "sql_expr": "x"}'}
 
         async def go():
-            with patch.object(d, "_call_llm", new=fake_call):
+            with patch.object(dax_llm_endpoint, "call_llm", new=fake_call):
                 return await d.translate_batch_with_llm(
                     [m], "tbl", set(), {}, model="m"
                 )
@@ -435,14 +436,14 @@ class TestLLMFirstCorpus:
         from src.services.tools.metric_view_utils import dax_llm_fallback as d
 
         # The 10 skill files are vendored → corpus non-empty and in the system prompt.
-        assert len(d._SKILL_CORPUS) > 1000
+        assert len(dax_llm_endpoint._SKILL_CORPUS) > 1000
         assert "PATTERNS" in d._SYSTEM_PROMPT
         assert "dax_class" in d._SYSTEM_PROMPT  # 7-category contract present
 
     def test_system_message_is_cache_marked_when_corpus_present(self):
         from src.services.tools.metric_view_utils import dax_llm_fallback as d
 
-        msg = d._system_message(d._SYSTEM_PROMPT)
+        msg = dax_llm_endpoint._system_message(d._SYSTEM_PROMPT)
         # With a corpus, the system content is a structured block with cache_control.
         assert isinstance(msg["content"], list)
         assert msg["content"][0]["cache_control"] == {"type": "ephemeral"}
@@ -475,8 +476,8 @@ class TestLLMFirstCorpus:
 
         async def go():
             with patch.object(
-                d,
-                "_call_llm",
+                dax_llm_endpoint,
+                "call_llm",
                 new=AsyncMock(return_value={"content": fake, "usage": {}}),
             ):
                 return await d.translate_with_llm(m, "t", set(), {}, model="x")
@@ -537,7 +538,7 @@ class TestLLMFirstCorpus:
         async def go():
             # Force one measure per batch so topo ordering yields distinct calls.
             with (
-                patch.object(d, "_call_llm", new=fake_call),
+                patch.object(dax_llm_endpoint, "call_llm", new=fake_call),
                 patch.object(d, "_dax_llm_batch_size", return_value=1),
             ):
                 # child listed first, but topo_priority puts parent (rank 0) before child (rank 1)
@@ -613,7 +614,7 @@ class TestTableContext:
 
         async def go():
             cache = OrderedDict()
-            with patch.object(d, "_call_llm", new=fake_call):
+            with patch.object(dax_llm_endpoint, "call_llm", new=fake_call):
                 await d.translate_with_llm(
                     mk(), "t", set(), {}, cache=cache, table_context="ctx-A"
                 )

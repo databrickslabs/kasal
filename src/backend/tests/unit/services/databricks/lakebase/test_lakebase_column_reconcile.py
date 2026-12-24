@@ -26,6 +26,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.models.all_models import Base
+
 
 def _make_service():
     with (
@@ -127,7 +129,7 @@ class TestEnableWithExpandSchema:
         with patch("src.db.session.run_schema_self_heal", heal):
             result = await svc.enable_lakebase("inst", "h.example.com")
         assert result["schema_reconcile"] == "reconciled"
-        heal.assert_awaited_once_with(conn)
+        heal.assert_awaited_once_with(conn, metadata=Base.metadata, record=True)
         svc.schema_service.create_tables_async.assert_not_awaited()
         engine.dispose.assert_awaited_once()
 

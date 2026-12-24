@@ -1123,8 +1123,8 @@ def run_flow_in_process(
                 # asyncpg connection is orphaned on a dead loop and its later
                 # graceful close raises "Event loop is closed", which SQLAlchemy
                 # GC-terminates as a "non-checked-in connection" — the warning seen
-                # in flow-subprocess teardown. Never raises (see asyncio_utils).
-                from src.utils.asyncio_utils import _dispose_thread_local_lakebase
+                # in flow-subprocess teardown. Never raises (see db.loop_operations).
+                from src.db.loop_operations import _dispose_thread_local_lakebase
 
                 _dispose_thread_local_lakebase(loop)
                 loop.close()

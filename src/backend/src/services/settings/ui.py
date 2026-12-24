@@ -83,7 +83,7 @@ class UIConfigService:
 
 def _with_system_defaults(response: UIConfigResponse) -> UIConfigResponse:
     """Attach the system A2UI defaults the workspace's overrides replace."""
-    from src.services.a2ui.settings import system_defaults
+    from src.services.a2ui.overrides import system_defaults
 
     response.system_defaults = system_defaults()
     return response

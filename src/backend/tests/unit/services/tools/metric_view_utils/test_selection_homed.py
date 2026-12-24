@@ -17,7 +17,7 @@ import json
 import re
 from unittest.mock import patch
 
-from src.services.tools.metric_view_utils import dax_llm_fallback
+from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils.approximation_homes import slicer_kwargs
 from src.services.tools.metric_view_utils.data_classes import (
     MetricViewSpec,
@@ -296,7 +296,7 @@ def _pipeline_run(config):
             {"from_table": "Returns", "to_table": "Region"},
         ],
     )
-    with patch.object(dax_llm_fallback, "_call_llm", _decline_all):
+    with patch.object(dax_llm_endpoint, "call_llm", _decline_all):
         specs = pipeline.run()
     return specs, pipeline
 

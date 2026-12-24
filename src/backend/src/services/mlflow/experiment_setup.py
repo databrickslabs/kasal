@@ -12,8 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from src.core.databricks_app import is_databricks_app
 from src.services.mlflow.trace_storage import select_experiment
+from src.utils.databricks_app import is_databricks_app
 
 logger = logging.getLogger(__name__)
 

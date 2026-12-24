@@ -63,7 +63,7 @@ class ModelConfig(Base):
     #:
     #: Replaces asking the model's NAME whether it accepts something. The
     #: substring tests this supersedes lived in three files and disagreed:
-    #: ``model_rejects_temperature`` (utils/model_config.py),
+    #: ``model_rejects_temperature`` (core/llm/request_params.py),
     #: ``supports_stop_words`` (the transport) and two separate ``is_gpt5``
     #: checks in the manager. There is no litellm ``drop_params`` net on this
     #: path — a param that is set IS sent — so being wrong here is a 400, and

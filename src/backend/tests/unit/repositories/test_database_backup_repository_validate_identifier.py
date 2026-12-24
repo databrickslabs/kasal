@@ -170,7 +170,6 @@ class TestDatabaseBackupRepositoryConstants:
     def test_required_imports(self):
         """Test that required imports are available"""
         from src.repositories.database_backup_repository import (
-            date,
             datetime,
             json,
             os,
@@ -181,7 +180,6 @@ class TestDatabaseBackupRepositoryConstants:
         assert json is not None
         assert sqlite3 is not None
         assert datetime is not None
-        assert date is not None
 
     def test_sqlalchemy_imports(self):
         """Test SQLAlchemy imports"""

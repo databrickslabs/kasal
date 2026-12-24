@@ -17,8 +17,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-import src.models.all_models  # noqa: F401 — register every table on Base.metadata
-from src.core.databricks_app import SHARED_DATABASE_SCHEMA, LakebaseAppResource
+from src.models.all_models import Base
+from src.utils.databricks_app import SHARED_DATABASE_SCHEMA, LakebaseAppResource
 from src.db.installation_schema import (
     InstallationSchemaError,
     act_as,
@@ -105,7 +105,7 @@ async def _start_shared(
             pgvector = await ensure_pgvector(conn)
         monkeypatch.setenv("KASAL_DB_PGVECTOR_SCHEMA", pgvector)
         async with engine.begin() as conn:
-            gaps = await initialize_installation_tables(conn, schema)
+            gaps = await initialize_installation_tables(conn, schema, Base.metadata)
 
         @asynccontextmanager
         async def session_on_engine(**_kwargs):

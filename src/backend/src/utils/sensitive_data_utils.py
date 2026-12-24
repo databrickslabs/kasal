@@ -7,14 +7,16 @@ including encryption, decryption, and masking for logs and API responses.
 
 import logging
 import re
-import threading
-from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Set
 
+from src.utils import decrypted_value_cache
 from src.utils.encryption_utils import EncryptionUtils
 
 # Initialize logger
 logger = logging.getLogger(__name__)
+
+# The plaintext cache lives in decrypted_value_cache; this name is kept for tests.
+forget_decrypted_values = decrypted_value_cache.forget_decrypted_values
 
 # Sensitive key patterns - any key containing these substrings will be treated as
 # sensitive. A bare "token" is judged by words instead (see _names_a_token).
@@ -282,22 +284,6 @@ def encrypt_sensitive_json(value: object) -> object:
     return _seal(value, False, True)
 
 
-#: Plaintext of recently decrypted values, keyed by ciphertext. Every load of a
-#: tool-config column decrypts every secret in it (~1.6 ms each, an RSA
-#: private-key operation), and the same rows are read over and over. A
-#: ciphertext only ever decrypts to one value, so a hit is always right; only
-#: successful decrypts are kept, and the parsed-key reset clears it.
-_DECRYPTED_MAX = 2048
-_decrypted: "OrderedDict[str, str]" = OrderedDict()
-_decrypted_lock = threading.Lock()
-
-
-def forget_decrypted_values() -> None:
-    """Drop every cached plaintext (``EncryptionUtils.reset_key_cache`` calls it)."""
-    with _decrypted_lock:
-        _decrypted.clear()
-
-
 def _decrypt_or_keep(value: str) -> str:
     """The plaintext of ``value``, or ``value`` itself when it cannot be decrypted.
 
@@ -305,20 +291,15 @@ def _decrypt_or_keep(value: str) -> str:
     credential is recoverable once the right key is back. ``encrypt_value``
     never encrypts an empty string, so an empty result always means failure.
     """
-    with _decrypted_lock:
-        cached = _decrypted.get(value)
-        if cached is not None:
-            _decrypted.move_to_end(value)
-            return cached
+    cached = decrypted_value_cache.cached_plaintext(value)
+    if cached is not None:
+        return cached
     try:
         plain = EncryptionUtils.decrypt_value(value[len(ENCRYPTED_PREFIX) :])
     except Exception:  # noqa: BLE001 — reported below; the caller gets the ciphertext
         plain = ""
     if plain:
-        with _decrypted_lock:
-            _decrypted[value] = plain
-            if len(_decrypted) > _DECRYPTED_MAX:
-                _decrypted.popitem(last=False)
+        decrypted_value_cache.remember_plaintext(value, plain)
         return plain
     logger.warning(
         "A stored credential could not be decrypted and is left encrypted; "

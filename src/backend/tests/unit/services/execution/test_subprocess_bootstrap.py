@@ -10,9 +10,11 @@ from unittest.mock import MagicMock, patch
 
 from src.services.execution.subprocess_bootstrap import (
     configure_subprocess_logging,
+    prepare_child_environment,
     restore_stdout_stderr,
     suppress_stdout_stderr,
 )
+from src.services.settings.auth_store import ServiceAuthStore
 
 
 class TestSuppressRestoreStdout:
@@ -275,7 +277,7 @@ class TestPrepareChildEnvironment:
             patch.dict(os.environ),
             patch("multiprocessing.parent_process", return_value=MagicMock()),
             patch(
-                "src.core.databricks_app.restrict_environment_to_child_allow_list"
+                "src.utils.databricks_app.restrict_environment_to_child_allow_list"
             ) as restrict,
         ):
             prepare_child_environment("exec-2", "flow")
@@ -284,3 +286,16 @@ class TestPrepareChildEnvironment:
             assert in_flow_subprocess()
             assert os.environ["CREWAI_DEBUG_TRACING"] == "true"
         restrict.assert_called_once_with()
+
+
+def test_a_child_registers_the_auth_store_before_anything_else(no_auth_store):
+    """A spawned crew/flow child must have an auth store, or every auth read raises."""
+    from src.utils import auth_store as port
+
+    with (
+        patch.dict(os.environ, {}, clear=False),
+        patch("src.core.process_role.mark_run_subprocess"),
+    ):
+        prepare_child_environment("exec-register", "crew")
+
+    assert isinstance(port.auth_store(), ServiceAuthStore)

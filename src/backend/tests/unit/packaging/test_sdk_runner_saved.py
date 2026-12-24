@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from kasal.sdk import runner
-from kasal.sdk.client import KasalError
+from kasal.sdk.errors import KasalError
 from kasal.sdk.settings import load_settings
 
 from .test_sdk_runner import FakeClient, crew_json, execute, flow_json, write_project

@@ -120,14 +120,20 @@ class GroupDuplicationRepository:
                 credentials_status="unknown",
             )
 
+        skill_ids: dict[int, int] = {}
         for skill in await self._rows(Skill, source_id):
             copied = self._copy(skill, target_id, actor_email)
             await self.session.flush()
+            skill_ids[skill.id] = copied.id
+        if skill_ids:
+            # One read for the files of every copied skill, not one per skill.
             result = await self.session.execute(
-                select(SkillFile).where(SkillFile.skill_id == skill.id)
+                select(SkillFile).where(SkillFile.skill_id.in_(list(skill_ids)))
             )
             for file in result.scalars():
-                self._copy(file, target_id, actor_email, skill_id=copied.id)
+                self._copy(
+                    file, target_id, actor_email, skill_id=skill_ids[file.skill_id]
+                )
         await self.session.flush()
 
     async def copy_members(

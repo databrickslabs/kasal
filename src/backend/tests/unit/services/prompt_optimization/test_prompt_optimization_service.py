@@ -2196,7 +2196,10 @@ class TestCrewOptimizationOrchestration:
             )
 
         with _fake_stack(optimize_prompts, _fake_completion(handler, calls)) as stack:
-            with patch.object(gepa_reflection, "_sync_run_crew", fake_run_crew):
+            with patch(
+                "src.services.prompt_optimization.gepa.candidate_run._sync_run_crew",
+                fake_run_crew,
+            ):
                 result = PromptOptimizationService._execute_crew_optimization_sync(
                     loop=MagicMock(),
                     baseline_doc=baseline_doc,
@@ -2411,9 +2414,8 @@ class TestCrewOptimizationOrchestration:
         }
         with caplog.at_level("WARNING"):
             with _fake_stack(optimize_prompts, _fake_completion(handler, calls)):
-                with patch.object(
-                    gepa_reflection,
-                    "_sync_run_crew",
+                with patch(
+                    "src.services.prompt_optimization.gepa.candidate_run._sync_run_crew",
                     lambda *a, **k: "A deliverable long enough to clear the format floor easily.",
                 ):
                     PromptOptimizationService._execute_crew_optimization_sync(
@@ -2530,9 +2532,8 @@ class TestCrewOptimizationOrchestration:
             "executions_used": 0,
         }
         with _fake_stack(optimize_prompts, _fake_completion(handler, calls)):
-            with patch.object(
-                gepa_reflection,
-                "_sync_run_crew",
+            with patch(
+                "src.services.prompt_optimization.gepa.candidate_run._sync_run_crew",
                 lambda *a, **k: "A deliverable long enough to clear the format floor easily.",
             ):
                 PromptOptimizationService._execute_crew_optimization_sync(
@@ -2602,9 +2603,8 @@ class TestCrewOptimizationOrchestration:
             )
 
         with _fake_stack(optimize_prompts, _fake_completion(handler, calls)):
-            with patch.object(
-                gepa_reflection,
-                "_sync_run_crew",
+            with patch(
+                "src.services.prompt_optimization.gepa.candidate_run._sync_run_crew",
                 lambda *a, **k: "A deliverable long enough to clear the format floor easily.",
             ):
                 return PromptOptimizationService._execute_crew_optimization_sync(

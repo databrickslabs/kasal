@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Literal, Optional, overload
 from src.core.logger import LoggerManager
 from src.schemas.model_provider import ModelProvider
 from src.services.llm.endpoints import require_ollama_base_url
+from src.services.llm.group_context import get_group_id_from_context
 from src.services.settings.api_keys import ApiKeysService
 from src.services.settings.engine_settings import setting as engine_setting
 from src.utils.databricks_url_utils import DatabricksURLUtils
@@ -40,10 +41,8 @@ def _get_group_id_from_context(required: bool) -> Optional[str]: ...
 
 
 def _get_group_id_from_context(required: bool = True) -> Optional[str]:
-    """Group id for multi-tenant isolation (see LLMManager._get_group_id_from_context)."""
-    from src.services.llm.manager import LLMManager
-
-    return LLMManager._get_group_id_from_context(required=required)
+    """Group id for multi-tenant isolation (see ``group_context``)."""
+    return get_group_id_from_context(required=required)
 
 
 async def get_embeddings(

@@ -68,12 +68,12 @@ from importlib import import_module
 from typing import Any
 
 _EXPORTS = {
-    "ApprovalRequired": "client",
-    "ExistsError": "client",
+    "ApprovalRequired": "errors",
+    "ExistsError": "errors",
     "KasalClient": "client",
-    "KasalError": "client",
+    "KasalError": "errors",
     "Definition": "definitions",
-    "DefinitionError": "definitions",
+    "DefinitionError": "errors",
     "load_definition": "definitions",
     "ModelResult": "outcomes",
     "RunMetrics": "outcomes",

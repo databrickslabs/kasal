@@ -206,9 +206,11 @@ async def respond(
         # waiting for it.
         return None
 
+    from src.services.execution.hitl_relaunch import HITLRelauncher
     from src.services.hitl.service import HITLService, HITLServiceError
 
     service = HITLService(session)
+    relauncher = HITLRelauncher(session)
     is_rejection = response.strip().lower() in _REJECTION_WORDS
 
     try:
@@ -218,6 +220,7 @@ async def respond(
                 rejected_by=caller.identifier,
                 group_id=group_id,
                 reason=response,
+                relauncher=relauncher,
             )
         else:
             outcome = await service.approve(
@@ -226,6 +229,7 @@ async def respond(
                 group_id=group_id,
                 comment=response,
                 user_token=token,
+                relauncher=relauncher,
             )
     except HITLServiceError as exc:
         raise _client_error(exc, approval_id) from exc

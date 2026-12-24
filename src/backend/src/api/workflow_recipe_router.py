@@ -16,7 +16,6 @@ from typing import Annotated, Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query, status
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.workflow_recipe import (
     RecipeCurateRequest,
@@ -26,6 +25,7 @@ from src.schemas.workflow_recipe import (
     RecipeSummary,
 )
 from src.services.recipes.recipes import WorkflowRecipeService
+from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
 router = APIRouter(

@@ -9,7 +9,6 @@ from src.core.exceptions import (
     KasalError,
     NotFoundError,
 )
-from src.core.permissions import is_system_admin
 from src.repositories.group_tool_repository import GroupToolRepository
 from src.repositories.tool_repository import ToolRepository
 from src.schemas.tool import (
@@ -19,6 +18,7 @@ from src.schemas.tool import (
     ToolResponse,
     ToolUpdate,
 )
+from src.utils.permissions import is_system_admin
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

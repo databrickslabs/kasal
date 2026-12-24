@@ -417,7 +417,7 @@ class TestGetUserGroupMembershipsWithRoles:
                 smart_mock,
                 create=True,
             ),
-            patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock),
+            patch("src.db.loop_operations.execute_db_operation_smart", smart_mock),
             patch(
                 "src.services.groups.users.UserService", return_value=mock_user_service
             ),
@@ -457,7 +457,7 @@ class TestGetUserGroupMembershipsWithRoles:
         smart_mock = _make_smart_mock(mock_session)
 
         with (
-            patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock),
+            patch("src.db.loop_operations.execute_db_operation_smart", smart_mock),
             patch(
                 "src.services.groups.users.UserService", return_value=mock_user_service
             ),
@@ -486,7 +486,7 @@ class TestGetUserGroupMembershipsWithRoles:
         smart_mock = _make_smart_mock(mock_session)
 
         with (
-            patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock),
+            patch("src.db.loop_operations.execute_db_operation_smart", smart_mock),
             patch(
                 "src.services.groups.users.UserService", return_value=mock_user_service
             ),
@@ -516,7 +516,7 @@ class TestGetUserGroupMembershipsWithRoles:
         smart_mock = _make_smart_mock(mock_session)
 
         with (
-            patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock),
+            patch("src.db.loop_operations.execute_db_operation_smart", smart_mock),
             patch(
                 "src.services.groups.users.UserService", return_value=mock_user_service
             ),
@@ -540,7 +540,7 @@ class TestGetUserGroupMembershipsWithRoles:
 
         smart_mock = AsyncMock(side_effect=_failing)
 
-        with patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock):
+        with patch("src.db.loop_operations.execute_db_operation_smart", smart_mock):
             user, groups = await GroupContext._get_user_group_memberships_with_roles(
                 "test@example.com"
             )
@@ -565,7 +565,7 @@ class TestGetUserGroupMembershipsWithRoles:
         smart_mock = _make_smart_mock(mock_session)
 
         with (
-            patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock),
+            patch("src.db.loop_operations.execute_db_operation_smart", smart_mock),
             patch(
                 "src.services.groups.users.UserService", return_value=mock_user_service
             ),
@@ -599,7 +599,7 @@ class TestGetUserGroupMembershipsWithRoles:
         smart_mock = _make_smart_mock(mock_session)
 
         with (
-            patch("src.utils.asyncio_utils.execute_db_operation_smart", smart_mock),
+            patch("src.db.loop_operations.execute_db_operation_smart", smart_mock),
             patch(
                 "src.services.groups.users.UserService", return_value=mock_user_service
             ),

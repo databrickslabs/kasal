@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from src.services.tools.metric_view_utils import (
-    dax_llm_fallback,
+    dax_llm_endpoint,
     what_if_parameter_route as route,
     what_if_values,
 )
@@ -79,7 +79,7 @@ def _run(mapping: list[dict], config: dict):
         llm_config=None,
         relationships=None,
     )
-    with patch.object(dax_llm_fallback, "_call_llm", _Declines()):
+    with patch.object(dax_llm_endpoint, "call_llm", _Declines()):
         pipeline.run()
     results = pipeline.get_results()
     spec = pipeline.all_specs["Sales"]

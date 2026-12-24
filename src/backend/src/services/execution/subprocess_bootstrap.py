@@ -37,7 +37,7 @@ def adopt_payload(payload: Union[dict, None]) -> None:
 def prepare_child_environment(execution_id: str, process_type: str = "crew") -> None:
     """The first thing a spawned crew/flow interpreter does with its environment.
 
-    1. Applies the child allow-list (``core/databricks_app``): this interpreter
+    1. Applies the child allow-list (``utils/databricks_app``): this interpreter
        runs ONE workspace's execution, the server that spawned it serves many,
        so nothing but platform facts (the app service principal included), Kasal
        settings, process control and DB/logging configuration survives. Never a
@@ -53,8 +53,15 @@ def prepare_child_environment(execution_id: str, process_type: str = "crew") -> 
     """
     import multiprocessing
 
+    # FIRST of all: every auth read in this interpreter goes through the auth
+    # store. A child that reaches auth without this raises AuthStoreNotRegistered
+    # (fail-closed) instead of quietly authenticating from the environment.
+    from src.services.settings.auth_store import register_service_auth_store
+
+    register_service_auth_store()
+
     if multiprocessing.parent_process() is not None:
-        from src.core.databricks_app import restrict_environment_to_child_allow_list
+        from src.utils.databricks_app import restrict_environment_to_child_allow_list
 
         restrict_environment_to_child_allow_list()
 
@@ -80,7 +87,7 @@ async def open_child_database() -> bool:
     from src.db.database_router import activate_lakebase_in_subprocess
     from src.db.sqlite_loop_ownership import register_db_owner_loop
     from src.services.settings import engine_settings_loader
-    from src.utils.run_credential import prime_run_credential
+    from src.utils.databricks_auth import prime_run_credential
 
     # This child's run loop owns the shared SQLite connection; crew threads and
     # telemetry writers that open their own loops get private connections.

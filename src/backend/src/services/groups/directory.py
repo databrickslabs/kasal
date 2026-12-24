@@ -9,9 +9,9 @@ import httpx
 from databricks.sdk.core import Config
 from pydantic import ValidationError
 
-from src.core.databricks_app import DatabricksAppInstallation
 from src.core.exceptions import KasalError
 from src.schemas.user import DirectoryPerson
+from src.utils.databricks_app import DatabricksAppInstallation
 from src.utils.databricks_auth import get_auth_context
 
 logger = logging.getLogger(__name__)

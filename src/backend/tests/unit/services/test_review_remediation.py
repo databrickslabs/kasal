@@ -176,7 +176,7 @@ async def test_resume_rejects_foreign_source_before_commit(source_id):
     runner = FlowRunnerService.__new__(FlowRunnerService)
     runner.db = NS(commit=AsyncMock())
     runner._run_dynamic_flow = AsyncMock()
-    with patch("src.services.execution.service.ExecutionService") as Service:
+    with patch("src.services.execution.run_records.RunRecordService") as Service:
         Service.return_value.get_run_by_job_id = AsyncMock(return_value=victim)
         with pytest.raises(KasalError) as denied:
             await runner.run_flow(
@@ -202,7 +202,7 @@ async def test_resume_rejects_foreign_requested_job_even_with_owned_source():
     foreign = NS(id=2, group_id="tenant-b", status="completed")
     runner = FlowRunnerService.__new__(FlowRunnerService)
     runner.db = NS(commit=AsyncMock())
-    with patch("src.services.execution.service.ExecutionService") as Service:
+    with patch("src.services.execution.run_records.RunRecordService") as Service:
         Service.return_value.get_run_by_job_id = AsyncMock(side_effect=[own, foreign])
         with pytest.raises(KasalError):
             await runner.run_flow(
@@ -266,7 +266,7 @@ async def test_public_flow_service_denies_foreign_source_before_engine(source_id
     service.session = NS()
     foreign = NS(id=71, group_id="tenant-b", job_id="victim-job")
     with (
-        patch("src.services.execution.service.ExecutionService") as Runs,
+        patch("src.services.execution.run_records.RunRecordService") as Runs,
         patch(
             "src.services.execution.engine_factory.EngineFactory.get_engine",
             new_callable=AsyncMock,

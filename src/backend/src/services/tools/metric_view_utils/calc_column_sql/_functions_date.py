@@ -35,7 +35,7 @@ from ._common import (
 from ._parser import Num, Ref
 
 if TYPE_CHECKING:
-    from ._emitter import RowEmitter
+    from ._emitter_port import Emitter
 
 
 def _whole(expression: str) -> str:
@@ -45,10 +45,8 @@ def _whole(expression: str) -> str:
 
 def _date_part(
     spark_fn: str, name: str
-) -> Callable[[RowEmitter, tuple[object, ...], Mapping[str, Val]], Val]:
-    def function(
-        em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]
-    ) -> Val:
+) -> Callable[[Emitter, tuple[object, ...], Mapping[str, Val]], Val]:
+    def function(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
         arity(args, 1, 1, name)
         return Val(
             f"{spark_fn}({as_date(em.emit(args[0], env), name)})", KIND_INTEGER, False
@@ -68,7 +66,7 @@ def _date_part_number(value: Val, what: str) -> str:
     return as_number(value, what)
 
 
-def _date(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _date(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 3, 3, "DATE")
     year = _whole(_date_part_number(em.emit(args[0], env), "DATE year"))
     month = _whole(_date_part_number(em.emit(args[1], env), "DATE month"))
@@ -82,7 +80,7 @@ def _date(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> V
 
 
 def _shifted_date(
-    args: tuple[object, ...], env: Mapping[str, Val], em: RowEmitter, name: str
+    args: tuple[object, ...], env: Mapping[str, Val], em: Emitter, name: str
 ) -> tuple[str, str]:
     arity(args, 2, 2, name)
     start = as_date(em.emit(args[0], env), name)
@@ -90,19 +88,19 @@ def _shifted_date(
     return start, months
 
 
-def _eomonth(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _eomonth(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """Last day of the month ``months`` after the start date."""
     start, months = _shifted_date(args, env, em, "EOMONTH")
     return Val(f"last_day(add_months({start}, {months}))", KIND_DATE, False)
 
 
-def _edate(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _edate(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """The date ``months`` after the start; the day is clamped to the month length."""
     start, months = _shifted_date(args, env, em, "EDATE")
     return Val(f"add_months({start}, {months})", KIND_DATE, False)
 
 
-def _datediff(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _datediff(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 3, 3, "DATEDIFF")
     unit = args[2]
     if not (isinstance(unit, Ref) and unit.name.upper() == "DAY"):
@@ -140,7 +138,7 @@ def _return_type(
     return value
 
 
-def _weekday(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _weekday(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 1, 2, "WEEKDAY")
     rtype = _return_type(args, 1, (1, 2, 3), "WEEKDAY", 1)
     day = f"dayofweek({as_date(em.emit(args[0], env), 'WEEKDAY')})"  # Sunday = 1
@@ -151,7 +149,7 @@ def _weekday(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -
     return Val(f"pmod({day} - 2, 7)", KIND_INTEGER, False)  # Monday = 0
 
 
-def _weeknum(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _weeknum(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 1, 2, "WEEKNUM")
     rtype = _return_type(args, 1, (1, 2, 21), "WEEKNUM", 1)
     day = as_date(em.emit(args[0], env), "WEEKNUM")

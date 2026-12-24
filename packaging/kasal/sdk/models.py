@@ -55,7 +55,7 @@ from kasal.sdk.settings import (
 from kasal.sdk.summary import SUMMARY_JSON, SUMMARY_MD
 
 if TYPE_CHECKING:
-    from kasal.sdk.client import ImportedCrew
+    from kasal.sdk.answers import ImportedCrew
     from kasal.sdk.definitions import Definition
 
 __all__ = [

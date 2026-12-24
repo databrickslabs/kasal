@@ -16,10 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import dax_patterns
-
-SAMEPERIODLASTYEAR = "__SAMEPERIODLASTYEAR__"
-WINDOW_PREFIX = "__WINDOW__:"
-REMOVED_PREFIX = "__REMOVED__:"
+from .context_removal import parse_removed
+from .sentinel_tokens import REMOVED_PREFIX, SAMEPERIODLASTYEAR, WINDOW_PREFIX
 
 
 @dataclass(frozen=True)
@@ -56,7 +54,5 @@ def split_sentinel(skip_reason: str) -> SentinelResult:
             window_spec=dax_patterns.parse_window_sentinel(skip_reason)
         )
     if skip_reason.startswith(REMOVED_PREFIX):
-        from .context_removal import parse_removed
-
         return SentinelResult(removed_context=parse_removed(skip_reason))
     return SentinelResult(skip_reason=skip_reason)

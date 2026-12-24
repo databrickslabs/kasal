@@ -6,7 +6,6 @@ from typing import Annotated, Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from src.core.exceptions import ForbiddenError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.crew_publication import (
     CrewPublicationCreate,
@@ -25,6 +24,7 @@ from src.services.execution.history import ExecutionHistoryService
 from src.services.flow_builder.flow_service import FlowService
 from src.services.flow_builder.generation import FlowGenerationService
 from src.services.publications.publication import PublicationService
+from src.utils.permissions import check_role_in_context
 
 router = APIRouter(
     prefix="/flows",

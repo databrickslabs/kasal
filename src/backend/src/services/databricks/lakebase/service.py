@@ -41,14 +41,11 @@ except ImportError:
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from src.config.settings import settings  # noqa: E402
-from src.core.databricks_app import (  # noqa: E402
-    database_schema,
-    lakebase_instance_from_config,
-)
 from src.core.logger import LoggerManager  # noqa: E402
 from src.db.installation_schema import (  # noqa: E402
     lakebase_endpoint_engine as _make_async_lakebase_engine,
 )
+from src.db.lakebase_instance import lakebase_instance_from_config  # noqa: E402
 from src.models.database_config import LakebaseConfig  # noqa: E402
 from src.repositories.database_config_repository import (  # noqa: E402
     DatabaseConfigRepository,
@@ -69,6 +66,8 @@ from src.services.databricks.lakebase.permission import (  # noqa: E402
     LakebasePermissionService,
 )
 from src.services.databricks.lakebase.schema import LakebaseSchemaService  # noqa: E402
+from src.services.databricks.lakebase.schema_health import heal_schema  # noqa: E402
+from src.utils.databricks_app import database_schema  # noqa: E402
 
 logger_manager = LoggerManager.get_instance()
 logger = logging.getLogger(__name__)
@@ -744,10 +743,8 @@ class LakebaseService(BaseService):
             # and a column added to a model since provisioning never lands. Same
             # reason the streaming path below does this; best-effort either way.
             try:
-                from src.db.session import run_schema_self_heal
-
                 async with lakebase_engine.begin() as heal_conn:
-                    await run_schema_self_heal(heal_conn, record=False)
+                    await heal_schema(heal_conn, record=False)
             except Exception as heal_error:
                 logger.warning(f"Column reconcile skipped: {heal_error}")
 
@@ -1075,14 +1072,12 @@ class LakebaseService(BaseService):
                 "step": "reconcile_columns",
             }
             try:
-                from src.db.session import run_schema_self_heal
-
                 lakebase_heal_engine = _make_async_lakebase_engine(
                     endpoint, user_email, cred.token
                 )
                 try:
                     async with lakebase_heal_engine.begin() as heal_conn:
-                        await run_schema_self_heal(heal_conn, record=False)
+                        await heal_schema(heal_conn, record=False)
                 finally:
                     await lakebase_heal_engine.dispose()
                 yield {"type": "success", "message": "✅ Columns up to date"}
@@ -1670,17 +1665,12 @@ class LakebaseService(BaseService):
                                 }
                             )
 
-                    # Also check if alembic_version exists (for migration tracking)
-                    alembic_result = await conn.execute(text("""
-                        SELECT EXISTS (
-                            SELECT FROM pg_tables
-                            WHERE schemaname = 'public'
-                            AND tablename = 'alembic_version'
-                        );
-                    """))
-                    has_alembic = alembic_result.scalar()
-
-                    # Check for Kasal-specific tables
+                    # The alembic and Kasal-table checks read the listing above:
+                    # it already names every public table.
+                    public_tables = {
+                        table for schema, table in tables if schema == "public"
+                    }
+                    has_alembic = "alembic_version" in public_tables
                     kasal_tables = [
                         "users",
                         "groups",
@@ -1693,20 +1683,9 @@ class LakebaseService(BaseService):
                         "configurations",
                     ]
 
-                    existing_kasal_tables = []
-                    for table_name in kasal_tables:
-                        check_result = await conn.execute(
-                            text("""
-                                SELECT EXISTS (
-                                    SELECT FROM pg_tables
-                                    WHERE schemaname = 'public'
-                                    AND tablename = :tname
-                                );
-                            """),
-                            {"tname": table_name},
-                        )
-                        if check_result.scalar():
-                            existing_kasal_tables.append(table_name)
+                    existing_kasal_tables = [
+                        name for name in kasal_tables if name in public_tables
+                    ]
 
             finally:
                 await engine.dispose()
@@ -1951,11 +1930,9 @@ class LakebaseService(BaseService):
                     )
                 )
                 try:
-                    from src.db.session import run_schema_self_heal
-
                     async with lakebase_engine.begin() as conn:
                         await self.schema_service.set_search_path_async(conn)
-                        gaps = await run_schema_self_heal(conn)
+                        gaps = await heal_schema(conn)
                     result["schema_reconcile"] = "partial" if gaps else "reconciled"
                     logger.info(
                         "Lakebase columns reconciled on connect (%d gap(s))", len(gaps)
@@ -2014,10 +1991,8 @@ class LakebaseService(BaseService):
                 # never lands here (modelconfig.thinking_budget_tokens was missing on
                 # a live Lakebase and 500'd every model-catalogue read while this
                 # path said "schema expanded"). The self-heal reconciles COLUMNS.
-                from src.db.session import run_schema_self_heal
-
                 async with lakebase_engine.begin() as conn:
-                    gaps = await run_schema_self_heal(conn)
+                    gaps = await heal_schema(conn)
 
                 if table_error is None and not gaps:
                     logger.info(

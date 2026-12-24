@@ -136,26 +136,29 @@ async def _migrate_genie_one_mcp_urls(conn: AsyncConnection) -> None:
             },
         )
     ).fetchall()
-    migrated = 0
+    moves = []
     for row_id, server_url, auth_type in rows:
         match = _GENIE_ONE_BETA_URL.match(server_url or "")
         if not match:
             continue
         if auth_type not in _DATABRICKS_MCP_AUTH_TYPES:
             auth_type = "databricks_obo"
+        moves.append(
+            {
+                "url": match.group(1) + _GENIE_ONE_GA_PATH,
+                "auth": auth_type,
+                "id": row_id,
+            }
+        )
+    migrated = len(moves)
+    if moves:
         await conn.execute(
             text(
                 "UPDATE mcp_servers SET server_url = :url, auth_type = :auth "
                 "WHERE id = :id"
             ),
-            {
-                "url": match.group(1) + _GENIE_ONE_GA_PATH,
-                "auth": auth_type,
-                "id": row_id,
-            },
+            moves,
         )
-        migrated += 1
-    if migrated:
         logger.info(
             "Moved %s Genie One MCP registration(s) to the GA endpoint", migrated
         )
@@ -198,6 +201,8 @@ async def _assign_personal_workspace_ids(conn: AsyncConnection) -> None:
     )
     ambiguous = {gid for gid, count in counts.items() if count > 1}
     taken = {row[2] for row in rows if row[2]}
+    assignments: list[dict[str, str]] = []
+    cleared: list[str] = []
     for user_id, email, stored in rows:
         legacy = legacy_by_user[user_id]
         if stored and stored not in ambiguous:
@@ -208,11 +213,15 @@ async def _assign_personal_workspace_ids(conn: AsyncConnection) -> None:
             chosen = f"user_{uuid4().hex}"
             while chosen in taken:
                 chosen = f"user_{uuid4().hex}"
+        assignments.append({"chosen": chosen, "user_id": user_id})
+        taken.add(chosen)
+        cleared.append(email)
+    if assignments:
         await conn.execute(
             text("UPDATE users SET personal_group_id = :chosen WHERE id = :user_id"),
-            {"chosen": chosen, "user_id": user_id},
+            assignments,
         )
-        taken.add(chosen)
+    for email in cleared:
         clear_membership_cache(email)
     for legacy in sorted(ambiguous):
         logger.warning(

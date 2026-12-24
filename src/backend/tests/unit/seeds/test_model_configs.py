@@ -297,12 +297,17 @@ class TestSeedAsyncFunction:
     @pytest.mark.asyncio
     async def test_seed_async_updates_existing_models(self):
         """Test that seed_async updates existing models."""
-        existing_model = MagicMock()
-        existing_model.name = "old_name"
+        existing_rows = []
+        for key in DEFAULT_MODELS:
+            existing_model = MagicMock()
+            existing_model.key = key
+            existing_model.name = "old_name"
+            existing_rows.append(existing_model)
 
         mock_session = AsyncMock()
         mock_result = MagicMock()
-        mock_result.scalars.return_value.first.return_value = existing_model
+        # The seeder reads every global row in one query, matched by key.
+        mock_result.scalars.return_value = existing_rows
         mock_session.execute.return_value = mock_result
 
         mock_context = AsyncMock()
@@ -324,6 +329,7 @@ class TestSeedAsyncFunction:
         endpoint entered in Configuration → Models (a KAT model then called
         127.0.0.1 and failed with "Connection error")."""
         existing_model = MagicMock()
+        existing_model.key = next(iter(DEFAULT_MODELS))
         existing_model.params = {
             "api_base": "https://kat.example.com/v1",
             "tool_choice": "required",
@@ -332,7 +338,7 @@ class TestSeedAsyncFunction:
 
         mock_session = AsyncMock()
         mock_result = MagicMock()
-        mock_result.scalars.return_value.first.return_value = existing_model
+        mock_result.scalars.return_value = [existing_model]
         mock_session.execute.return_value = mock_result
         mock_context = AsyncMock()
         mock_context.__aenter__.return_value = mock_session
@@ -362,9 +368,12 @@ class TestSeedAsyncFunction:
         """Every row of a retired key is deleted, workspace overrides included."""
         mock_session = AsyncMock()
         mock_result = MagicMock()
-        # Every lookup returns a row: the global one plus one override per key.
-        mock_result.scalars.return_value.first.return_value = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [MagicMock(), MagicMock()]
+        # The one stale-row query returns the global row plus one override per key.
+        mock_result.scalars.return_value.all.return_value = [
+            MagicMock(key=removed_key)
+            for removed_key in REMOVED_MODEL_KEYS
+            for _ in range(2)
+        ]
         mock_session.execute.return_value = mock_result
 
         mock_context = AsyncMock()
@@ -431,6 +440,10 @@ class TestSeedAsyncValidation:
 
     def _make_session_context(self, mock_session):
         """Helper to create an async session context manager."""
+        # Reads return no rows: the seeder's batched lookups iterate scalars().
+        mock_result = MagicMock()
+        mock_result.scalars.return_value = []
+        mock_session.execute.return_value = mock_result
         mock_context = AsyncMock()
         mock_context.__aenter__.return_value = mock_session
         mock_context.__aexit__.return_value = None
@@ -684,7 +697,7 @@ class TestAuditedDatabricksModels:
         still carries a temperature like every other row, so the guard in
         utils.model_config is what keeps it off the wire; assert that holds for
         both the Kasal key and the served name."""
-        from src.utils.model_config import model_rejects_temperature
+        from src.core.llm.request_params import model_rejects_temperature
 
         assert model_rejects_temperature("databricks-claude-fable-5") is True
         assert model_rejects_temperature("global.anthropic.claude-fable-5") is True
@@ -773,7 +786,7 @@ class TestDeepSeekModels:
 
     def test_direct_api_supports_current_reasoning_efforts(self):
         from src.core.llm.model_capabilities import model_capability
-        from src.utils.model_config import model_supports_reasoning_effort
+        from src.core.llm.request_params import model_supports_reasoning_effort
 
         for key, config in DEFAULT_MODELS.items():
             if config.get("provider") == "deepseek":
@@ -899,3 +912,27 @@ class TestDecember2026DatabricksModels:
         the largest max_tokens it accepts."""
         config = DEFAULT_MODELS["databricks-deepseek-v4-1-flash-1017"]
         assert config["max_output_tokens"] == 384000
+
+
+@pytest.mark.asyncio
+async def test_seed_reads_existing_rows_and_retired_keys_in_one_query_each():
+    """The upsert reads every catalogue row in ONE query, and the prune reads
+    every retired key in ONE query, instead of one round trip per model."""
+    from src.seeds.model_configs import DEFAULT_MODELS
+
+    mock_session = AsyncMock()
+    mock_result = MagicMock()
+    mock_result.scalars.return_value.all.return_value = []
+    mock_result.scalars.return_value.__iter__.return_value = iter([])
+    mock_session.execute.return_value = mock_result
+    mock_context = AsyncMock()
+    mock_context.__aenter__.return_value = mock_session
+    mock_context.__aexit__.return_value = None
+
+    with patch(
+        "src.seeds.model_configs.async_session_factory", return_value=mock_context
+    ):
+        await seed_async()
+
+    assert mock_session.execute.await_count == 2
+    assert len(DEFAULT_MODELS) > 2

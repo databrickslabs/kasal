@@ -4,7 +4,6 @@ from typing import Annotated, List, Sequence, Union
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 
 from src.core.exceptions import KasalError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import (
     GroupContextDep,
     SessionDep,
@@ -15,6 +14,7 @@ from src.schemas.task import Task as TaskSchema
 from src.schemas.task import TaskCreate, TaskUpdate
 from src.services.catalog.secret_view import masked_response
 from src.services.catalog.tasks import TaskService
+from src.utils.permissions import check_role_in_context
 from src.utils.sensitive_data_utils import safe_log_tool_configs
 
 #: Task fields that may hold credentials: tool overrides, and the volume

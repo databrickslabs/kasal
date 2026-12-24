@@ -163,7 +163,7 @@ def build_flow_data_access(
         task_for_run,
     )
     from src.services.catalog.tasks import TaskService
-    from src.services.execution.service import ExecutionService
+    from src.services.execution.run_records import RunRecordService
 
     return {
         # flow_builder's own data — no cross-domain hop, and FlowService would be a
@@ -181,5 +181,5 @@ def build_flow_data_access(
         "crew": _RunScopedReads(
             crew_for_run, _ShortLivedDataAccess(lambda s: CrewService(s)), group_context
         ),
-        "execution_history": _ShortLivedDataAccess(lambda s: ExecutionService(s)),
+        "execution_history": _ShortLivedDataAccess(lambda s: RunRecordService(s)),
     }

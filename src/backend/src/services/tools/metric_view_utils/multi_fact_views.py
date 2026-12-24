@@ -104,7 +104,7 @@ from .source_layer_binding import quote_uc_name
 from .source_template import Names, render
 
 if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
+    from .pipeline_port import PipelinePort
 
 __all__ = [
     "CONFORMED",
@@ -137,7 +137,7 @@ def _nested_parents(joins: list[_Join]) -> dict[str, str]:
     return out
 
 
-def _written_dimensions(pipeline: MetricViewPipeline, fact: str) -> set[str] | None:
+def _written_dimensions(pipeline: PipelinePort, fact: str) -> set[str] | None:
     """The dimension names the fact's own view writes (the writer drops some of a spec's),
     None when that cannot be read. Written from a copy: the writer edits what it writes.
     """
@@ -373,7 +373,7 @@ def _layout(b: _Builder) -> Layout:
 
 
 def _fact_columns(
-    pipeline: MetricViewPipeline, bound: Mapping[str, MetricViewSpec], facts: list[str]
+    pipeline: PipelinePort, bound: Mapping[str, MetricViewSpec], facts: list[str]
 ) -> dict[str, frozenset[str] | None]:
     """Per fact, the lower-case columns its emitted source has (None: not known). The same
     columns the source column guard checked the fact's items against."""
@@ -473,7 +473,7 @@ class _Built(NamedTuple):
     reasons: dict[str, str]
 
 
-def _build(pipeline: MetricViewPipeline, group: _Group) -> _Built:
+def _build(pipeline: PipelinePort, group: _Group) -> _Built:
     b = _Builder(pipeline, group)
     processed = _translate_group(pipeline, group, [j.join for j in b.joins])
     gaps = _combining(b, processed)
@@ -562,7 +562,7 @@ def _build(pipeline: MetricViewPipeline, group: _Group) -> _Built:
     return _Built(spec, layout, reasons)
 
 
-def plan(pipeline: MetricViewPipeline) -> None:
+def plan(pipeline: PipelinePort) -> None:
     """Option ``multi_fact_views``: add one combined view per group of facts that measures
     over several facts connect. Off: does nothing."""
     pipeline.multi_fact_groups = {}
@@ -647,7 +647,7 @@ def slicer_kwargs(pipeline: object, table_key: str) -> SlicerKwargs:
 
 
 @contextmanager
-def set_aside(pipeline: MetricViewPipeline) -> Iterator[dict[str, MetricViewSpec]]:
+def set_aside(pipeline: PipelinePort) -> Iterator[dict[str, MetricViewSpec]]:
     """Keep the multi-fact views out of the source-layer binding (they read no table of their
     own: their source is the union of the facts' emitted sources)."""
     keys = list(getattr(pipeline, "multi_fact_layouts", None) or {})
@@ -684,7 +684,7 @@ def _wrapped(
     return render(spec, f"(\n{union}\n) _kasal_union", sources, views)
 
 
-def _drop_empty(pipeline: MetricViewPipeline, key: str, gaps: list) -> None:
+def _drop_empty(pipeline: PipelinePort, key: str, gaps: list) -> None:
     """A combined view left with no measure (a join its measures read was dropped at emit):
     no view, not listed; its untranslated measures are in no view, each with its reason.
     """
@@ -699,7 +699,7 @@ def _drop_empty(pipeline: MetricViewPipeline, key: str, gaps: list) -> None:
 
 
 def reassemble(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     aside: Mapping[str, MetricViewSpec],
     emitted: Mapping[str, MetricViewSpec] | None,
 ) -> dict[str, MetricViewSpec]:

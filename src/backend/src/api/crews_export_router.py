@@ -12,7 +12,6 @@ from fastapi.responses import StreamingResponse
 
 from src.config.settings import settings
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from src.core.permissions import check_role_in_context
 from src.dependencies.providers import GroupContextDep, SessionDep
 from src.schemas.crew_export import (
     AppDeploymentRequest,
@@ -28,6 +27,7 @@ from src.schemas.crew_export import (
 from src.services.deployment.app import CrewAppDeploymentService
 from src.services.deployment.crew import CrewDeploymentService
 from src.services.deployment.crew_export import CrewExportService
+from src.utils.permissions import check_role_in_context
 
 router = APIRouter(
     prefix="/crews",

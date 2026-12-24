@@ -173,6 +173,19 @@ class TestFailureHandling:
         assert second.execute.await_count == 0
 
     @pytest.mark.asyncio
+    async def test_all_missing_columns_are_added_in_one_alter(self):
+        """Every missing column goes in ONE ALTER, not one round trip each."""
+        session = _session(_LEGACY_COLUMNS)
+
+        await ensure_memory_columns(session, "crew_memory")
+
+        present = {row[0] for row in _LEGACY_COLUMNS}
+        missing = [c for c, _ in _ADDED_COLUMNS if c not in present]
+        alters = [s for s in _statements(session) if s.startswith("ALTER TABLE")]
+        assert len(alters) == 1
+        assert alters[0].count("ADD COLUMN IF NOT EXISTS") == len(missing)
+
+    @pytest.mark.asyncio
     async def test_an_invisible_table_is_left_alone(self):
         """An empty information_schema result means the table is not visible to
         this connection at all. ALTERing it would fail; initialize_tables owns

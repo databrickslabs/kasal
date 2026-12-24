@@ -93,19 +93,13 @@ reason in review; the whole value of the check is that it fails on new ones.
 Two rules the contracts encode:
 
 - **A repository never imports a service.** No exceptions — clean.
-- **`core/` and `utils/` never import services.** `core` is clean. Five
-  exceptions remain in `utils/`, all lazy imports, all reviewed and ACCEPTED
-  rather than pending: `user_context` (group membership), `databricks_auth`
-  (the OBO → PAT → SPN chain), `prompt_utils` (a DB-backed template).
-
-  The fix would be a `CredentialProvider` port in `core`, implemented in
-  services. It was deliberately not taken: this is the auth path for every
-  Databricks call and it runs inside the crew and flow SUBPROCESSES, so a global
-  provider registry introduces a failure mode a lazy import cannot have — miss
-  the registration in one entry point and PAT lookup silently degrades to
-  environment variables with no error.
-
-  **Do not "fix" these by pointing them at the repositories.**
+- **`core/` and `utils/` never import services.** Nothing in them does now. The
+  Databricks auth chain used to be the exception (`utils/databricks_auth` and
+  `utils/user_context` reached into services for the workspace configuration, a
+  group's PAT and group memberships). It now reads those through a port,
+  `utils/auth_store.py`, that the services implement. See "Authentication store"
+  below for the design, the registration points and the fail-closed rule.
+  **Do not "fix" the port by pointing it at the repositories.**
   `ApiKeysService.find_by_name` RAISES when `group_id` is None; that is the
   multi-tenant isolation guarantee, and reaching past it into `ApiKeyRepository`
   would silently drop the check the contract exists to protect.
@@ -319,10 +313,10 @@ the reason each entry cannot route; the ones that are genuinely impossible rathe
 than merely entrenched:
 
 - **`db/`** — it IS the session layer; it builds the engines everyone receives
-- **`utils/databricks_auth`** — REENTRANT. The router needs a credential to reach
+- **`db/auth_session.py`** — REENTRANT. The router needs a credential to reach
   Lakebase, so routing auth's own read closes the loop; that logged 1,287
   "maximum recursion depth exceeded" in production and killed every crew and flow
-  subprocess. `_auth_scoped_session` routes the outermost entry only
+  subprocess. `auth_scoped_session` routes the outermost entry only
 - **`api/healthcheck_router`** — deliberately probes the FACTORY to report whether
   the swap happened; routing it would make the check pass by construction
 - **`seeds/`**, **`main.py`**, **`scripts/`** — entry points; choosing the
@@ -376,6 +370,66 @@ Where its callers went, in case you are following an old example:
   snapshot shape as the async one, and those guardrails get away with it only
   because the demo `data_processing` table lives solely on the local DB. A
   guardrail touching tenant data may not do this
+
+## Authentication store: how utils reads the database, and what fails closed
+
+The Databricks auth chain (`utils/databricks_auth.py`: OBO, then PAT, then SPN; and
+`utils/user_context.py`: group membership) needs three reads from the database: the
+workspace configuration, one group's PAT, and a user's group memberships. `utils` is
+the bottom layer and may not import `db` or `services`, so those reads go through a
+port.
+
+**The pieces**
+
+| Piece | Where | Does |
+|---|---|---|
+| Port | `utils/auth_store.py` | `AuthStore` protocol (`workspace_settings`, `pat_for_group`, `memberships`), the `WorkspaceSettings` and `Membership` types, `register_auth_store`, `auth_store()`, `AuthStoreNotRegistered`. Imports nothing from `src`. |
+| Implementation | `services/settings/auth_store.py` | `ServiceAuthStore` answers the port from `DatabricksService`, `ApiKeysService`, `UserService` and `GroupService`. `register_service_auth_store()` installs it. |
+| Session helper | `db/auth_session.py` | `auth_scoped_session()` (router when safe, raw factory only while `_RESOLVING_AUTH` is set) and `run_auth_read(work)`. |
+| Leaves | `utils/auth_context.py`, `utils/auth_resolution.py` | `AuthContext` and `Renewer`; the `_RESOLVING_AUTH` guard. Both are imported by the auth modules, so neither auth module imports the other. |
+
+The implementation hands each read to `run_auth_read`, which opens the auth-scoped
+session. The service never opens a session itself, so the session rules above hold.
+It is not `routed_scoped_session`, because that reuses the request's session, which
+would change the auth path.
+
+**Fail-closed.** There is no default store. Reading the port while nothing is
+registered raises `AuthStoreNotRegistered` (a `RuntimeError`, deliberately not a
+`ValueError`). The auth chain re-raises that error before every broad `except`, so a
+missing registration reaches the caller. It never becomes "no PAT" and then an
+environment variable, and never "no workspace". The API gate
+(`dependencies/providers.py`, `get_group_context`) maps it to 503, not 403. The
+regression tests are `tests/unit/utils/test_auth_store_fail_closed.py`.
+
+The earlier design used lazy imports and no registration. That could not fail
+closed, but it could not fail loudly either. A registry adds a way to be
+unregistered, so this design makes registration part of the process contract and
+checks each registration point with a test. The rule for a new entry point is in the
+table below.
+
+**Every registration point**
+
+| Process | Registers | Checked by |
+|---|---|---|
+| API server and Databricks Apps entry (`src/main.py`, served by `src/entrypoint.py`) | module level in `main.py`, before any request or importer | `test_auth_store_registered_at_entry_points.py` (AST) |
+| Crew and flow subprocesses | first call of `subprocess_bootstrap.prepare_child_environment`, which both `agent_builder/process_executor.py` and `flow_builder/process_executor.py` call first | `test_subprocess_bootstrap.py`, `test_a_child_registers_the_auth_store_before_anything_else` |
+| Seeders (`run_seeders.py`) | start of `run_test()` | entry-point test |
+| Maintenance scripts that reach services (`scripts/diagnostics/ab_domain_context.py`, `scripts/maintenance/list_unreviewed_powerbi_templates.py`) | start of their entry function | entry-point test, which also fails when a script imports the auth chain and is not listed |
+| Unit tests (`tests/unit/conftest.py`) | session start, so existing tests keep production behaviour | the fixture `no_auth_store` clears it and restores it afterwards |
+
+Alembic `migrations/env.py` does not reach the auth chain (it imports settings and
+models only), so it does not register. If that changes, add it to the table and to
+`ENTRY_POINTS` in the architecture test.
+
+**What a missed registration now does.** The first auth read in that process raises
+`AuthStoreNotRegistered`, naming `register_service_auth_store()`. The crew or flow run
+fails at once, loudly, and nothing falls back to environment variables. Adding a new
+process entry point means adding a row here, a call, and an entry in `ENTRY_POINTS`.
+
+**Priming** (`prime_run_credential`) lives in `utils/databricks_auth.py`, where
+`get_auth_context` lives, and stores its result through `utils/run_credential.py`.
+`run_credential` does not import the auth chain. `subprocess_bootstrap` calls the
+priming function after the store is registered.
 
 ## Group isolation (required)
 

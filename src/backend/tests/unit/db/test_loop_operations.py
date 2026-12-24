@@ -1,13 +1,11 @@
-"""
-Unit tests for asyncio_utils module.
-"""
+"""Unit tests for ``src.db.loop_operations``."""
 
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.utils.asyncio_utils import (
+from src.db.loop_operations import (
     create_and_run_loop,
     execute_db_operation_with_fresh_engine,
     run_in_thread_with_loop,
@@ -26,7 +24,7 @@ class TestExecuteDbOperationWithFreshEngine:
             return expected_result
 
         with (
-            patch("src.utils.asyncio_utils.async_sessionmaker") as mock_session_factory,
+            patch("src.db.loop_operations.async_sessionmaker") as mock_session_factory,
             patch("src.db.session.nullpool_engine") as mock_engine,
         ):
 
@@ -53,7 +51,7 @@ class TestExecuteDbOperationWithFreshEngine:
             raise test_exception
 
         with (
-            patch("src.utils.asyncio_utils.async_sessionmaker") as mock_session_factory,
+            patch("src.db.loop_operations.async_sessionmaker") as mock_session_factory,
             patch("src.db.session.nullpool_engine") as mock_engine,
         ):
 
@@ -115,8 +113,8 @@ class TestCreateAndRunLoop:
             return "result"
 
         with (
-            patch("src.utils.asyncio_utils.asyncio.all_tasks") as mock_all_tasks,
-            patch("src.utils.asyncio_utils.asyncio.gather") as mock_gather,
+            patch("src.db.loop_operations.asyncio.all_tasks") as mock_all_tasks,
+            patch("src.db.loop_operations.asyncio.gather") as mock_gather,
         ):
 
             # Mock pending tasks
@@ -160,7 +158,7 @@ class TestRunInThreadWithLoop:
         def test_function(arg):
             return f"result_{arg}"
 
-        with patch("src.utils.asyncio_utils.asyncio.get_event_loop") as mock_get_loop:
+        with patch("src.db.loop_operations.asyncio.get_event_loop") as mock_get_loop:
             mock_loop = Mock()
             mock_get_loop.return_value = mock_loop
 
@@ -186,7 +184,7 @@ class TestRunInThreadWithLoop:
         def test_function(arg1, arg2=None):
             return f"{arg1}_{arg2}"
 
-        with patch("src.utils.asyncio_utils.asyncio.get_event_loop") as mock_get_loop:
+        with patch("src.db.loop_operations.asyncio.get_event_loop") as mock_get_loop:
             mock_loop = Mock()
             mock_get_loop.return_value = mock_loop
 
@@ -201,9 +199,9 @@ class TestRunInThreadWithLoop:
             return "result"
 
         with (
-            patch("src.utils.asyncio_utils.asyncio.get_event_loop") as mock_get_loop,
-            patch("src.utils.asyncio_utils.asyncio.new_event_loop") as mock_new_loop,
-            patch("src.utils.asyncio_utils.asyncio.set_event_loop"),
+            patch("src.db.loop_operations.asyncio.get_event_loop") as mock_get_loop,
+            patch("src.db.loop_operations.asyncio.new_event_loop") as mock_new_loop,
+            patch("src.db.loop_operations.asyncio.set_event_loop"),
         ):
 
             # Simulate no existing event loop
@@ -231,9 +229,9 @@ class TestRunInThreadWithLoop:
         other_task2 = Mock()
 
         with (
-            patch("src.utils.asyncio_utils.asyncio.all_tasks") as mock_all_tasks,
-            patch("src.utils.asyncio_utils.asyncio.current_task") as mock_current_task,
-            patch("src.utils.asyncio_utils.asyncio.gather"),
+            patch("src.db.loop_operations.asyncio.all_tasks") as mock_all_tasks,
+            patch("src.db.loop_operations.asyncio.current_task") as mock_current_task,
+            patch("src.db.loop_operations.asyncio.gather"),
         ):
 
             mock_current_task.return_value = current_task
@@ -252,10 +250,10 @@ class TestRunInThreadWithLoop:
             return "result"
 
         with (
-            patch("src.utils.asyncio_utils.asyncio.get_event_loop") as mock_get_loop,
-            patch("src.utils.asyncio_utils.asyncio.new_event_loop") as mock_new_loop,
-            patch("src.utils.asyncio_utils.asyncio.set_event_loop"),
-            patch("src.utils.asyncio_utils.logger") as mock_logger,
+            patch("src.db.loop_operations.asyncio.get_event_loop") as mock_get_loop,
+            patch("src.db.loop_operations.asyncio.new_event_loop") as mock_new_loop,
+            patch("src.db.loop_operations.asyncio.set_event_loop"),
+            patch("src.db.loop_operations.logger") as mock_logger,
         ):
 
             # Simulate no existing event loop
@@ -311,12 +309,12 @@ class TestExecuteDbOperationSmart:
                 return_value=False,
             ),
             patch(
-                "src.utils.asyncio_utils.execute_db_operation_with_fresh_engine",
+                "src.db.loop_operations.execute_db_operation_with_fresh_engine",
                 new_callable=AsyncMock,
                 return_value=expected,
             ) as mock_local,
         ):
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             result = await execute_db_operation_smart(op)
             assert result == expected
@@ -357,7 +355,7 @@ class TestExecuteDbOperationSmart:
                 "src.db.lakebase_state.record_successful_connection",
             ) as mock_record,
         ):
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             result = await execute_db_operation_smart(op)
             assert result == expected
@@ -409,12 +407,12 @@ class TestExecuteDbOperationSmart:
                 new_callable=AsyncMock,
             ),
             patch(
-                "src.utils.asyncio_utils.execute_db_operation_with_fresh_engine",
+                "src.db.loop_operations.execute_db_operation_with_fresh_engine",
                 new_callable=AsyncMock,
                 return_value=expected,
             ) as mock_local,
         ):
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             result = await execute_db_operation_smart(op)
             assert result == expected
@@ -465,7 +463,7 @@ class TestExecuteDbOperationSmart:
                 new_callable=AsyncMock,
             ),
         ):
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             with pytest.raises(RuntimeError, match="unreachable"):
                 await execute_db_operation_smart(op)
@@ -515,7 +513,7 @@ class TestExecuteDbOperationSmart:
                 new_callable=AsyncMock,
             ) as mock_sleep,
         ):
-            from src.utils.asyncio_utils import execute_db_operation_smart
+            from src.db.loop_operations import execute_db_operation_smart
 
             with pytest.raises(RuntimeError):
                 await execute_db_operation_smart(op)
@@ -533,7 +531,7 @@ class TestExecuteDbOperationSmartClosedConnection:
 
     @pytest.mark.asyncio
     async def test_disposes_factory_and_retries_on_closed_connection(self):
-        from src.utils.asyncio_utils import execute_db_operation_smart
+        from src.db.loop_operations import execute_db_operation_smart
 
         calls = {"n": 0}
 
@@ -576,7 +574,7 @@ class TestExecuteDbOperationSmartClosedConnection:
                 "src.db.lakebase_session.dispose_thread_local_lakebase_factory",
                 new=AsyncMock(),
             ) as mock_dispose,
-            patch("src.utils.asyncio_utils.asyncio.sleep", new=AsyncMock()),
+            patch("src.db.loop_operations.asyncio.sleep", new=AsyncMock()),
         ):
             result = await execute_db_operation_smart(op)
 
@@ -586,7 +584,7 @@ class TestExecuteDbOperationSmartClosedConnection:
 
     @pytest.mark.asyncio
     async def test_non_closed_error_does_not_dispose(self):
-        from src.utils.asyncio_utils import execute_db_operation_smart
+        from src.db.loop_operations import execute_db_operation_smart
 
         async def op(_session):
             return "fine"

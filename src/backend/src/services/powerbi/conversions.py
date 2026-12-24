@@ -16,7 +16,6 @@ from src.core.exceptions import (
     NotFoundError,
     UnauthorizedError,
 )
-from src.core.permissions import is_system_admin
 from src.models.conversion import (
     ConversionHistory,
     ConversionJob,
@@ -45,6 +44,7 @@ from src.schemas.conversion import (  # History; Jobs; Saved Configs
     SavedConfigurationResponse,
     SavedConfigurationUpdate,
 )
+from src.utils.permissions import is_system_admin
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)

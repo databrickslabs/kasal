@@ -64,7 +64,7 @@ REFUSED_FUNCTIONS: dict[str, str] = {
 }
 
 if TYPE_CHECKING:
-    from ._emitter import RowEmitter
+    from ._emitter_port import Emitter
 
 
 def _is_true(node: object) -> bool:
@@ -84,7 +84,7 @@ def _is_constant(node: object) -> bool:
     )
 
 
-def _if(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _if(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 2, 3, "IF")
     condition = as_bool(em.emit(args[0], env), "IF")
     then = em.emit(args[1], env)
@@ -97,7 +97,7 @@ def _if(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val
 
 
 def _switch_arms(
-    em: RowEmitter, subject_node: object, pairs: list[object], env: Mapping[str, Val]
+    em: Emitter, subject_node: object, pairs: list[object], env: Mapping[str, Val]
 ) -> list[tuple[str, Val]]:
     """(test, result) per arm. ``SWITCH(TRUE(), ...)`` tests are conditions; otherwise
     each test is a DAX equality with the subject (BLANK matching 0 or "" as DAX does).
@@ -115,7 +115,7 @@ def _switch_arms(
     return arms
 
 
-def _switch(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _switch(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 3, 255, "SWITCH")
     rest: list[object] = list(args[1:])
     default_node: object | None = None
@@ -136,26 +136,26 @@ def _switch(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) ->
     return Val(f"(CASE {whens}{otherwise} END)", kind, blank)
 
 
-def _and(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _and(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 2, 2, "AND")
     left = as_bool(em.emit(args[0], env), "AND")
     right = as_bool(em.emit(args[1], env), "AND")
     return Val(f"({left} AND {right})", KIND_BOOLEAN, False)
 
 
-def _or(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _or(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 2, 2, "OR")
     left = as_bool(em.emit(args[0], env), "OR")
     right = as_bool(em.emit(args[1], env), "OR")
     return Val(f"({left} OR {right})", KIND_BOOLEAN, False)
 
 
-def _not(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _not(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 1, 1, "NOT")
     return Val(f"(NOT {as_bool(em.emit(args[0], env), 'NOT')})", KIND_BOOLEAN, False)
 
 
-def _isblank(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _isblank(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 1, 1, "ISBLANK")
     value = em.emit(args[0], env)
     if not value.blank:
@@ -163,22 +163,22 @@ def _isblank(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -
     return Val(f"({value.sql} IS NULL)", KIND_BOOLEAN, False)
 
 
-def _blank(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _blank(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 0, 0, "BLANK")
     return Val("NULL", KIND_BLANK, True)
 
 
-def _true(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _true(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 0, 0, "TRUE")
     return Val("TRUE", KIND_BOOLEAN, False, lit=True)
 
 
-def _false(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _false(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 0, 0, "FALSE")
     return Val("FALSE", KIND_BOOLEAN, False, lit=False)
 
 
-def _coalesce(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _coalesce(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """First argument that is not BLANK; BLANK if all are (DAX documentation)."""
     arity(args, 2, 255, "COALESCE")
     values = [em.emit(node, env) for node in args]
@@ -189,7 +189,7 @@ def _coalesce(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) 
     return Val(f"COALESCE({', '.join(v.sql for v in values)})", kind, blank)
 
 
-def _divide(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _divide(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     """DIVIDE(a, b[, alt]): BLANK (or ``alt``) when b is zero or BLANK."""
     arity(args, 2, 3, "DIVIDE")
     numerator = as_number(em.emit(args[0], env), "DIVIDE numerator")
@@ -206,7 +206,7 @@ def _divide(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) ->
     return Val(f"COALESCE({quotient}, {alt_sql})", KIND_NUMBER, False)
 
 
-def _related(em: RowEmitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
+def _related(em: Emitter, args: tuple[object, ...], env: Mapping[str, Val]) -> Val:
     arity(args, 1, 1, "RELATED")
     return em.related_column(args[0])
 

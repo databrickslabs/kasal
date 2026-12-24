@@ -44,7 +44,7 @@ class TestConfigureSqlite:
         mock_conn = MagicMock()
         mock_record = MagicMock()
 
-        with patch("src.db.session.settings") as mock_settings:
+        with patch("src.db.engine_state.settings") as mock_settings:
             mock_settings.DATABASE_URI = "sqlite:///test.db"
             configure_sqlite(mock_conn, mock_record)
 
@@ -59,7 +59,7 @@ class TestConfigureSqlite:
         mock_conn.execute.side_effect = Exception("pragma failed")
         mock_record = MagicMock()
 
-        with patch("src.db.session.settings") as mock_settings:
+        with patch("src.db.engine_state.settings") as mock_settings:
             mock_settings.DATABASE_URI = "sqlite:///test.db"
             # Should not raise
             configure_sqlite(mock_conn, mock_record)
@@ -71,7 +71,7 @@ class TestConfigureSqlite:
         mock_conn = MagicMock()
         mock_record = MagicMock()
 
-        with patch("src.db.session.settings") as mock_settings:
+        with patch("src.db.engine_state.settings") as mock_settings:
             mock_settings.DATABASE_URI = "postgresql+asyncpg://u" ":p@h/db"
             configure_sqlite(mock_conn, mock_record)
 
@@ -80,12 +80,12 @@ class TestConfigureSqlite:
     def test_configure_sqlite_logs_success_at_info_only_once(self):
         """With NullPool the hook fires per connection — the success line must
         log INFO once, then DEBUG, or the log fills with one line per second."""
-        import src.db.session as session_module
+        import src.db.engine_state as session_module
         from src.db.session import configure_sqlite
 
         mock_record = MagicMock()
         with (
-            patch("src.db.session.settings") as mock_settings,
+            patch("src.db.engine_state.settings") as mock_settings,
             patch.object(session_module, "logger") as mock_logger,
             patch.object(session_module, "_sqlite_configured_logged", False),
         ):
@@ -136,12 +136,8 @@ class TestInitDb:
             mock_engine.begin = MagicMock(return_value=_make_async_cm(mock_inner_conn))
             mock_engine.dispose = AsyncMock()
 
-            import src.models.all_models as _all_models_mod
-
             with (
                 patch("src.db.session.settings") as mock_settings,
-                patch.object(_all_models_mod, "Base", MagicMock()),
-                patch("importlib.reload"),
                 patch("src.db.session.create_async_engine", return_value=mock_engine),
                 patch("src.db.session.NullPool"),
                 patch("sqlite3.connect") as mock_sqlite_connect,
@@ -161,7 +157,7 @@ class TestInitDb:
 
                 from src.db.session import init_db
 
-                await init_db()
+                await init_db(MagicMock())
 
     @pytest.mark.asyncio
     async def test_init_db_sqlite_tables_already_exist(self):
@@ -177,13 +173,7 @@ class TestInitDb:
             conn.commit()
             conn.close()
 
-            import src.models.all_models as _all_models_mod2
-
-            with (
-                patch("src.db.session.settings") as mock_settings,
-                patch.object(_all_models_mod2, "Base", MagicMock()),
-                patch("importlib.reload"),
-            ):
+            with (patch("src.db.session.settings") as mock_settings,):
 
                 mock_settings.DATABASE_URI = db_uri
                 mock_settings.SQLITE_DB_PATH = db_path
@@ -191,22 +181,25 @@ class TestInitDb:
                 from src.db.session import init_db
 
                 # Should complete without error (tables exist, no creation needed)
-                await init_db()
+                await init_db(MagicMock())
 
     @pytest.mark.asyncio
     async def test_init_db_exception_propagates(self):
         """init_db propagates unexpected exceptions."""
         with (
             patch("src.db.session.settings") as mock_settings,
-            patch("importlib.reload", side_effect=RuntimeError("import error")),
+            patch(
+                "src.db.session._ensure_sqlite_file",
+                side_effect=RuntimeError("disk error"),
+            ),
         ):
             mock_settings.DATABASE_URI = "sqlite:///test.db"
             mock_settings.SQLITE_DB_PATH = "/tmp/test.db"
 
             from src.db.session import init_db
 
-            with pytest.raises(RuntimeError, match="import error"):
-                await init_db()
+            with pytest.raises(RuntimeError, match="disk error"):
+                await init_db(MagicMock())
 
     @pytest.mark.asyncio
     async def test_init_db_sqlite_creates_dir_and_file(self):
@@ -227,8 +220,6 @@ class TestInitDb:
 
             with (
                 patch("src.db.session.settings") as mock_settings,
-                patch("src.models.all_models"),
-                patch("importlib.reload"),
                 patch("src.db.session.create_async_engine", return_value=mock_engine),
                 patch("sqlite3.connect") as mock_sqlite_connect,
             ):
@@ -243,7 +234,7 @@ class TestInitDb:
 
                 from src.db.session import init_db
 
-                await init_db()
+                await init_db(MagicMock())
 
     @pytest.mark.asyncio
     async def test_init_db_postgresql_path(self):
@@ -262,8 +253,6 @@ class TestInitDb:
 
         with (
             patch("src.db.session.settings") as mock_settings,
-            patch("importlib.reload"),
-            patch("src.models.all_models"),
             patch("asyncpg.connect", new_callable=AsyncMock) as mock_pg_connect,
             patch("src.db.session.create_async_engine", return_value=mock_engine),
             patch("src.db.session.NullPool"),
@@ -283,7 +272,7 @@ class TestInitDb:
 
             from src.db.session import init_db
 
-            await init_db()
+            await init_db(MagicMock())
 
 
 # ---------------------------------------------------------------------------
@@ -433,7 +422,7 @@ class TestGetLocalDbEdgeCases:
                 "src.db.session._local_session_factory",
                 MagicMock(return_value=MockCtx()),
             ),
-            patch("src.db.session._request_session") as mock_ctx_var,
+            patch("src.db.engine_state._request_session") as mock_ctx_var,
         ):
             mock_token = MagicMock()
             mock_ctx_var.set.return_value = mock_token

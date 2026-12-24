@@ -36,9 +36,9 @@ from .dax_condition_sql import split_top_level_args
 from .data_classes import MetricViewSpec, TranslationResult
 from . import approximations, untranslated_reasons
 from .replacing_filters import replacing_filter, table_alias
+from .sentinel_tokens import REMOVED_PREFIX
 from .sql_measure_sanitizer import rejection_reason, sanitize_measure_name
 from .utils import to_snake_case
-from .translation_sentinels import REMOVED_PREFIX
 
 _REMOVAL_CALL = re.compile(r"^\s*(ALL|REMOVEFILTERS)\s*\(", re.IGNORECASE)
 _ALLSELECTED_CALL = re.compile(r"^\s*ALLSELECTED\s*\(", re.IGNORECASE)

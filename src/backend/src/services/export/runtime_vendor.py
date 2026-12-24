@@ -112,11 +112,11 @@ _MODULES: List[Tuple[Path, str]] = [
 # Package ``__init__`` files we SYNTHESISE rather than copy. Each canonical one
 # reaches beyond the vendored surface, so copying it would drag the backend in:
 #
-#   core/llm/__init__.py    imports ``usage_telemetry`` → ``src.utils.user_context``
-#                           and ``src.utils.telemetry``. Function-scope lazy, so
-#                           it never fires standalone — but the module-level
-#                           import of it does. This is THE gotcha of the whole
-#                           vendoring exercise.
+#   core/llm/__init__.py    imports ``usage_telemetry``, which is not vendored
+#                           (it exists to report to the workspace, and the
+#                           standalone app has no registration to make). The
+#                           module-level import of it would fail. This is THE
+#                           gotcha of the whole vendoring exercise.
 #   services/tools/__init__ a PEP 562 ``__getattr__`` over ~40 tool modules,
 #                           none of which ship. Importing ``.base`` directly
 #                           executes nothing else, so an empty init is correct.
@@ -167,11 +167,10 @@ STUB_INITS: Dict[str, str] = {
     ),
     "core/llm/__init__.py": (
         '"""Vendored from Kasal ``src/core/llm`` — deliberately EMPTY.\n\n'
-        "Upstream this module imports ``usage_telemetry``, which reaches into\n"
-        "``src.utils.user_context`` and ``src.utils.telemetry``. Nothing in a\n"
-        "standalone app calls ``register_usage_telemetry()`` (only Kasal's\n"
-        "``services/llm/manager.py`` does), so the import would pull the backend\n"
-        "in to provide something that never runs.\n"
+        "Upstream this module imports ``usage_telemetry``, which is not vendored.\n"
+        "Nothing in a standalone app calls ``register_usage_telemetry()`` (only\n"
+        "Kasal's ``services/llm/manager.py`` does), so the synthesised init\n"
+        "provides nothing that would run.\n"
         '"""\n'
     ),
     "services/__init__.py": '"""Vendored from Kasal ``src/services``."""\n',

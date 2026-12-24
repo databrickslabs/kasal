@@ -46,7 +46,7 @@ def make_service(group_id="g1"):
     session = AsyncMock(spec=AsyncSession)
     with (
         patch("src.services.mlflow.service.MLflowRepository"),
-        patch("src.services.mlflow.service.ExecutionService"),
+        patch("src.services.mlflow.service.RunRecordService"),
         patch("src.services.mlflow.service.ModelConfigService"),
     ):
         svc = MLflowService(session=session, group_id=group_id)

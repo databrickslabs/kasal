@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { PanelRight } from 'lucide-react';
-import type { TraceEntryData } from './ChatMessage';
+import type { TraceEntryData } from '../../types/traceEntry';
 import RunTraceTimeline from '../Preview/RunTraceTimeline';
 import { traceEventToRunStep, type RunStep } from '../Preview/traceEventStep';
 import { useRunTimeline } from '../../hooks/useRunTimeline';

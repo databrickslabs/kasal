@@ -435,7 +435,7 @@ class MLflowEvaluationRunner:
         Never the old shared ``/Shared/kasal-crew-execution-traces``: it was
         readable by every workspace user and shared by every teamspace.
         """
-        from src.core.databricks_app import fallback_trace_experiment
+        from src.utils.databricks_app import fallback_trace_experiment
 
         name = self.experiment_name or fallback_trace_experiment(
             getattr(self.exec_obj, "group_id", None)

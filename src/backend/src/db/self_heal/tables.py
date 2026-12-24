@@ -12,6 +12,7 @@ model lazily: importing this package must never pull the model graph in.
 import importlib
 import logging
 
+from sqlalchemy import MetaData
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -180,7 +181,9 @@ async def _ensure_decision_config_table(conn: AsyncConnection) -> None:
     await ensure_table(conn, "src.models.decision_config", "DecisionConfig")
 
 
-async def _drop_decision_config_group_fk(conn: AsyncConnection) -> None:
+async def _drop_decision_config_group_fk(
+    conn: AsyncConnection, metadata: MetaData
+) -> None:
     """Drop ``decision_config.group_id -> groups.id`` on installs that have it.
 
     Personal workspaces (``user_<email>``) have no ``groups`` row, so the key
@@ -196,14 +199,13 @@ async def _drop_decision_config_group_fk(conn: AsyncConnection) -> None:
         # Row shape: (id, seq, table, from, to, on_update, on_delete, match).
         if not any(row[2] == "groups" for row in fks):
             return
-        # SQLite cannot drop a constraint in place: rebuild from the model,
-        # which no longer declares the key. Nothing references decision_config.
-        from src.models.decision_config import DecisionConfig
-
+        # SQLite cannot drop a constraint in place: rebuild from the model
+        # (``metadata``, passed in by the caller), which no longer declares the
+        # key. Nothing references decision_config.
         await conn.exec_driver_sql(
             "ALTER TABLE decision_config RENAME TO decision_config__with_fk"
         )
-        table = DecisionConfig.metadata.tables[DecisionConfig.__tablename__]
+        table = metadata.tables["decision_config"]
         await conn.run_sync(lambda sync_conn: table.create(sync_conn))
         await conn.exec_driver_sql(
             "INSERT INTO decision_config (group_id, enabled) "

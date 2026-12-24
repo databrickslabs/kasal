@@ -1183,3 +1183,42 @@ class TestGetDatabaseInfoExtended:
 
         assert result["success"] is False
         assert "connection failed" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_restore_postgres_json_sends_a_table_in_one_executemany():
+    """All rows of one table go in ONE executemany, not one round trip per row."""
+    repo = make_repo()
+    backup_data = {
+        "database_type": "postgres",
+        "tables": {
+            "agents": [
+                {"id": 1, "name": "Agent1"},
+                {"id": 2, "name": "Agent2"},
+                {"id": 3, "name": "Agent3"},
+            ]
+        },
+    }
+    repo.volume_repo.download_file_from_volume = AsyncMock(
+        return_value={
+            "success": True,
+            "content": json.dumps(backup_data).encode("utf-8"),
+        }
+    )
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=MagicMock())
+    session.commit = AsyncMock()
+
+    result = await repo.restore_postgres_backup(
+        "cat", "sch", "vol", "backup.json", session=session
+    )
+
+    assert result["success"] is True
+    # One TRUNCATE, then one INSERT carrying all three rows.
+    assert session.execute.await_count == 2
+    insert_params = session.execute.await_args_list[1].args[1]
+    assert insert_params == [
+        {"id": 1, "name": "Agent1"},
+        {"id": 2, "name": "Agent2"},
+        {"id": 3, "name": "Agent3"},
+    ]

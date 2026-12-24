@@ -284,9 +284,9 @@ class FlowRunnerService:
 
             if resume_from_execution_id:
                 # Runs are ExecutionService's domain.
-                from src.services.execution.service import ExecutionService
+                from src.services.execution.run_records import RunRecordService
 
-                exec_service = ExecutionService(self.db)
+                exec_service = RunRecordService(self.db)
 
                 from src.services.flow_builder.resume_authorization import (
                     get_owned_resume_source,
