@@ -67,11 +67,13 @@ def build_agent(**kwargs: Any) -> Any:
     # Kept OFF CrewAI's field — see deadline.py: there it arms a ThreadPool
     # timeout that fails the task instead of letting the turn degrade.
     turn_cap = kwargs.pop("max_execution_time", None)
-    # CrewAI 1.15.30 ends an agent's execution when it makes the same tool call
-    # with the same arguments and gets the same result five times
-    # (MAX_REPEATED_TOOL_CALLS, not configurable). Kasal keeps that stop: the
-    # task raises ToolExecutionFailedError and the run ends FAILED with its
-    # message. Pinned in tests/.../crewai/test_run_limits.py::TestRepeatedCallStop.
+    # CrewAI stops an agent that makes the same tool call with the same
+    # arguments and gets the same result five times (MAX_REPEATED_TOOL_CALLS,
+    # not configurable). Since 1.15.54 that stop goes through the crew's
+    # tool_failure_policy (default "warn"): the tools are withdrawn and the agent
+    # answers with what it has, so the run completes. Kasal leaves the policy at
+    # its default; "raise" would also fail the run on every ordinary tool error.
+    # Pinned in tests/.../crewai/test_run_limits.py::TestRepeatedCallStop.
     agent = _build(crewai_symbols()["Agent"], kwargs, f"agent {label!r}")
     carry_turn_cap(agent, turn_cap)
 

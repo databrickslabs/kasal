@@ -28,6 +28,7 @@ import numpy as np
 
 from src.services.memory.engine import KIND_EPISODIC, MemoryRecord, ScopeInfo
 from src.services.memory.storage.adapter import embed_text
+from src.utils.sql_compose import SQL
 from src.utils.sql_identifiers import validate_identifier
 
 logger = logging.getLogger(__name__)
@@ -332,9 +333,11 @@ class LocalStorageBackend:
     ) -> int:
         if record_ids:
             with self._lock:
-                placeholders = ",".join("?" * len(record_ids))
+                marks = SQL(",").join(SQL("?") for _ in record_ids)
                 cursor = self._conn.execute(
-                    f"DELETE FROM memories WHERE id IN ({placeholders})",  # literal table; ? placeholders, ids bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+                    SQL("DELETE FROM memories WHERE id IN ({marks})")
+                    .format(marks=marks)
+                    .render("sqlite"),
                     record_ids,
                 )
                 self._conn.commit()
@@ -345,7 +348,9 @@ class LocalStorageBackend:
             params.append(older_than.isoformat())
         with self._lock:
             cursor = self._conn.execute(
-                f"DELETE FROM memories WHERE {' AND '.join(clauses)}",  # literal table; fixed clauses, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+                SQL("DELETE FROM memories WHERE {where}")
+                .format(where=SQL(" AND ").join(SQL(c) for c in clauses))
+                .render("sqlite"),
                 params,
             )
             self._conn.commit()

@@ -511,7 +511,7 @@ class TestCheckLakebaseTables:
         with (
             patch("src.services.databricks.lakebase.service.LAKEBASE_AVAILABLE", True),
             patch(
-                "src.services.databricks.lakebase.service._validate_identifier",
+                "src.services.databricks.lakebase.table_counts._validate_identifier",
                 side_effect=lambda n, *a: n,
             ),
         ):

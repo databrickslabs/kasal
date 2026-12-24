@@ -627,13 +627,7 @@ class TestExecuteAgentBricksQuery:
                     )
 
         assert result.trace is not None
-        mock_service.execute_query.assert_called_once_with(
-            endpoint_name="test-endpoint",
-            question="What is the weather?",
-            custom_inputs={"location": "NYC"},
-            return_trace=True,
-            timeout=60,
-        )
+        mock_service.execute_query.assert_called_once_with(execution_request)
 
     @pytest.mark.asyncio
     async def test_execute_query_default_timeout(
@@ -669,8 +663,8 @@ class TestExecuteAgentBricksQuery:
 
         # Default timeout should be 120
         mock_service.execute_query.assert_called_once()
-        call_kwargs = mock_service.execute_query.call_args[1]
-        assert call_kwargs["timeout"] == 120
+        forwarded = mock_service.execute_query.call_args.args[0]
+        assert forwarded.timeout == 120
 
     @pytest.mark.asyncio
     async def test_execute_query_error(self, mock_request, mock_group_context):

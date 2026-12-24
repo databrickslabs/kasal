@@ -97,7 +97,7 @@ class DatabricksVolumeRepository:
             )
 
             # Use centralized authentication from databricks_auth module
-            # Unified priority: OBO (user_token) → PAT → SPN
+            # Unified priority: OBO (user_token) → SPN → PAT
             self._workspace_client = await get_workspace_client(self._user_token)
 
             if self._workspace_client:

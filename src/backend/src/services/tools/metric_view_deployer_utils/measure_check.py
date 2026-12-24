@@ -11,7 +11,9 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 
-from .sql_helpers import SqlRunner, error_text, first_cell, quote_name
+from src.utils.sql_compose import SQL, Identifier
+
+from .sql_helpers import SqlRunner, error_text, first_cell
 from .transient import NOT_CHECKED, TransientFailure
 
 
@@ -33,15 +35,22 @@ def window_orders(spec: Mapping[str, object]) -> dict[str, str]:
 
 
 def measure_statement(view_fqn: str, measure: str, group_by: str | None) -> str:
-    selected = f"MEASURE({quote_name(measure)})"
+    """The count statement for one measure. ``view_fqn`` is the quoted name that
+    ``sql_helpers.view_fqn`` wrote, so it is used as written."""
+    selected = SQL("MEASURE({measure})").format(measure=Identifier(measure, quote=True))
+    view = SQL(view_fqn)
     if group_by:
-        dimension = quote_name(group_by)
-        inner = (
-            f"SELECT {dimension}, {selected} AS m FROM {view_fqn} GROUP BY {dimension}"
-        )
+        dimension = Identifier(group_by, quote=True)
+        inner = SQL(
+            "SELECT {dimension}, {selected} AS m FROM {view} GROUP BY {dimension}"
+        ).format(dimension=dimension, selected=selected, view=view)
     else:
-        inner = f"SELECT {selected} AS m FROM {view_fqn}"
-    return f"SELECT COUNT(*) FROM ({inner})"
+        inner = SQL("SELECT {selected} AS m FROM {view}").format(
+            selected=selected, view=view
+        )
+    return (
+        SQL("SELECT COUNT(*) FROM ({inner})").format(inner=inner).render("databricks")
+    )
 
 
 def check_view_measures(

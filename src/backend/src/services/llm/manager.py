@@ -2,7 +2,7 @@
 LLM Manager — the public facade for LLM work in kasal.
 
 Turns a model KEY from the catalogue into a configured ``kasal_engine`` LLM:
-database lookup, per-tenant credentials (OBO -> PAT -> SPN), endpoint URLs and
+database lookup, per-tenant credentials (OBO -> SPN -> PAT), endpoint URLs and
 the parameter rules a given endpoint imposes. Entry points:
 
 - ``LLMManager.completion()`` — standalone calls (intent detection, generation
@@ -797,7 +797,7 @@ class LLMManager:
         llm = await LLMManager.configure_kasal_llm(model, group_id, temperature)
 
         # Read the resolved transport params off the configured LLM so we reuse
-        # the exact auth/base/model resolution (OBO/PAT/SPN) without forking it.
+        # the exact auth/base/model resolution (OBO/SPN/PAT) without forking it.
         _resolved_model = getattr(llm, "model", None) or model
         call_kwargs: Dict[str, Any] = {
             "model": _resolved_model,
@@ -1030,7 +1030,7 @@ class LLMManager:
                 # Get user token from context for OBO authentication
                 user_token = UserContext.get_user_token()
 
-                # Get authentication context (OBO → PAT → Service Principal)
+                # Get authentication context (OBO → Service Principal → PAT)
                 auth = await get_model_auth_context(
                     model_name_value, user_token=user_token, group_id=group_id
                 )
@@ -1047,7 +1047,7 @@ class LLMManager:
                     )
                 else:
                     # FAIL CLOSED: no usable Databricks credential resolved for the
-                    # SELECTED workspace (OBO -> PAT -> SPN all unavailable for this
+                    # SELECTED workspace (OBO -> SPN -> PAT all unavailable for this
                     # group_id). Do NOT proceed with api_key=None — that silently
                     # falls through to litellm's OpenAI placeholder ("OPENAI_API_KEY
                     # is required"), which is a confusing error for a Databricks model.

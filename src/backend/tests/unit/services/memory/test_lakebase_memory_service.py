@@ -196,6 +196,43 @@ class TestInitializeTables:
             assert result["tables"] == {}
 
     @pytest.mark.asyncio
+    async def test_memory_table_setup_is_three_statements(self, service, mock_session):
+        """CREATE TABLE, one ALTER with every added column, one DO block with the
+        six indexes: not eleven round trips."""
+        ext_result = MagicMock()
+        ext_result.scalar.return_value = "vector"
+        generic = MagicMock()
+        calls = {"n": 0}
+
+        def _side_effect(*args, **kwargs):
+            calls["n"] += 1
+            return ext_result if calls["n"] == 1 else generic
+
+        mock_session.execute = AsyncMock(side_effect=_side_effect)
+        with patch(
+            "src.services.memory.config.lakebase_service.get_lakebase_session",
+            return_value=_make_lakebase_ctx(mock_session),
+        ):
+            result = await service.initialize_tables(embedding_dimension=1024)
+
+        assert result["success"] is True
+        statements = [str(c.args[0]) for c in mock_session.execute.call_args_list]
+        creates = [s for s in statements if s.strip().startswith("CREATE TABLE")]
+        alters = [s for s in statements if s.strip().startswith("ALTER TABLE")]
+        blocks = [s for s in statements if s.strip().startswith("DO $$")]
+        assert len(creates) == 1 and "vector(1024)" in creates[0]
+        assert len(alters) == 1
+        assert alters[0].count("ADD COLUMN IF NOT EXISTS") == 4
+        assert (
+            "ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'episodic'"
+            in alters[0]
+        )
+        assert len(blocks) == 1
+        assert blocks[0].count("CREATE INDEX IF NOT EXISTS") == 6
+        assert "USING hnsw (embedding vector_cosine_ops)" in blocks[0]
+        assert "WHERE valid_to IS NULL" in blocks[0]
+
+    @pytest.mark.asyncio
     async def test_initialize_tables_custom_name(self, service, mock_session):
         """Test initialization with a custom memory table name."""
         ext_result = MagicMock()

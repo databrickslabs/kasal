@@ -12,6 +12,7 @@ from src.core.sse_manager import (
     SSEConnectionManager,
     SSEEvent,
     _SSEEncoder,
+    bounded_event_stream,
     event_stream_generator,
 )
 
@@ -230,8 +231,8 @@ class TestEventStreamGenerator:
         """event_stream_generator yields connected event immediately."""
 
         events = []
-        gen = event_stream_generator(
-            "test-job-1234", timeout=1, heartbeat_interval=9999
+        gen = bounded_event_stream(
+            event_stream_generator("test-job-1234", heartbeat_interval=9999), 1
         )
         # Just collect the first few events
         async for chunk in gen:
@@ -254,8 +255,11 @@ class TestEventStreamGenerator:
         last_id = int(evt.id) - 1  # pretend we missed this event
 
         chunks = []
-        gen = event_stream_generator(
-            "replay-test", timeout=1, heartbeat_interval=9999, last_event_id=last_id
+        gen = bounded_event_stream(
+            event_stream_generator(
+                "replay-test", heartbeat_interval=9999, last_event_id=last_id
+            ),
+            1,
         )
         async for chunk in gen:
             chunks.append(chunk)
@@ -283,8 +287,11 @@ class TestEventStreamGenerator:
         await sse_manager.broadcast_to_job("fast-gen-race", done)
 
         chunks = []
-        gen = event_stream_generator(
-            "fast-gen-race", timeout=1, heartbeat_interval=9999, last_event_id=None
+        gen = bounded_event_stream(
+            event_stream_generator(
+                "fast-gen-race", heartbeat_interval=9999, last_event_id=None
+            ),
+            1,
         )
         async for chunk in gen:
             chunks.append(chunk)
@@ -307,8 +314,11 @@ class TestEventStreamGenerator:
         )
 
         chunks = []
-        gen = event_stream_generator(
-            "all_groups_userX", timeout=1, heartbeat_interval=9999, last_event_id=None
+        gen = bounded_event_stream(
+            event_stream_generator(
+                "all_groups_userX", heartbeat_interval=9999, last_event_id=None
+            ),
+            1,
         )
         async for chunk in gen:
             chunks.append(chunk)

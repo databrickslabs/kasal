@@ -166,3 +166,32 @@ check silently.
   a knowledge search that found nothing on Lakebase and worked locally. Prefer
   typed operators (`Model.embedding.cosine_distance(...)`), which compile per
   dialect.
+
+## When SQL text is unavoidable: compose it, never format it
+
+Values are always bound parameters (`:name` with `text()`). For the parts that
+cannot be parameters, build the statement with `src/utils/sql_compose.py`, not an
+f-string, `%` or `+`:
+
+```python
+stmt = SQL("SELECT {cols} FROM {table} WHERE group_id = :group_id").format(
+    cols=SQL(", ").join(Identifier(c) for c in columns),
+    table=Identifier(schema, table_name),
+)
+await session.execute(text(stmt.render("postgresql")), {"group_id": group_id})
+```
+
+- `Identifier(...)` for names. It writes a plain name bare (so output matches the
+  old f-string) and quotes anything else. Use `quote=False` to reject a non-plain
+  name, and `quote=True` to always quote.
+- `SQL(...)` only for text Kasal wrote: a literal in source, or the output of
+  another composer or escaping helper. Never wrap request, model or row data in it.
+- `Literal(...)` only for values in SQL that Kasal GENERATES for someone else to
+  run (a metric view, a returned script). A statement Kasal executes binds them.
+- `AuthoredSQL(...)` for another author's SQL that a feature exists to run (the
+  Genie space checks). The caller must pass the finished statement through
+  `is_read_only_view_body` before it executes.
+
+A `{}` field refuses a plain `str`, so text cannot slip in because a variable
+happened to be in scope. Ruff S608 is at zero outside tests and migrations; keep
+it there.

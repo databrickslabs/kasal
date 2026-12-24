@@ -345,3 +345,11 @@ def test_convert_table_wrong_expression_type_returns_none(from_rows_converter):
         }
     )
     assert result is None
+
+
+def test_convert_to_sql_doubles_backslashes_in_values(from_rows_converter):
+    """A backslash is an escape inside a Databricks SQL string, so it is doubled."""
+    expr = r'let Source = Table.FromRows({{"C:\temp", "x"}}, type table [Path = text, Note = text]) in Source'
+    sql = from_rows_converter.convert_to_sql(expr, "Paths")
+    assert sql is not None
+    assert r"('C:\\temp', 'x')" in sql

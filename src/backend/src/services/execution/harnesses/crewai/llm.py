@@ -9,7 +9,7 @@ a ``crewai.llms.base_llm.BaseLLM`` subclass that forwards every call to the
 
 Everything hanging off an LLM call stays IDENTICAL across harnesses, for free:
 
-* Databricks OBO → PAT → SPN auth and the partner User-Agent telemetry
+* Databricks OBO → SPN → PAT auth and the partner User-Agent telemetry
 * ``DatabricksRetryLLM`` / ``DatabricksResponsesLLM`` / ``VLLMFunctionCallingLLM``
 * model fallback, RPM control, the output clamp and the context-window budget
 * ``LLMCallStartedEvent`` / ``Completed`` / ``Failed`` / ``LLMStreamChunkEvent``

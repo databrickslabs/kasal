@@ -241,12 +241,7 @@ async def test_execute_genie_query_success():
         )
 
     assert result.conversation_id == "conv-1"
-    mock_svc.execute_query.assert_awaited_once_with(
-        space_id="sp-1",
-        question="What are total sales?",
-        conversation_id=None,
-        timeout=120,
-    )
+    mock_svc.execute_query.assert_awaited_once_with(exec_req)
 
 
 @pytest.mark.asyncio
@@ -277,8 +272,8 @@ async def test_execute_genie_query_uses_provided_timeout():
             group_context=None,
         )
 
-    call_kwargs = mock_svc.execute_query.call_args.kwargs
-    assert call_kwargs["timeout"] == 60
+    forwarded = mock_svc.execute_query.call_args.args[0]
+    assert forwarded.timeout == 60
 
 
 # ---------------------------------------------------------------------------

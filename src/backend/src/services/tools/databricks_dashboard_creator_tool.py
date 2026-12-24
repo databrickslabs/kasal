@@ -186,7 +186,7 @@ class DatabricksDashboardCreatorTool(BaseTool):
     def _authenticate(
         self, host_override: Optional[str] = None
     ) -> Optional["AuthContext"]:
-        """Obtain an AuthContext synchronously (OBO → PAT → SPN).
+        """Obtain an AuthContext synchronously (OBO → SPN → PAT).
 
         ``host_override`` (the ``databricks_host`` input) may only re-spell the
         credential's own workspace; any other host is refused (audit N1/F3a).

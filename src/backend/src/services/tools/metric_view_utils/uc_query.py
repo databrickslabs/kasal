@@ -4,7 +4,7 @@ Shared by the config-generator's optional enrichment pass (P2 filter-set value
 resolution, P3 cross-fact grain/union probes). It is deliberately small and
 read-oriented:
 
-  * auth via the standard AuthContext chain (OBO → PAT → SPN), same as the
+  * auth via the standard AuthContext chain (OBO → SPN → PAT), same as the
     metric-view deployer;
   * an SSRF allowlist enforced *inside* this module (callers cannot bypass it);
   * ``run_query`` returns ``{success, columns, rows}`` (unlike the deployer's
@@ -24,6 +24,8 @@ import logging
 import re
 import urllib.parse
 from typing import Any, Optional
+
+from src.utils.sql_compose import SQL, Composable, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +51,7 @@ def _host_allowed(workspace_url: str) -> bool:
 
 
 async def _auth_headers(host_override: Optional[str] = None) -> tuple[str, dict]:
-    """Return ``(workspace_url, headers)`` via the AuthContext chain (OBO→PAT→SPN),
+    """Return ``(workspace_url, headers)`` via the AuthContext chain (OBO→SPN→PAT),
     with the Kasal User-Agent attached. Raises ``UCQueryError`` on failure or an
     untrusted host.
     """
@@ -229,16 +231,22 @@ async def select_distinct(
     Returns ``{success: False, error}`` on failure — never raises.
     """
     try:
-        tbl = _quote_ident(table)
-        col = _quote_ident(value_col)
-        flag = _quote_ident(flag_col) if flag_col else None
+        tbl = SQL(_quote_ident(table))
+        col = SQL(_quote_ident(value_col))
+        flag = SQL(_quote_ident(flag_col)) if flag_col else None
     except UCQueryError as e:
         return {"success": False, "error": str(e)}
-    sql = f"SELECT DISTINCT {col} FROM {tbl}"  # both _quote_ident-validated — nosemgrep: tmp.databricks.sql-injection.fstring-select
+    where: Composable = SQL("")
     if flag is not None:
-        sql += f" WHERE {col} IS NOT NULL AND {flag} = {int(flag_value)}"  # quoted identifiers, int literal — nosemgrep: tmp.databricks.sql-injection.fstring-where
-    sql += f" ORDER BY {col} LIMIT {int(limit)}"
-    res = await run_query(sql, warehouse_id, host_override, _resolved=_resolved)
+        where = SQL(" WHERE {col} IS NOT NULL AND {flag} = {value}").format(
+            col=col, flag=flag, value=Literal(int(flag_value))
+        )
+    statement = (
+        SQL("SELECT DISTINCT {col} FROM {tbl}{where} ORDER BY {col} LIMIT {limit}")
+        .format(col=col, tbl=tbl, where=where, limit=Literal(int(limit)))
+        .render("databricks")
+    )
+    res = await run_query(statement, warehouse_id, host_override, _resolved=_resolved)
     if res.get("success"):
         res["values"] = [
             row[0] for row in res.get("rows", []) if row and row[0] is not None

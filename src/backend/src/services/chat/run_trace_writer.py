@@ -13,6 +13,27 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+#: How long a run's private trace session may take to release before it is abandoned.
+CLOSE_SECONDS = 5
+
+
+async def await_pending_persists(pending: list, execution_id: str) -> None:
+    """Wait for trace persists scheduled on the main loop. The caller bounds the wait.
+
+    ``pending`` holds the concurrent futures ``run_coroutine_threadsafe`` returned.
+    Each already reports its own failure, so the gather never raises.
+    """
+    if not pending:
+        return
+    logger.info(
+        "[light_agent] flushing %d pending trace write(s) for %s",
+        len(pending),
+        execution_id,
+    )
+    await asyncio.gather(
+        *(asyncio.wrap_future(f) for f in pending), return_exceptions=True
+    )
+
 
 class RunTraceWriter:
     """Persists one light-agent run's trace events on a single private session.
@@ -51,11 +72,11 @@ class RunTraceWriter:
             self._session = await self._ctx.__aenter__()
         return self._session
 
-    async def close(self, timeout: Optional[float] = None) -> None:
+    async def close(self) -> None:
         """Release the private session. Idempotent; never raises.
 
-        ``timeout`` bounds the release. The run's terminal status is written
-        right after this call, and a session exit that never returns would
+        The release is bounded by ``CLOSE_SECONDS``. The run's terminal status is
+        written right after this call, and a session exit that never returns would
         leave the run marked RUNNING forever with its answer already on
         screen — which is how one chat run stayed RUNNING after answering.
         On timeout the session is abandoned (the driver drops the connection
@@ -67,14 +88,11 @@ class RunTraceWriter:
         if ctx is None:
             return
         try:
-            exit_ = ctx.__aexit__(None, None, None)
-            if timeout is None:
-                await exit_
-            else:
-                await asyncio.wait_for(exit_, timeout=timeout)
-        except asyncio.TimeoutError:
+            async with asyncio.timeout(CLOSE_SECONDS):
+                await ctx.__aexit__(None, None, None)
+        except TimeoutError:
             logger.warning(
-                f"[light_agent] trace session close timed out after {timeout}s; "
+                f"[light_agent] trace session close timed out after {CLOSE_SECONDS}s; "
                 "abandoning it so the run can finish"
             )
         except Exception as close_err:  # noqa: BLE001

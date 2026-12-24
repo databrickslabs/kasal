@@ -88,7 +88,7 @@ class TestSelectDistinctSql:
             "cat.sch.dim",
             "col",
             flag_col="x = 1 OR (SELECT 1)",
-            _resolved=("https://x.cloud.databricks.com", "w", {}),
+            _resolved=("https://example.com", "w", {}),
         )
         assert res["success"] is False
         assert "unsafe identifier" in res["error"]
@@ -271,3 +271,29 @@ class TestObOTokenFromContext:
         ):
             await U._auth_headers()
         assert captured["user_token"] == "grp-token"
+
+
+class TestStatementShape:
+    @pytest.mark.asyncio
+    async def test_flag_filter_and_limit_are_literals_in_the_statement(self):
+        captured = {}
+
+        async def fake_run_query(
+            sql, warehouse_id=None, host_override=None, _resolved=None
+        ):
+            captured["sql"] = sql
+            return {"success": True, "columns": ["c"], "rows": [["v"]]}
+
+        with patch.object(U, "run_query", side_effect=fake_run_query):
+            await U.select_distinct(
+                "cat.sch.tbl",
+                "code",
+                flag_col="is_open",
+                flag_value=1,
+                limit=5,
+                _resolved=("https://example.com", "w", {}),
+            )
+        assert captured["sql"] == (
+            "SELECT DISTINCT `code` FROM `cat`.`sch`.`tbl` "
+            "WHERE `code` IS NOT NULL AND `is_open` = 1 ORDER BY `code` LIMIT 5"
+        )

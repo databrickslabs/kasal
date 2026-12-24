@@ -23,8 +23,9 @@ import json
 import re
 import zlib
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .dax_condition_sql import _sql_str_literal
-from .m_column_expressions import sql_ident
 
 _PAYLOAD = re.compile(
     r"Table\.FromRows\(\s*Json\.Document\(\s*Binary\.Decompress\(\s*Binary\.FromText\(\s*\"([A-Za-z0-9+/=]+)\""
@@ -104,8 +105,13 @@ def embedded_table_sql(m_expression: str) -> str:
     columns, rows = decoded
     if not rows:
         return ""
-    values = ",\n  ".join(
-        "(" + ", ".join(_literal(v) for v in row) + ")" for row in rows
+    # Each literal is escaped by ``_literal``; the rows and names are composed here.
+    values = SQL(",\n  ").join(
+        SQL("(" + ", ".join(_literal(v) for v in row) + ")") for row in rows
     )
-    names = ", ".join(sql_ident(c) for c in columns)
-    return f"SELECT {names} FROM VALUES\n  {values}\nAS _embedded({names})"  # literals escaped — nosemgrep: tmp.databricks.sql-injection.fstring-select
+    names = SQL(", ").join(Identifier(c) for c in columns)
+    return (
+        SQL("SELECT {names} FROM VALUES\n  {values}\nAS _embedded({names})")
+        .format(names=names, values=values)
+        .render("databricks")
+    )

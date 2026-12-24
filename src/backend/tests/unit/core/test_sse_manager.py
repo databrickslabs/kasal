@@ -14,6 +14,7 @@ import pytest
 from src.core.sse_manager import (
     SSEConnectionManager,
     SSEEvent,
+    bounded_event_stream,
     event_stream_generator,
     sse_manager,
 )
@@ -524,7 +525,9 @@ class TestEventStreamGenerator:
             mock_queue = asyncio.Queue()
             mock_manager.create_event_queue.return_value = mock_queue
 
-            gen = event_stream_generator("job-123", timeout=1, heartbeat_interval=30)
+            gen = bounded_event_stream(
+                event_stream_generator("job-123", heartbeat_interval=30), 1
+            )
 
             # Get first event (connection)
             first_event = await gen.__anext__()
@@ -543,7 +546,9 @@ class TestEventStreamGenerator:
             test_event = SSEEvent(data={"status": "running"}, event="execution_update")
             await mock_queue.put(test_event)
 
-            gen = event_stream_generator("job-123", timeout=10, heartbeat_interval=30)
+            gen = bounded_event_stream(
+                event_stream_generator("job-123", heartbeat_interval=30), 10
+            )
 
             # Skip connection event
             await gen.__anext__()
@@ -569,7 +574,9 @@ class TestEventStreamGenerator:
             )
             await mock_queue.put(completion_event)
 
-            gen = event_stream_generator("job-123", timeout=10, heartbeat_interval=30)
+            gen = bounded_event_stream(
+                event_stream_generator("job-123", heartbeat_interval=30), 10
+            )
 
             events = []
             async for event in gen:
@@ -593,7 +600,9 @@ class TestEventStreamGenerator:
             )
             await mock_queue.put(failed_event)
 
-            gen = event_stream_generator("job-123", timeout=10, heartbeat_interval=30)
+            gen = bounded_event_stream(
+                event_stream_generator("job-123", heartbeat_interval=30), 10
+            )
 
             events = []
             async for event in gen:
@@ -616,7 +625,9 @@ class TestEventStreamGenerator:
             )
             await mock_queue.put(stopped_event)
 
-            gen = event_stream_generator("job-123", timeout=10, heartbeat_interval=30)
+            gen = bounded_event_stream(
+                event_stream_generator("job-123", heartbeat_interval=30), 10
+            )
 
             events = []
             async for event in gen:
@@ -647,8 +658,11 @@ class TestEventStreamGenerator:
             )
             await mock_queue.put(completion)
 
-            gen = event_stream_generator(
-                "job-123", timeout=10, heartbeat_interval=30, last_event_id=2
+            gen = bounded_event_stream(
+                event_stream_generator(
+                    "job-123", heartbeat_interval=30, last_event_id=2
+                ),
+                10,
             )
 
             events = []
@@ -670,7 +684,9 @@ class TestEventStreamGenerator:
             mock_queue = asyncio.Queue()
             mock_manager.create_event_queue.return_value = mock_queue
 
-            gen = event_stream_generator("job-123", timeout=1, heartbeat_interval=30)
+            gen = bounded_event_stream(
+                event_stream_generator("job-123", heartbeat_interval=30), 1
+            )
 
             # Get connection event
             await gen.__anext__()
@@ -700,3 +716,31 @@ class TestGlobalSSEManager:
         assert callable(sse_manager.remove_event_queue)
         assert callable(sse_manager.broadcast_to_job)
         assert callable(sse_manager.get_statistics)
+
+
+class TestBoundedEventStream:
+    """The caller's lifetime bounds the stream; the stream itself has none."""
+
+    @pytest.mark.asyncio
+    async def test_a_quiet_stream_is_cut_off_at_its_lifetime(self):
+        from src.core.sse_manager import bounded_event_stream
+
+        async def quiet():
+            yield "first"
+            await asyncio.Event().wait()  # never another event
+
+        started = asyncio.get_running_loop().time()
+        chunks = [c async for c in bounded_event_stream(quiet(), 0.1)]
+        assert chunks == ["first"]
+        assert asyncio.get_running_loop().time() - started < 2
+
+    @pytest.mark.asyncio
+    async def test_a_stream_that_finishes_first_passes_every_chunk_through(self):
+        from src.core.sse_manager import bounded_event_stream
+
+        async def finite():
+            for item in ("a", "b"):
+                yield item
+
+        chunks = [c async for c in bounded_event_stream(finite(), 5)]
+        assert chunks == ["a", "b"]

@@ -15,7 +15,7 @@ API key; Databricks has neither:
 - ``databricks``: Jev served by the workspace's own AI Gateway
   (``{workspace_host}/ai-gateway/typesafe/v1/systemone``). No URL and no key:
   the host and bearer come from the workspace's Databricks auth (OBO, then
-  PAT, then service principal), resolved per decision in ``credentials.py``.
+  service principal, then the workspace PAT), resolved per decision in ``credentials.py``.
   The model is the ``databricks_decision_model`` setting, by default
   ``system.ai.openjev-qwen35-4b`` (Databricks-hosted). Every policy is served,
   as under ``jev``: the state stays on Databricks.

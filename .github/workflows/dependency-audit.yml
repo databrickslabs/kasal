@@ -73,16 +73,13 @@ jobs:
           # --ignore-vuln is reserved for advisories with NO fixed release —
           # nothing to upgrade to. Re-check on the weekly run and drop each id
           # the moment upstream ships a fix.
-          #   chromadb 1.x  (CVE-2026-45830/45831/45833, PYSEC-2026-311): no
-          #     patched version published.
-          #   diskcache     (PYSEC-2026-2447): unmaintained, no fix released.
+          #   pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940, ImageMath):
+          #     no patched version published; only mlflow -> matplotlib pulls it
+          #     in and Kasal never imports PIL.
+          # chromadb and orjson left the lock with crewai 1.15.54 / dspy 3.5.1.
           # Exposure and mitigations: src/docs/VALIDATION_AND_SECURITY.md.
           uvx pip-audit -r /tmp/reqs.txt \
-            --ignore-vuln CVE-2026-45830 \
-            --ignore-vuln CVE-2026-45831 \
-            --ignore-vuln CVE-2026-45833 \
-            --ignore-vuln PYSEC-2026-311 \
-            --ignore-vuln PYSEC-2026-2447
+            --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   npm-cve:
     name: Frontend deps — lock consistency + npm audit

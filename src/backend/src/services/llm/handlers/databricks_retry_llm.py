@@ -1069,7 +1069,7 @@ class DatabricksRetryLLM(LLM):
                     attempt += 1
                     continue
                 else:
-                    # Auth errors: try refreshing token (OBO → PAT/SPN fallback)
+                    # Auth errors: try refreshing token (OBO → SPN/PAT fallback)
                     if self._is_auth_error(error_str) and self._try_refresh_token():
                         crew_log.info(
                             f"[DatabricksRetryLLM] Retrying after token refresh (attempt {attempt + 1})"

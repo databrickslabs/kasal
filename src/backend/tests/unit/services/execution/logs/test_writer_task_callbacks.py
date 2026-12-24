@@ -365,7 +365,7 @@ class TestLogWriterTaskStopWriter:
         ) as mock_stop:
             await LogWriterTask.stop_writer()
 
-            mock_stop.assert_called_once_with(timeout=5.0)
+            mock_stop.assert_called_once_with()
             assert LogWriterTask._shutdown_event.is_set()
             assert LogWriterTask._logs_writer_task is None
             assert LogWriterTask._writer_started is False
@@ -390,7 +390,7 @@ class TestLogWriterTaskStopWriter:
         ) as mock_stop:
             await LogWriterTask.stop_writer()
 
-            mock_stop.assert_called_once_with(timeout=5.0)
+            mock_stop.assert_called_once_with()
             assert LogWriterTask._logs_writer_task is None
             assert LogWriterTask._writer_started is False
 

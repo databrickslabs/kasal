@@ -261,7 +261,9 @@ class TestGenieService:
 
         # Call service method with individual parameters
         result = await service_with_mock_repo.execute_query(
-            space_id="space1", question="SELECT * FROM users LIMIT 10"
+            GenieExecutionRequest(
+                space_id="space1", question="SELECT * FROM users LIMIT 10"
+            )
         )
 
         # Assertions
@@ -335,7 +337,7 @@ class TestGenieService:
 
         # execute_query returns a failed response on error
         result = await service_with_mock_repo.execute_query(
-            space_id="space1", question="SELECT * FROM table"
+            GenieExecutionRequest(space_id="space1", question="SELECT * FROM table")
         )
         assert isinstance(result, GenieExecutionResponse)
         assert result.status == "FAILED"
@@ -534,7 +536,9 @@ class TestGenieService:
         mock_repository.execute_query = AsyncMock(return_value=mock_response)
 
         result = await service_with_mock_repo.execute_query(
-            space_id="space1", question="SELECT count(*) FROM users"
+            GenieExecutionRequest(
+                space_id="space1", question="SELECT count(*) FROM users"
+            )
         )
 
         assert result.status == "SUCCESS"
@@ -554,7 +558,9 @@ class TestGenieService:
         mock_repository.execute_query = AsyncMock(return_value=mock_response)
 
         result = await service_with_mock_repo.execute_query(
-            space_id="space1", question="SELECT * FROM huge_table"
+            GenieExecutionRequest(
+                space_id="space1", question="SELECT * FROM huge_table"
+            )
         )
 
         assert result.status == "FAILED"

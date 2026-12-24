@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.db.self_heal.dialect import _conn_is_sqlite
+from src.utils.sql_compose import SQL, Dialect, Identifier, Literal
 from src.utils.sql_identifiers import validate_identifier
 
 logger = logging.getLogger(__name__)
@@ -34,16 +35,20 @@ async def _disable_bi_specialist_crew_memory(conn: AsyncConnection) -> None:
     for table in ("crews", "agents"):
         # The table name is used bare (it cannot be a bound parameter); the
         # values are bound, so SQLAlchemy renders the booleans per dialect.
-        table = validate_identifier(table, "table name")
+        name = Identifier(validate_identifier(table, "table name"), quote=False)
         if is_sqlite:
-            table_info_sql = f"PRAGMA table_info({table})"
-            res = await conn.exec_driver_sql(table_info_sql)
+            table_info_sql = SQL("PRAGMA table_info({t})").format(t=name)
+            res = await conn.exec_driver_sql(table_info_sql.render("sqlite"))
             cols = {row[1] for row in res.fetchall()}
             if "memory" not in cols or "group_id" not in cols:
                 continue  # table/columns not present yet (fresh DB handled by seed)
-        update_sql = f"UPDATE {table} SET memory = :off WHERE group_id = :group AND memory = :on"  # table validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+        update_sql = SQL(
+            "UPDATE {t} SET memory = :off WHERE group_id = :group AND memory = :on"
+        ).format(t=name)
+        dialect: Dialect = "sqlite" if is_sqlite else "postgresql"
         await conn.execute(
-            text(update_sql), {"off": False, "group": "bi-specialist", "on": True}
+            text(update_sql.render(dialect)),
+            {"off": False, "group": "bi-specialist", "on": True},
         )
     logger.info("Ensured bi-specialist crews/agents have memory disabled")
 
@@ -72,6 +77,14 @@ _LEGACY_ENGINE_CONFIG_KEYS = (
     "otel_app_telemetry_enabled",
     "otel_app_telemetry_log_level",
 )
+#: The engineconfig rename, with the legacy keys written in as literals: they
+#: are module constants, so the text is the same one the heal always ran.
+_ENGINE_CONFIG_HEAL_SQL = SQL(
+    "UPDATE engineconfig SET engine_name = 'kasal' "
+    "WHERE engine_name = 'crewai' AND config_key IN ({keys})"
+).format(
+    keys=SQL(", ").join(Literal(key) for key in _LEGACY_ENGINE_CONFIG_KEYS),
+)
 
 
 async def _heal_engine_config_names(conn: AsyncConnection) -> None:
@@ -86,11 +99,7 @@ async def _heal_engine_config_names(conn: AsyncConnection) -> None:
     unscoped UPDATE here would rewrite a live CrewAI configuration to `kasal`
     at every startup, and the symptom — "the engine keeps switching back" —
     would point nowhere near this function."""
-    keys = "', '".join(_LEGACY_ENGINE_CONFIG_KEYS)
-    res = await conn.exec_driver_sql(
-        "UPDATE engineconfig SET engine_name = 'kasal' "
-        f"WHERE engine_name = 'crewai' AND config_key IN ('{keys}')"  # keys from the module constant _LEGACY_ENGINE_CONFIG_KEYS — nosemgrep: tmp.databricks.sql-injection.fstring-where
-    )
+    res = await conn.exec_driver_sql(_ENGINE_CONFIG_HEAL_SQL.render("postgresql"))
     renamed = getattr(res, "rowcount", 0) or 0
     if renamed > 0:
         logger.info(f"Renamed {renamed} engineconfig row(s) from 'crewai' to 'kasal'")

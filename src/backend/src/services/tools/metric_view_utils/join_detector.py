@@ -6,6 +6,8 @@ import logging
 import re
 from collections.abc import Mapping
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .constants import RE_DAX_DIM_REF
 from .data_classes import TableInfo
 from .period_folding import (
@@ -348,10 +350,18 @@ class JoinDetector:
         if not (_RE_SAFE_ALIAS.match(dim_key) and _RE_SAFE_ORDER_BY.match(order_by)):
             logger.warning("[JOIN] unsafe dedup key/order for %s — not deduped", source)
             return source
+        # dim_key is an alias the regex above checked; order_by is the checked column list.
         return (
-            f"(SELECT * FROM {source} "  # identifiers validated above; source from the join map — nosemgrep: tmp.databricks.sql-injection.fstring-select
-            f"QUALIFY ROW_NUMBER() OVER "
-            f"(PARTITION BY {dim_key} ORDER BY {order_by}) = 1)"
+            SQL(
+                "(SELECT * FROM {source} QUALIFY ROW_NUMBER() OVER "
+                "(PARTITION BY {dim_key} ORDER BY {order_by}) = 1)"
+            )
+            .format(
+                source=SQL(source),
+                dim_key=Identifier(dim_key),
+                order_by=SQL(order_by),
+            )
+            .render("databricks")
         )
 
     def detect_fact_joins(

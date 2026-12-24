@@ -10,7 +10,7 @@ import json
 import logging
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
@@ -19,15 +19,50 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from src.models.base import Base
 from src.services.base import BaseService
 from src.utils.databricks_app import database_schema
+from src.utils.sql_compose import SQL, Composable, Identifier, Literal
 from src.utils.sql_identifiers import validate_identifier as _validate_identifier
 
 logger = logging.getLogger(__name__)
 
 
-def _quoted_identifiers(names: List[str]) -> str:
+def _quoted_identifiers(names: List[str]) -> Composable:
     """``"a", "b"`` for an INSERT column list, each name validated first: they
     come from the source DB's result keys and double as bind names."""
-    return ", ".join(f'"{_validate_identifier(n, "column name")}"' for n in names)
+    return SQL(", ").join(
+        Identifier(_validate_identifier(n, "column name"), quote=True) for n in names
+    )
+
+
+def _multi_row_insert(
+    table: str,
+    column_list: Composable,
+    insert_columns: List[str],
+    batch: Sequence[Mapping[str, object]],
+) -> Tuple[str, Dict[str, object]]:
+    """One multi-row INSERT for ``batch``, with a unique bind name per value.
+
+    ``insert_columns`` and ``column_list`` are validated by the caller. Returns the
+    statement text and the bound parameters.
+    """
+    value_clauses: List[Composable] = []
+    params: Dict[str, object] = {}
+    for row_idx, row_dict in enumerate(batch):
+        row_placeholders: List[Composable] = []
+        for col in insert_columns:
+            param_name = f"{col}_{row_idx}"
+            row_placeholders.append(SQL(":") + Identifier(param_name, quote=False))
+            params[param_name] = row_dict.get(col)
+        value_clauses.append(SQL("(") + SQL(", ").join(row_placeholders) + SQL(")"))
+    sql = (
+        SQL("INSERT INTO {t} ({cols}) VALUES {rows}")
+        .format(
+            t=Identifier(table, quote=True),
+            cols=column_list,
+            rows=SQL(", ").join(value_clauses),
+        )
+        .render("postgresql")
+    )
+    return sql, params
 
 
 class LakebaseMigrationService(BaseService):
@@ -493,7 +528,9 @@ class LakebaseMigrationService(BaseService):
                     safe_table = _validate_identifier(table_name, "table name")
                     result = await source_session.execute(
                         text(
-                            f"SELECT * FROM {safe_table}"  # table validated — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                            SQL("SELECT * FROM {t}")
+                            .format(t=Identifier(safe_table, quote=False))
+                            .render("postgresql")
                         )
                     )
                     rows = result.fetchall()
@@ -534,7 +571,11 @@ class LakebaseMigrationService(BaseService):
             # Clear existing data in Lakebase to avoid duplicates
             async with lakebase_session.begin():
                 safe_table = _validate_identifier(table_name, "table name")
-                delete_sql = f"DELETE FROM {safe_table}"
+                delete_sql = (
+                    SQL("DELETE FROM {t}")
+                    .format(t=Identifier(safe_table, quote=False))
+                    .render("postgresql")
+                )
                 await lakebase_session.execute(text(delete_sql))
                 logger.debug(f"  ↳ Cleared existing data from {table_name} in Lakebase")
 
@@ -542,8 +583,18 @@ class LakebaseMigrationService(BaseService):
             async with lakebase_session.begin():
                 # Build insert statement - escape column names for PostgreSQL.
                 # Only target-present columns (see insert_columns above).
-                placeholders = ", ".join([f":{col}" for col in insert_columns])
-                insert_sql = f"INSERT INTO {safe_table} ({col_names}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                placeholders = SQL(", ").join(
+                    SQL(":") + Identifier(col, quote=False) for col in insert_columns
+                )
+                insert_sql = (
+                    SQL("INSERT INTO {t} ({cols}) VALUES ({vals})")
+                    .format(
+                        t=Identifier(safe_table, quote=False),
+                        cols=col_names,
+                        vals=placeholders,
+                    )
+                    .render("postgresql")
+                )
 
                 # Convert every row (types), then send them as ONE executemany
                 # instead of one round trip per row.
@@ -639,10 +690,15 @@ class LakebaseMigrationService(BaseService):
                 # SQLite doesn't enforce FKs, so orphans accumulate; PostgreSQL
                 # rejects them on INSERT.
                 fk_filter = self.fk_existence_filters.get(table_name)
-                where_clause = f" WHERE {fk_filter}" if fk_filter else ""  # literal from fk_existence_filters — nosemgrep: tmp.databricks.sql-injection.fstring-where  # fmt: skip
+                # The FK filter is a constant from fk_existence_filters (Kasal text).
+                where_clause = SQL(f" WHERE {fk_filter}") if fk_filter else SQL("")
                 if fk_filter:
                     logger.info(f"  ↳ Applying FK filter for {table_name}: {fk_filter}")
-                select_sql = f'SELECT * FROM "{safe_table}"{where_clause}'  # table validated; literal FK filter — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                select_sql = (
+                    SQL("SELECT * FROM {t}{where}")
+                    .format(t=Identifier(safe_table, quote=True), where=where_clause)
+                    .render("postgresql")
+                )
                 if is_sqlite:
                     with source_engine.connect() as conn:
                         result = conn.execute(text(select_sql))
@@ -737,7 +793,13 @@ class LakebaseMigrationService(BaseService):
                 # (e.g. seed data inserted by a previous schema-only migration).
                 # Try DELETE first; fall back to TRUNCATE CASCADE for FK deps.
                 try:
-                    lakebase_conn.execute(text(f'DELETE FROM "{safe_table}"'))
+                    lakebase_conn.execute(
+                        text(
+                            SQL("DELETE FROM {t}")
+                            .format(t=Identifier(safe_table, quote=True))
+                            .render("postgresql")
+                        )
+                    )
                     lakebase_conn.commit()
                 except Exception:
                     lakebase_conn.rollback()
@@ -754,20 +816,8 @@ class LakebaseMigrationService(BaseService):
                 for batch_start in range(0, len(converted_rows), batch_size):
                     batch = converted_rows[batch_start : batch_start + batch_size]
 
-                    # Build multi-row VALUES clause with unique param names
-                    value_clauses = []
-                    params: Dict[str, Any] = {}
-                    for row_idx, row_dict in enumerate(batch):
-                        row_placeholders = []
-                        for col in insert_columns:
-                            param_name = f"{col}_{row_idx}"
-                            row_placeholders.append(f":{param_name}")
-                            params[param_name] = row_dict.get(col)
-                        value_clauses.append(f"({', '.join(row_placeholders)})")
-
-                    multi_insert_sql = (
-                        f'INSERT INTO "{safe_table}" ({column_list}) VALUES '  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                        + ", ".join(value_clauses)
+                    multi_insert_sql, params = _multi_row_insert(
+                        safe_table, column_list, insert_columns, batch
                     )
                     lakebase_conn.execute(text(multi_insert_sql), params)
                     lakebase_conn.commit()
@@ -840,21 +890,29 @@ class LakebaseMigrationService(BaseService):
                         # Get max id; if table is empty setval to 1 with is_called=false
                         row = conn.execute(
                             text(
-                                f'SELECT COALESCE(MAX(id), 0) FROM "{safe_table}"'  # table validated — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                                SQL("SELECT COALESCE(MAX(id), 0) FROM {t}")
+                                .format(t=Identifier(safe_table, quote=True))
+                                .render("postgresql")
                             )
                         ).scalar()
+                        # The sequence's qualified name, as a regclass string literal.
+                        seq_ref = Literal(f'"{database_schema()}"."{safe_seq}"')
 
                         if row and row > 0:
                             conn.execute(
                                 text(
-                                    f'SELECT setval(\'"{database_schema()}"."{safe_seq}"\', {int(row)})'  # sequence validated; int value — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                                    SQL("SELECT setval({seq}, {n})")
+                                    .format(seq=seq_ref, n=Literal(int(row)))
+                                    .render("postgresql")
                                 )
                             )
                             logger.info(f"  ✓ Reset sequence {seq_name} to {row}")
                         else:
                             conn.execute(
                                 text(
-                                    f'SELECT setval(\'"{database_schema()}"."{safe_seq}"\', 1, false)'  # sequence validated — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                                    SQL("SELECT setval({seq}, 1, false)")
+                                    .format(seq=seq_ref)
+                                    .render("postgresql")
                                 )
                             )
                             logger.info(

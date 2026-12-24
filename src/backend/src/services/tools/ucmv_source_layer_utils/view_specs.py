@@ -39,6 +39,7 @@ from src.services.tools.ucmv_source_layer_utils.rls_checks import (
     relationships_from_scope,
     rls_suggestion,
 )
+from src.utils.sql_compose import SQL
 
 
 def view_leaf_name(table: str) -> str:
@@ -142,7 +143,11 @@ def fold_dimension_read(
     Returns (SQL, TODOs); SQL is None when nothing was folded (plain passthrough).
     A fold that raises is reported as a TODO and the passthrough is kept.
     """
-    base = f"SELECT * FROM {quote_fqn(source_table)}"
+    base = (
+        SQL("SELECT * FROM {source}")
+        .format(source=SQL(quote_fqn(source_table)))
+        .render("databricks")
+    )
     folder = MTransformFolder()
     try:
         folded = folder.fold_from_mquery(

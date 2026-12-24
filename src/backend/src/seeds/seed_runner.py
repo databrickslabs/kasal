@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 # Use centralized logger - no need for basicConfig
 from src.core.logger import get_logger
 from src.seeds.errors import SeedingError
+from src.utils.sql_compose import SQL, Identifier, Literal
 
 # Create module logger using centralized configuration
 logger = get_logger(__name__)
@@ -277,11 +278,14 @@ async def resync_postgres_sequences() -> None:
                     # tools ids below the floor are reserved for seeded tools,
                     # so the sequence never hands one out.
                     floor = TOOL_ID_FLOOR if table_name == "tools" else 1
-                    await session.execute(
-                        sa_text(
-                            f"SELECT setval('{seq_name}', GREATEST(COALESCE((SELECT MAX(id) FROM \"{table_name}\"), 0) + 1, {int(floor)}), false)"  # names matched safe_id_re, floor is int() — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                        )
+                    resync = SQL(
+                        "SELECT setval({seq}, GREATEST(COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, {floor}), false)"
+                    ).format(
+                        seq=Literal(seq_name),
+                        table=Identifier(table_name, quote=True),
+                        floor=Literal(int(floor)),
                     )
+                    await session.execute(sa_text(resync.render("postgresql")))
                 except Exception as exc:
                     logger.debug("Sequence resync skipped for %s: %s", table_name, exc)
 

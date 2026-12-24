@@ -7,7 +7,7 @@ for the Lakebase pgvector memory backend.
 
 from typing import Any, Dict, Optional
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logger import LoggerManager
@@ -17,6 +17,7 @@ from src.db.lakebase_session import get_lakebase_session
 # takes them from a raw request body: every method validates at the sink.
 from src.services.memory.storage.lakebase_graph import validate_table_name
 from src.utils.databricks_app import database_schema
+from src.utils.sql_compose import SQL, Composable, Identifier, Literal
 
 logger = LoggerManager.get_instance().system
 
@@ -55,6 +56,105 @@ async def _ensure_installation_schema(session: AsyncSession) -> None:
     )
     if found.scalar() is None:
         await session.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+
+
+#: The unified memory table, as created for a new workspace. ``kind`` and the
+#: validity window are REAL COLUMNS, not JSONB: every recall filters and scores
+#: on them, and a ``->>`` accessor in the hot scoring path cannot use an index.
+#: ``{{}}`` is the JSONB default ``'{}'``: the template is formatted, so braces
+#: are doubled.
+_CREATE_MEMORY_TABLE = SQL("""
+    CREATE TABLE IF NOT EXISTS {table} (
+        id TEXT PRIMARY KEY,
+        crew_id TEXT NOT NULL,
+        group_id TEXT NOT NULL DEFAULT '',
+        session_id TEXT NOT NULL DEFAULT '',
+        agent TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        metadata JSONB DEFAULT '{{}}'::jsonb,
+        score FLOAT,
+        embedding vector({dimension}),
+        kind TEXT NOT NULL DEFAULT 'episodic',
+        valid_from TIMESTAMPTZ,
+        valid_to TIMESTAMPTZ,
+        superseded_by TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+    )
+    """)
+
+#: Columns a table created before they existed is missing. One ALTER TABLE
+#: carries every action: PostgreSQL takes several in one statement.
+_MEMORY_ADDED_COLUMNS = (
+    "ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'episodic'",
+    "ADD COLUMN IF NOT EXISTS valid_from TIMESTAMPTZ",
+    "ADD COLUMN IF NOT EXISTS valid_to TIMESTAMPTZ",
+    "ADD COLUMN IF NOT EXISTS superseded_by TEXT",
+)
+
+#: The six indexes, in one DO block. Each statement runs in order in the same
+#: transaction as the rest of the table setup, so a failure aborts all of it,
+#: exactly as the statement-per-index version did.
+_CREATE_MEMORY_INDEXES = SQL("""DO $$ BEGIN
+        CREATE INDEX IF NOT EXISTS {embedding_index} ON {table}
+            USING hnsw (embedding vector_cosine_ops);
+        CREATE INDEX IF NOT EXISTS {crew_index} ON {table} (crew_id);
+        CREATE INDEX IF NOT EXISTS {group_index} ON {table} (group_id);
+        CREATE INDEX IF NOT EXISTS {session_index} ON {table} (session_id);
+        CREATE INDEX IF NOT EXISTS {metadata_index} ON {table}
+            USING gin (metadata);
+        CREATE INDEX IF NOT EXISTS {current_index} ON {table} (group_id, kind)
+            WHERE valid_to IS NULL;
+    END $$""")
+
+
+def _pg(statement: Composable) -> TextClause:
+    """A composed statement rendered for PostgreSQL; values stay ``:name`` binds."""
+    return text(statement.render("postgresql"))
+
+
+async def _create_memory_table(
+    session: AsyncSession, table_name: str, embedding_dimension: int
+) -> None:
+    """Create the memory table and bring an existing one up to the current shape.
+
+    Three round trips where the statement-per-action version took eleven: the
+    CREATE, one ALTER carrying every added column, and one DO block holding the
+    indexes. ``table_name`` is validated by the caller.
+    """
+    table = Identifier(database_schema(), table_name)
+    await session.execute(
+        _pg(
+            _CREATE_MEMORY_TABLE.format(
+                table=table, dimension=Literal(embedding_dimension)
+            )
+        )
+    )
+    # CREATE TABLE IF NOT EXISTS is a no-op on a table that already exists, so
+    # workspaces provisioned before these columns landed get them here. The
+    # DEFAULT backfills existing rows as episodic, the right reading of a record
+    # written before kinds existed.
+    await session.execute(
+        _pg(
+            SQL("ALTER TABLE {table} {actions}").format(
+                table=table,
+                actions=SQL(", ").join(SQL(a) for a in _MEMORY_ADDED_COLUMNS),
+            )
+        )
+    )
+    await session.execute(
+        _pg(
+            _CREATE_MEMORY_INDEXES.format(
+                table=table,
+                embedding_index=Identifier(f"idx_{table_name}_embedding"),
+                crew_index=Identifier(f"idx_{table_name}_crew_id"),
+                group_index=Identifier(f"idx_{table_name}_group_id"),
+                session_index=Identifier(f"idx_{table_name}_session_id"),
+                metadata_index=Identifier(f"idx_{table_name}_metadata"),
+                current_index=Identifier(f"idx_{table_name}_current"),
+            )
+        )
+    )
 
 
 class LakebaseMemoryService:
@@ -200,99 +300,9 @@ class LakebaseMemoryService:
                 for memory_type, table_name in tables.items():
                     try:
                         qualified_table = f"{database_schema()}.{table_name}"
-                        # Unified memory schema. Most fields (scope,
-                        # categories, importance, source, private) are kept
-                        # inside the ``metadata`` JSONB column; session_id
-                        # remains a top-level column for cheap run-scoped
-                        # filtering.
-                        #
-                        # ``kind`` and the validity window are REAL COLUMNS,
-                        # not JSONB, because every recall filters and scores on
-                        # them: recall returns only currently-valid records, and
-                        # the recency term decays episodic records while leaving
-                        # semantic facts alone. A ``->>`` accessor in the hot
-                        # scoring path cannot use an index.
-                        create_sql = text(f"""
-                            CREATE TABLE IF NOT EXISTS {qualified_table} (
-                                id TEXT PRIMARY KEY,
-                                crew_id TEXT NOT NULL,
-                                group_id TEXT NOT NULL DEFAULT '',
-                                session_id TEXT NOT NULL DEFAULT '',
-                                agent TEXT NOT NULL DEFAULT '',
-                                content TEXT NOT NULL,
-                                metadata JSONB DEFAULT '{{}}'::jsonb,
-                                score FLOAT,
-                                embedding vector({embedding_dimension}),
-                                kind TEXT NOT NULL DEFAULT 'episodic',
-                                valid_from TIMESTAMPTZ,
-                                valid_to TIMESTAMPTZ,
-                                superseded_by TEXT,
-                                created_at TIMESTAMPTZ DEFAULT NOW(),
-                                updated_at TIMESTAMPTZ DEFAULT NOW()
-                            )
-                        """)
-                        await session.execute(create_sql)
-
-                        # Bring an EXISTING table up to the current schema.
-                        # CREATE TABLE IF NOT EXISTS is a no-op on a table that
-                        # already exists, so every workspace provisioned before
-                        # these columns landed would otherwise keep the old
-                        # shape and fail on the first insert. ADD COLUMN IF NOT
-                        # EXISTS makes this idempotent; the DEFAULT backfills
-                        # existing rows as episodic, which is the correct
-                        # reading of a record written before kinds existed.
-                        for column_ddl in (
-                            "kind TEXT NOT NULL DEFAULT 'episodic'",
-                            "valid_from TIMESTAMPTZ",
-                            "valid_to TIMESTAMPTZ",
-                            "superseded_by TEXT",
-                        ):
-                            await session.execute(
-                                text(
-                                    f"ALTER TABLE {qualified_table} "
-                                    f"ADD COLUMN IF NOT EXISTS {column_ddl}"
-                                )
-                            )
-
-                        # HNSW index on embedding column for cosine similarity.
-                        await session.execute(text(f"""
-                            CREATE INDEX IF NOT EXISTS idx_{table_name}_embedding
-                            ON {qualified_table}
-                            USING hnsw (embedding vector_cosine_ops)
-                        """))
-
-                        # B-tree indexes for tenant / session filtering.
-                        await session.execute(text(f"""
-                            CREATE INDEX IF NOT EXISTS idx_{table_name}_crew_id
-                            ON {qualified_table} (crew_id)
-                        """))
-                        await session.execute(text(f"""
-                            CREATE INDEX IF NOT EXISTS idx_{table_name}_group_id
-                            ON {qualified_table} (group_id)
-                        """))
-                        await session.execute(text(f"""
-                            CREATE INDEX IF NOT EXISTS idx_{table_name}_session_id
-                            ON {qualified_table} (session_id)
-                        """))
-
-                        # GIN index on metadata for scope / category filters.
-                        await session.execute(text(f"""
-                            CREATE INDEX IF NOT EXISTS idx_{table_name}_metadata
-                            ON {qualified_table}
-                            USING gin (metadata)
-                        """))
-
-                        # Recall filters every query to currently-valid records
-                        # and reads ``kind`` in the scoring expression, so index
-                        # the pair. Partial on valid_to IS NULL: that is the
-                        # common case (nothing is superseded until it is), and
-                        # it keeps the index small as history accumulates.
-                        await session.execute(text(f"""
-                            CREATE INDEX IF NOT EXISTS idx_{table_name}_current
-                            ON {qualified_table} (group_id, kind)
-                            WHERE valid_to IS NULL
-                        """))
-
+                        await _create_memory_table(
+                            session, table_name, embedding_dimension
+                        )
                         results[memory_type] = {
                             "success": True,
                             "table_name": table_name,
@@ -399,8 +409,11 @@ class LakebaseMemoryService:
                         if exists:
                             where, gparams = self._group_where(group_id)
                             count_result = await session.execute(
-                                text(
-                                    f"SELECT COUNT(*) FROM {table_name} {where}"  # table validated (validate_table_name); fixed WHERE, bound params — nosemgrep: tmp.databricks.sql-injection.fstring-select,tmp.databricks.sql-injection.fstring-where
+                                _pg(
+                                    SQL("SELECT COUNT(*) FROM {table} {where}").format(
+                                        table=Identifier(table_name, quote=False),
+                                        where=SQL(where),
+                                    )
                                 ),
                                 gparams,
                             )
@@ -489,14 +502,15 @@ class LakebaseMemoryService:
             async with get_lakebase_session(
                 instance_name=self.instance_name
             ) as session:
-                from sqlalchemy import text
-
                 where, gparams = self._group_where(group_id)
 
                 # Get total count (scoped to the workspace)
                 count_result = await session.execute(
-                    text(
-                        f"SELECT COUNT(*) FROM {table_name} {where}"  # table in allowed_tables; fixed WHERE, bound params — nosemgrep: tmp.databricks.sql-injection.fstring-select,tmp.databricks.sql-injection.fstring-where
+                    _pg(
+                        SQL("SELECT COUNT(*) FROM {table} {where}").format(
+                            table=Identifier(table_name, quote=False),
+                            where=SQL(where),
+                        )
                     ),
                     gparams,
                 )
@@ -504,14 +518,19 @@ class LakebaseMemoryService:
 
                 # Fetch rows (exclude embedding column — too large)
                 result = await session.execute(
-                    text(f"""
+                    _pg(
+                        SQL("""
                         SELECT id, crew_id, group_id, session_id, agent,
                                content, metadata, score, created_at, updated_at
-                        FROM {table_name}
+                        FROM {table}
                         {where}
                         ORDER BY created_at DESC
                         LIMIT :limit
-                    """),
+                    """).format(
+                            table=Identifier(table_name, quote=False),
+                            where=SQL(where),
+                        )
+                    ),
                     {**gparams, "limit": limit},
                 )
                 rows = result.fetchall()
@@ -588,17 +607,20 @@ class LakebaseMemoryService:
             ) as session:
                 import json
 
-                from sqlalchemy import text
-
                 where, gparams = self._group_where(group_id)
                 result = await session.execute(
-                    text(f"""
+                    _pg(
+                        SQL("""
                         SELECT id, crew_id, agent, content, metadata, score
-                        FROM {entity_table}
+                        FROM {table}
                         {where}
                         ORDER BY created_at DESC
                         LIMIT :limit
-                    """),
+                    """).format(
+                            table=Identifier(entity_table, quote=False),
+                            where=SQL(where),
+                        )
+                    ),
                     {**gparams, "limit": limit},
                 )
                 rows = result.fetchall()

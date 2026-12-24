@@ -3,6 +3,9 @@
 import pytest
 
 from src.services.tools.metric_view_utils.m_column_expressions import (
+    keep_one_row_per_key,
+)
+from src.services.tools.metric_view_utils.m_column_expressions import (
     m_column_expression_to_sql as to_sql,
 )
 from src.services.tools.metric_view_utils.m_transform_folder import MTransformFolder
@@ -129,3 +132,9 @@ def test_references_to_non_plain_column_names_are_quoted():
         "plain": "CAST(plain AS BIGINT)",
         "gone": None,
     }
+
+
+def test_keep_one_row_per_key_quotes_a_key_that_is_not_plain():
+    sql = keep_one_row_per_key("SELECT * FROM t", ["plain", "two words"])
+    assert "PARTITION BY plain, `two words` ORDER BY plain, `two words`" in sql
+    assert sql.endswith("WHERE _kasal_rn = 1")

@@ -26,25 +26,25 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime
 from typing import Any, Coroutine, TypeVar, cast
 
-from sqlalchemy import text
+from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logger import LoggerManager
 from src.db.lakebase_session import get_lakebase_session
 from src.services.memory.engine import MemoryRecord, ScopeInfo
 from src.services.memory.storage.bridge_loop import run_on_bridge_loop
+from src.services.memory.storage.lakebase_rows import record_from_row
 from src.services.memory.storage.lakebase_schema import (
     ensure_memory_columns,
     needs_check,
 )
 from src.services.memory.storage.pg_codec import (
     loads_or_empty,
-    parse_datetime,
     to_aware_utc,
     to_aware_utc_or_none,
-    to_naive_utc,
     vector_to_pg,
 )
+from src.utils.sql_compose import SQL, Composable, Identifier
 
 # SECURITY: ``table_name`` (from the LakebaseMemoryConfig.memory_table config
 # field) is interpolated into raw SQL throughout this backend. Validate it as a
@@ -57,6 +57,16 @@ def _validate_table_name(name: str) -> str:
     if not name or not _SAFE_TABLE_NAME.fullmatch(str(name)):
         raise ValueError(f"Invalid memory table name: {name!r}")
     return name
+
+
+def _pg(statement: Composable) -> TextClause:
+    """A composed statement rendered for PostgreSQL; values stay ``:name`` binds."""
+    return text(statement.render("postgresql"))
+
+
+def _and_clauses(clauses: list[str]) -> Composable:
+    """Kasal-written WHERE clauses (bound values only), joined with AND."""
+    return SQL(" AND ").join(SQL(clause) for clause in clauses)
 
 
 # Every row-returning query selects exactly this, in this order, because
@@ -218,10 +228,11 @@ class LakebaseStorageBackend:
             async with self._session() as session:
                 # Workspace-wide read: fetch by id within the workspace,
                 # regardless of which crew wrote it.
-                sql = text(
-                    f"SELECT {_RECORD_COLUMNS} "  # constant column list — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    f"FROM {self.table_name} "
-                    f"WHERE id = :id AND group_id = :group_id"
+                sql = _pg(
+                    SQL(
+                        "SELECT {columns} FROM {table} "
+                        "WHERE id = :id AND group_id = :group_id"
+                    ).format(columns=SQL(_RECORD_COLUMNS), table=self._table())
                 )
                 result = await session.execute(
                     sql,
@@ -247,12 +258,15 @@ class LakebaseStorageBackend:
                 where.append("metadata->>'scope' LIKE :scope_prefix")
                 params["scope_prefix"] = f"{scope_prefix}%"
             async with self._session() as session:
-                sql = text(
-                    f"SELECT {_RECORD_COLUMNS} "  # constant column list — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    f"FROM {self.table_name} "
-                    f"WHERE {' AND '.join(where)} "  # fixed tenant WHERE fragments, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                    f"ORDER BY created_at DESC "
-                    f"LIMIT :limit OFFSET :offset"
+                sql = _pg(
+                    SQL(
+                        "SELECT {columns} FROM {table} WHERE {where} "
+                        "ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+                    ).format(
+                        columns=SQL(_RECORD_COLUMNS),
+                        table=self._table(),
+                        where=_and_clauses(where),
+                    )
                 )
                 params["limit"] = limit
                 params["offset"] = offset
@@ -271,9 +285,10 @@ class LakebaseStorageBackend:
             where.append("metadata->>'scope' = :scope")
             params["scope"] = scope
             async with self._session() as session:
-                sql = text(
-                    f"SELECT metadata, created_at FROM {self.table_name} "  # table validated in __init__ — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    f"WHERE {' AND '.join(where)}"  # fixed tenant WHERE fragments, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+                sql = _pg(
+                    SQL(
+                        "SELECT metadata, created_at FROM {table} WHERE {where}"
+                    ).format(table=self._table(), where=_and_clauses(where))
                 )
                 result = await session.execute(sql, params)
                 rows = result.fetchall()
@@ -313,8 +328,10 @@ class LakebaseStorageBackend:
                 where.append("metadata->>'scope' LIKE :scope_prefix")
                 params["scope_prefix"] = f"{scope_prefix}%"
             async with self._session() as session:
-                sql = text(
-                    f"SELECT metadata FROM {self.table_name} WHERE {' AND '.join(where)}"  # table validated in __init__; fixed tenant WHERE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select,tmp.databricks.sql-injection.fstring-where
+                sql = _pg(
+                    SQL("SELECT metadata FROM {table} WHERE {where}").format(
+                        table=self._table(), where=_and_clauses(where)
+                    )
                 )
                 result = await session.execute(sql, params)
                 counts: dict[str, int] = {}
@@ -337,8 +354,10 @@ class LakebaseStorageBackend:
                 where.append("metadata->>'scope' LIKE :scope_prefix")
                 params["scope_prefix"] = f"{scope_prefix}%"
             async with self._session() as session:
-                sql = text(
-                    f"SELECT COUNT(*) FROM {self.table_name} WHERE {' AND '.join(where)}"  # table validated in __init__; fixed tenant WHERE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select,tmp.databricks.sql-injection.fstring-where
+                sql = _pg(
+                    SQL("SELECT COUNT(*) FROM {table} WHERE {where}").format(
+                        table=self._table(), where=_and_clauses(where)
+                    )
                 )
                 result = await session.execute(sql, params)
                 return int(result.scalar() or 0)
@@ -355,8 +374,8 @@ class LakebaseStorageBackend:
     async def asave(self, records: list[MemoryRecord]) -> None:
         if not records:
             return
-        sql = text(f"""
-            INSERT INTO {self.table_name}
+        sql = _pg(SQL("""
+            INSERT INTO {table}
                 (id, crew_id, group_id, session_id, agent, content, metadata,
                  score, embedding, kind, valid_from, valid_to, superseded_by,
                  created_at, updated_at)
@@ -378,7 +397,7 @@ class LakebaseStorageBackend:
                 valid_to = EXCLUDED.valid_to,
                 superseded_by = EXCLUDED.superseded_by,
                 updated_at = EXCLUDED.updated_at
-            """)
+            """).format(table=self._table()))
         parameters = []
         for record in records:
             embedding = record.embedding
@@ -504,7 +523,8 @@ class LakebaseStorageBackend:
             )
 
         async with self._session() as session:
-            sql = text(f"""
+            sql = _pg(
+                SQL("""
                 SELECT c.id, c.content, c.metadata, c.created_at, c.updated_at,
                        c.agent, c.kind, c.valid_from, c.valid_to, c.superseded_by,
                        (
@@ -528,15 +548,20 @@ class LakebaseStorageBackend:
                            kind, valid_from, valid_to, superseded_by,
                            1.0 - (embedding <=> CAST(:query_embedding AS vector))
                                AS semantic
-                    FROM {self.table_name}
-                    WHERE {" AND ".join(where)}
+                    FROM {table}
+                    WHERE {where}
                     ORDER BY embedding <=> CAST(:query_embedding AS vector) ASC
                     LIMIT :candidate_limit
                 ) AS c
                 WHERE c.semantic >= :relevance_threshold
                 ORDER BY score DESC
                 LIMIT :limit
-                """)
+                """).format(
+                    keyword_term=SQL(keyword_term),
+                    table=self._table(),
+                    where=_and_clauses(where),
+                )
+            )
             result = await session.execute(sql, params)
             out: list[tuple[MemoryRecord, float]] = []
             for row in result.fetchall():
@@ -592,8 +617,10 @@ class LakebaseStorageBackend:
                 params[f"mk_{index}"], params[f"mf_{index}"] = str(key), str(value)
 
         async with self._session() as session:
-            sql = text(
-                f"DELETE FROM {self.table_name} WHERE {' AND '.join(where)}"  # table validated in __init__; fixed tenant WHERE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+            sql = _pg(
+                SQL("DELETE FROM {table} WHERE {where}").format(
+                    table=self._table(), where=_and_clauses(where)
+                )
             )
             result = await session.execute(sql, params)
             return int(getattr(result, "rowcount", 0) or 0)
@@ -668,9 +695,11 @@ class LakebaseStorageBackend:
         where.append("metadata->>'scope' LIKE :prefix")
         params["prefix"] = f"{prefix}%"
         async with self._session() as session:
-            sql = text(
-                f"SELECT DISTINCT metadata->>'scope' AS scope "
-                f"FROM {self.table_name} WHERE {' AND '.join(where)}"  # table validated in __init__; fixed tenant WHERE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+            sql = _pg(
+                SQL(
+                    "SELECT DISTINCT metadata->>'scope' AS scope "
+                    "FROM {table} WHERE {where}"
+                ).format(table=self._table(), where=_and_clauses(where))
             )
             result = await session.execute(sql, params)
             children: set[str] = set()
@@ -683,62 +712,12 @@ class LakebaseStorageBackend:
                     children.add(f"{prefix}{first_segment}")
             return sorted(children)
 
+    def _table(self) -> Identifier:
+        """The configured table. Validated in __init__, so it is a plain name."""
+        return Identifier(self.table_name, quote=False)
+
     def _row_to_record(self, row: Any) -> MemoryRecord | None:
-        if row is None:
-            return None
-        (
-            id_val,
-            content,
-            metadata_val,
-            created_at,
-            updated_at,
-            agent,
-            kind,
-            valid_from,
-            valid_to,
-            superseded_by,
-            *_,
-        ) = (
-            list(row) + [None] * 10
-        )
-        metadata = (
-            metadata_val
-            if isinstance(metadata_val, dict)
-            else loads_or_empty(metadata_val)
-        )
-        scope = metadata.pop("scope", "/") or "/"
-        categories = metadata.pop("categories", []) or []
-        importance = float(metadata.pop("importance", 0.5) or 0.5)
-        source = metadata.pop("source", agent) or None
-        private = bool(metadata.pop("private", False))
-        last_accessed_raw = metadata.pop("last_accessed", None)
-        last_accessed = (
-            parse_datetime(last_accessed_raw)
-            if last_accessed_raw
-            else (updated_at or created_at or datetime.utcnow())
-        )
-        # CrewAI's recency scoring does ``datetime.utcnow() - record.created_at``
-        # (offset-naive). Postgres ``timestamptz`` columns come back offset-aware,
-        # so normalise to naive UTC to avoid "can't subtract offset-naive and
-        # offset-aware datetimes" in RecallFlow.search_chunks.
-        return MemoryRecord(
-            id=str(id_val) if id_val is not None else str(uuid.uuid4()),
-            content=content or "",
-            scope=scope,
-            categories=list(categories),
-            importance=importance,
-            source=source,
-            private=private,
-            metadata=metadata,
-            created_at=to_naive_utc(created_at) if created_at else datetime.utcnow(),
-            last_accessed=to_naive_utc(last_accessed),
-            # ``kind`` validates unknown/NULL to episodic — which is the right
-            # reading of any row written before the column existed.
-            kind=kind,
-            valid_from=to_naive_utc(valid_from) if valid_from else None,
-            valid_to=to_naive_utc(valid_to) if valid_to else None,
-            superseded_by=superseded_by,
-        )
+        return record_from_row(row)
 
     def _embed_sync(self, text_content: str) -> list[float]:
         if self.embedder is None:

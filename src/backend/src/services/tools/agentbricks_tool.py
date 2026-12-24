@@ -269,7 +269,7 @@ class AgentBricksTool(BaseTool):
                         f"[AgentBricksTool] Could not set UserContext: {ctx_error}"
                     )
 
-            # Get unified auth context (handles OBO → PAT with group_id → SPN)
+            # Get unified auth context (handles OBO → SPN → the group's PAT)
             auth = await get_auth_context(user_token=self._user_token)
 
             if not auth:

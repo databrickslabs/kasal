@@ -40,7 +40,7 @@ from .disconnected_totals import (
     compose_source,
     total_refusal,
 )
-from .source_template import Names
+from .source_template import Names, select_all_from
 
 
 def rewrite(
@@ -110,7 +110,7 @@ class EmittedNames:
 
     def table(self, key: str, raw_query: str) -> str:
         source = self.sources.get(key)
-        return f"SELECT * FROM {source}" if source else raw_query
+        return select_all_from(source) if source else raw_query
 
 
 class RawNames:

@@ -45,6 +45,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
 
+from src.utils.sql_compose import SQL
+
 # ---------------------------------------------------------------------------
 # PBIOnlyKind enum
 # ---------------------------------------------------------------------------
@@ -247,6 +249,37 @@ def detect_pbi_only_source(mquery: str) -> Optional[PBIOnlySource]:
 # ---------------------------------------------------------------------------
 
 
+_DAX_LOAD_COMMENT = "Snapshot of PBI table {TABLE_NAME}.  Loaded {loaded_at} UTC."
+_TMDL_LOAD_COMMENT = (
+    "Snapshot of PBI helper query {TABLE_NAME}.  Loaded {loaded_at} UTC."
+)
+_HTTP_LOAD_COMMENT = (
+    "Snapshot of PBI table {TABLE_NAME} from web endpoint.  Loaded {loaded_at} UTC."
+)
+_INLINE_TODO = "# Then build a CREATE OR REPLACE TABLE ... AS SELECT ... FROM VALUES ... statement."
+
+
+def _load_block(comment: str) -> str:
+    """The generated script's load call, from its CREATE to the closing quotes.
+
+    The script's own f-string fields (``{UC_TARGET}``, ``{vals}``) are written for the
+    script to fill, so they are doubled in the template, as the stub always was."""
+    return (
+        SQL(
+            "        CREATE OR REPLACE TABLE {{UC_TARGET}}\n"
+            "          COMMENT '{comment}'\n"
+            "        AS\n"
+            "        SELECT *, TIMESTAMP'{{loaded_at}}' AS loaded_at_utc\n"
+            "        FROM VALUES\n"
+            "          {{vals}}\n"
+            "          AS t({{', '.join(columns)}})\n"
+            '        """)'
+        )
+        .format(comment=SQL(comment))
+        .render("databricks")
+    )
+
+
 def _dax_evaluate_stub(table_name: str, uc_target: str) -> str:
     return textwrap.dedent(f'''\
         """
@@ -291,14 +324,7 @@ def _dax_evaluate_stub(table_name: str, uc_target: str) -> str:
                 for row in rows
             )
             cfg.execute_fn(f"""
-        CREATE OR REPLACE TABLE {{UC_TARGET}}
-          COMMENT 'Snapshot of PBI table {{TABLE_NAME}}.  Loaded {{loaded_at}} UTC.'
-        AS
-        SELECT *, TIMESTAMP'{{loaded_at}}' AS loaded_at_utc
-        FROM VALUES
-          {{vals}}
-          AS t({{', '.join(columns)}})
-        """)
+{_load_block(_DAX_LOAD_COMMENT)}
             print(f"OK  {{UC_TARGET}}: {{len(rows)}} rows")
     ''')
 
@@ -353,14 +379,7 @@ def _tmdl_decode_stub(table_name: str, uc_target: str) -> str:
                 for row in data
             )
             cfg.execute_fn(f"""
-        CREATE OR REPLACE TABLE {{UC_TARGET}}
-          COMMENT 'Snapshot of PBI helper query {{TABLE_NAME}}.  Loaded {{loaded_at}} UTC.'
-        AS
-        SELECT *, TIMESTAMP'{{loaded_at}}' AS loaded_at_utc
-        FROM VALUES
-          {{vals}}
-          AS t({{', '.join(columns)}})
-        """)
+{_load_block(_TMDL_LOAD_COMMENT)}
             print(f"OK  {{UC_TARGET}}: {{len(data)}} rows")
     ''')
 
@@ -410,14 +429,7 @@ def _http_download_stub(table_name: str, uc_target: str, url: Optional[str]) -> 
                 for row in data
             )
             cfg.execute_fn(f"""
-        CREATE OR REPLACE TABLE {{UC_TARGET}}
-          COMMENT 'Snapshot of PBI table {{TABLE_NAME}} from web endpoint.  Loaded {{loaded_at}} UTC.'
-        AS
-        SELECT *, TIMESTAMP'{{loaded_at}}' AS loaded_at_utc
-        FROM VALUES
-          {{vals}}
-          AS t({{', '.join(columns)}})
-        """)
+{_load_block(_HTTP_LOAD_COMMENT)}
             print(f"OK  {{UC_TARGET}}: {{len(data)}} rows")
     ''')
 
@@ -432,7 +444,7 @@ def _inline_values_stub(table_name: str, uc_target: str) -> str:
         """
         # TODO: extract the column names and typed values from the #table(...) literal
         # in the partition M expression.  Each row is a list inside the outer list.
-        # Then build a CREATE OR REPLACE TABLE ... AS SELECT ... FROM VALUES ... statement.
+        {_INLINE_TODO}
 
         TABLE_NAME = "{table_name}"
         UC_TARGET  = "{uc_target}"

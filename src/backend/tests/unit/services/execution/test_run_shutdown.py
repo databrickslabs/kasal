@@ -41,6 +41,23 @@ async def _ingest(log: logging.Logger, level: int) -> None:
     )
 
 
+async def _drain(seconds: float, cancel_timeout: float | None = None) -> int:
+    """drain_runs with its wait window set to ``seconds``."""
+    from unittest.mock import patch
+
+    kwargs = {} if cancel_timeout is None else {"cancel_timeout": cancel_timeout}
+    with patch.object(run_shutdown, "DRAIN_SECONDS", seconds):
+        return await run_shutdown.drain_runs(**kwargs)
+
+
+async def _settle(tasks, seconds: float) -> None:
+    """settle_background with its wait window set to ``seconds``."""
+    from unittest.mock import patch
+
+    with patch.object(run_shutdown, "CANCEL_SECONDS", seconds):
+        await run_shutdown.settle_background(tasks)
+
+
 async def test_a_failed_write_during_a_run_is_an_error(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -97,7 +114,7 @@ async def test_drain_waits_for_a_run_that_finishes_its_own_writes() -> None:
     task = asyncio.create_task(run())
     await asyncio.sleep(0)  # let the run register itself
 
-    cancelled = await run_shutdown.drain_runs(timeout=5.0, cancel_timeout=1.0)
+    cancelled = await _drain(5.0, cancel_timeout=1.0)
 
     assert cancelled == 0
     assert finished == ["log written"]
@@ -118,7 +135,7 @@ async def test_drain_cancels_a_run_still_going_after_the_timeout() -> None:
     task = asyncio.create_task(run())
     await asyncio.sleep(0)
 
-    cancelled = await run_shutdown.drain_runs(timeout=0.05, cancel_timeout=1.0)
+    cancelled = await _drain(0.05, cancel_timeout=1.0)
 
     assert cancelled == 1
     assert cancelled_at == ["final status"]
@@ -126,13 +143,13 @@ async def test_drain_cancels_a_run_still_going_after_the_timeout() -> None:
 
 
 async def test_drain_with_no_runs_returns_at_once() -> None:
-    assert await run_shutdown.drain_runs(timeout=0.01) == 0
+    assert await _drain(0.01) == 0
 
 
 async def test_drain_does_not_wait_for_itself() -> None:
     run_shutdown.track_current_task()
 
-    assert await run_shutdown.drain_runs(timeout=0.01) == 0
+    assert await _drain(0.01) == 0
 
 
 # ── background tasks that use the database: done before the engines close ────────
@@ -159,7 +176,7 @@ async def test_a_cancelled_poller_is_waited_for_until_it_has_unwound() -> None:
     await asyncio.sleep(0)
     task.cancel()
 
-    await run_shutdown.settle_background([task, None], timeout=1.0)
+    await _settle([task, None], 1.0)
 
     assert unwound == ["connection returned"]
 
@@ -192,5 +209,5 @@ async def test_the_broadcast_services_hand_back_the_task_they_cancel() -> None:
         task = asyncio.create_task(asyncio.sleep(10))
         service._task = task
         assert service.stop() is task
-        await run_shutdown.settle_background([task], timeout=1.0)
+        await _settle([task], 1.0)
         assert task.cancelled()

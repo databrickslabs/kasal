@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 
 from src.services.tools.ucmv_source_layer_utils.names import (
     parse_utc,
-    quote_part,
     snake_case,
     utc_stamp,
 )
@@ -28,6 +27,7 @@ from src.services.tools.ucmv_source_layer_utils.pbi_client import (
     dax_table,
 )
 from src.services.tools.ucmv_source_layer_utils.sql_types import SqlFn
+from src.utils.sql_compose import SQL, Composable, Identifier, Literal
 
 DaxFn = Callable[[str], list[dict[str, object]]]
 LastRefreshFn = Callable[[], str | None]
@@ -195,14 +195,20 @@ def _at_limit(rows: int, width: int) -> bool:
     return rows >= DAX_ROW_LIMIT or rows * width >= DAX_VALUE_LIMIT
 
 
-def _uc_where(cutoff: str, column: str) -> str:
+def _uc_where(cutoff: str, column: str) -> Composable:
     if not cutoff:
-        return ""
-    return f" WHERE CAST({quote_part(column)} AS TIMESTAMP) <= TIMESTAMP '{cutoff}'"
+        return SQL("")
+    return SQL(" WHERE CAST({column} AS TIMESTAMP) <= TIMESTAMP {stamp}").format(
+        column=Identifier(column, quote=True),
+        stamp=Literal(cutoff),
+    )
 
 
-def _uc_total(sql: SqlFn, target: str, where: str) -> int:
-    rows = sql(f"SELECT COUNT(*) FROM {target}{where}").rows
+def _uc_total(sql: SqlFn, target: Composable, where: Composable) -> int:
+    statement = SQL("SELECT COUNT(*) FROM {target}{where}").format(
+        target=target, where=where
+    )
+    rows = sql(statement.render("databricks")).rows
     return int(rows[0][0] or 0) if rows else 0
 
 
@@ -249,22 +255,33 @@ def _num(value: object) -> int | float:
 
 def _uc_groups(
     sql: SqlFn,
-    target: str,
+    target: Composable,
     by: str,
     sum_columns: list[str],
-    where: str,
+    where: Composable,
 ) -> dict[str, list[int | float]]:
-    aggregates = ["COUNT(*)"] + [f"SUM({quote_part(c)})" for c in sum_columns]
+    aggregates: list[Composable] = [SQL("COUNT(*)")]
+    aggregates += [
+        SQL("SUM({column})").format(column=Identifier(c, quote=True))
+        for c in sum_columns
+    ]
+    key: Composable
+    group: Composable
     if by:
-        key = f"CAST({quote_part(by)} AS STRING)"
-        statement = (
-            f"SELECT {key}, {', '.join(aggregates)} FROM {target}{where} GROUP BY 1"
-        )
+        key = SQL("CAST({column} AS STRING)").format(column=Identifier(by, quote=True))
+        group = SQL(" GROUP BY 1")
     else:
-        key = "'(all)'"
-        statement = f"SELECT {key}, {', '.join(aggregates)} FROM {target}{where}"
+        key = SQL("'(all)'")
+        group = SQL("")
+    statement = SQL("SELECT {key}, {aggregates} FROM {target}{where}{group}").format(
+        key=key,
+        aggregates=SQL(", ").join(aggregates),
+        target=target,
+        where=where,
+        group=group,
+    )
     groups: dict[str, list[int | float]] = {}
-    for row in sql(statement).rows:
+    for row in sql(statement.render("databricks")).rows:
         groups[normalize_key(row[0])] = [_num(v) for v in row[1:]]
     return groups
 
@@ -278,11 +295,12 @@ def _total_check(
     req: CountRequest, dax: DaxFn, sql: SqlFn, cutoff: str
 ) -> dict[str, object]:
     pbi_rows = _pbi_count(dax, f"COUNTROWS({dax_table(req.pbi_table)})")
-    uc_rows = _uc_total(sql, req.target, "")
+    target = SQL(req.target)  # quote_fqn() output from the caller
+    uc_rows = _uc_total(sql, target, SQL(""))
     result: dict[str, object] = {"pbi_rows": pbi_rows, "uc_rows": uc_rows}
     cut_equal: bool | None = None
     if cutoff:
-        after = _uc_total(sql, req.target, _uc_where(cutoff, req.cutoff_column))
+        after = _uc_total(sql, target, _uc_where(cutoff, req.cutoff_column))
         result["uc_rows_after_cutoff"] = after
         cut_equal = after == pbi_rows
     result["verdict"] = two_pass_verdict(uc_rows == pbi_rows, cut_equal)
@@ -306,12 +324,13 @@ def _by_check(
             "note": "Power BI result is at a query limit; not compared",
         }
     uc_by = req.uc_by or resolve_uc_column(uc_names, req.by, req.column_map) or req.by
-    uc = _uc_groups(sql, req.target, uc_by, sum_uc, "")
+    target = SQL(req.target)  # quote_fqn() output from the caller
+    uc = _uc_groups(sql, target, uc_by, sum_uc, SQL(""))
     uncut = group_differences(pbi, uc, sum_pbi)
     cut_diffs: list[dict[str, object]] | None = None
     if cutoff:
         cut_uc = _uc_groups(
-            sql, req.target, uc_by, sum_uc, _uc_where(cutoff, req.cutoff_column)
+            sql, target, uc_by, sum_uc, _uc_where(cutoff, req.cutoff_column)
         )
         cut_diffs = group_differences(pbi, cut_uc, sum_pbi)
     verdict = two_pass_verdict(not uncut, None if cut_diffs is None else not cut_diffs)
@@ -354,12 +373,11 @@ def _member_check(
             "verdict": "cut",
             "note": "Power BI member list is at a query limit; not compared",
         }
-    uc_values = [
-        r[0]
-        for r in sql(
-            f"SELECT DISTINCT CAST({quote_part(uc_name)} AS STRING) FROM {req.target}"
-        ).rows
-    ]
+    distinct = SQL("SELECT DISTINCT CAST({column} AS STRING) FROM {target}").format(
+        column=Identifier(uc_name, quote=True),
+        target=SQL(req.target),  # quote_fqn() output from the caller
+    )
+    uc_values = [r[0] for r in sql(distinct.render("databricks")).rows]
     text = uc_types.get(uc_name, "").upper().split("(")[0] in (
         "STRING",
         "VARCHAR",
@@ -396,7 +414,8 @@ def run_count_check(
     last_refresh: LastRefreshFn,
 ) -> dict[str, object]:
     """Run every requested check; returns the report (counts and verdicts)."""
-    described = parse_describe(sql(f"DESCRIBE TABLE {req.target}").rows)
+    describe = SQL("DESCRIBE TABLE {target}").format(target=SQL(req.target))
+    described = parse_describe(sql(describe.render("databricks")).rows)
     uc_names = [name for name, _ in described]
     uc_types = {name: sql_type for name, sql_type in described}
     cutoff = ""

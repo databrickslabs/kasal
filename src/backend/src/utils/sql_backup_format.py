@@ -29,7 +29,6 @@ from typing import Optional
 
 __all__ = ["BackupFormatError", "RestoreStatement", "restore_statements"]
 
-_IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 #: The header ``create_postgres_backup`` writes, value for value (compared
 #: without case or spacing). Any other value is refused: in particular
 #: ``standard_conforming_strings = off`` would make PostgreSQL read the rest of
@@ -46,10 +45,15 @@ _SET_STATEMENTS = frozenset(
         "set client_min_messages = warning",
     }
 )
-_TRIGGERS = re.compile(rf"ALTER TABLE ({_IDENT}) (?:DISABLE|ENABLE) TRIGGER ALL", re.I)
-_DELETE = re.compile(rf"DELETE FROM ({_IDENT})", re.I)
+#: Each pattern is a plain literal (no interpolation): a name is
+#: ``[A-Za-z_][A-Za-z0-9_]*``, the same rule as ``utils.sql_identifiers``.
+_TRIGGERS = re.compile(
+    r"ALTER TABLE ([A-Za-z_][A-Za-z0-9_]*) (?:DISABLE|ENABLE) TRIGGER ALL", re.I
+)
+_DELETE = re.compile(r"DELETE FROM ([A-Za-z_][A-Za-z0-9_]*)", re.I)
 _INSERT = re.compile(
-    rf"INSERT INTO ({_IDENT}) \(({_IDENT}(?:, {_IDENT})*)\) VALUES \((.*)\)",  # a regex of the restore allow-list, not SQL — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+    r"INSERT INTO ([A-Za-z_][A-Za-z0-9_]*) \(([A-Za-z_][A-Za-z0-9_]*"
+    r"(?:, [A-Za-z_][A-Za-z0-9_]*)*)\) VALUES \((.*)\)",
     re.I | re.S,
 )
 _VALUE = re.compile(

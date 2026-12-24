@@ -108,7 +108,7 @@ Five entry points, and they are the whole public surface:
 Building an LLM for an agent runs down the layers in order:
 
 1. `LLMManager.configure_kasal_llm(model_key, group_id, temperature)` looks the key up in the model catalog through `ModelConfigService`, scoped to the caller's group.
-2. The provider branch resolves credentials and a base URL — Databricks resolves OBO, then PAT, then service principal, and fails closed if none work.
+2. The provider branch resolves credentials and a base URL — Databricks resolves OBO, then the service principal, then the group's PAT (only when no service principal is configured), and fails closed if none work.
 3. Parameters the endpoint accepts are set, and parameters it rejects are **omitted**. A GPT-5-family model is built with no `temperature`; a Kimi model likewise.
 4. The right class is chosen: `DatabricksRetryLLM` for Databricks chat models, `DatabricksResponsesLLM` for the Responses API, `VLLMFunctionCallingLLM` for self-hosted vLLM, plain `LLM` otherwise.
 5. The engine sends it: trim the conversation if it approaches the window, clamp the output budget so `prompt + max_tokens` fits, run tool-call rounds, emit `LLMCallStartedEvent` / `LLMCallCompletedEvent`, accumulate usage. If the server still rejects the prompt as too long — the estimate is a chars-per-token guess, and JSON-escaped Cyrillic once measured 1.4 against the assumed 3.4 — the round is retried behind a compaction sized by the server's own count (`ContextCompactionEvent`, strategy `tool_result_stub_after_rejection`); only when nothing is left to stub does `LLMContextLengthExceededError` reach the executor.

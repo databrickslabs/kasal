@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.utils.sql_compose import SQL, Identifier
+
 #: Aliases inside the generated SQL. Names of the source's own columns never collide with them.
 _SOURCE = "_rk_src"
 AGG_ALIAS = "_rk_a"
@@ -68,20 +70,53 @@ class RankRelation:
 def _members_and_values(body: str, relation: RankRelation) -> tuple[str, str]:
     """The members of the dimension, and the ranked value of each (over all the fact's rows)."""
     join = relation.join
+    member = Identifier(relation.member)
     if join is None:
-        members = f"SELECT DISTINCT {_MEMBERS}.{relation.member} AS {_MEMBER} FROM ({body}) {_MEMBERS}"
-        values = (
-            f"SELECT {AGG_ALIAS}.{relation.member} AS {_MEMBER}, {relation.aggregate} AS {_VALUE} "
-            f"FROM ({body}) {AGG_ALIAS} GROUP BY {AGG_ALIAS}.{relation.member}"
+        members = SQL(
+            "SELECT DISTINCT {members}.{member} AS {out} FROM ({body}) {members}"
+        ).format(
+            members=Identifier(_MEMBERS),
+            member=member,
+            out=Identifier(_MEMBER),
+            body=SQL(body),
         )
-        return members, values
-    members = f"SELECT DISTINCT {_MEMBERS}.{relation.member} AS {_MEMBER} FROM {join.table} {_MEMBERS}"
-    values = (
-        f"SELECT {_DIM}.{relation.member} AS {_MEMBER}, {relation.aggregate} AS {_VALUE} "
-        f"FROM ({body}) {AGG_ALIAS} JOIN {join.table} {_DIM} ON {AGG_ALIAS}.{join.fact_key} = {_DIM}.{join.dim_key} "
-        f"GROUP BY {_DIM}.{relation.member}"
+        values = SQL(
+            "SELECT {agg}.{member} AS {out}, {aggregate} AS {value} "
+            "FROM ({body}) {agg} GROUP BY {agg}.{member}"
+        ).format(
+            agg=Identifier(AGG_ALIAS),
+            member=member,
+            out=Identifier(_MEMBER),
+            aggregate=SQL(relation.aggregate),
+            value=Identifier(_VALUE),
+            body=SQL(body),
+        )
+        return members.render("databricks"), values.render("databricks")
+    members = SQL(
+        "SELECT DISTINCT {members}.{member} AS {out} FROM {table} {members}"
+    ).format(
+        members=Identifier(_MEMBERS),
+        member=member,
+        out=Identifier(_MEMBER),
+        table=SQL(join.table),
     )
-    return members, values
+    values = SQL(
+        "SELECT {dim}.{member} AS {out}, {aggregate} AS {value} "
+        "FROM ({body}) {agg} JOIN {table} {dim} ON {agg}.{fact_key} = {dim}.{dim_key} "
+        "GROUP BY {dim}.{member}"
+    ).format(
+        dim=Identifier(_DIM),
+        member=member,
+        out=Identifier(_MEMBER),
+        aggregate=SQL(relation.aggregate),
+        value=Identifier(_VALUE),
+        body=SQL(body),
+        agg=Identifier(AGG_ALIAS),
+        table=SQL(join.table),
+        fact_key=Identifier(join.fact_key),
+        dim_key=Identifier(join.dim_key),
+    )
+    return members.render("databricks"), values.render("databricks")
 
 
 def rank_query(body: str, relation: RankRelation) -> str:
@@ -90,10 +125,23 @@ def rank_query(body: str, relation: RankRelation) -> str:
     function = "DENSE_RANK" if relation.dense else "RANK"
     order = "DESC" if relation.descending else "ASC"
     return (
-        f"SELECT {_VALUES}.{_MEMBER} AS {_MEMBER}, {function}() OVER "
-        f"(ORDER BY {_VALUES}.{_VALUE} {order} NULLS LAST) AS {relation.attribute} "
-        f"FROM ({members}) _rk_mem LEFT JOIN ({values}) {_VALUES} "
-        f"ON _rk_mem.{_MEMBER} = {_VALUES}.{_MEMBER}"
+        SQL(
+            "SELECT {values}.{member} AS {member}, {function}() OVER "
+            "(ORDER BY {values}.{value} {order} NULLS LAST) AS {attribute} "
+            "FROM ({members}) _rk_mem LEFT JOIN ({value_query}) {values} "
+            "ON _rk_mem.{member} = {values}.{member}"
+        )
+        .format(
+            values=Identifier(_VALUES),
+            member=Identifier(_MEMBER),
+            value=Identifier(_VALUE),
+            function=SQL(function),
+            order=SQL(order),
+            attribute=Identifier(relation.attribute),
+            members=SQL(members),
+            value_query=SQL(values),
+        )
+        .render("databricks")
     )
 
 

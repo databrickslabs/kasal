@@ -16,7 +16,7 @@ Layering — who owns what, and why a thing lives where it does:
 ``services.llm``         The CONFIGURATION layer, and it is a service.
                          ``LLMManager`` resolves a kasal model KEY to a
                          configured client — catalogue lookup, per-tenant
-                         credentials (OBO → PAT → SPN), endpoint URLs,
+                         credentials (OBO → SPN → PAT), endpoint URLs,
                          per-endpoint parameter rules — plus ``embeddings`` and
                          the endpoint ``handlers`` (retry/backoff, fallback,
                          message sanitization, Responses API).

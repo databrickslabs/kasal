@@ -5,6 +5,7 @@ Business logic layer for Genie operations.
 Coordinates between router and repository layers.
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -249,35 +250,36 @@ class GenieService:
             return None
 
     async def execute_query(
-        self,
-        space_id: str,
-        question: str,
-        conversation_id: Optional[str] = None,
-        timeout: int = 120,
+        self, execution_request: GenieExecutionRequest
     ) -> GenieExecutionResponse:
         """
         Execute a complete Genie query workflow.
 
+        The request's ``timeout`` (default 120 seconds) bounds the whole workflow.
+
         Args:
-            space_id: The space ID
-            question: The question to ask
-            conversation_id: Optional existing conversation ID
-            timeout: Timeout in seconds
+            execution_request: space, question, optional conversation and timeout
 
         Returns:
             GenieExecutionResponse with the result
         """
+        timeout = execution_request.timeout or 120
+        conversation_id = execution_request.conversation_id
         try:
-            logger.info(f"Executing query in space {space_id}: {question[:50]}...")
+            logger.info(
+                f"Executing query in space {execution_request.space_id}: "
+                f"{execution_request.question[:50]}..."
+            )
 
             request = GenieExecutionRequest(
-                space_id=space_id,
-                question=question,
+                space_id=execution_request.space_id,
+                question=execution_request.question,
                 conversation_id=conversation_id,
                 timeout=timeout,
             )
 
-            response = await self.repository.execute_query(request)
+            async with asyncio.timeout(timeout):
+                response = await self.repository.execute_query(request)
 
             if response.status == "SUCCESS":
                 logger.info(f"Query executed successfully: {response.conversation_id}")
@@ -285,6 +287,15 @@ class GenieService:
                 logger.error(f"Query failed: {response.error}")
 
             return response
+
+        except TimeoutError:
+            logger.warning("Query timed out after %s seconds", timeout)
+            return GenieExecutionResponse(
+                conversation_id=conversation_id or "",
+                message_id="",
+                status="FAILED",
+                error=f"Query timed out after {timeout} seconds",
+            )
 
         except Exception as e:
             logger.error(f"Error executing query: {e}")

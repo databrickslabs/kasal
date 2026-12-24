@@ -39,6 +39,7 @@ from src.services.memory.engine.graph_types import (
     rank_hits,
 )
 from src.services.memory.storage.adapter import embed_text, embed_texts
+from src.utils.sql_compose import SQL
 
 logger = logging.getLogger(__name__)
 
@@ -280,7 +281,9 @@ class LocalGraphStore:
         pool = max(limit * 4, 20)
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT id, embedding, kind FROM graph_facts f WHERE {where}",  # literal table; WHERE from _read_where, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select,tmp.databricks.sql-injection.fstring-where
+                SQL("SELECT id, embedding, kind FROM graph_facts f WHERE {where}")
+                .format(where=SQL(where))
+                .render("sqlite"),
                 params,
             ).fetchall()
             keyword_ids = self._keyword_ids(query_text, pool)
@@ -368,8 +371,12 @@ class LocalGraphStore:
     def _select_facts(self, where: str, params: list[object], tail: str) -> list[Fact]:
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT {_FACT_COLUMNS} FROM graph_facts f "  # constant columns, literal table — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                f"JOIN graph_entities e ON e.id = f.subject_id WHERE {where} {tail}",  # callers pass fixed WHERE text and int LIMIT; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+                SQL(
+                    "SELECT {columns} FROM graph_facts f "
+                    "JOIN graph_entities e ON e.id = f.subject_id WHERE {where} {tail}"
+                )
+                .format(columns=SQL(_FACT_COLUMNS), where=SQL(where), tail=SQL(tail))
+                .render("sqlite"),
                 params,
             ).fetchall()
         return [self._row_to_fact(row) for row in rows]

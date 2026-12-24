@@ -4,7 +4,7 @@ Five tools (Genie space generator, dashboard creator, PowerBI visual→UCMV
 mapper, UCMV Genie config generator, metric view deployer) each carried an
 identical ``_authenticate(host_override)`` that assigned a ``databricks_host``
 straight onto ``auth.workspace_url``. That field is in the LLM-facing args
-schema, so a prompt-injected agent could point the resolved OBO/PAT/SPN token at
+schema, so a prompt-injected agent could point the resolved OBO/SPN/PAT token at
 a host it controls (audit F3a / N1). The Jobs tool had the same hole through its
 tool configuration (audit M4).
 
@@ -54,7 +54,7 @@ def apply_host_override(
 def resolve_tool_auth(
     host_override: Optional[str] = None, timeout: float = 30
 ) -> Optional["AuthContext"]:
-    """Resolve the auth context (OBO → PAT → SPN) from synchronous tool code.
+    """Resolve the auth context (OBO → SPN → PAT) from synchronous tool code.
 
     Safe inside a running event loop (CrewAI always has one), and it keeps the
     caller's ContextVars, so the group's PAT is looked up for the right group.

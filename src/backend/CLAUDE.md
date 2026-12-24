@@ -186,20 +186,26 @@ register the store at its entry point, and an unregistered process raises
 `AuthStoreNotRegistered`; see "Authentication store" in `src/services/CLAUDE.md`.
 
 #### General Databricks Services
-1. OBO (On-Behalf-Of) authentication using user token
-2. OAuth client credentials (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET)
-3. API key from service (DATABRICKS_TOKEN or DATABRICKS_API_KEY)
-4. Environment variables as last resort
+`utils/databricks_auth.get_auth_context` is the one chain. Order: **OBO → SPN → PAT**.
+1. OBO (On-Behalf-Of) authentication using user token (when a user token is present)
+2. OAuth client credentials (DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET): the
+   app's own identity. When configured it is used with no user token, and a failed
+   token mint fails the call rather than falling back to a PAT
+3. The group's stored PAT (DATABRICKS_TOKEN or DATABRICKS_API_KEY in API Keys), looked
+   up under the group_id only. Reached only when no service principal is configured
+   (local dev, non-Apps installs)
+4. Local dev only, never inside Databricks Apps: a PAT exported in the shell, or a CLI profile
+
+A stored PAT is one person's privileges, so with an app identity present a scheduled
+or background run never acts as a teamspace member.
+
+Features that are PAT-only by design (the Databricks Apps deploy, the Jobs tool) read
+their PAT directly and do not use this chain.
 
 #### Vector Search (Direct Access Indexes)
-**Authentication Priority for Vector Search:**
-
-1. **OBO authentication** - User token from X-Forwarded-Access-Token header (preferred)
-2. **PAT from database** - Encrypted tokens stored in database
-3. **PAT from environment** - DATABRICKS_TOKEN or DATABRICKS_API_KEY
-4. **Default SDK authentication** - Falls back to SDK's authentication chain
-
-**Note**: Service Principal authentication has been removed from Vector Search operations as OBO and PAT tokens provide sufficient access for Direct Access indexes.
+There is no separate Vector Search chain in code. The Vector Search calls (for example
+the endpoint and index listing in `api/mcp_router.py`) use the General chain above:
+OBO, then SPN, then PAT.
 
 ### Vector Search Limitations
 - Doesn't support bulk delete operations

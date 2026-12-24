@@ -81,3 +81,9 @@ def test_generic_zero_match_without_known_m2n():
     )
     rec = recommend(dax)
     assert rec and "NOT-EXISTS" in rec.upper()
+
+
+def test_a_multi_stage_draft_quotes_a_fact_name_that_is_not_plain():
+    dax = "SUMX(SUMMARIZE('Sales Fact', 'Sales Fact'[Region], \"t\", SUM('Sales Fact'[x])), [t])"
+    draft = draft_source_view(dax, fact_table="sales fact")
+    assert "FROM `sales fact`" in draft

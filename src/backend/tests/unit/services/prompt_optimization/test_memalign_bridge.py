@@ -35,6 +35,35 @@ class TestBridgedLM:
         # The placeholder is what mlflow records; it is never what is called.
         assert lm.model == bridge.REFLECTION_PLACEHOLDER
 
+    def test_mlflows_distillation_call_reaches_llm_manager_on_dspy_3_5(self):
+        # mlflow (3.18, 3.19) distils with construct_dspy_lm(...)(messages=...),
+        # a call DSPy 3.5 removed from BaseLM. Through the armed bridge it must
+        # still reach LLMManager and return the legacy list of texts.
+        from mlflow.genai.judges.optimizers.memalign import utils as memalign_utils
+
+        bridge._install_memalign_bridge()
+        with patch.object(
+            bridge, "_sync_llm_completion", return_value='{"guidelines": ["x"]}'
+        ):
+            lm = bridge._make_lm(MagicMock(), "qwen-30b", None, None)
+            bridge._OVERRIDE["lm"] = lm
+            try:
+                distillation_lm = memalign_utils.construct_dspy_lm(
+                    bridge.REFLECTION_PLACEHOLDER
+                )
+                with_format = distillation_lm(
+                    messages=[{"role": "user", "content": "distil"}],
+                    response_format={"type": "json_object"},
+                )[0]
+                plain = distillation_lm(
+                    messages=[{"role": "user", "content": "distil"}]
+                )[0]
+            finally:
+                bridge._OVERRIDE.clear()
+
+        assert distillation_lm is lm
+        assert with_format == plain == '{"guidelines": ["x"]}'
+
 
 class TestBridgedEmbedder:
     @pytest.mark.asyncio

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import re
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .dax_condition_sql import _sql_str_literal
 
 # Grouped-virtual-table builders + an outer iterator over them = multi-stage aggregation.
@@ -143,8 +145,14 @@ def draft_source_view(
 
         # DAX table names may hold spaces or "\": escape the tag, quote the table.
         def _arm(fact: str) -> str:
-            table = "`" + fact.replace("`", "``") + "`"
-            return f"  SELECT /* aligned shared keys */ *, {_sql_str_literal(fact)} AS _src FROM {table}"  # review draft; name escaped and quoted — nosemgrep: tmp.databricks.sql-injection.fstring-select
+            return (
+                SQL("  SELECT /* aligned shared keys */ *, {tag} AS _src FROM {table}")
+                .format(
+                    tag=SQL(_sql_str_literal(fact)),
+                    table=Identifier(fact, quote=True),
+                )
+                .render("databricks")
+            )
 
         arms = "\n  UNION ALL\n".join(_arm(fact) for fact in sorted(facts))
         return (
@@ -158,17 +166,28 @@ def draft_source_view(
     if _GROUPERS.search(dax) and _ITERATORS.search(
         dax
     ):  # multi-stage → precompute view
+        # A draft for a person to complete: the names are composed, the placeholders are text.
         return (
-            f"{label}-- Multi-stage: precompute the inner GROUP BY at its grain here, then build a\n"
-            f"-- SEPARATE UCMV on this view that AVG/SUMs across the outer level\n"
-            f"-- (co-locating on the fact grain gives a row-weighted-average bug).\n"
-            f"-- Original DAX:\n{dax_c}\n"
-            f"CREATE OR REPLACE VIEW <catalog>.<schema>.{base}__by_<grain> AS\n"
-            f"  SELECT <grain_cols>,\n"
-            f"         /* inner aggregate per <grain>, e.g. */ SUM(<value>) AS {measure_name}_inner\n"
-            f"  FROM {base}\n"
-            f"  /* JOIN <dims> …  WHERE <filters> */\n"
-            f"  GROUP BY <grain_cols>\n;"
+            SQL(
+                "{label}-- Multi-stage: precompute the inner GROUP BY at its grain here, then build a\n"
+                "-- SEPARATE UCMV on this view that AVG/SUMs across the outer level\n"
+                "-- (co-locating on the fact grain gives a row-weighted-average bug).\n"
+                "-- Original DAX:\n{dax}\n"
+                "CREATE OR REPLACE VIEW <catalog>.<schema>.{view} AS\n"
+                "  SELECT <grain_cols>,\n"
+                "         /* inner aggregate per <grain>, e.g. */ SUM(<value>) AS {measure}_inner\n"
+                "  FROM {source}\n"
+                "  /* JOIN <dims> …  WHERE <filters> */\n"
+                "  GROUP BY <grain_cols>\n;"
+            )
+            .format(
+                label=SQL(label),
+                dax=SQL(dax_c),
+                view=Identifier(base) + SQL("__by_<grain>"),
+                measure=Identifier(measure_name),
+                source=Identifier(base),
+            )
+            .render("databricks")
         )
 
     return None

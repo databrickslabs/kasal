@@ -10,8 +10,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.flow import Flow
 from src.repositories.base_repository import BaseRepository
+from src.utils.sql_compose import SQL, Composable, Identifier
 
 logger = logging.getLogger(__name__)
+
+
+def _delete_in(table: str, col: str, ids: Composable) -> str:
+    """``DELETE FROM <table> WHERE <col> IN <ids>``; ``ids`` is a bind (``:ids``)."""
+    return (
+        SQL("DELETE FROM {t} WHERE {c} IN {ids}")
+        .format(
+            t=Identifier(table, quote=False),
+            c=Identifier(col, quote=False),
+            ids=ids,
+        )
+        .render("postgresql")
+    )
 
 
 class FlowRepository(BaseRepository[Flow]):
@@ -175,9 +189,9 @@ class FlowRepository(BaseRepository[Flow]):
         if execution_ids:
             for table, col in (("execution_trace", "run_id"), ("errortrace", "run_id")):
                 result = await self.session.execute(
-                    text(
-                        f"DELETE FROM {table} WHERE {col} IN :ids"  # table/col from a literal tuple; ids bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                    ).bindparams(bindparam("ids", expanding=True)),
+                    text(_delete_in(table, col, SQL(":ids"))).bindparams(
+                        bindparam("ids", expanding=True)
+                    ),
                     {"ids": execution_ids},
                 )
                 logger.info(
@@ -191,9 +205,9 @@ class FlowRepository(BaseRepository[Flow]):
                 ("llm_usage_billing", "execution_id"),
             ):
                 result = await self.session.execute(
-                    text(
-                        f"DELETE FROM {table} WHERE {col} IN :jids"  # table/col from a literal tuple; ids bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                    ).bindparams(bindparam("jids", expanding=True)),
+                    text(_delete_in(table, col, SQL(":jids"))).bindparams(
+                        bindparam("jids", expanding=True)
+                    ),
                     {"jids": job_ids},
                 )
                 logger.info(

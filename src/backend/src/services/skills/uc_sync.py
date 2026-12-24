@@ -13,7 +13,7 @@ three-step lifecycle:
 
 This is a CAPABILITY in the skills domain, not a CRUD service: it holds no
 session of its own, reads Kasal skills through ``SkillService``, and borrows the
-OBO→PAT→SPN auth + workspace host from the databricks domain's service
+OBO→SPN→PAT auth + workspace host from the databricks domain's service
 (``DatabricksService.get_workspace_auth``) rather than re-deriving either.
 """
 

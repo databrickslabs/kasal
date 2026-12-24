@@ -737,7 +737,7 @@ class MCPAdapter:
         try:
             from src.utils.databricks_auth import get_auth_context
 
-            # Call get_auth_context WITHOUT user_token so it skips OBO and tries PAT → SPN
+            # Call get_auth_context WITHOUT user_token so it skips OBO and tries SPN → PAT
             group_id = self.server_params.get("group_id")
             auth_context = await get_auth_context(user_token=None, group_id=group_id)
             if auth_context and auth_context.token:

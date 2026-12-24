@@ -7,15 +7,17 @@ Provides SSE endpoints for:
 - HITL notifications
 """
 
+from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from src.core.exceptions import NotFoundError
 from src.core.logger import LoggerManager
 from src.core.sse_manager import (
     DEFAULT_HEARTBEAT_SECONDS,
+    bounded_event_stream,
     event_stream_generator,
     sse_manager,
 )
@@ -48,6 +50,42 @@ SSE_HEADERS = {
 # Apps proxy's idle window). An explicit ?heartbeat= query param always wins.
 _DEFAULT_HEARTBEAT = DEFAULT_HEARTBEAT_SECONDS
 _DEFAULT_GEN_HEARTBEAT = 10
+
+
+@dataclass(frozen=True)
+class _StreamWindow:
+    """A stream's lifetime and keep-alive interval, read from the query string."""
+
+    lifetime: int
+    heartbeat: int
+
+
+def _job_stream_window(
+    timeout: int = Query(3600, ge=30, le=7200, description="Stream timeout in seconds"),
+    heartbeat: int = Query(
+        _DEFAULT_HEARTBEAT, ge=5, le=120, description="Heartbeat interval in seconds"
+    ),
+) -> _StreamWindow:
+    """Query parameters of the per-job stream."""
+    return _StreamWindow(lifetime=timeout, heartbeat=heartbeat)
+
+
+def _all_stream_window(
+    timeout: int = Query(3600, ge=30, le=7200),
+    heartbeat: int = Query(_DEFAULT_HEARTBEAT, ge=5, le=120),
+) -> _StreamWindow:
+    """Query parameters of the all-executions stream."""
+    return _StreamWindow(lifetime=timeout, heartbeat=heartbeat)
+
+
+def _generation_stream_window(
+    timeout: int = Query(300, ge=30, le=600, description="Stream timeout in seconds"),
+    heartbeat: int = Query(
+        _DEFAULT_GEN_HEARTBEAT, ge=5, le=60, description="Heartbeat interval in seconds"
+    ),
+) -> _StreamWindow:
+    """Query parameters of the progressive-generation stream."""
+    return _StreamWindow(lifetime=timeout, heartbeat=heartbeat)
 
 
 def _parse_last_event_id(request: Request) -> Optional[int]:
@@ -106,10 +144,7 @@ async def stream_execution_updates(
     job_id: str,
     group_context: GroupContextDep,
     session: SessionDep,
-    timeout: int = Query(3600, ge=30, le=7200, description="Stream timeout in seconds"),
-    heartbeat: int = Query(
-        _DEFAULT_HEARTBEAT, ge=5, le=120, description="Heartbeat interval in seconds"
-    ),
+    window: _StreamWindow = Depends(_job_stream_window),
 ) -> StreamingResponse:
     """
     Stream real-time updates for a specific execution via Server-Sent Events.
@@ -141,15 +176,18 @@ async def stream_execution_updates(
 
     logger.info(
         f"[SSE_STREAM] per-job endpoint hit | job={job_id} | "
-        f"timeout={timeout}s | heartbeat={heartbeat}s | last_event_id={last_event_id}"
+        f"timeout={window.lifetime}s | heartbeat={window.heartbeat}s | "
+        f"last_event_id={last_event_id}"
     )
 
     return StreamingResponse(
-        event_stream_generator(
-            job_id,
-            timeout=timeout,
-            heartbeat_interval=heartbeat,
-            last_event_id=last_event_id,
+        bounded_event_stream(
+            event_stream_generator(
+                job_id,
+                heartbeat_interval=window.heartbeat,
+                last_event_id=last_event_id,
+            ),
+            window.lifetime,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
@@ -160,8 +198,7 @@ async def stream_execution_updates(
 async def stream_all_executions(
     request: Request,
     group_context: GroupContextDep,
-    timeout: int = Query(3600, ge=30, le=7200),
-    heartbeat: int = Query(_DEFAULT_HEARTBEAT, ge=5, le=120),
+    window: _StreamWindow = Depends(_all_stream_window),
 ) -> StreamingResponse:
     """
     Stream updates for all executions in the user's groups.
@@ -174,20 +211,23 @@ async def stream_all_executions(
 
     logger.info(
         f"[SSE_STREAM] stream-all endpoint hit | groups={group_ids} | "
-        f"stream_id={stream_id} | timeout={timeout}s | heartbeat={heartbeat}s | "
+        f"stream_id={stream_id} | timeout={window.lifetime}s | "
+        f"heartbeat={window.heartbeat}s | "
         f"last_event_id={last_event_id} | "
         f"headers={_loggable_headers(request.headers)}"
     )
 
     return StreamingResponse(
-        event_stream_generator(
-            stream_id,
-            timeout=timeout,
-            heartbeat_interval=heartbeat,
-            last_event_id=last_event_id,
-            # What this subscription may see: its own workspaces' runs. The
-            # fan-out and the replay buffer both filter on it (audit F04).
-            group_ids=group_ids,
+        bounded_event_stream(
+            event_stream_generator(
+                stream_id,
+                heartbeat_interval=window.heartbeat,
+                last_event_id=last_event_id,
+                # What this subscription may see: its own workspaces' runs. The
+                # fan-out and the replay buffer both filter on it (audit F04).
+                group_ids=group_ids,
+            ),
+            window.lifetime,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
@@ -199,10 +239,7 @@ async def stream_generation_updates(
     request: Request,
     generation_id: str,
     group_context: GroupContextDep,
-    timeout: int = Query(300, ge=30, le=600, description="Stream timeout in seconds"),
-    heartbeat: int = Query(
-        _DEFAULT_GEN_HEARTBEAT, ge=5, le=60, description="Heartbeat interval in seconds"
-    ),
+    window: _StreamWindow = Depends(_generation_stream_window),
 ) -> StreamingResponse:
     """
     Stream real-time updates for a progressive crew generation via SSE.
@@ -214,15 +251,18 @@ async def stream_generation_updates(
 
     logger.info(
         f"[SSE_STREAM] generation endpoint hit | id={generation_id} | "
-        f"timeout={timeout}s | heartbeat={heartbeat}s | last_event_id={last_event_id}"
+        f"timeout={window.lifetime}s | heartbeat={window.heartbeat}s | "
+        f"last_event_id={last_event_id}"
     )
 
     return StreamingResponse(
-        event_stream_generator(
-            generation_id,
-            timeout=timeout,
-            heartbeat_interval=heartbeat,
-            last_event_id=last_event_id,
+        bounded_event_stream(
+            event_stream_generator(
+                generation_id,
+                heartbeat_interval=window.heartbeat,
+                last_event_id=last_event_id,
+            ),
+            window.lifetime,
         ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,

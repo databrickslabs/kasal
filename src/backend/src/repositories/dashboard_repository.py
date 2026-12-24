@@ -70,7 +70,7 @@ class DashboardRepository:
     async def _resolve_auth_headers(self) -> Dict[str, str]:
         """Authorization header for a Lakeview call, or {} if none could be built.
 
-        Delegates to ``databricks_auth``, which owns the OBO -> PAT -> SPN chain.
+        Delegates to ``databricks_auth``, which owns the OBO -> SPN -> PAT chain.
         This used to reimplement that chain's first two steps by calling
         ApiKeysService directly — a repository reaching into a service, and a
         second copy of an auth priority order that had already drifted (it had no

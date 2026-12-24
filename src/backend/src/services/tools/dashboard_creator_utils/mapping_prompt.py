@@ -9,6 +9,38 @@ from __future__ import annotations
 
 from typing import Optional
 
+#: The instructions and answer shape, after the views and visuals. Rule 4 shows the
+#: model the query shape to write; nothing here runs it (``visual_matching.check_answer``
+#: checks the answer).
+_TASK = """## Task:
+For each PBI visual, find the best matching UC Metric View and generate a SQL query.
+
+Rules:
+1. These visuals' measures were NOT found by name in any view. Map a measure only when
+   a view holds the SAME measure under another name (e.g. "Revenue" → "total_revenue").
+   Never substitute a different measure: if none is the same, set ucmv_view to null.
+2. Pick the UCMV metric view whose measures are the visual's PBI measures
+3. For dimensions: only the UCMV dimensions that are the visual's pbi_columns
+   (axis / legend / rows); a card/kpiVisual has none
+4. Generate SQL: SELECT [dims,] MEASURE(m1), MEASURE(m2) FROM view GROUP BY [dims]
+5. For each visual generate a descriptive chart_title
+6. If no good match exists, set ucmv_view to null and sql to null
+
+Output a JSON array ONLY, no markdown, no extra text:
+[
+  {
+    "visual_id": "<from input>",
+    "page_name": "<from input>",
+    "visual_type": "<from input>",
+    "chart_title": "<descriptive title>",
+    "ucmv_view": "<catalog.schema.view_name or null>",
+    "dimensions": ["dim1", "dim2"],
+    "measures": ["measure_name1", "measure_name2"],
+    "sql": "<SELECT ... FROM ... GROUP BY ... or null>"
+  }
+]
+"""
+
 
 def mapping_prompt(
     visuals: list,
@@ -59,42 +91,12 @@ def mapping_prompt(
             f"\n## PBI Measure Allocations (hints for matching):\n{measure_hints}"
         )
 
-    return f"""I need to map Power BI report visuals to Databricks UC Metric View metric views.
-
-## Deployed UC Metric Views:
-{ucmv_text}
-{hint_section}
-## Power BI Visuals to Map:
-{visual_text}
-
-## Task:
-For each PBI visual, find the best matching UC Metric View and generate a SQL query.
-
-Rules:
-1. These visuals' measures were NOT found by name in any view. Map a measure only when
-   a view holds the SAME measure under another name (e.g. "Revenue" → "total_revenue").
-   Never substitute a different measure: if none is the same, set ucmv_view to null.
-2. Pick the UCMV metric view whose measures are the visual's PBI measures
-3. For dimensions: only the UCMV dimensions that are the visual's pbi_columns
-   (axis / legend / rows); a card/kpiVisual has none
-4. Generate SQL: SELECT [dims,] MEASURE(m1), MEASURE(m2) FROM view GROUP BY [dims]
-5. For each visual generate a descriptive chart_title
-6. If no good match exists, set ucmv_view to null and sql to null
-
-Output a JSON array ONLY, no markdown, no extra text:
-[
-  {{
-    "visual_id": "<from input>",
-    "page_name": "<from input>",
-    "visual_type": "<from input>",
-    "chart_title": "<descriptive title>",
-    "ucmv_view": "<catalog.schema.view_name or null>",
-    "dimensions": ["dim1", "dim2"],
-    "measures": ["measure_name1", "measure_name2"],
-    "sql": "<SELECT ... FROM ... GROUP BY ... or null>"
-  }}
-]
-
-Dashboard title: "{dashboard_title}"
-Map ALL {len(visuals)} visuals. Return the complete JSON array.
-"""
+    return (
+        "I need to map Power BI report visuals to Databricks UC Metric View metric views.\n"
+        "\n"
+        f"## Deployed UC Metric Views:\n{ucmv_text}\n{hint_section}\n"
+        f"## Power BI Visuals to Map:\n{visual_text}\n\n"
+        f"{_TASK}\n"
+        f'Dashboard title: "{dashboard_title}"\n'
+        f"Map ALL {len(visuals)} visuals. Return the complete JSON array.\n"
+    )

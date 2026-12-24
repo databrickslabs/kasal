@@ -615,13 +615,17 @@ class AnalyticsExportService:
         if not workspace_url:
             raise RuntimeError("No Databricks workspace URL configured")
 
-        # ── PAT: OBO → local-dev env PAT → this workspace's DB key ────────────
-        # The env PAT is honoured OUTSIDE Databricks Apps only: inside, the
-        # process env is shared by every workspace (see local_dev_pat).
+        # ── OBO → app SPN → local-dev env PAT → this workspace's DB key ───────
+        # Same order as databricks_auth.get_auth_context: a stored PAT is one
+        # person's privileges, so the app's service principal comes first when
+        # it is configured. The env PAT is honoured OUTSIDE Databricks Apps only:
+        # inside, the process env is shared by every workspace (see local_dev_pat).
+        from src.utils.databricks_auth import local_dev_pat, service_principal_token
+
         token: Optional[str] = self._user_token
         if not token:
-            from src.utils.databricks_auth import local_dev_pat
-
+            token = await service_principal_token()
+        if not token:
             token = local_dev_pat()
         if not token:
             try:

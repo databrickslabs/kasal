@@ -24,6 +24,17 @@ from src.services.execution.logs.writer import (
 )
 from src.utils.user_context import GroupContext
 
+
+async def _stop_with(seconds: float) -> bool:
+    """Run stop_logs_writer with its bounded wait set to ``seconds``."""
+    from unittest.mock import patch
+
+    from src.services.execution.logs import writer as mod
+
+    with patch.object(mod, "LOGS_WRITER_STOP_SECONDS", seconds):
+        return await mod.stop_logs_writer()
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1062,7 +1073,7 @@ class TestStopLogsWriter:
             # Signal shutdown; the loop will see it on next iteration
             shutdown.set()
 
-            result = await stop_logs_writer(timeout=2.0)
+            result = await _stop_with(2.0)
 
         assert result is True
         assert mod._logs_writer_task is None
@@ -1088,7 +1099,7 @@ class TestStopLogsWriter:
             "src.services.execution.logs.writer.get_job_output_queue",
             return_value=mock_queue,
         ):
-            result = await stop_logs_writer(timeout=0.05)
+            result = await _stop_with(0.05)
 
         assert result is True
         assert mod._logs_writer_task is None
@@ -1120,7 +1131,7 @@ class TestStopLogsWriter:
             "src.services.execution.logs.writer.get_job_output_queue",
             return_value=full_queue,
         ):
-            result = await stop_logs_writer(timeout=2.0)
+            result = await _stop_with(2.0)
 
         assert result is True
 
@@ -1406,7 +1417,7 @@ class TestEdgeCases:
                 "src.services.execution.logs.writer.get_job_output_queue",
                 return_value=full_queue,
             ):
-                result = await stop_logs_writer(timeout=0.05)
+                result = await _stop_with(0.05)
 
             assert result is True
             full_queue.put_nowait.assert_called_once_with(None)

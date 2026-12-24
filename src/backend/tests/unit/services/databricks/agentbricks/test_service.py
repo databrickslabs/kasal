@@ -12,6 +12,7 @@ from src.schemas.agentbricks import (
     AgentBricksEndpointsRequest,
     AgentBricksEndpointsResponse,
     AgentBricksEndpointState,
+    AgentBricksExecutionRequest,
     AgentBricksExecutionResponse,
     AgentBricksMessage,
     AgentBricksQueryResponse,
@@ -312,7 +313,9 @@ class TestExecuteQuery:
             mock_exec.return_value = mock_response
 
             result = await service.execute_query(
-                endpoint_name="test-endpoint", question="What is the answer?"
+                AgentBricksExecutionRequest(
+                    endpoint_name="test-endpoint", question="What is the answer?"
+                )
             )
 
             assert result.status == "SUCCESS"
@@ -334,11 +337,13 @@ class TestExecuteQuery:
             mock_exec.return_value = mock_response
 
             await service.execute_query(
-                endpoint_name="test-endpoint",
-                question="Hello",
-                custom_inputs={"key": "value"},
-                return_trace=True,
-                timeout=60,
+                AgentBricksExecutionRequest(
+                    endpoint_name="test-endpoint",
+                    question="Hello",
+                    custom_inputs={"key": "value"},
+                    return_trace=True,
+                    timeout=60,
+                )
             )
 
             # Verify the request
@@ -362,7 +367,9 @@ class TestExecuteQuery:
             mock_exec.return_value = mock_response
 
             result = await service.execute_query(
-                endpoint_name="test-endpoint", question="Hello"
+                AgentBricksExecutionRequest(
+                    endpoint_name="test-endpoint", question="Hello"
+                )
             )
 
             assert result.status == "FAILED"
@@ -377,7 +384,9 @@ class TestExecuteQuery:
             mock_exec.side_effect = Exception("Network error")
 
             result = await service.execute_query(
-                endpoint_name="test-endpoint", question="Hello"
+                AgentBricksExecutionRequest(
+                    endpoint_name="test-endpoint", question="Hello"
+                )
             )
 
             assert result.status == "FAILED"

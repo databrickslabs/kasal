@@ -79,10 +79,8 @@ def track_current_task() -> None:
         _runs.add(task)
 
 
-async def drain_runs(
-    timeout: float = DRAIN_SECONDS, cancel_timeout: float = CANCEL_SECONDS
-) -> int:
-    """Wait for tracked runs to finish; cancel the ones still going after ``timeout``.
+async def drain_runs(cancel_timeout: float = CANCEL_SECONDS) -> int:
+    """Wait for tracked runs to finish; cancel the ones still going after ``DRAIN_SECONDS``.
 
     Call after the child processes have been stopped and before the database
     engines are disposed. Returns how many runs had to be cancelled.
@@ -91,19 +89,33 @@ async def drain_runs(
     pending = {task for task in _runs if task is not current and not task.done()}
     if not pending:
         return 0
-    _, still_running = await asyncio.wait(pending, timeout=timeout)
+    await _wait_up_to(pending, DRAIN_SECONDS)
+    still_running = {task for task in pending if not task.done()}
     if not still_running:
         return 0
     logger.warning(
         "%d run(s) still active %.0fs into shutdown; cancelling them so their "
         "final status is written before the database closes",
         len(still_running),
-        timeout,
+        DRAIN_SECONDS,
     )
     for task in still_running:
         task.cancel()
     await asyncio.wait(still_running, timeout=cancel_timeout)
     return len(still_running)
+
+
+async def _wait_up_to(tasks: set[asyncio.Task[object]], seconds: float) -> None:
+    """Wait for ``tasks`` for at most ``seconds``, without cancelling any of them.
+
+    The bound cancels only the ``asyncio.wait`` call, which stops waiting and leaves
+    the tasks running; the caller reads which of them are still going afterwards.
+    """
+    try:
+        async with asyncio.timeout(seconds):
+            await asyncio.wait(tasks)
+    except TimeoutError:
+        pass
 
 
 def start_background(
@@ -149,7 +161,7 @@ async def stop_background_work(
 
 
 async def settle_background(
-    tasks: Iterable[Optional[asyncio.Task[object]]], timeout: float = CANCEL_SECONDS
+    tasks: Iterable[Optional[asyncio.Task[object]]],
 ) -> None:
     """Wait for background tasks the teardown cancelled (the broadcast pollers) to unwind.
 
@@ -160,7 +172,7 @@ async def settle_background(
     """
     pending = {task for task in tasks if task is not None and not task.done()}
     if pending:
-        await asyncio.wait(pending, timeout=timeout)
+        await _wait_up_to(pending, CANCEL_SECONDS)
 
 
 async def stop_logs_writer() -> None:

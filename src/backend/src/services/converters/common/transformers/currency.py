@@ -6,6 +6,8 @@ Supports both fixed and dynamic currency sources.
 
 from typing import Optional, Tuple
 
+from src.utils.sql_compose import SQL, Identifier, Literal
+
 from ...base.models import KPI
 
 
@@ -119,17 +121,28 @@ class CurrencyConverter:
 
         if currency_type == "fixed":
             # Fixed currency: simple multiplication with exchange rate
-            return f"""(
-    {value_expression} * (
+            return (
+                SQL("""(
+    {value} * (
         SELECT rate
-        FROM {exchange_table}
-        WHERE from_currency = '{source_currency}'
-          AND to_currency = '{target_currency}'
+        FROM {table}
+        WHERE from_currency = {source}
+          AND to_currency = {target}
           AND effective_date <= CURRENT_DATE()
         ORDER BY effective_date DESC
         LIMIT 1
     )
-)"""
+)""")
+                .format(
+                    value=SQL(
+                        value_expression
+                    ),  # SQL expression the translator generated
+                    table=Identifier(*exchange_table.split(".")),
+                    source=Literal(source_currency),
+                    target=Literal(target_currency),
+                )
+                .render("databricks")
+            )
 
         else:  # dynamic
             # Dynamic currency: requires JOIN with exchange rate table

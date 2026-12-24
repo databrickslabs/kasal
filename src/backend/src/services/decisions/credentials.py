@@ -19,8 +19,8 @@ opt-in row and the key on this same session.
 
 The Databricks connection has no key. Its credential is the workspace's own
 Databricks auth, resolved by ``utils.databricks_auth.get_auth_context`` (OBO
-from the request's user token, then the workspace's PAT, then the service
-principal), the chain every Databricks REST caller uses. That lookup runs
+from the request's user token, then the service principal, then the workspace's
+PAT when no service principal is configured), the chain every Databricks REST caller uses. That lookup runs
 AFTER the isolated session closes, and keeps its own sessions and caches.
 """
 

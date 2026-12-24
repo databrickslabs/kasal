@@ -25,6 +25,7 @@ from .source_layer_binding import (
     source_layer_materialized,
     source_layer_naming,
 )
+from .source_template import select_all_from
 from .utils import to_snake_case
 
 if TYPE_CHECKING:
@@ -174,7 +175,7 @@ def _fold_dimension_read(
             f"parameter {name} has no known value in the model; '' assumed in the native SQL"
             for name in assumed
         )
-    base = native or f"SELECT * FROM {_bq(src_tbl)}"
+    base = native or select_all_from(_bq(src_tbl))
     try:
         # No column list: the parser's group-by names are not the table's columns, and
         # the folder keeps every column of a read whose columns it does not know.

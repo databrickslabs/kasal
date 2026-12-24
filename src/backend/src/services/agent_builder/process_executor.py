@@ -688,7 +688,7 @@ def run_crew_in_process(
                         )
                     else:
                         async_logger.warning(
-                            "[SUBPROCESS] No user_token found in crew_config - tools requiring OBO will fall back to PAT/SPN auth"
+                            "[SUBPROCESS] No user_token found in crew_config - tools requiring OBO will fall back to SPN/PAT auth"
                         )
 
                 # Create a tool factory instance with user_token
@@ -1941,7 +1941,7 @@ class ProcessCrewExecutor:
 
         # Pass group_context data to crew_config for subprocess execution
         # SECURITY: group_id is REQUIRED for multi-tenant isolation in subprocess
-        # The authentication priority chain (OBO → PAT → SPN) is handled by databricks_auth.py
+        # The authentication priority chain (OBO → SPN → PAT) is handled by databricks_auth.py
         if group_context:
             if isinstance(crew_config, dict):
                 # Add group_id for multi-tenant isolation (REQUIRED)
@@ -1969,7 +1969,7 @@ class ProcessCrewExecutor:
                     )
                 else:
                     logger.info(
-                        "[ProcessCrewExecutor] No user_token - databricks_auth.py will use PAT or SPN fallback"
+                        "[ProcessCrewExecutor] No user_token - databricks_auth.py will use the SPN, or a PAT when no SPN is configured"
                     )
 
                 # Add execution_id for memory session scoping

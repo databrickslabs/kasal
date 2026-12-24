@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -37,6 +38,26 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 _TABLE = "kasal_app_state"
+# Postgres statements; ``{table}`` is the schema-qualified name ``_pg_name``
+# returned, which accepts only plain names, so it is the only part that varies
+# and it cannot end the statement. Values are bound (%s).
+_PG_GET_SQL = (
+    "SELECT value, updated_at FROM {table} WHERE conversation_id = %s AND key = %s"
+)
+_PG_SET_SQL = (
+    "INSERT INTO {table} (conversation_id, key, value, updated_at) "
+    "VALUES (%s, %s, %s, %s) "
+    "ON CONFLICT (conversation_id, key) "
+    "DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
+)
+_PG_CLAIM_SQL = (
+    "INSERT INTO {table} (conversation_id, key, value, updated_at) "
+    "VALUES (%s, %s, %s, %s) "
+    "ON CONFLICT (conversation_id, key) DO NOTHING "
+    "RETURNING conversation_id"
+)
+_PG_DELETE_SQL = "DELETE FROM {table} WHERE conversation_id = %s AND key = %s"
+_PG_PRUNE_SQL = "DELETE FROM {table} WHERE updated_at < %s"
 # Rows older than this are pruned outright (history included). Ephemeral keys
 # (cancel/progress/a2ui) additionally pass max_age on read for their 600s TTL.
 _ROW_TTL_SECONDS = int(os.environ.get("AGENT_STATE_TTL_SECONDS", str(7 * 24 * 3600)))
@@ -111,7 +132,7 @@ class _SQLiteBackend(_Backend):
 
     def get(self, cid: str, key: str) -> Optional[Tuple[str, float]]:
         row = self._conn.execute(
-            f"SELECT value, updated_at FROM {_TABLE} "  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select
+            "SELECT value, updated_at FROM kasal_app_state "
             "WHERE conversation_id = ? AND key = ?",
             (cid, key),
         ).fetchone()
@@ -119,7 +140,7 @@ class _SQLiteBackend(_Backend):
 
     def set(self, cid: str, key: str, value: str, now: float) -> None:
         self._conn.execute(
-            f"INSERT OR REPLACE INTO {_TABLE} "  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+            "INSERT OR REPLACE INTO kasal_app_state "
             "(conversation_id, key, value, updated_at) VALUES (?, ?, ?, ?)",
             (cid, key, value, now),
         )
@@ -127,7 +148,7 @@ class _SQLiteBackend(_Backend):
 
     def set_if_absent(self, cid: str, key: str, value: str, now: float) -> bool:
         cur = self._conn.execute(
-            f"INSERT OR IGNORE INTO {_TABLE} "  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+            "INSERT OR IGNORE INTO kasal_app_state "
             "(conversation_id, key, value, updated_at) VALUES (?, ?, ?, ?)",
             (cid, key, value, now),
         )
@@ -135,12 +156,12 @@ class _SQLiteBackend(_Backend):
         return cur.rowcount == 1
 
     def delete(self, cid: str, key: str) -> None:
-        sql = f"DELETE FROM {_TABLE} WHERE conversation_id = ? AND key = ?"  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+        sql = "DELETE FROM kasal_app_state WHERE conversation_id = ? AND key = ?"
         self._conn.execute(sql, (cid, key))
         self._conn.commit()
 
     def prune(self, cutoff: float) -> None:
-        sql = f"DELETE FROM {_TABLE} WHERE updated_at < ?"  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+        sql = "DELETE FROM kasal_app_state WHERE updated_at < ?"
         self._conn.execute(sql, (cutoff,))
         self._conn.commit()
 
@@ -161,7 +182,7 @@ class _PostgresBackend(_Backend):
     def __init__(self) -> None:
         self._conn = None
         self._connect()
-        self._table = f"{self._SCHEMA}.{_TABLE}"
+        self._table = _pg_name(self._SCHEMA, _TABLE)
         try:
             self._execute(f"CREATE SCHEMA IF NOT EXISTS {self._SCHEMA}")
             self._execute(self._create_table_sql(self._table))
@@ -169,7 +190,7 @@ class _PostgresBackend(_Backend):
             # e.g. the schema exists but is owned by another role: try public
             # (works when an admin ran scripts/grant_lakebase_permissions.py);
             # if that also fails, the caller falls back to SQLite.
-            self._table = _TABLE
+            self._table = _pg_name(_TABLE)
             self._execute(self._create_table_sql(self._table))
 
     @staticmethod
@@ -257,8 +278,7 @@ class _PostgresBackend(_Backend):
 
     def get(self, cid: str, key: str) -> Optional[Tuple[str, float]]:
         row = self._execute(
-            f"SELECT value, updated_at FROM {self._table} "  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select
-            "WHERE conversation_id = %s AND key = %s",
+            _PG_GET_SQL.format(table=self._table),
             (cid, key),
             fetch=True,
         )
@@ -266,31 +286,38 @@ class _PostgresBackend(_Backend):
 
     def set(self, cid: str, key: str, value: str, now: float) -> None:
         self._execute(
-            f"INSERT INTO {self._table} (conversation_id, key, value, updated_at) "  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-            "VALUES (%s, %s, %s, %s) "
-            "ON CONFLICT (conversation_id, key) "
-            "DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at",
+            _PG_SET_SQL.format(table=self._table),
             (cid, key, value, now),
         )
 
     def set_if_absent(self, cid: str, key: str, value: str, now: float) -> bool:
         row = self._execute(
-            f"INSERT INTO {self._table} (conversation_id, key, value, updated_at) "  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-            "VALUES (%s, %s, %s, %s) "
-            "ON CONFLICT (conversation_id, key) DO NOTHING "
-            "RETURNING conversation_id",
+            _PG_CLAIM_SQL.format(table=self._table),
             (cid, key, value, now),
             fetch=True,
         )
         return row is not None
 
     def delete(self, cid: str, key: str) -> None:
-        sql = f"DELETE FROM {self._table} WHERE conversation_id = %s AND key = %s"  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-        self._execute(sql, (cid, key))
+        self._execute(_PG_DELETE_SQL.format(table=self._table), (cid, key))
 
     def prune(self, cutoff: float) -> None:
-        sql = f"DELETE FROM {self._table} WHERE updated_at < %s"  # table name is the module constant _TABLE, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-        self._execute(sql, (cutoff,))
+        self._execute(_PG_PRUNE_SQL.format(table=self._table), (cutoff,))
+
+
+_PG_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _pg_name(*parts: str) -> str:
+    """A PostgreSQL name (dotted when several), validated before it is used.
+
+    Only plain names pass (``[A-Za-z_][A-Za-z0-9_]*``), so the text written into
+    a statement is the name itself and nothing can end the statement early.
+    """
+    for part in parts:
+        if not _PG_NAME.fullmatch(part):
+            raise ValueError(f"Invalid PostgreSQL name: {part!r}")
+    return ".".join(parts)
 
 
 def _sqlite_path() -> str:

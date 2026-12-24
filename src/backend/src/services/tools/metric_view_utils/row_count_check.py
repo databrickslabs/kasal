@@ -10,7 +10,18 @@ from __future__ import annotations
 
 import re
 
+from src.utils.sql_compose import SQL
+
 UNVERIFIED = "unverified"
+
+
+def _count_rows(select_sql: str) -> str:
+    """``SELECT COUNT(*)`` over ``select_sql`` as a subquery."""
+    return (
+        SQL("SELECT COUNT(*) AS _cnt FROM ({inner}) _t")
+        .format(inner=SQL(select_sql))
+        .render("databricks")
+    )
 
 
 def build_count_sql(select_sql: str) -> str:
@@ -25,7 +36,7 @@ def build_count_sql(select_sql: str) -> str:
     """
     stripped = select_sql.strip()
     if not stripped.upper().startswith("WITH"):
-        return f"SELECT COUNT(*) AS _cnt FROM ({stripped}) _t"  # wraps SQL its one caller gated read-only — nosemgrep: tmp.databricks.sql-injection.fstring-select
+        return _count_rows(stripped)  # wraps SQL its one caller gated read-only
 
     # Find the last top-level SELECT (depth 0 — not inside any parentheses)
     depth = 0
@@ -41,7 +52,7 @@ def build_count_sql(select_sql: str) -> str:
 
     if last_top_select == -1:
         # Fallback: can't parse, try wrapping as-is
-        return f"SELECT COUNT(*) AS _cnt FROM ({stripped}) _t"  # wraps SQL its one caller gated read-only — nosemgrep: tmp.databricks.sql-injection.fstring-select
+        return _count_rows(stripped)  # wraps SQL its one caller gated read-only
 
     cte_part = stripped[:last_top_select]
     final_select = stripped[last_top_select:].strip()
@@ -50,7 +61,11 @@ def build_count_sql(select_sql: str) -> str:
         r"\s+ORDER\s+BY\s+.*$", "", final_select, flags=re.IGNORECASE | re.DOTALL
     )
     final_select = re.sub(r"\s+LIMIT\s+\S+.*$", "", final_select, flags=re.IGNORECASE)
-    return f"{cte_part}SELECT COUNT(*) AS _cnt FROM ({final_select.strip()}) _cnt_agg"  # wraps SQL its one caller gated read-only — nosemgrep: tmp.databricks.sql-injection.fstring-select
+    return (
+        SQL("{cte}SELECT COUNT(*) AS _cnt FROM ({final}) _cnt_agg")
+        .format(cte=SQL(cte_part), final=SQL(final_select.strip()))
+        .render("databricks")
+    )
 
 
 def diff_counts(sql_res: dict, dax_res: dict) -> str | None:

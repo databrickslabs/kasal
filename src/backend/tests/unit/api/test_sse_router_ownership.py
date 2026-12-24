@@ -104,7 +104,7 @@ class TestTheExecutionStreamNeedsAnOwner:
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
 
-        from src.api.sse_router import stream_execution_updates
+        from src.api.sse_router import _StreamWindow, stream_execution_updates
 
         req = MagicMock()
         req.headers.get = lambda key, default=None: None
@@ -116,7 +116,11 @@ class TestTheExecutionStreamNeedsAnOwner:
             patch("src.api.sse_router.event_stream_generator", return_value=iter([])),
         ):
             return await stream_execution_updates(
-                request=req, job_id=job_id, group_context=ctx, session=None
+                request=req,
+                job_id=job_id,
+                group_context=ctx,
+                session=None,
+                window=_StreamWindow(lifetime=3600, heartbeat=10),
             )
 
     @pytest.mark.asyncio

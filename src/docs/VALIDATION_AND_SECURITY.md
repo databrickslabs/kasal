@@ -24,29 +24,46 @@ the same file, so code review still matters.
 
 ## Dependencies requiring continued review
 
-The locked dependency audit currently reports five advisories in two packages
-without published fixed versions. The audit workflow explicitly lists the
-exceptions and runs on pull requests and weekly. These are monitored exceptions,
-not a claim that the dependency tree is vulnerability-free.
+The locked dependency audit currently reports one advisory without a published
+fixed version. The audit workflow lists it explicitly and runs on pull requests
+and weekly. It is a monitored exception, not a claim that the dependency tree is
+vulnerability-free.
 
-- **ChromaDB 1.1.1** is installed transitively through CrewAI. Four advisories
-  affect its server endpoints and tenant authorization. Kasal does not start or
-  mount a Chroma server, and its CrewAI adapter forces `Crew(memory=False)`;
-  the adapter routes memory through Kasal's group-scoped memory services.
-  These server attack paths are therefore not exposed by Kasal's supported
-  deployment. Do not enable a Chroma server in that deployment without a new
-  review. [Code-injection advisory](https://github.com/advisories/GHSA-f4j7-r4q5-qw2c).
-- **DiskCache 5.6.3** can deserialize malicious pickle if an attacker can write
-  its cache directory. Kasal no longer enables LiteLLM disk caching: `local` is
-  the default and legacy `disk` settings fall back to memory. Redis remains
-  available for shared caching. DSPy remains a transitive consumer, but the
-  Kasal MemAlign bridge explicitly disables caching on its LLM and embedder.
-  Native chat/crew/flow transport calls do not use this LiteLLM cache.
-  [DiskCache advisory](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v).
+- **Pillow 13.0.0** (ImageMath integer division and modulo can raise a hardware
+  exception; [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)).
+  Only MLflow's matplotlib dependency pulls it in. Kasal never imports PIL and
+  never evaluates ImageMath expressions.
+
+Cleared by upgrades:
+
+- **ChromaDB** (four advisories, no fixed release) and **orjson** (three) are no
+  longer installed. CrewAI 1.15.54 made ChromaDB an optional extra, which Kasal
+  does not install, and DSPy 3.5.1 dropped orjson.
+- **DiskCache** pickle deserialization (PYSEC-2026-2447). DiskCache 5.6.4 is
+  outside the advisory's range, but its code is the same as 5.6.3, so the real
+  mitigations are elsewhere. DSPy 3.5.1, its only cache user in Kasal,
+  restricts pickle deserialization by default (`restrict_pickle=True`). The
+  Kasal MemAlign bridge disables caching on its LLM and embedder. LiteLLM's
+  cache is `local` (in memory), and legacy `disk` settings fall back to memory.
+  Redis remains available for shared caching.
 
 Recheck published fixes and remove exceptions when an upgrade clears them.
-Extending a runtime to use either dependency's disabled functionality requires
-reviewing this exposure assessment again.
+Turning on a DSPy or LiteLLM disk cache, or evaluating ImageMath expressions,
+requires reviewing this exposure assessment again.
+
+## SQL text
+
+Statements bind values as parameters. Names and Kasal-written fragments are built
+with the composer in `src/backend/src/utils/sql_compose.py` (`SQL`, `Identifier`,
+`Literal`, `AuthoredSQL`): a format field refuses a plain string, names are
+validated and quoted when they are not plain, and values written into generated
+SQL (metric views, returned scripts) are escaped per dialect. Ruff S608 reports no
+string-built SQL outside tests and migrations.
+
+One feature runs SQL that someone else wrote: the Genie space checks run a space's
+example queries and snippets to see whether they still work. That text enters as
+`AuthoredSQL`, and each finished statement must pass `is_read_only_view_body`
+(one `SELECT` or `WITH`, no side effects) before it is executed.
 
 ## Outbound connections
 

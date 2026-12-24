@@ -225,12 +225,6 @@ async def execute_agentbricks_query(
     service = AgentBricksService(auth_config)
 
     # Execute query through service layer
-    response = await service.execute_query(
-        endpoint_name=execution_request.endpoint_name,
-        question=execution_request.question,
-        custom_inputs=execution_request.custom_inputs,
-        return_trace=execution_request.return_trace,
-        timeout=execution_request.timeout or 120,
-    )
+    response = await service.execute_query(execution_request)
 
     return response

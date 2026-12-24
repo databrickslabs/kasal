@@ -40,6 +40,28 @@ def restore_tool_hook_lists():
             hooks[:] = before
 
 
+_RUN_SHUTDOWN = "src.services.execution.run_shutdown"
+
+
+@pytest.fixture(autouse=True)
+def restore_shutdown_flag():
+    """Put the process-wide "app is stopping" flag back after each test.
+
+    Driving the real lifespan to its end calls ``begin_shutdown()``, which in a
+    real process is final. Tests do it in-process, so without this every later
+    ``start_background`` on the same xdist worker dropped its work: the recipe
+    mining tests failed or passed depending on which worker they landed on.
+
+    Reads the module from ``sys.modules`` for the same reason as the hook lists.
+    """
+    module = sys.modules.get(_RUN_SHUTDOWN)
+    before = getattr(module, "_closing", False) if module is not None else False
+    yield
+    module = sys.modules.get(_RUN_SHUTDOWN)
+    if module is not None and isinstance(getattr(module, "_closing", None), bool):
+        module._closing = before
+
+
 #: The real ``EncryptionUtils.get_key_directory``, while the session swaps it.
 _REAL_KEY_DIRECTORY = {}
 

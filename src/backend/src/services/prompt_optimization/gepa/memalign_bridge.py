@@ -33,7 +33,7 @@ import asyncio
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence
 
 from src.services.prompt_optimization.gepa.reflection import _sync_llm_completion
 from src.utils.user_context import GroupContext
@@ -108,6 +108,24 @@ def _make_lm(
 
     class LLMManagerLM(dspy.BaseLM):
         forward_contract = "legacy"
+
+        def __call__(
+            self,
+            prompt: object = None,
+            *,
+            messages: Optional[Sequence[Mapping[str, object]]] = None,
+            **options: object,
+        ) -> object:
+            # mlflow's MemAlign distillation (3.18 and 3.19) still calls
+            # lm(messages=[...]), which DSPy 3.5 removed from BaseLM. That is
+            # the only way MemAlign uses this LM (memalign/utils.py builds it
+            # for distillation alone), so it answers that shape itself, with
+            # the list of completion texts DSPy < 3.5 returned. Anything else
+            # is left to DSPy.
+            if messages is not None:
+                response = self.forward(messages=messages, **options)
+                return [choice.message.content for choice in response.choices]
+            return super().__call__(prompt, **options)
 
         def forward(
             self, prompt: Any = None, messages: Any = None, **kwargs: Any

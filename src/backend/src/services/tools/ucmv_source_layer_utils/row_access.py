@@ -18,6 +18,7 @@ from src.services.tools.metric_view_utils.dax_condition_sql import _sql_str_lite
 from src.services.tools.ucmv_source_layer_utils.inputs import parse_json_list
 from src.services.tools.ucmv_source_layer_utils.names import is_identifier, quote_fqn
 from src.services.tools.ucmv_source_layer_utils.sql_types import SqlError, SqlFn
+from src.utils.sql_compose import SQL
 
 MAP_TABLE = "row_access_map"
 OBJECT_FUNCTION = "object_access"
@@ -88,15 +89,19 @@ def _merge_sql(table: str, rows: list[AccessRow]) -> str:
         for row in rows
     )
     return (
-        f"MERGE INTO {table} AS t\n"
-        "USING (SELECT * FROM VALUES\n    "
-        f"{values}\n"
-        "  AS src(group_name, field, value, reason)) AS src\n"
-        "ON t.group_name = src.group_name AND lower(t.field) = lower(src.field) "
-        "AND t.value = src.value\n"
-        "WHEN MATCHED THEN UPDATE SET t.reason = src.reason\n"
-        "WHEN NOT MATCHED THEN INSERT (group_name, field, value, reason) "
-        "VALUES (src.group_name, src.field, src.value, src.reason)"
+        SQL(
+            "MERGE INTO {table} AS t\n"
+            "USING (SELECT * FROM VALUES\n    "
+            "{values}\n"
+            "  AS src(group_name, field, value, reason)) AS src\n"
+            "ON t.group_name = src.group_name AND lower(t.field) = lower(src.field) "
+            "AND t.value = src.value\n"
+            "WHEN MATCHED THEN UPDATE SET t.reason = src.reason\n"
+            "WHEN NOT MATCHED THEN INSERT (group_name, field, value, reason) "
+            "VALUES (src.group_name, src.field, src.value, src.reason)"
+        )
+        .format(table=SQL(table), values=SQL(values))
+        .render("databricks")
     )
 
 
@@ -122,7 +127,7 @@ def access_setup_statements(
   value      STRING NOT NULL COMMENT 'Allowed value of that field; * = every value.',
   reason     STRING          COMMENT 'Why the group has the value (e.g. the Power BI role it mirrors).'
 ) COMMENT 'Row-level security for value_access: which account group may read which values. One row per group, field and value.'""",
-        f"""CREATE OR REPLACE FUNCTION {object_fn}(allowed_groups STRING)
+        SQL("""CREATE OR REPLACE FUNCTION {object_fn}(allowed_groups STRING)
   RETURNS BOOLEAN
   COMMENT 'Row filter for views without row-level security: the reader must be in one of the ;-separated account groups (PERMISSION_DENIED otherwise), then sees every row. An empty list allows everybody.'
   RETURN CASE
@@ -130,15 +135,19 @@ def access_setup_statements(
     WHEN EXISTS (SELECT 1 FROM (SELECT trim(g) AS g FROM (SELECT explode(split(allowed_groups, ';')) AS g)) WHERE g <> '' AND is_account_group_member(g))
     THEN true
     ELSE raise_error('PERMISSION_DENIED: the reader is in none of the groups allowed to read the sources of this view.')
-  END""",
-        f"""CREATE OR REPLACE FUNCTION {value_fn}(access_field STRING, row_value STRING)
+  END""").format(object_fn=SQL(object_fn)).render("databricks"),
+        SQL(
+            """CREATE OR REPLACE FUNCTION {value_fn}(access_field STRING, row_value STRING)
   RETURNS BOOLEAN
   COMMENT 'Row filter: the reader sees a row if one of their account groups has the row value (or *) for this field in row_access_map.'
   RETURN EXISTS (
     SELECT 1 FROM {table} m
     WHERE lower(m.field) = lower(access_field)
       AND (m.value = '*' OR m.value = trim(CAST(row_value AS STRING)))
-      AND is_account_group_member(m.group_name))""",
+      AND is_account_group_member(m.group_name))"""
+        )
+        .format(value_fn=SQL(value_fn), table=SQL(table))
+        .render("databricks"),
     ]
     for group in dict.fromkeys(reader_groups):
         grantee = _grant_group(group)

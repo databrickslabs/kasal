@@ -129,7 +129,7 @@ class AgentBricksRepository:
             ):
                 user_token = self.auth_config.user_token
 
-            # Get unified auth context (handles OBO → PAT with group_id → SPN)
+            # Get unified auth context (handles OBO → SPN → the group's PAT)
             auth = await get_auth_context(user_token=user_token)
 
             if not auth:

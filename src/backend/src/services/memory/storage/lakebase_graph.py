@@ -28,6 +28,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 
+from sqlalchemy import TextClause
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +57,7 @@ from src.services.memory.storage.pg_codec import (
     to_naive_utc,
     vector_to_pg,
 )
+from src.utils.sql_compose import SQL, Composable, Identifier
 
 logger = LoggerManager.get_instance().crew
 
@@ -70,6 +72,16 @@ def validate_table_name(name: str) -> str:
     if not name or name[0].isdigit() or any(ch not in _SAFE_TABLE_NAME for ch in name):
         raise ValueError(f"Invalid memory table name: {name!r}")
     return name
+
+
+def _pg(statement: Composable) -> TextClause:
+    """A composed statement rendered for PostgreSQL; values stay ``:name`` binds."""
+    return sql(statement.render("postgresql"))
+
+
+def _table(name: str) -> Identifier:
+    """A table name validated by ``validate_table_name`` in ``__init__``."""
+    return Identifier(name, quote=False)
 
 
 _FACT_COLUMNS = (
@@ -267,10 +279,12 @@ class LakebaseGraphStore:
             )
             current = (
                 await session.execute(
-                    sql(
-                        f"SELECT id, object_key, metadata FROM {self.facts} "  # table validated in __init__ — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                        "WHERE group_id = :group_id AND subject_id = :subject_id "
-                        "AND relation = :relation AND valid_to IS NULL"
+                    _pg(
+                        SQL(
+                            "SELECT id, object_key, metadata FROM {facts} "
+                            "WHERE group_id = :group_id AND subject_id = :subject_id "
+                            "AND relation = :relation AND valid_to IS NULL"
+                        ).format(facts=_table(self.facts))
                     ),
                     {
                         "group_id": self.group_id,
@@ -289,23 +303,27 @@ class LakebaseGraphStore:
                 return None
             if retire:
                 await session.execute(
-                    sql(
-                        f"UPDATE {self.facts} SET valid_to = NOW(), "
-                        "superseded_by = :winner "
-                        "WHERE group_id = :group_id AND id = ANY(:ids)"
+                    _pg(
+                        SQL(
+                            "UPDATE {facts} SET valid_to = NOW(), "
+                            "superseded_by = :winner "
+                            "WHERE group_id = :group_id AND id = ANY(:ids)"
+                        ).format(facts=_table(self.facts))
                     ),
                     {"winner": fact_id, "group_id": self.group_id, "ids": retire},
                 )
             inserted = await session.execute(
-                sql(
-                    f"INSERT INTO {self.facts} (id, group_id, session_id, "  # table validated in __init__; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                    "subject_id, relation, object_id, object, object_key, "
-                    "statement, embedding, source, metadata, kind) VALUES (:id, "
-                    ":group_id, :session_id, :subject_id, :relation, :object_id, "
-                    ":object, :object_key, :statement, "
-                    "CAST(:embedding AS vector), :source, CAST(:metadata AS jsonb), "
-                    ":kind) "
-                    "ON CONFLICT DO NOTHING"
+                _pg(
+                    SQL(
+                        "INSERT INTO {facts} (id, group_id, session_id, "
+                        "subject_id, relation, object_id, object, object_key, "
+                        "statement, embedding, source, metadata, kind) VALUES (:id, "
+                        ":group_id, :session_id, :subject_id, :relation, :object_id, "
+                        ":object, :object_key, :statement, "
+                        "CAST(:embedding AS vector), :source, CAST(:metadata AS jsonb), "
+                        ":kind) "
+                        "ON CONFLICT DO NOTHING"
+                    ).format(facts=_table(self.facts))
                 ),
                 {
                     "id": fact_id,
@@ -350,18 +368,22 @@ class LakebaseGraphStore:
             "type": kind or "concept",
         }
         await session.execute(
-            sql(
-                f"INSERT INTO {self.entities} (id, group_id, name, name_key, type) "  # table validated in __init__; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                "VALUES (:id, :group_id, :name, :name_key, :type) "
-                "ON CONFLICT (group_id, name_key) DO NOTHING"
+            _pg(
+                SQL(
+                    "INSERT INTO {entities} (id, group_id, name, name_key, type) "
+                    "VALUES (:id, :group_id, :name, :name_key, :type) "
+                    "ON CONFLICT (group_id, name_key) DO NOTHING"
+                ).format(entities=_table(self.entities))
             ),
             params,
         )
         row = (
             await session.execute(
-                sql(
-                    f"SELECT id FROM {self.entities} "  # table validated in __init__ — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    "WHERE group_id = :group_id AND name_key = :name_key"
+                _pg(
+                    SQL(
+                        "SELECT id FROM {entities} "
+                        "WHERE group_id = :group_id AND name_key = :name_key"
+                    ).format(entities=_table(self.entities))
                 ),
                 params,
             )
@@ -392,13 +414,15 @@ class LakebaseGraphStore:
         async with self._session() as session:
             vector_rows = (
                 await session.execute(
-                    sql(
-                        "SELECT f.id, 1.0 - (f.embedding <=> "
-                        "CAST(:query_embedding AS vector)) AS similarity, f.kind "
-                        f"FROM {self.facts} f WHERE {where} "  # validated table; WHERE from _read_where, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                        "AND f.embedding IS NOT NULL "
-                        "ORDER BY f.embedding <=> CAST(:query_embedding AS vector) "
-                        "LIMIT :pool"
+                    _pg(
+                        SQL(
+                            "SELECT f.id, 1.0 - (f.embedding <=> "
+                            "CAST(:query_embedding AS vector)) AS similarity, f.kind "
+                            "FROM {facts} f WHERE {where} "
+                            "AND f.embedding IS NOT NULL "
+                            "ORDER BY f.embedding <=> CAST(:query_embedding AS vector) "
+                            "LIMIT :pool"
+                        ).format(facts=_table(self.facts), where=SQL(where))
                     ),
                     {
                         **params,
@@ -441,11 +465,13 @@ class LakebaseGraphStore:
         where, params = self._read_where()
         rows = (
             await session.execute(
-                sql(
-                    f"SELECT f.id FROM {self.facts} f WHERE {where} "  # validated table; WHERE from _read_where, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select,tmp.databricks.sql-injection.fstring-where
-                    "AND f.tsv @@ to_tsquery('simple', :tsquery) "
-                    "ORDER BY ts_rank_cd(f.tsv, to_tsquery('simple', :tsquery)) DESC "
-                    "LIMIT :pool"
+                _pg(
+                    SQL(
+                        "SELECT f.id FROM {facts} f WHERE {where} "
+                        "AND f.tsv @@ to_tsquery('simple', :tsquery) "
+                        "ORDER BY ts_rank_cd(f.tsv, to_tsquery('simple', :tsquery)) DESC "
+                        "LIMIT :pool"
+                    ).format(facts=_table(self.facts), where=SQL(where))
                 ),
                 # OR-ed: a long query AND-ed term by term matches nothing.
                 {**params, "tsquery": " | ".join(tokens), "pool": pool},
@@ -477,10 +503,18 @@ class LakebaseGraphStore:
     ) -> list[Fact]:
         rows = (
             await session.execute(
-                sql(
-                    f"SELECT {_FACT_COLUMNS} FROM {self.facts} f "  # constant columns; table validated in __init__ — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    f"JOIN {self.entities} e ON e.id = f.subject_id "
-                    f"WHERE f.group_id = :tenant AND {where} {tail}"  # callers pass fixed WHERE/ORDER text; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+                _pg(
+                    SQL(
+                        "SELECT {columns} FROM {facts} f "
+                        "JOIN {entities} e ON e.id = f.subject_id "
+                        "WHERE f.group_id = :tenant AND {where} {tail}"
+                    ).format(
+                        columns=SQL(_FACT_COLUMNS),
+                        facts=_table(self.facts),
+                        entities=_table(self.entities),
+                        where=SQL(where),
+                        tail=SQL(tail),
+                    )
                 ),
                 {**params, "tenant": self.group_id},
             )
@@ -537,9 +571,11 @@ class LakebaseGraphStore:
         async with self._session() as session:
             rows = (
                 await session.execute(
-                    sql(
-                        f"SELECT id, name, type FROM {self.entities} "  # table validated in __init__ — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                        "WHERE group_id = :group_id ORDER BY name LIMIT :n"
+                    _pg(
+                        SQL(
+                            "SELECT id, name, type FROM {entities} "
+                            "WHERE group_id = :group_id ORDER BY name LIMIT :n"
+                        ).format(entities=_table(self.entities))
                     ),
                     {"group_id": self.group_id, "n": int(limit)},
                 )
@@ -550,9 +586,11 @@ class LakebaseGraphStore:
         """Stop recalling one fact, on request. It is closed, not deleted."""
         async with self._session() as session:
             result = await session.execute(
-                sql(
-                    f"UPDATE {self.facts} SET valid_to = NOW() "
-                    "WHERE id = :id AND group_id = :group_id AND valid_to IS NULL"
+                _pg(
+                    SQL(
+                        "UPDATE {facts} SET valid_to = NOW() "
+                        "WHERE id = :id AND group_id = :group_id AND valid_to IS NULL"
+                    ).format(facts=_table(self.facts))
                 ),
                 {"id": fact_id, "group_id": self.group_id},
             )
@@ -561,23 +599,30 @@ class LakebaseGraphStore:
     async def acount(self) -> int:
         async with self._session() as session:
             result = await session.execute(
-                sql(
-                    f"SELECT COUNT(*) FROM {self.facts} "  # table validated in __init__ — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    "WHERE group_id = :group_id AND valid_to IS NULL"
+                _pg(
+                    SQL(
+                        "SELECT COUNT(*) FROM {facts} "
+                        "WHERE group_id = :group_id AND valid_to IS NULL"
+                    ).format(facts=_table(self.facts))
                 ),
                 {"group_id": self.group_id},
             )
             return int(result.scalar() or 0)
 
     async def areset(self) -> None:
+        # One statement: the fact rows and the entity rows of this tenant, in
+        # a single round trip. Neither table references the other.
         async with self._session() as session:
-            for table in (self.facts, self.entities):
-                await session.execute(
-                    sql(
-                        f"DELETE FROM {table} WHERE group_id = :group_id"  # table is self.facts/self.entities, validated; group bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                    ),
-                    {"group_id": self.group_id},
-                )
+            await session.execute(
+                _pg(
+                    SQL(
+                        "WITH dropped_facts AS ("
+                        "DELETE FROM {facts} WHERE group_id = :group_id) "
+                        "DELETE FROM {entities} WHERE group_id = :group_id"
+                    ).format(facts=_table(self.facts), entities=_table(self.entities))
+                ),
+                {"group_id": self.group_id},
+            )
 
     # ------------------------------------------------------------------
     # internals
@@ -600,8 +645,17 @@ class LakebaseGraphStore:
     async def _ensure_tables(self) -> None:
         try:
             async with self._open_session() as session:
-                for statement in graph_ddl(self.table_name, self.embedding_dimension):
-                    await session.execute(sql(statement))
+                # One DO block, one round trip. It runs the same statements in
+                # order in the same transaction as the loop it replaces, so a
+                # failure still rolls the whole set back.
+                statements = graph_ddl(self.table_name, self.embedding_dimension)
+                await session.execute(
+                    _pg(
+                        SQL("DO $$ BEGIN {body}; END $$").format(
+                            body=SQL("; ").join(SQL(s) for s in statements)
+                        )
+                    )
+                )
             _ready.add(self.facts)
         except Exception as exc:  # noqa: BLE001 — the caller's SQL reports the truth
             # Not cached: a transient failure must be retried, and a role that

@@ -34,6 +34,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from src.services.tools.metric_view_utils.sql_guard import is_read_only_select
+from src.utils.sql_compose import SQL, Composable, Identifier, Literal
 
 from . import calendar_rows_filter
 from .report_items import norm
@@ -421,20 +422,26 @@ def check_answer(
     return m, ""
 
 
-def _quote(name: str) -> str:
-    return "`" + name.replace("`", "``") + "`"
-
-
 def match_sql(m: Match) -> str | None:
     """The read-only query of a match (shown in the mapper output; tool 95 builds its own)."""
-    view = ".".join(_quote(p) for p in m.view.split("."))
+    source: Composable = Identifier(*m.view.split("."), quote=True)
     if m.parameters:
-        view += "(" + ", ".join(f"{p} => {v}" for p, v in m.parameters.items()) + ")"
-    cols = [_quote(d) for d in m.dimensions]
-    cols += [f"MEASURE({_quote(x)}) AS {_quote(x)}" for x in m.measures]
-    sql = f"SELECT {', '.join(cols)} FROM {view}"  # names back-quoted, gated below — nosemgrep: tmp.databricks.sql-injection.fstring-select
+        args = SQL(", ").join(
+            SQL("{name} => {value}").format(name=Identifier(p), value=Literal(v))
+            for p, v in m.parameters.items()
+        )
+        source = SQL("{view}({args})").format(view=source, args=args)
+    cols: list[Composable] = [Identifier(d, quote=True) for d in m.dimensions]
+    cols += [
+        SQL("MEASURE({x}) AS {x}").format(x=Identifier(x, quote=True))
+        for x in m.measures
+    ]
+    statement = SQL("SELECT {cols} FROM {source}").format(
+        cols=SQL(", ").join(cols), source=source
+    )
     if m.dimensions:
-        sql += " GROUP BY ALL"
+        statement = statement + SQL(" GROUP BY ALL")
+    sql = statement.render("databricks")
     return sql if is_read_only_select(sql) else None
 
 

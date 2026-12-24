@@ -518,7 +518,7 @@ class MCPIntegration:
             auth_type = server.get("auth_type", "api_key")
 
             if is_databricks_mcp or auth_type in ("databricks_spn", "databricks_obo"):
-                # Databricks MCP proxy endpoints require Databricks auth (OBO → PAT → SPN)
+                # Databricks MCP proxy endpoints require Databricks auth (OBO → SPN → PAT)
                 from src.core.exceptions import ForbiddenError
                 from src.services.tools.databricks_tool_utils import (
                     assert_mcp_server_host,
@@ -570,7 +570,7 @@ class MCPIntegration:
                     mcp_err = MCPConnectionError(
                         server_name=server_name,
                         server_url=server_url,
-                        detail=f"MCP server '{server_name}': No authentication available (tried OBO, PAT, SPN). On deployed apps, check DATABRICKS_CLIENT_ID/SECRET env vars.",
+                        detail=f"MCP server '{server_name}': No authentication available (tried OBO, SPN, PAT). On deployed apps, check DATABRICKS_CLIENT_ID/SECRET env vars.",
                     )
                     logger.error(mcp_err.detail)
                     MCPIntegration.add_warning(mcp_err.detail)

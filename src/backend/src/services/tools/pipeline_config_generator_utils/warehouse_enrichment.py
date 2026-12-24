@@ -15,6 +15,7 @@ from src.services.tools.pipeline_config_generator_utils.config_access import (
     read_section,
     str_list,
 )
+from src.utils.sql_compose import SQL, Identifier, Literal
 
 logger = logging.getLogger("src.services.tools.pipeline_config_generator_tool")
 
@@ -27,6 +28,20 @@ _JOIN_KEY_PROMPT = (
     "target_fact (the primary fact to merge into). Return ONLY a JSON object, "
     "no prose.\n\nFacts:\n"
 )
+
+
+def _filled_detail(value_col: str, source_table: str, flag_col: str, count: int) -> str:
+    """Audit-log text naming the query that filled a filter set (it ran via select_distinct)."""
+    return (
+        SQL("SELECT DISTINCT {value} FROM {table} WHERE {flag}=1 ({count} values)")
+        .format(
+            value=Identifier(value_col),
+            table=Identifier(*source_table.split(".")),
+            flag=Identifier(flag_col),
+            count=Literal(count),
+        )
+        .render("databricks")
+    )
 
 
 def detect_cross_fact_merge(relationships: list[dict]) -> list[str]:
@@ -186,8 +201,9 @@ async def enrich_filter_sets_from_warehouse(
                 "target": set_key,
                 "status": "filled",
                 "value": values,
-                "detail": f"SELECT DISTINCT {value_col} FROM {source_table} "  # report text; the query ran via select_distinct — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                f"WHERE {flag_col}=1 ({len(values)} values)",  # report text — nosemgrep: tmp.databricks.sql-injection.fstring-where
+                "detail": _filled_detail(
+                    value_col, source_table, flag_col, len(values)
+                ),
             }
         )
     return log
@@ -239,10 +255,14 @@ async def enrich_fact_join_map_llm(
             "source_table": src,
         }
         if src and not str(src).startswith("TODO"):
-            res = await uc_query.run_query(
-                f"SELECT COUNT(*) AS n FROM {uc_query._quote_ident(str(src))}",  # identifier validated and quoted — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                _resolved=resolved,
+            count_sql = (
+                SQL("SELECT COUNT(*) AS n FROM {table}")
+                .format(
+                    table=SQL(uc_query._quote_ident(str(src)))
+                )  # validated and quoted
+                .render("databricks")
             )
+            res = await uc_query.run_query(count_sql, _resolved=resolved)
             if res.get("success") and res.get("rows"):
                 summary["row_count"] = res["rows"][0][0]
         facts_summary.append(summary)

@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from src.config.settings import settings
+from src.utils.sql_compose import SQL, Dialect, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +59,11 @@ async def _pg_columns(conn: AsyncConnection, table: str) -> set[str]:
     ``ALTER TABLE`` would change (the first match on ``search_path``), not a
     same-named table in another schema on the path.
     """
-    res = await conn.exec_driver_sql(
+    stmt = SQL(
         "SELECT attname FROM pg_attribute "
-        f"WHERE attrelid = to_regclass('{table}') AND attnum > 0 AND NOT attisdropped"  # table is a heal-step literal or model metadata name — nosemgrep: tmp.databricks.sql-injection.fstring-where
-    )
+        "WHERE attrelid = to_regclass({table}) AND attnum > 0 AND NOT attisdropped"
+    ).format(table=Literal(table))
+    res = await conn.exec_driver_sql(stmt.render("postgresql"))
     return {row[0] for row in res.fetchall()}
 
 
@@ -73,14 +75,16 @@ async def _index_exists(conn: AsyncConnection, table: str, name: str) -> bool:
     always literals from the heal steps, never user input.
     """
     if _conn_is_sqlite(conn):
-        sql = (
+        stmt = SQL(
             "SELECT 1 FROM sqlite_master WHERE type = 'index' "
-            f"AND name = '{name}' AND tbl_name = '{table}'"
-        )
+            "AND name = {name} AND tbl_name = {table}"
+        ).format(name=Literal(name), table=Literal(table))
+        dialect: Dialect = "sqlite"
     else:
-        sql = (
+        stmt = SQL(
             "SELECT 1 FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid "
-            f"WHERE x.indrelid = to_regclass('{table}') AND i.relname = '{name}'"  # table/index names are heal-step literals — nosemgrep: tmp.databricks.sql-injection.fstring-where
-        )
-    res = await conn.exec_driver_sql(sql)
+            "WHERE x.indrelid = to_regclass({table}) AND i.relname = {name}"
+        ).format(name=Literal(name), table=Literal(table))
+        dialect = "postgresql"
+    res = await conn.exec_driver_sql(stmt.render(dialect))
     return res.fetchone() is not None

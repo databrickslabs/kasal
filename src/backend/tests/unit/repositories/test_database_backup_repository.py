@@ -247,7 +247,7 @@ class TestCreatePostgresBackup:
 
         # Mock columns query
         columns_result = MagicMock()
-        columns_result.fetchall.return_value = [("id", "integer")]
+        columns_result.fetchall.return_value = [("agents", "id", "integer", "YES")]
 
         # Mock data query (no rows)
         data_result = MagicMock()
@@ -278,8 +278,8 @@ class TestCreatePostgresBackup:
 
         columns_result = MagicMock()
         columns_result.fetchall.return_value = [
-            ("id", "integer"),
-            ("name", "character varying"),
+            ("crews", "id", "integer", "YES"),
+            ("crews", "name", "character varying", "YES"),
         ]
 
         data_result = MagicMock()
@@ -763,7 +763,7 @@ class TestGetDatabaseInfo:
 
         # Mock columns query
         col_result = MagicMock()
-        col_result.fetchall.return_value = [("id", "integer")]
+        col_result.fetchall.return_value = [("crews", "id", "integer", "YES")]
 
         # Mock count query
         count_result = MagicMock()

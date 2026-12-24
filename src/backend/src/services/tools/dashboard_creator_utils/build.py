@@ -16,6 +16,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from src.services.tools.metric_view_utils.sql_guard import is_read_only_select
+from src.utils.sql_compose import SQL as SQLText
+from src.utils.sql_compose import Composable, Identifier, Literal
 
 from . import calendar_rows_filter
 from .filters import filter_widget, slicer_fields
@@ -53,10 +55,6 @@ def _strings(value: object) -> list[str]:
     )
 
 
-def _quote_dotted(name: str) -> str:
-    return ".".join("`" + p.replace("`", "``") + "`" for p in name.split("."))
-
-
 def _sql_for(
     view: str,
     dims: list[str],
@@ -65,22 +63,30 @@ def _sql_for(
     params: Mapping[str, int] | None = None,
 ) -> str:
     """``params``: metric view parameters, passed as ``FROM <view>(<name> => <value>)``."""
-    cols = [f"`{d.replace('`', '``')}`" for d in dims]
+    cols: list[Composable] = [Identifier(d, quote=True) for d in dims]
     cols += [
-        f"MEASURE(`{m.replace('`', '``')}`) AS `{m.replace('`', '``')}`"
+        SQLText("MEASURE({m}) AS {m}").format(m=Identifier(m, quote=True))
         for m in measures
     ]
-    source = _quote_dotted(view)
+    source: Composable = Identifier(*view.split("."), quote=True)
     if params:
-        source += (
-            "("
-            + ", ".join(f"{_param_name(k)} => {int(v)}" for k, v in params.items())
-            + ")"
+        args = SQLText(", ").join(
+            SQLText("{name} => {value}").format(
+                name=Identifier(_param_name(k)), value=Literal(int(v))
+            )
+            for k, v in params.items()
         )
-    sql = f"SELECT {', '.join(cols)} FROM {source}"  # names back-quoted, gated below — nosemgrep: tmp.databricks.sql-injection.fstring-select
+        source = SQLText("{view}({args})").format(view=source, args=args)
+    statement = SQLText("SELECT {cols} FROM {source}").format(
+        cols=SQLText(", ").join(cols), source=source
+    )
     if where:
-        sql += f" WHERE {where}"
-    return sql + " GROUP BY ALL" if dims else sql
+        # ``where`` is the predicate the dashboard generator built (literal_sql
+        # escapes its values); it is generated SQL, not a request value.
+        statement = statement + SQLText(" WHERE ") + SQLText(where)
+    if dims:
+        statement = statement + SQLText(" GROUP BY ALL")
+    return statement.render("databricks")
 
 
 def _param_name(name: str) -> str:

@@ -32,7 +32,7 @@ from .yaml_generator import YAMLGenerator
 #: version is no longer the app that was tested here, and this bundle ships no
 #: uv.lock to stop it drifting — the pin is the whole guarantee. A test asserts
 #: the two stay equal.
-_CREWAI_PIN = "1.15.16"
+_CREWAI_PIN = "1.15.54"
 
 
 def _can_export(name: "HarnessName") -> bool:

@@ -67,18 +67,24 @@ _KNOWLEDGE_CREATE_SQL = f"""
         updated_at TIMESTAMP WITH TIME ZONE DEFAULT now()
     )
 """
-_KNOWLEDGE_INDEX_SQL = (
-    f"CREATE INDEX IF NOT EXISTS idx_knowledge_emb_group_id ON {_KNOWLEDGE_TABLE} (group_id)",
-    f"CREATE INDEX IF NOT EXISTS idx_knowledge_emb_file_path ON {_KNOWLEDGE_TABLE} (file_path)",
-    f"CREATE INDEX IF NOT EXISTS idx_knowledge_emb_created_by ON {_KNOWLEDGE_TABLE} (created_by)",
-    f"CREATE INDEX IF NOT EXISTS idx_knowledge_emb_embedding "
-    f"ON {_KNOWLEDGE_TABLE} USING hnsw (embedding vector_cosine_ops)",
-)
-_KNOWLEDGE_ALTER_SQL = {
-    "group_id": f"ALTER TABLE {_KNOWLEDGE_TABLE} ADD COLUMN IF NOT EXISTS group_id VARCHAR(100)",
-    "file_path": f"ALTER TABLE {_KNOWLEDGE_TABLE} ADD COLUMN IF NOT EXISTS file_path VARCHAR",
-    "created_by": f"ALTER TABLE {_KNOWLEDGE_TABLE} ADD COLUMN IF NOT EXISTS created_by VARCHAR(255)",
-    "embedding": f"ALTER TABLE {_KNOWLEDGE_TABLE} ADD COLUMN IF NOT EXISTS embedding vector(1024)",
+# The four indexes, as ONE DO block: one round trip, and the statements run in
+# order in the caller's transaction, so a failure aborts all of them as before.
+_KNOWLEDGE_INDEX_SQL = f"""DO $$ BEGIN
+    CREATE INDEX IF NOT EXISTS idx_knowledge_emb_group_id
+        ON {_KNOWLEDGE_TABLE} (group_id);
+    CREATE INDEX IF NOT EXISTS idx_knowledge_emb_file_path
+        ON {_KNOWLEDGE_TABLE} (file_path);
+    CREATE INDEX IF NOT EXISTS idx_knowledge_emb_created_by
+        ON {_KNOWLEDGE_TABLE} (created_by);
+    CREATE INDEX IF NOT EXISTS idx_knowledge_emb_embedding
+        ON {_KNOWLEDGE_TABLE} USING hnsw (embedding vector_cosine_ops);
+END $$"""
+# One ADD COLUMN action per required column; the missing ones share one ALTER.
+_KNOWLEDGE_ALTER_ACTIONS = {
+    "group_id": "ADD COLUMN IF NOT EXISTS group_id VARCHAR(100)",
+    "file_path": "ADD COLUMN IF NOT EXISTS file_path VARCHAR",
+    "created_by": "ADD COLUMN IF NOT EXISTS created_by VARCHAR(255)",
+    "embedding": "ADD COLUMN IF NOT EXISTS embedding vector(1024)",
 }
 _KNOWLEDGE_REQUIRED_COLS = ("embedding", "group_id", "file_path", "created_by")
 
@@ -114,20 +120,21 @@ async def ensure_lakebase_doc_table(session: AsyncSession) -> None:
     if not existing:
         # Fresh table: create it complete so this connection is the owner.
         await session.execute(text(_KNOWLEDGE_CREATE_SQL))
-        for idx in _KNOWLEDGE_INDEX_SQL:
-            await session.execute(text(idx))
+        await session.execute(text(_KNOWLEDGE_INDEX_SQL))
         return
 
     missing = [c for c in _KNOWLEDGE_REQUIRED_COLS if c not in existing]
     if not missing:
         return  # already correct — no DDL needed
 
+    actions = ", ".join(
+        _KNOWLEDGE_ALTER_ACTIONS[col]
+        for col in _KNOWLEDGE_REQUIRED_COLS
+        if col in missing
+    )
     try:
-        for col in _KNOWLEDGE_REQUIRED_COLS:
-            if col in missing:
-                await session.execute(text(_KNOWLEDGE_ALTER_SQL[col]))
-        for idx in _KNOWLEDGE_INDEX_SQL:
-            await session.execute(text(idx))
+        await session.execute(text(f"ALTER TABLE {_KNOWLEDGE_TABLE} {actions}"))
+        await session.execute(text(_KNOWLEDGE_INDEX_SQL))
     except Exception as e:
         raise RuntimeError(
             _KNOWLEDGE_OWNERSHIP_HINT.format(missing=missing, schema=database_schema())

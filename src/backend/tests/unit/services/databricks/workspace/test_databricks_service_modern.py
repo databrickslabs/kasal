@@ -1056,4 +1056,4 @@ class TestObOTokenThreading:
 
         with patch("src.utils.databricks_auth.get_auth_context", side_effect=fake_gac):
             await svc._resolve_workspace_url_and_headers()
-        assert captured["user_token"] is None  # OBO not forced → PAT/SPN as before
+        assert captured["user_token"] is None  # OBO not forced → SPN/PAT as before

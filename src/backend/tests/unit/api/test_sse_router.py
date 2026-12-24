@@ -413,6 +413,7 @@ get_generation_result = _m.get_generation_result
 get_sse_stats = _m.get_sse_stats
 sse_health = _m.sse_health
 _parse_last_event_id = _m._parse_last_event_id
+_WINDOW = _m._StreamWindow(lifetime=3600, heartbeat=10)
 
 
 class Ctx:
@@ -510,7 +511,11 @@ async def test_stream_execution_updates_returns_streaming_response():
         # No persisted execution for this job_id → stream is allowed.
         MockRepo.return_value.get_run_by_job_id = AsyncMock(return_value=None)
         out = await stream_execution_updates(
-            request=req, job_id="job-1", group_context=ctx, session=MagicMock()
+            request=req,
+            job_id="job-1",
+            group_context=ctx,
+            session=MagicMock(),
+            window=_WINDOW,
         )
     assert isinstance(out, StreamingResponse)
     assert "text/event-stream" in out.media_type
@@ -530,7 +535,11 @@ async def test_stream_execution_updates_denies_cross_tenant():
         MockRepo.return_value.get_run_by_job_id = AsyncMock(return_value=foreign)
         with pytest.raises(NotFoundError):
             await stream_execution_updates(
-                request=req, job_id="victim-job", group_context=ctx, session=MagicMock()
+                request=req,
+                job_id="victim-job",
+                group_context=ctx,
+                session=MagicMock(),
+                window=_WINDOW,
             )
 
 
@@ -555,7 +564,11 @@ async def test_stream_execution_updates_with_last_event_id():
     ):
         MockRepo.return_value.get_run_by_job_id = AsyncMock(return_value=None)
         out = await stream_execution_updates(
-            request=req, job_id="job-2", group_context=ctx, session=MagicMock()
+            request=req,
+            job_id="job-2",
+            group_context=ctx,
+            session=MagicMock(),
+            window=_WINDOW,
         )
     assert isinstance(out, StreamingResponse)
     # last_event_id should be 5 (parsed from header)
@@ -583,7 +596,9 @@ async def test_stream_all_executions_returns_streaming_response():
 
     mock_gen = AsyncMock(return_value=iter([]))
     with patch("src.api.sse_router.event_stream_generator", return_value=mock_gen):
-        out = await stream_all_executions(request=req, group_context=ctx)
+        out = await stream_all_executions(
+            request=req, group_context=ctx, window=_WINDOW
+        )
     assert isinstance(out, StreamingResponse)
 
 
@@ -603,7 +618,10 @@ async def test_stream_generation_updates_returns_streaming_response():
     mock_gen = AsyncMock(return_value=iter([]))
     with patch("src.api.sse_router.event_stream_generator", return_value=mock_gen):
         out = await stream_generation_updates(
-            request=req, generation_id="gen-1", group_context=ctx
+            request=req,
+            generation_id="gen-1",
+            group_context=ctx,
+            window=_WINDOW,
         )
     assert isinstance(out, StreamingResponse)
 

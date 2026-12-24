@@ -218,26 +218,28 @@ class _Progress(_Search):
 
 
 class TestRepeatedCallStop:
-    """CrewAI 1.15 stops an agent that makes the same call, with the same
-    arguments and the same result, for the fifth time in one execution
-    (``MAX_REPEATED_TOOL_CALLS``). Kasal keeps that stop: the run ends with
-    the message, not with a silent loop. These pin where it sits."""
+    """CrewAI stops an agent that makes the same call, with the same arguments
+    and the same result, for the fifth time in one execution
+    (``MAX_REPEATED_TOOL_CALLS``). Since 1.15.54 the stop is a tool failure
+    under the crew's ``tool_failure_policy`` (default ``warn``): the agent's
+    tools are withdrawn and it answers with what it has, so the run completes
+    instead of failing (1.15.30 raised ``ToolExecutionFailedError``). Kasal does
+    not set the policy to ``raise``: that would also abort a run on every
+    ordinary tool error. These pin where the stop sits."""
 
-    def test_the_fifth_identical_call_ends_the_task_with_the_message(self):
-        from crewai.tools.tool_failure import ToolExecutionFailedError
-
+    def test_the_fifth_identical_call_withdraws_the_tools_and_the_agent_answers(
+        self,
+    ):
         transport, tool = LLM(model="gpt-4o"), _Search()
         harness, _, _, crew = _crew(transport, tool)
+        client = _Client(fixed=True)
 
-        with pytest.raises(ToolExecutionFailedError) as raised:
-            _kickoff(harness, transport, _Client(fixed=True), crew)
+        result, _ = _kickoff(harness, transport, client, crew)
 
         assert len(tool.runs) == 5, "the fifth call ran, then the stop"
-        record = raised.value.record
-        assert record.tool_name == "search"
-        assert record.agent_role == "R"
-        assert "same arguments 5 times" in str(raised.value)
-        assert "not making progress" in str(raised.value)
+        assert client.requests[:5] == [True] * 5, "tools offered up to the stop"
+        assert client.requests[-1] is False, "the last turn has no tools"
+        assert result.raw == "forced answer without tools"
 
     def test_four_identical_calls_are_still_allowed(self):
         transport, tool = LLM(model="gpt-4o"), _Search()

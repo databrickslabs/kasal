@@ -18,9 +18,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .mapping import UCMVMapping
 from .runner import UcmvExecutor
-from .ucmv_query import _quote_ident
 
 DEFAULT_SCALE_THRESHOLD = 1.5
 
@@ -50,21 +51,29 @@ def build_scale_query(
     """
     if not measures:
         raise ValueError("scale check needs at least one measure")
-    dim = _quote_ident(dimension_column)
-    inner_cols = [f"{dim} AS dim"] + [
-        f"MEASURE({_quote_ident(m)}) AS m{i}" for i, m in enumerate(measures)
+    dim = Identifier(dimension_column, quote=True)
+    inner_cols = [SQL("{dim} AS dim").format(dim=dim)] + [
+        SQL("MEASURE(") + Identifier(m, quote=True) + SQL(f") AS m{i}")
+        for i, m in enumerate(measures)
     ]
-    from_target = ".".join(_quote_ident(p) for p in view_fqn.split("."))
-    outer_cols = ["COUNT(*) AS groups"]
+    outer_cols = [SQL("COUNT(*) AS groups")]
     for i in range(len(measures)):
-        outer_cols.append(f"COUNT(m{i}) AS m{i}_non_null")
-        outer_cols.append(f"COUNT_IF(ABS(m{i}) > {float(threshold)!r}) AS m{i}_above")
+        outer_cols.append(SQL(f"COUNT(m{i}) AS m{i}_non_null"))
+        outer_cols.append(
+            SQL(f"COUNT_IF(ABS(m{i}) > {float(threshold)!r}) AS m{i}_above")
+        )
     return (
-        "SELECT "
-        + ",\n       ".join(outer_cols)
-        + "\nFROM (\n    SELECT "
-        + ",\n           ".join(inner_cols)
-        + f"\n    FROM {from_target}\n    GROUP BY {dim}\n)"
+        SQL(
+            "SELECT {outer}\nFROM (\n    SELECT {inner}\n    FROM {source}\n"
+            "    GROUP BY {dim}\n)"
+        )
+        .format(
+            outer=SQL(",\n       ").join(outer_cols),
+            inner=SQL(",\n           ").join(inner_cols),
+            source=Identifier(*view_fqn.split("."), quote=True),
+            dim=dim,
+        )
+        .render("databricks")
     )
 
 

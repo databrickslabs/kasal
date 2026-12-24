@@ -11,37 +11,42 @@ supporting multiple authentication methods with intelligent fallback mechanisms.
    - Enables requests to execute with the authenticated user's identity
    - Best for user-specific operations (e.g., knowledge search, file access)
 
-2. **PAT (Personal Access Token) Authentication**
+2. **Service Principal OAuth (Client Credentials Flow)**
+   - The app's own identity: OAuth 2.0 client credentials using client_id and client_secret
+   - Automatic token refresh with expiration tracking
+   - Requires DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET environment variables
+   - In Databricks Apps the platform injects these, so this is the app identity
+
+3. **PAT (Personal Access Token) Authentication**
    - Traditional token-based authentication
    - Tokens stored encrypted in database via API Keys Service
    - Scoped to workspace (group_id) for multi-tenant isolation
-   - Fallback when OBO is not available
-   - Works for both service-level and user-level operations
-
-3. **Service Principal OAuth (Client Credentials Flow)**
-   - OAuth 2.0 client credentials flow using client_id and client_secret
-   - Automatic token refresh with expiration tracking
-   - Requires DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET environment variables
+   - Used only when no service principal is configured (local dev, non-Apps installs)
+   - A PAT is one person's privileges, so it never stands in for the app identity
 
 ## Unified Authentication Priority Chain
 
-**ALL services use the same priority chain:**
+**ALL services use the same priority chain: OBO → SPN → PAT.**
 
 1. **OBO** (user_token parameter from request headers)
    - If user_token is provided, tries OBO first
    - If user_token is None, skips OBO
 
-2. **PAT** (from API Keys Service with group_id)
+2. **SPN** (Service Principal OAuth)
+   - Used with no user token when DATABRICKS_CLIENT_ID/SECRET are configured
+   - If the service principal token cannot be obtained, the call fails: the chain
+     does not fall back to a stored PAT
+
+3. **PAT** (from API Keys Service with group_id)
+   - Reached only when no service principal is configured
    - Loaded from database using API Keys Service
    - Scoped to workspace (group_id) for multi-tenant isolation
    - Looks for keys: DATABRICKS_TOKEN or DATABRICKS_API_KEY
-
-3. **SPN** (Service Principal OAuth)
-   - Uses DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET from environment
-   - Automatic token refresh with expiration tracking
+   - Then, local dev only (never inside Databricks Apps), a PAT exported in the
+     shell or a CLI profile (see ``local_dev_credential``)
 
 **SECURITY NOTE**: PAT tokens are ONLY retrieved from database with group_id filtering for multi-tenant isolation.
-Environment variables are NOT used for PAT authentication.
+Inside Databricks Apps no environment variable is read as a PAT.
 
 ## Key Classes
 
@@ -77,7 +82,7 @@ Key features:
 ```python
 from src.utils.databricks_auth import get_auth_context
 
-# Get authentication context (OBO → PAT → SPN priority)
+# Get authentication context (OBO → SPN → PAT priority)
 auth = await get_auth_context(user_token=user_token)
 if not auth:
     raise AuthenticationError("No authentication available")
@@ -97,7 +102,7 @@ from src.utils.databricks_auth import get_workspace_client
 # With OBO (user-specific operations)
 client = await get_workspace_client(user_token=user_token)
 
-# Service-level (no OBO, uses PAT/SPN)
+# Service-level (no OBO, uses SPN, then PAT)
 # Example: MLflow, background jobs, system operations
 client = await get_workspace_client(user_token=None)
 ```
@@ -416,7 +421,7 @@ class DatabricksAuth:
     ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
         """
         Get authentication headers using unified fallback chain.
-        Tries in order: OBO (user token) → PAT → SPN (service principal)
+        Tries in order: OBO (user token) → SPN (service principal) → PAT
         """
         try:
             # Method 1: OBO — this call's token, else one set on a private instance
@@ -425,16 +430,7 @@ class DatabricksAuth:
                 logger.info("Using OBO authentication with user access token")
                 return self._create_bearer_headers(obo_token, mcp_server_url)
 
-            # Method 2: Try PAT (Personal Access Token)
-            if self._api_token:
-                logger.info("Using PAT authentication")
-                # Validate token before using
-                if await self._validate_token():
-                    return self._create_bearer_headers(self._api_token, mcp_server_url)
-                else:
-                    logger.warning("PAT validation failed, trying next auth method")
-
-            # Method 3: Try SPN (Service Principal) with OAuth
+            # Method 2: Try SPN (Service Principal) with OAuth
             if self._client_id and self._client_secret:
                 logger.info("Using service principal OAuth authentication")
                 # Check if cached service token is expired
@@ -443,17 +439,27 @@ class DatabricksAuth:
                     token = await self._refresh_service_token()
                     if token:
                         return self._create_bearer_headers(token, mcp_server_url)
-                    else:
-                        logger.warning("Failed to obtain service principal OAuth token")
+                    # Fail closed: a configured app identity never falls back to a PAT
+                    logger.warning("Failed to obtain service principal OAuth token")
+                    return None, "Service principal token unavailable"
                 elif self._service_token:  # always set when not expired
                     logger.info("Using cached service principal OAuth token")
                     return self._create_bearer_headers(
                         self._service_token, mcp_server_url
                     )
 
+            # Method 3: Try PAT (Personal Access Token), only without an app identity
+            if self._api_token:
+                logger.info("Using PAT authentication")
+                # Validate token before using
+                if await self._validate_token():
+                    return self._create_bearer_headers(self._api_token, mcp_server_url)
+                else:
+                    logger.warning("PAT validation failed, trying next auth method")
+
             # No authentication method available — this is expected when
             # Databricks auth has not been configured yet; not an error.
-            logger.debug("No authentication method available (tried OBO, PAT, SPN)")
+            logger.debug("No authentication method available (tried OBO, SPN, PAT)")
             return None, "No Databricks authentication method available"
 
         except AuthStoreNotRegistered:
@@ -784,7 +790,7 @@ def extract_user_token_from_request(request: Any) -> Optional[str]:
 
 
 async def _database_pat(group_id: Optional[str]) -> Optional[str]:
-    """Priority 2 of get_auth_context: the PAT from the API keys table.
+    """Priority 3 of get_auth_context: the PAT from the API keys table.
 
     The candidate groups are the explicit ``group_id`` or the request's groups,
     primary first. The per-group read is the registered auth store's
@@ -887,6 +893,38 @@ async def prime_run_credential() -> bool:
     return True
 
 
+async def service_principal_token() -> Optional[str]:
+    """The app service principal's bearer token, or None when it is not configured or cannot be minted.
+
+    Cached until it nears expiry; the same token the chain's SPN step sends.
+    """
+    if not (_databricks_auth._client_id and _databricks_auth._client_secret):
+        return None
+    if _databricks_auth._is_service_token_expired():
+        return await _databricks_auth._refresh_service_token()
+    return _databricks_auth._service_token
+
+
+async def _service_principal_context(
+    workspace_url: str, client_id: str, client_secret: str
+) -> Optional[AuthContext]:
+    """The SPN step of get_auth_context: the app identity, or None (no PAT fallback)."""
+    token = await service_principal_token()
+    if not token:
+        logger.warning(
+            "[AUTH] Priority 2: service principal token unavailable; not falling back to a stored PAT"
+        )
+        return None
+    logger.debug("[AUTH] Priority 2: ✓ Service Principal authentication successful")
+    return AuthContext(
+        token=token,
+        workspace_url=workspace_url,
+        auth_method="service_principal",
+        user_identity=None,
+        renew=service_principal_renewer(workspace_url, client_id, client_secret),
+    )
+
+
 async def get_auth_context(
     user_token: Optional[str] = None,
     group_id: Optional[str] = None,
@@ -898,12 +936,15 @@ async def get_auth_context(
 
     Authentication Priority Chain (applies to ALL services):
     1. OBO (On-Behalf-Of) - User token from request headers (if provided)
-    2. PAT (Personal Access Token) - From API Keys Service with group_id (skipped if skip_db_auth=True)
-    3. SPN (Service Principal) - OAuth with client credentials
+    2. SPN (Service Principal) - OAuth with client credentials, when configured;
+       if its token cannot be minted the call fails (no PAT fallback)
+    3. PAT (Personal Access Token) - From API Keys Service with group_id, only when
+       no service principal is configured (skipped if skip_db_auth=True); then
+       local dev only (env PAT or CLI profile, never inside Databricks Apps)
 
     Args:
         user_token: Optional user access token for OBO authentication.
-                   If None, skips OBO and uses PAT/SPN (service-level auth).
+                   If None, skips OBO and uses SPN, then PAT (service-level auth).
         group_id: Optional group_id for PAT lookup. If not provided, will try
                  to get from UserContext. Useful for background threads where
                  UserContext is not available.
@@ -942,8 +983,8 @@ async def get_auth_context(
 
         workspace_url = _databricks_auth._workspace_host
 
-        # Unified authentication chain: OBO → PAT → SPN (applies to ALL services)
-        logger.debug("[AUTH] Starting unified authentication chain: OBO → PAT → SPN")
+        # Unified authentication chain: OBO → SPN → PAT (applies to ALL services)
+        logger.debug("[AUTH] Starting unified authentication chain: OBO → SPN → PAT")
 
         # Priority 1: Try OBO (On-Behalf-Of) if user token provided
         if user_token:
@@ -989,26 +1030,41 @@ async def get_auth_context(
                 )
             except Exception as e:
                 logger.warning(f"[AUTH] Priority 1: ✗ OBO authentication failed: {e}")
-                logger.debug("[AUTH] Falling back to PAT/SPN authentication")
+                logger.debug("[AUTH] Falling back to SPN/PAT authentication")
         else:
             logger.debug("[AUTH] Priority 1: No user token provided, skipping OBO")
 
-        # Priority 2: Try PAT from ApiKeysService (per-request lookup with group_id)
-        # SECURITY: PAT tokens must be loaded with group_id for multi-tenant isolation
-        # Skip this step if skip_db_auth=True (avoids session conflicts during transactions)
         # A spawned run primed its credential on its own loop (run_credential): no
         # PAT lookup from a worker loop, and a renewable token is asked for now.
         if not skip_db_auth:
             is_primed, primed = await current_primed_credential(group_id)
             if is_primed:
                 return primed
+
+        # Priority 2: the app's service principal, when it is configured. With no
+        # user token this is the app's own identity, so a run never acts as a
+        # teamspace member's PAT while the app identity exists. A failed mint fails
+        # the call; it does not fall back to a PAT.
+        client_id = _databricks_auth._client_id
+        client_secret = _databricks_auth._client_secret
+        if client_id and client_secret:
+            return await _service_principal_context(
+                workspace_url, client_id, client_secret
+            )
+        logger.debug(
+            "[AUTH] Priority 2: Service principal credentials not configured, skipping SPN"
+        )
+
+        # Priority 3: the group's stored PAT. Reached only without an app identity
+        # (local dev, a non-Apps install). SECURITY: looked up under group_id only.
+        # Skip this step if skip_db_auth=True (avoids session conflicts during transactions)
         pat_token = None
         if skip_db_auth:
-            logger.info("[AUTH] Priority 2: Skipping PAT lookup (skip_db_auth=True)")
+            logger.info("[AUTH] Priority 3: Skipping PAT lookup (skip_db_auth=True)")
         else:
             pat_token = await _database_pat(group_id)
 
-        # Priority 2b (LOCAL DEV ONLY): a PAT exported in the developer's shell.
+        # Priority 3b (LOCAL DEV ONLY): a PAT exported in the developer's shell.
         # Never inside Databricks Apps: there the process environment is shared
         # by every workspace this server serves, so a token found in it belongs
         # to nobody in particular (reading it once let workspace B act with
@@ -1026,50 +1082,14 @@ async def get_auth_context(
                 renew=renew,
             )
         elif not skip_db_auth:
-            logger.debug("[AUTH] Priority 2: No PAT token available")
-
-        # Priority 3: Try Service Principal OAuth as last resort
-        if _databricks_auth._client_id and _databricks_auth._client_secret:
-            logger.debug(
-                "[AUTH] Priority 3: Attempting Service Principal OAuth authentication"
-            )
-            if _databricks_auth._is_service_token_expired():
-                token = await _databricks_auth._refresh_service_token()
-            else:
-                token = _databricks_auth._service_token
-
-            if token:
-                # Credential reuse happens on every request, including polling.
-                # Actual OAuth refreshes are logged separately at INFO.
-                logger.debug(
-                    "[AUTH] Priority 3: ✓ Service Principal authentication successful"
-                )
-                return AuthContext(
-                    token=token,
-                    workspace_url=workspace_url,
-                    auth_method="service_principal",
-                    user_identity=None,
-                    renew=service_principal_renewer(
-                        workspace_url,
-                        _databricks_auth._client_id,
-                        _databricks_auth._client_secret,
-                    ),
-                )
-            else:
-                logger.debug(
-                    "[AUTH] Priority 3: ✗ Service Principal authentication failed"
-                )
-        else:
-            logger.debug(
-                "[AUTH] Priority 3: Service Principal credentials not configured, skipping SPN"
-            )
+            logger.debug("[AUTH] Priority 3: No PAT token available")
 
         # No authentication method available — this is normal when Databricks
         # auth has not been configured.  Logged at DEBUG to avoid polluting
         # production logs (MLflow status is polled every few seconds).
         logger.debug(
             "No authentication method available. "
-            "Configure OBO, PAT, or SPN to enable Databricks features."
+            "Configure OBO, SPN, or PAT to enable Databricks features."
         )
         return None
 
@@ -1116,12 +1136,13 @@ async def get_workspace_client(
 
     Unified Authentication Priority Chain (applies to ALL services):
     1. OBO (On-Behalf-Of) - User token from request headers (if provided)
-    2. PAT (Personal Access Token) - From API Keys Service with group_id
-    3. SPN (Service Principal) - OAuth with client credentials
+    2. SPN (Service Principal) - OAuth with client credentials, when configured
+    3. PAT (Personal Access Token) - From API Keys Service with group_id, only
+       when no service principal is configured
 
     Args:
         user_token: Optional user access token for OBO authentication.
-                   If None, skips OBO and uses PAT/SPN (service-level auth).
+                   If None, skips OBO and uses SPN, then PAT (service-level auth).
         group_id: Optional group_id for PAT lookup. Useful for background
                  threads where UserContext is not available.
 
@@ -1132,7 +1153,7 @@ async def get_workspace_client(
         # With OBO (user-specific operations)
         client = await get_workspace_client(user_token=user_token)
 
-        # Service-level (no OBO, uses PAT/SPN)
+        # Service-level (no OBO, uses SPN, then PAT)
         client = await get_workspace_client(user_token=None)
 
         # Background thread with explicit group_id for PAT lookup
@@ -1185,7 +1206,7 @@ async def get_workspace_client_with_fallback(
 
         # Return the client and the user_token for potential retry
         # If auth is OBO, return the user_token so caller knows to retry with None
-        # If auth is PAT/SPN, return None to indicate no retry needed
+        # If auth is SPN/PAT, return None to indicate no retry needed
         effective_token = user_token if auth.auth_method == "obo" else None
 
         return client, effective_token

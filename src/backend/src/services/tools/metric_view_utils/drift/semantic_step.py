@@ -42,6 +42,7 @@ from src.services.tools.metric_view_utils.drift.semantic_proposals import (
     CompleteFn,
     propose,
 )
+from src.utils.sql_compose import SQL
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +98,12 @@ def load_previous(sql_fn: SqlFn, table: str, dataset_id: str) -> Optional[dict]:
         "taken_at_utc STRING, snapshot STRING) COMMENT 'Power BI semantic snapshots (Kasal UCMV drift monitor)'"
     )
     res = sql_fn(
-        f"SELECT snapshot FROM {table} WHERE dataset_id = {_sql_str_literal(dataset_id)} "
-        "ORDER BY taken_at_utc DESC LIMIT 1"
+        SQL(
+            "SELECT snapshot FROM {table} WHERE dataset_id = {dataset} "
+            "ORDER BY taken_at_utc DESC LIMIT 1"
+        )
+        .format(table=SQL(table), dataset=SQL(_sql_str_literal(dataset_id)))
+        .render("databricks")
     )
     if not res.get("success"):
         raise RuntimeError(res.get("error") or "reading the snapshot table failed")
@@ -113,8 +118,15 @@ def store(
     sql_fn: SqlFn, table: str, dataset_id: str, report_id: str, snapshot: dict
 ) -> Optional[str]:
     res = sql_fn(
-        f"INSERT INTO {table} VALUES ({_sql_str_literal(dataset_id)}, {_sql_str_literal(report_id)}, "
-        f"{_sql_str_literal(snapshot.get('taken_at_utc', ''))}, {_sql_str_literal(json.dumps(snapshot))})"
+        SQL("INSERT INTO {table} VALUES ({dataset}, {report}, {taken}, {snapshot})")
+        .format(
+            table=SQL(table),
+            dataset=SQL(_sql_str_literal(dataset_id)),
+            report=SQL(_sql_str_literal(report_id)),
+            taken=SQL(_sql_str_literal(snapshot.get("taken_at_utc", ""))),
+            snapshot=SQL(_sql_str_literal(json.dumps(snapshot))),
+        )
+        .render("databricks")
     )
     return None if res.get("success") else str(res.get("error") or "insert failed")
 

@@ -27,6 +27,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Protocol
 
+from src.utils.sql_compose import SQL
+
 from .data_classes import MetricViewSpec
 
 FACT = "{{kasal:fact}}"
@@ -90,6 +92,12 @@ def wrap_fact_source(
     spec.source_filter = ""
 
 
+def select_all_from(source: str) -> str:
+    """``SELECT * FROM <source>``: ``source`` is a table or view name Kasal bound (already
+    quoted where it has to be, as ``uc_yaml_name`` / the source layer wrote it)."""
+    return SQL("SELECT * FROM {source}").format(source=SQL(source)).render("databricks")
+
+
 def _as_table(source: str) -> str:
     """A join's source where a table goes: a name as it is, a query in parentheses."""
     return source if _PLAIN_NAME.match(source.strip()) else f"({source})"
@@ -110,7 +118,7 @@ def render(
         if key.startswith(_JOIN_PART):
             return _as_table(join_sources.get(key[len(_JOIN_PART) :], raw))
         view = views.get(key)
-        return f"SELECT * FROM {view}" if view else raw
+        return select_all_from(view) if view else raw
 
-    text = spec.source_template.replace(FACT, f"SELECT * FROM {fact_view}")
+    text = spec.source_template.replace(FACT, select_all_from(fact_view))
     return _TOKEN.sub(fill, text)

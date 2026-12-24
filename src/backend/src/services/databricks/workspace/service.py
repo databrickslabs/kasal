@@ -451,10 +451,10 @@ class DatabricksService:
                         "message": f"Databricks configuration is missing {field}",
                     }
 
-            # All required fields are set, using unified authentication (OBO→PAT→SPN)
+            # All required fields are set, using unified authentication (OBO→SPN→PAT)
             return {
                 "personal_token_required": False,
-                "message": "Databricks is configured with unified authentication (OBO→PAT→SPN)",
+                "message": "Databricks is configured with unified authentication (OBO→SPN→PAT)",
             }
         except Exception as e:
             logger.error(f"Error checking personal token requirement: {e}")
@@ -467,7 +467,7 @@ class DatabricksService:
     ) -> Tuple[Dict[str, str], str]:
         """Public entrypoint other domains use to borrow this service's auth.
 
-        Returns ``(auth_headers, workspace_url)`` from the same OBO→PAT→SPN chain
+        Returns ``(auth_headers, workspace_url)`` from the same OBO→SPN→PAT chain
         and host resolution the listing calls use. The skills↔UC sync
         (``services/skills/uc_sync``) needs both to call the UC Skills + Files
         APIs, and reaching them through the databricks service — rather than

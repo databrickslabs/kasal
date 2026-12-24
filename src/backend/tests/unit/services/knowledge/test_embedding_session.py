@@ -135,6 +135,36 @@ class TestEnsureLakebaseDocTable:
         assert "ADD COLUMN IF NOT EXISTS group_id" in executed
 
     @pytest.mark.asyncio
+    async def test_missing_columns_share_one_alter_and_indexes_one_block(self):
+        """One ALTER TABLE carries every missing column; one DO block holds the
+        four indexes. Round trips: probe + ALTER + DO, not one per action."""
+        session = self._session(["id", "source", "title", "content"])
+        await ensure_lakebase_doc_table(session)
+        statements = [str(c.args[0]) for c in session.execute.call_args_list]
+        alters = [s for s in statements if s.startswith("ALTER TABLE")]
+        assert len(alters) == 1
+        assert alters[0] == (
+            "ALTER TABLE knowledge_embeddings "
+            "ADD COLUMN IF NOT EXISTS embedding vector(1024), "
+            "ADD COLUMN IF NOT EXISTS group_id VARCHAR(100), "
+            "ADD COLUMN IF NOT EXISTS file_path VARCHAR, "
+            "ADD COLUMN IF NOT EXISTS created_by VARCHAR(255)"
+        )
+        blocks = [s for s in statements if s.startswith("DO $$")]
+        assert len(blocks) == 1
+        assert blocks[0].count("CREATE INDEX IF NOT EXISTS") == 4
+        assert session.execute.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_alter_names_only_the_missing_columns(self):
+        session = self._session(["id", "source", "title", "content", "group_id"])
+        await ensure_lakebase_doc_table(session)
+        statements = [str(c.args[0]) for c in session.execute.call_args_list]
+        (alter,) = [s for s in statements if s.startswith("ALTER TABLE")]
+        assert "group_id" not in alter
+        assert alter.count("ADD COLUMN IF NOT EXISTS") == 3
+
+    @pytest.mark.asyncio
     async def test_raises_clear_error_when_not_owner(self):
         session = MagicMock()
         select_result = MagicMock()

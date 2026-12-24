@@ -373,7 +373,7 @@ Where its callers went, in case you are following an old example:
 
 ## Authentication store: how utils reads the database, and what fails closed
 
-The Databricks auth chain (`utils/databricks_auth.py`: OBO, then PAT, then SPN; and
+The Databricks auth chain (`utils/databricks_auth.py`: OBO, then SPN, then PAT; and
 `utils/user_context.py`: group membership) needs three reads from the database: the
 workspace configuration, one group's PAT, and a user's group memberships. `utils` is
 the bottom layer and may not import `db` or `services`, so those reads go through a

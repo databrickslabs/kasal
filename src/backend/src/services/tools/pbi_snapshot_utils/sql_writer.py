@@ -30,6 +30,7 @@ from src.services.tools.pbi_snapshot_utils.type_map import (
     qualified_name,
     quote_identifier,
 )
+from src.utils.sql_compose import SQL
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +58,16 @@ def _text(value: object) -> str:
 
 async def target_state(run_sql: SqlRunFn, catalog: str, schema: str, table: str) -> str:
     """``absent``, ``ours`` (carries the marker), or raises ``SnapshotRefused``."""
-    info = (
-        f"SELECT table_type FROM {quote_identifier(catalog)}.information_schema.tables "
-        f"WHERE table_schema = {_sql_str_literal(schema)} "
-        f"AND table_name = {_sql_str_literal(table)}"
+    info = SQL(
+        "SELECT table_type FROM {catalog}.information_schema.tables "
+        "WHERE table_schema = {schema} "
+        "AND table_name = {table_name}"
+    ).format(
+        catalog=SQL(quote_identifier(catalog)),
+        schema=SQL(_sql_str_literal(schema)),
+        table_name=SQL(_sql_str_literal(table)),
     )
-    found = await run_sql(info)
+    found = await run_sql(info.render("databricks"))
     if not found:
         return ABSENT
     if _text(found[0][0]).upper() not in _TABLE_TYPES:
@@ -126,19 +131,31 @@ async def write_snapshot(
     try:
         for statement in _insert_statements(stage, columns, literal_rows):
             await run_sql(statement)
-        counted = await run_sql(f"SELECT COUNT(*) FROM {stage}")
+        counted = await run_sql(
+            SQL("SELECT COUNT(*) FROM {stage}")
+            .format(stage=SQL(stage))
+            .render("databricks")
+        )
         written = int(_text(counted[0][0])) if counted else -1
         if written != expected_rows:
             raise SnapshotRefused(
                 f"the staged copy has {written} rows, {expected_rows} were read"
             )
-        await run_sql(
-            f"CREATE OR REPLACE TABLE {target} "
-            f"COMMENT {_sql_str_literal(comment)} "
-            f"TBLPROPERTIES ('{MARKER_KEY}' = 'true', "
-            f"'{TAKEN_AT_KEY}' = {_sql_str_literal(taken_at)}) "
-            f"AS SELECT * FROM {stage}"
+        replace_target = SQL(
+            "CREATE OR REPLACE TABLE {target} "
+            "COMMENT {comment} "
+            "TBLPROPERTIES ('{marker}' = 'true', "
+            "'{taken_key}' = {taken_at}) "
+            "AS SELECT * FROM {stage}"
+        ).format(
+            target=SQL(target),
+            comment=SQL(_sql_str_literal(comment)),
+            marker=SQL(MARKER_KEY),
+            taken_key=SQL(TAKEN_AT_KEY),
+            taken_at=SQL(_sql_str_literal(taken_at)),
+            stage=SQL(stage),
         )
+        await run_sql(replace_target.render("databricks"))
     finally:
         # A failed drop must not hide the error that made the write fail.
         try:

@@ -6,6 +6,8 @@ import json
 import logging
 import re
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .constants import (
     RE_AGG_COL,
     RE_CALC_COL,
@@ -315,21 +317,6 @@ def _sql_database_navigation_fqn(m: str) -> str | None:
     return None
 
 
-def _quote_sql_ident(name: str) -> str:
-    """Backtick-quote a SQL identifier unless it's already a plain token.
-
-    ``extract_source_table`` returns the FQN un-quoted (existing callers use it
-    as a plain dotted config value, e.g. ``join_key_map[dim].source_table``),
-    but a catalog/schema/column name containing a space or other special
-    character (M's connector nav routinely surfaces these, e.g. a catalog
-    literally named ``Databricks Data Catalog``) is not valid unquoted SQL —
-    ``resolve_mquery_to_sql`` must quote it before it lands in a FROM/SELECT.
-    """
-    if re.fullmatch(r"[A-Za-z_]\w*", name):
-        return name
-    return "`" + name.replace("`", "``") + "`"
-
-
 def resolve_mquery_to_sql(mquery: str) -> str | None:
     """Deterministically compile an *extractable* M source into a compact SQL
     string — ``SELECT col, col2 AS alias, ... FROM catalog.schema.table`` —
@@ -368,8 +355,12 @@ def _compile_steps(source_m: str, steps: list[MStep]) -> str | None:
     select_clause = build_select_clause(steps)
     if not fqn or select_clause is None:
         return None
-    fqn_quoted = ".".join(_quote_sql_ident(p) for p in fqn.split("."))
-    return f"SELECT {select_clause} FROM {fqn_quoted}"  # columns and FQN parts all back-quoted — nosemgrep: tmp.databricks.sql-injection.fstring-select
+    # The FQN is one dotted name from the M source: each part is quoted on its own.
+    return (
+        SQL("SELECT {columns} FROM {table}")
+        .format(columns=SQL(select_clause), table=Identifier(*fqn.split(".")))
+        .render("databricks")
+    )
 
 
 def _resolve_through_reference(

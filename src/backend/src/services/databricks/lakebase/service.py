@@ -10,6 +10,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional, cast
 
+from src.services.databricks.lakebase.table_counts import count_table_rows
+
 # Migration timeout constants
 TABLE_MIGRATION_TIMEOUT_SECONDS = 1800
 STATEMENT_TIMEOUT_MS = 1_800_000
@@ -60,7 +62,6 @@ from src.services.databricks.lakebase.installation_guard import (  # noqa: E402
 )
 from src.services.databricks.lakebase.migration import (  # noqa: E402
     LakebaseMigrationService,
-    _validate_identifier,
 )
 from src.services.databricks.lakebase.permission import (  # noqa: E402
     LakebasePermissionService,
@@ -1645,25 +1646,7 @@ class LakebaseService(BaseService):
                     tables = result.fetchall()
 
                     # Get row count for each table
-                    for schema, table in tables:
-                        try:
-                            safe_schema = _validate_identifier(schema, "schema name")
-                            safe_table = _validate_identifier(table, "table name")
-                            count_sql = f"SELECT COUNT(*) FROM {safe_schema}.{safe_table}"  # schema/table validated above — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                            count_result = await conn.execute(text(count_sql))
-                            count = count_result.scalar()
-                            tables_info.append(
-                                {"schema": schema, "table": table, "row_count": count}
-                            )
-                        except Exception as e:
-                            tables_info.append(
-                                {
-                                    "schema": schema,
-                                    "table": table,
-                                    "row_count": -1,
-                                    "error": str(e),
-                                }
-                            )
+                    tables_info.extend(await count_table_rows(conn, tables))
 
                     # The alembic and Kasal-table checks read the listing above:
                     # it already names every public table.

@@ -29,6 +29,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Static part of the Genie prompt (plain text: its SQL examples are never executed here).
+_GENIE_PROMPT_TAIL = """Please generate a Genie Space configuration JSON with these exact keys:
+
+{
+  "text_instructions": "<A comprehensive paragraph (200-400 words) describing what data this Genie Space contains, key metrics available, business context, and guidance on how to query it. Mention key dimension and measure names. Explain what the MEASURE() function does in queries.>",
+
+  "sample_questions": "<10-15 natural language questions a business user might ask, one per line. Make them specific to the actual measures and dimensions available. Examples: 'What was the total production output by plant last quarter?' or 'Which workcenter has the highest SLE efficiency?'>",
+
+  "example_sqls_json": "<JSON array of 5-8 example SQL queries using MEASURE() syntax. Each entry: {\"question\": \"...\", \"sql\": \"SELECT dim1, MEASURE(measure_name) FROM view_name GROUP BY dim1\"}. Use the actual view names and real measure/dimension names. All measures MUST use MEASURE() function.>"
+}
+
+Rules:
+- Use ONLY the metric view names, measure names, and dimension names from the definitions above
+- SQL queries must use MEASURE() syntax: SELECT dimension, MEASURE(measure_name) FROM catalog.schema.view GROUP BY dimension
+- Make sample questions business-friendly, not technical
+- Return ONLY the JSON object, no markdown, no extra text
+"""
+
 
 class UCMVGenieConfigGeneratorSchema(BaseModel):
     """Input schema."""
@@ -99,7 +117,7 @@ class UCMVGenieConfigGeneratorTool(BaseTool):
     def _authenticate(
         self, host_override: Optional[str] = None
     ) -> Optional["AuthContext"]:
-        """Obtain an AuthContext synchronously (OBO → PAT → SPN).
+        """Obtain an AuthContext synchronously (OBO → SPN → PAT).
 
         ``host_override`` (the ``databricks_host`` input) may only re-spell the
         credential's own workspace; any other host is refused (audit N1/F3a).
@@ -221,26 +239,11 @@ class UCMVGenieConfigGeneratorTool(BaseTool):
             if s["measures"]:
                 mv_text += "Measures:\n" + "\n".join(s["measures"][:10]) + "\n"
 
-        return f"""I have the following UC Metric Views deployed as a Genie Space called "{space_title}":
-
-{mv_text}
-
-Please generate a Genie Space configuration JSON with these exact keys:
-
-{{
-  "text_instructions": "<A comprehensive paragraph (200-400 words) describing what data this Genie Space contains, key metrics available, business context, and guidance on how to query it. Mention key dimension and measure names. Explain what the MEASURE() function does in queries.>",
-
-  "sample_questions": "<10-15 natural language questions a business user might ask, one per line. Make them specific to the actual measures and dimensions available. Examples: 'What was the total production output by plant last quarter?' or 'Which workcenter has the highest SLE efficiency?'>",
-
-  "example_sqls_json": "<JSON array of 5-8 example SQL queries using MEASURE() syntax. Each entry: {{\"question\": \"...\", \"sql\": \"SELECT dim1, MEASURE(measure_name) FROM view_name GROUP BY dim1\"}}. Use the actual view names and real measure/dimension names. All measures MUST use MEASURE() function.>"
-}}
-
-Rules:
-- Use ONLY the metric view names, measure names, and dimension names from the definitions above
-- SQL queries must use MEASURE() syntax: SELECT dimension, MEASURE(measure_name) FROM catalog.schema.view GROUP BY dimension
-- Make sample questions business-friendly, not technical
-- Return ONLY the JSON object, no markdown, no extra text
-"""
+        head = (
+            f'I have the following UC Metric Views deployed as a Genie Space called "{space_title}":\n\n'
+            f"{mv_text}\n\n"
+        )
+        return head + _GENIE_PROMPT_TAIL
 
     def _parse_llm_response(self, response_text: str) -> dict:
         """Extract JSON from LLM response."""

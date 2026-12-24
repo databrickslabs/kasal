@@ -78,3 +78,13 @@ class TestCheckViewMeasures:
     def test_no_timing_fields_without_timing_flag(self):
         report = check_view_measures(lambda sql: _ok(), VIEW, ["a"])
         assert "seconds" not in report["per_measure"]["a"]
+
+
+class TestMeasureStatementQuoting:
+    def test_a_hostile_measure_and_dimension_name_stay_one_quoted_identifier(self):
+        statement = measure_statement(VIEW, "x`; DROP TABLE t; --", "my region")
+        assert statement == (
+            "SELECT COUNT(*) FROM (SELECT `my region`, "
+            "MEASURE(`x``; DROP TABLE t; --`) AS m "
+            f"FROM {VIEW} GROUP BY `my region`)"
+        )

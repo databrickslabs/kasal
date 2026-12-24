@@ -74,6 +74,24 @@ class TestTheAdaptersAreShipped:
         pyproject = (crewai_app_bundle / "pyproject.toml").read_text()
         assert "crewai==" in pyproject
 
+    def test_the_pin_is_the_platforms_pin(self, crewai_app_bundle):
+        """The bundle must run the CrewAI the platform runs and tests: the pin
+        in the exported pyproject equals the one in src/backend/pyproject.toml.
+        (It had drifted to 1.15.16 while the platform ran 1.15.30.)"""
+        import tomllib
+        from pathlib import Path
+
+        from src.services.export import databricks_app_exporter
+
+        backend = Path(databricks_app_exporter.__file__).resolve().parents[3]
+        deps = tomllib.loads((backend / "pyproject.toml").read_text())["project"][
+            "dependencies"
+        ]
+        platform = [d.split("==", 1)[1] for d in deps if d.startswith("crewai==")]
+        assert platform == [databricks_app_exporter._CREWAI_PIN]
+        bundle = (crewai_app_bundle / "pyproject.toml").read_text()
+        assert f'"crewai=={platform[0]}"' in bundle
+
 
 class TestItActuallyBuilds:
     def test_an_agent_is_built_from_the_apps_own_kwargs(

@@ -41,6 +41,8 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .dax_condition_sql import _sql_str_literal
 from .join_columns import _ALIAS, _PLAIN, _SELECT, _split_top_level, final_select
 from .m_native_sql import (
@@ -675,10 +677,20 @@ def _unpivot(
     kept = tuple(
         c for c in src.columns if c.lower() not in {u.lower() for u in unpivoted}
     )
-    cols = ", ".join(quote(c) for c in unpivoted)
+    cols = SQL(", ").join(Identifier(c, quote=True) for c in unpivoted)
     sql = (
-        f"SELECT * FROM (\n{src.sql}\n) AS {ctx.alias()}\n"
-        f"UNPIVOT EXCLUDE NULLS ({quote(value)} FOR {quote(attr)} IN ({cols}))"
+        SQL(
+            "SELECT * FROM (\n{source}\n) AS {alias}\n"
+            "UNPIVOT EXCLUDE NULLS ({value} FOR {attr} IN ({cols}))"
+        )
+        .format(
+            source=SQL(src.sql),
+            alias=Identifier(ctx.alias()),
+            value=Identifier(value, quote=True),
+            attr=Identifier(attr, quote=True),
+            cols=cols,
+        )
+        .render("databricks")
     )
     return Relation(sql, kept + (attr, value))
 

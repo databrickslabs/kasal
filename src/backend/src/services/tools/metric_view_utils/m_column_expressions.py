@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import re
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .dax_condition_sql import _sql_str_literal
 
 _TOKEN = re.compile(
@@ -176,12 +178,16 @@ def keep_one_row_per_key(sql: str, keys: list[str]) -> str:
     """``Table.Distinct(t, {keys})``: one row per key. Power BI keeps the first row in
     source order, which a query does not define either, so any one row is as faithful;
     what matters for a dimension is that a join cannot fan out."""
-    key_list = ", ".join(keys)
+    key_list = SQL(", ").join(Identifier(key) for key in keys)
     return (
-        "SELECT * EXCEPT (_kasal_rn)\nFROM (\n"
-        f"  SELECT *, ROW_NUMBER() OVER (PARTITION BY {key_list} ORDER BY {key_list}) AS _kasal_rn\n"
-        f"  FROM (\n{sql}\n  ) _kasal_keyed\n) _kasal_dedup\nWHERE _kasal_rn = 1"
-    )  # keys are plain identifiers (regex above) — nosemgrep: tmp.databricks.sql-injection.fstring-select
+        SQL(
+            "SELECT * EXCEPT (_kasal_rn)\nFROM (\n"
+            "  SELECT *, ROW_NUMBER() OVER (PARTITION BY {keys} ORDER BY {keys}) AS _kasal_rn\n"
+            "  FROM (\n{sql}\n  ) _kasal_keyed\n) _kasal_dedup\nWHERE _kasal_rn = 1"
+        )
+        .format(keys=key_list, sql=SQL(sql))
+        .render("databricks")
+    )
 
 
 def sql_ident(name: str) -> str:

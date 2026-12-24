@@ -659,18 +659,18 @@ class TestMigrateExistingData:
 
 class TestValidateIdentifierInLakebaseService:
     def test_valid_identifier(self):
-        from src.services.databricks.lakebase.service import _validate_identifier
+        from src.services.databricks.lakebase.migration import _validate_identifier
 
         assert _validate_identifier("kasal") == "kasal"
 
     def test_invalid_identifier_raises(self):
-        from src.services.databricks.lakebase.service import _validate_identifier
+        from src.services.databricks.lakebase.migration import _validate_identifier
 
         with pytest.raises(ValueError):
             _validate_identifier("drop; table")
 
     def test_empty_identifier_raises(self):
-        from src.services.databricks.lakebase.service import _validate_identifier
+        from src.services.databricks.lakebase.migration import _validate_identifier
 
         with pytest.raises(ValueError):
             _validate_identifier("")

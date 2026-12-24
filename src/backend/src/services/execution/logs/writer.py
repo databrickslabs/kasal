@@ -25,6 +25,9 @@ logger = LoggerManager.get_instance().system
 # Singleton instance of the logs writer task
 _logs_writer_task: Optional[asyncio.Task] = None
 
+# How long stop_logs_writer waits for the writer's last write before cancelling it.
+LOGS_WRITER_STOP_SECONDS = 5.0
+
 
 class ExecutionLogsService:
     """
@@ -427,12 +430,11 @@ async def start_logs_writer(shutdown_event: asyncio.Event) -> asyncio.Task:
     return _logs_writer_task
 
 
-async def stop_logs_writer(timeout: float = 5.0) -> bool:
+async def stop_logs_writer() -> bool:
     """
     Stop the logs writer task.
 
-    Args:
-        timeout: Maximum time to wait for the task to stop
+    Waits up to ``LOGS_WRITER_STOP_SECONDS`` for the writer's last write, then cancels it.
 
     Returns:
         True if stopped successfully, False otherwise
@@ -459,7 +461,8 @@ async def stop_logs_writer(timeout: float = 5.0) -> bool:
             )
 
         # Wait for task to complete
-        await asyncio.wait_for(_logs_writer_task, timeout=timeout)
+        async with asyncio.timeout(LOGS_WRITER_STOP_SECONDS):
+            await _logs_writer_task
         logger.info("[stop_logs_writer] Logs writer task stopped gracefully.")
         _logs_writer_task = None
         return True

@@ -9,6 +9,7 @@ stays backend-agnostic.
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.utils.memory_paths import local_memory_store_dir
+from src.utils.sql_compose import SQL, Identifier
 
 from .dependencies import logger
 
@@ -56,20 +57,25 @@ async def _browse_lakebase_records(
         where.append("metadata->>'scope' LIKE :scope_prefix")
         params["scope_prefix"] = f"{scope}%"
 
-    where_clause = " AND ".join(where)
+    where_clause = SQL(" AND ").join(SQL(clause) for clause in where)
+    table = Identifier(table_name, quote=False)
     async with get_lakebase_session(
         instance_name=instance_name, group_id=group_id
     ) as session:
         count_sql = text(
-            f"SELECT COUNT(*) FROM {table_name} WHERE {where_clause}"  # table name validated above, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-select, tmp.databricks.sql-injection.fstring-where
+            SQL("SELECT COUNT(*) FROM {table} WHERE {where}")
+            .format(table=table, where=where_clause)
+            .render("postgresql")
         )
         total = int((await session.execute(count_sql, params)).scalar() or 0)
         sql = text(
-            f"SELECT id, content, metadata, created_at, updated_at, agent, score "
-            f"FROM {table_name} "
-            f"WHERE {where_clause} "  # fixed fragments, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
-            f"ORDER BY created_at DESC "
-            f"LIMIT :limit OFFSET :offset"
+            SQL(
+                "SELECT id, content, metadata, created_at, updated_at, agent, score "
+                "FROM {table} WHERE {where} ORDER BY created_at DESC "
+                "LIMIT :limit OFFSET :offset"
+            )
+            .format(table=table, where=where_clause)
+            .render("postgresql")
         )
         result = await session.execute(sql, params)
         records: List[Dict[str, Any]] = []
@@ -271,7 +277,12 @@ async def _delete_lakebase_records(
         instance_name=instance_name, group_id=group_id
     ) as session:
         sql = text(
-            f"DELETE FROM {table_name} WHERE {' AND '.join(where)}"  # table name validated above, values bound — nosemgrep: tmp.databricks.sql-injection.fstring-where
+            SQL("DELETE FROM {table} WHERE {where}")
+            .format(
+                table=Identifier(table_name, quote=False),
+                where=SQL(" AND ").join(SQL(clause) for clause in where),
+            )
+            .render("postgresql")
         )
         result = await session.execute(sql, params)
         return int(getattr(result, "rowcount", 0) or 0)

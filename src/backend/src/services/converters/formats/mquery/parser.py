@@ -14,6 +14,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.utils.sql_compose import SQL, Composable, Identifier, Literal
+
 from .models import ExpressionType, MQueryExpression, PowerBITable
 
 logger = logging.getLogger(__name__)
@@ -377,26 +379,35 @@ class TableFromRowsConverter:
         # Sanitize table name
         safe_table_name = re.sub(r"[^a-zA-Z0-9_]", "_", table_name.lower())
 
-        # Build VALUES clause
+        # Build VALUES clause: one literal per cell (NULL for blanks; quotes and
+        # backslashes escaped; a NUL cannot be written into SQL, so it is dropped).
         values_rows = []
         for row in rows:
-            # Quote string values, handle NULLs
-            formatted_values = []
+            formatted_values: list[Composable] = []
             for val in row:
                 if val is None or val.lower() == "null":
-                    formatted_values.append("NULL")
+                    formatted_values.append(Literal(None))
                 else:
-                    # Escape single quotes in values
-                    escaped_val = val.replace("'", "''")
-                    formatted_values.append(f"'{escaped_val}'")
-            values_rows.append(f"  ({', '.join(formatted_values)})")
+                    formatted_values.append(Literal(val.replace("\x00", "")))
+            values_rows.append(SQL("  (") + SQL(", ").join(formatted_values) + SQL(")"))
 
         # Build the SQL - join rows with comma and newline
-        values_str = ",\n".join(values_rows)
-        sql = f"""CREATE OR REPLACE VIEW {self.target_catalog}.{self.target_schema}.{safe_table_name} AS
-SELECT * FROM VALUES
-{values_str}
-AS t({', '.join(column_names)});"""
+        sql = (
+            SQL(
+                "CREATE OR REPLACE VIEW {view} AS\n"
+                "SELECT * FROM VALUES\n"
+                "{values}\n"
+                "AS t({columns});"
+            )
+            .format(
+                view=Identifier(
+                    self.target_catalog, self.target_schema, safe_table_name
+                ),
+                values=SQL(",\n").join(values_rows),
+                columns=SQL(", ").join(Identifier(name) for name in column_names),
+            )
+            .render("databricks")
+        )
 
         logger.info(
             f"[TableFromRows] Generated SQL for {table_name}: {len(rows)} rows, {len(columns)} columns"

@@ -413,7 +413,7 @@ def test_build_mcp_configs_threads_obo_token():
 
 
 def test_build_mcp_configs_omits_token_when_absent():
-    """No OBO token → user_token is omitted so PAT/SPN service auth still applies."""
+    """No OBO token → user_token is omitted so SPN/PAT service auth still applies."""
     mcp_config, call_config = LightAgentService._build_mcp_configs(
         {"role": "Assistant"}, "grp-1", None
     )

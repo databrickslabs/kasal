@@ -16,6 +16,7 @@ Two things are deliberately NOT abstracted away:
   property of the crew, not of the protocol.
 """
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlparse
@@ -150,12 +151,13 @@ async def _request(
     api_key: Optional[str] = None,
     token: Optional[str] = None,
     json_body: Optional[Dict[str, Any]] = None,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     """One SSRF-checked request to a remote agent.
 
     The check runs per request, not once at configuration time: DNS can change
-    between the two, which is exactly what rebinding is.
+    between the two, which is exactly what rebinding is. The HTTP client's own
+    per-operation timeout is ``REQUEST_TIMEOUT_SECONDS``; a caller that needs a
+    tighter whole-call deadline bounds the await itself.
     """
     try:
         await assert_safe_outbound_url(url)
@@ -164,7 +166,7 @@ async def _request(
 
     try:
         async with httpx.AsyncClient(
-            timeout=timeout,
+            timeout=REQUEST_TIMEOUT_SECONDS,
             follow_redirects=False,
             transport=PublicHTTPTransport(),
             trust_env=False,
@@ -195,14 +197,19 @@ async def _request(
 async def fetch_card(
     url: str, *, api_key: Optional[str] = None, token: Optional[str] = None
 ) -> Dict[str, Any]:
-    """The remote's Agent Card."""
-    return await _request(
-        "GET",
-        card_url_for(url),
-        api_key=api_key,
-        token=token,
-        timeout=CARD_TIMEOUT_SECONDS,
-    )
+    """The remote's Agent Card, within ``CARD_TIMEOUT_SECONDS``."""
+    try:
+        async with asyncio.timeout(CARD_TIMEOUT_SECONDS):
+            return await _request(
+                "GET",
+                card_url_for(url),
+                api_key=api_key,
+                token=token,
+            )
+    except TimeoutError as exc:
+        raise RemoteAgentError(
+            f"Could not reach {url}: no answer within {CARD_TIMEOUT_SECONDS}s"
+        ) from exc
 
 
 def skills_of(card: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -236,7 +243,6 @@ async def send_message(
     task_id: Optional[str] = None,
     api_key: Optional[str] = None,
     token: Optional[str] = None,
-    timeout: float = REQUEST_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
     """Start a remote task, or answer one that is waiting on input."""
     body: Dict[str, Any] = {
@@ -252,7 +258,6 @@ async def send_message(
         api_key=api_key,
         token=token,
         json_body=body,
-        timeout=timeout,
     )
 
 

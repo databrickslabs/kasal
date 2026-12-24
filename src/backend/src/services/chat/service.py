@@ -25,6 +25,7 @@ from src.core.logger import LoggerManager
 from src.models.execution_status import ExecutionStatus
 from src.services.chat.llm_trace_text import messages_text
 from src.services.chat.run_trace_writer import RunTraceWriter as _RunTraceWriter
+from src.services.chat.run_trace_writer import await_pending_persists
 from src.services.execution.config.auto_model import link_run_row
 from src.services.execution.finalization import (
     ExecutionOutcome,
@@ -273,33 +274,6 @@ class LightAgentService:
             # Per-run trace writer: one private session for all of this run's
             # trace writes, serialized internally (see _RunTraceWriter).
             _trace_writer = _RunTraceWriter()
-
-            async def _flush_and_close_traces(timeout: float) -> None:
-                """Await pending persists (bounded), then release the session."""
-                if _pending_trace_futures:
-                    logger.info(
-                        f"[light_agent] flushing {len(_pending_trace_futures)} pending "
-                        f"trace write(s) for {execution_id}"
-                    )
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.gather(
-                                *(
-                                    asyncio.wrap_future(f)
-                                    for f in _pending_trace_futures
-                                ),
-                                return_exceptions=True,
-                            ),
-                            timeout=timeout,
-                        )
-                    except asyncio.TimeoutError:
-                        _system_log.warning(
-                            f"[light_agent] trace flush timed out for {execution_id}; "
-                            "some traces may be written after completion"
-                        )
-                # Bounded for the same reason as the flush: the status write
-                # comes next, and nothing in between may wait forever.
-                await _trace_writer.close(timeout=5)
 
             def _schedule_trace(trace_data: Dict[str, Any]) -> None:
                 if _main_loop is None:
@@ -1315,7 +1289,15 @@ class LightAgentService:
             # land, instead of racing the request teardown — then release the
             # run's private trace session. Bounded so a slow/hung write never
             # wedges completion.
-            await _flush_and_close_traces(timeout=10)
+            try:
+                async with asyncio.timeout(10):
+                    await await_pending_persists(_pending_trace_futures, execution_id)
+            except TimeoutError:
+                _system_log.warning(
+                    f"[light_agent] trace flush timed out for {execution_id}; "
+                    "some traces may be written after completion"
+                )
+            await _trace_writer.close()
 
             terminal_status = "FAILED" if budget_exhausted else "COMPLETED"
             outcome = await persist_execution_outcome(
@@ -1348,7 +1330,17 @@ class LightAgentService:
             # Flush + release the run's private trace session. Guarded: the
             # failure may predate the persister closures being defined.
             try:
-                await _flush_and_close_traces(timeout=5)
+                try:
+                    async with asyncio.timeout(5):
+                        await await_pending_persists(
+                            _pending_trace_futures, execution_id
+                        )
+                except TimeoutError:
+                    _system_log.warning(
+                        f"[light_agent] trace flush timed out for {execution_id}; "
+                        "some traces may be written after completion"
+                    )
+                await _trace_writer.close()
             except NameError:
                 pass
             except Exception as flush_err:  # noqa: BLE001

@@ -112,7 +112,7 @@ async def run_flow_in_process(
             )
         else:
             logger.info(
-                "[run_flow_in_process] No user_token - subprocess will use PAT or SPN fallback"
+                "[run_flow_in_process] No user_token - subprocess will use the SPN, or a PAT when no SPN is configured"
             )
 
         # CRITICAL: Ensure group_id is in config for PAT authentication fallback

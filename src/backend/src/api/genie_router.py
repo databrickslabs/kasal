@@ -172,12 +172,7 @@ async def execute_genie_query(
     service = GenieService(auth_config)
 
     # Execute query through service layer
-    response = await service.execute_query(
-        space_id=execution_request.space_id,
-        question=execution_request.question,
-        conversation_id=execution_request.conversation_id,
-        timeout=execution_request.timeout or 120,
-    )
+    response = await service.execute_query(execution_request)
 
     return response
 

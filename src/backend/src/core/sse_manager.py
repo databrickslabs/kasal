@@ -410,7 +410,6 @@ sse_manager = SSEConnectionManager()
 
 async def event_stream_generator(
     job_id: str,
-    timeout: int = 3600,
     heartbeat_interval: Optional[int] = None,
     last_event_id: Optional[int] = None,
     group_ids: Optional[Iterable[str]] = None,
@@ -418,9 +417,11 @@ async def event_stream_generator(
     """
     Generator function for SSE event streams.
 
+    The stream never ends on its own at a deadline: wrap it in
+    :func:`bounded_event_stream` to give it a lifetime.
+
     Args:
         job_id: The job ID to stream events for
-        timeout: Maximum time to keep connection alive (seconds)
         heartbeat_interval: Interval for sending keepalive comments (seconds).
             Heartbeats are SSE comment frames (``: keepalive ...``) emitted
             only when no real event has flowed for the interval, so a proxy
@@ -437,7 +438,7 @@ async def event_stream_generator(
         heartbeat_interval = DEFAULT_HEARTBEAT_SECONDS
     queue = sse_manager.create_event_queue(job_id, group_ids=group_ids)
     logger.info(
-        f"[SSE_STREAM] Generator started | job={job_id} | timeout={timeout}s | "
+        f"[SSE_STREAM] Generator started | job={job_id} | "
         f"heartbeat={heartbeat_interval}s | last_event_id={last_event_id}"
     )
 
@@ -498,13 +499,7 @@ async def event_stream_generator(
 
         while True:
             loop_count += 1
-            # Check timeout
             elapsed = (datetime.now() - start_time).total_seconds()
-            if elapsed > timeout:
-                logger.info(
-                    f"[SSE_STREAM] Stream timeout | job={job_id} | elapsed={elapsed:.0f}s"
-                )
-                break
 
             # Send keep-alive comment if the stream has been idle too long.
             # SSE comment lines (": ...") are ignored by EventSource clients,
@@ -523,7 +518,7 @@ async def event_stream_generator(
 
             try:
                 # Wait for an event, but never past the next heartbeat due time
-                # (capped at 5s so the outer timeout check stays responsive).
+                # (capped at 5s so a finished job is noticed promptly).
                 wait_s = min(5.0, max(0.25, heartbeat_interval - since_activity))
                 event = await asyncio.wait_for(queue.get(), timeout=wait_s)
                 logger.info(
@@ -559,3 +554,30 @@ async def event_stream_generator(
     finally:
         sse_manager.remove_event_queue(job_id, queue)
         logger.info(f"[SSE_STREAM] Stream cleanup done | job={job_id}")
+
+
+async def bounded_event_stream(
+    stream: AsyncGenerator[str, None], seconds: float
+) -> AsyncGenerator[str, None]:
+    """Yield ``stream`` for at most ``seconds``, then end it cleanly.
+
+    The deadline is entered around each step the stream takes, never around a
+    ``yield``: a cancel must land inside the stream's own awaits, not in the
+    response writer that is consuming this generator. A stream that is cancelled
+    at the deadline ends the way a finished job does.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + seconds
+    try:
+        while loop.time() < deadline:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    chunk = await stream.__anext__()
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                break
+            yield chunk
+        logger.info(f"[SSE_STREAM] Stream timeout | lifetime={seconds}s reached")
+    finally:
+        await stream.aclose()

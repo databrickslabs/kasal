@@ -68,6 +68,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 
+from src.utils.sql_compose import SQL, Identifier
+
 from . import window_specs
 from .calendar_row_offsets import guard_offset_windows
 from .data_classes import MetricViewSpec
@@ -290,13 +292,29 @@ def _calendar_join(spec: MetricViewSpec) -> tuple[dict | None, str, str, str]:
 
 
 def compose_source(body: str, fact_column: str, calendar: str, key: str) -> str:
-    """The source query: the fact rows, and one row per calendar key without a fact row."""
-    table = calendar if not any(c in calendar for c in " ()\n") else f"({calendar})"
+    """The source query: the fact rows, and one row per calendar key without a fact row.
+
+    ``fact_column`` and ``key`` are plain column names (``_ON`` matched them as ``\\w+``);
+    ``calendar`` is the ``uc_yaml_name`` of the join's source, or a subquery."""
+    table = SQL(
+        calendar if not any(c in calendar for c in " ()\n") else f"({calendar})"
+    )
     return (
-        f"SELECT _cr_f.*, COALESCE(_cr_f.{fact_column}, _cr_c._cr_key) AS {CALENDAR_KEY}\n"
-        f"FROM (SELECT _cr_b.*, 1 AS {FACT_ROW} FROM (\n{body}\n) _cr_b) _cr_f\n"
-        f"FULL OUTER JOIN (SELECT DISTINCT _cr_cs.{key} AS _cr_key FROM {table} _cr_cs) _cr_c\n"
-        f"  ON _cr_f.{fact_column} = _cr_c._cr_key"
+        SQL(
+            "SELECT _cr_f.*, COALESCE(_cr_f.{fact}, _cr_c._cr_key) AS {calendar_key}\n"
+            "FROM (SELECT _cr_b.*, 1 AS {fact_row} FROM (\n{body}\n) _cr_b) _cr_f\n"
+            "FULL OUTER JOIN (SELECT DISTINCT _cr_cs.{key} AS _cr_key FROM {table} _cr_cs) _cr_c\n"
+            "  ON _cr_f.{fact} = _cr_c._cr_key"
+        )
+        .format(
+            fact=Identifier(fact_column),
+            calendar_key=Identifier(CALENDAR_KEY),
+            fact_row=Identifier(FACT_ROW),
+            body=SQL(body),
+            key=Identifier(key),
+            table=table,
+        )
+        .render("databricks")
     )
 
 

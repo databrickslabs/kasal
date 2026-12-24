@@ -16,11 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.logger import LoggerManager
 from src.repositories.databricks_volume_repository import DatabricksVolumeRepository
 from src.utils.sql_backup_format import BackupFormatError, restore_statements
-from src.utils.sql_identifiers import (
-    SAFE_IDENTIFIER_RE,
-    quote_identifier,
-    validate_identifier,
-)
+from src.utils.sql_compose import SQL, Identifier
+from src.utils.sql_identifiers import SAFE_IDENTIFIER_RE, validate_identifier
 from src.utils.sqlite_backup_values import sqlite_row_values
 
 logger = LoggerManager.get_instance().system
@@ -29,6 +26,44 @@ logger = LoggerManager.get_instance().system
 async def _path_exists(path: str) -> bool:
     """``os.path.exists`` off the event loop."""
     return await asyncio.to_thread(os.path.exists, path)
+
+
+async def _public_column_rows(
+    session: AsyncSession,
+) -> Dict[str, List[Tuple[str, str, str]]]:
+    """``{table: [(column, data_type, is_nullable), ...]}`` for every public table.
+
+    One catalogue read for the whole schema, in column order, instead of one
+    query per table. Tables with no readable columns are absent from the map.
+    """
+    result = await session.execute(
+        text(
+            "SELECT table_name, column_name, data_type, is_nullable "
+            "FROM information_schema.columns "
+            "WHERE table_schema = 'public' "
+            "ORDER BY table_name, ordinal_position"
+        )
+    )
+    by_table: Dict[str, List[Tuple[str, str, str]]] = {}
+    for table_name, column, data_type, nullable in result.fetchall():
+        by_table.setdefault(table_name, []).append((column, data_type, nullable))
+    return by_table
+
+
+def _sqlite_insert(table: str, column_names: List[str]) -> str:
+    """``INSERT INTO <table> (<cols>) VALUES (?, ...)`` with bound placeholders.
+
+    The names must already be validated; the values are bound at execute time.
+    """
+    return (
+        SQL("INSERT INTO {t} ({cols}) VALUES ({vals})")
+        .format(
+            t=Identifier(table, quote=False),
+            cols=SQL(",").join(Identifier(col, quote=False) for col in column_names),
+            vals=SQL(",").join(SQL("?") for _ in column_names),
+        )
+        .render("sqlite")
+    )
 
 
 class DatabaseBackupRepository:
@@ -237,42 +272,38 @@ class DatabaseBackupRepository:
                 )
             )
             tables = [row[0] for row in result.fetchall()]
+            # Every table's columns in one catalogue read, not one per table.
+            columns_by_table = await _public_column_rows(db_session)
 
             total_rows = 0
 
             for table in tables:
                 # Validate table name from pg_tables (defense-in-depth)
                 self._validate_identifier(table, "table name")
+                name = Identifier(table, quote=False)
 
                 sql_content.append(f"-- Table: {table}")
                 sql_content.append("")
 
-                # Get table columns info for proper INSERT statements
-                col_result = await db_session.execute(
-                    text("""
-                        SELECT column_name, data_type
-                        FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                        AND table_name = :table_name
-                        ORDER BY ordinal_position
-                    """),
-                    {"table_name": table},
-                )
-                columns = [(row[0], row[1]) for row in col_result.fetchall()]
-                column_names = [col[0] for col in columns]
+                # Column names for the INSERT statements, from the bulk read above
+                column_names = [col for col, _, _ in columns_by_table.get(table, [])]
                 for col_name in column_names:
                     self._validate_identifier(col_name, "column name")
 
                 # Disable triggers and constraints for this table
-                sql_content.append(f"ALTER TABLE {table} DISABLE TRIGGER ALL;")
-                sql_content.append(f"DELETE FROM {table};")
+                sql_content.append(
+                    SQL("ALTER TABLE {t} DISABLE TRIGGER ALL;")
+                    .format(t=name)
+                    .render("postgresql")
+                )
+                sql_content.append(
+                    SQL("DELETE FROM {t};").format(t=name).render("postgresql")
+                )
                 sql_content.append("")
 
                 # Get table data (table name validated above)
                 result = await db_session.execute(
-                    text(
-                        f"SELECT * FROM {table}"  # table validated above — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                    )
+                    text(SQL("SELECT * FROM {t}").format(t=name).render("postgresql"))
                 )
                 rows = result.fetchall()
 
@@ -300,7 +331,18 @@ class DatabaseBackupRepository:
                                 escaped_value = str(value).replace("'", "''")
                                 values.append(f"'{escaped_value}'")
 
-                        insert_stmt = f"INSERT INTO {table} ({', '.join(column_names)}) VALUES ({', '.join(values)});"  # dump text; identifiers validated, values quote-doubled — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                        # Dump text: identifiers validated, values quote-doubled above.
+                        insert_stmt = (
+                            SQL("INSERT INTO {t} ({cols}) VALUES ({vals});")
+                            .format(
+                                t=name,
+                                cols=SQL(", ").join(
+                                    Identifier(col, quote=False) for col in column_names
+                                ),
+                                vals=SQL(", ").join(SQL(v) for v in values),
+                            )
+                            .render("postgresql")
+                        )
                         sql_content.append(insert_stmt)
 
                     total_rows += len(rows)
@@ -308,7 +350,11 @@ class DatabaseBackupRepository:
 
                 # Re-enable triggers
                 sql_content.append("")
-                sql_content.append(f"ALTER TABLE {table} ENABLE TRIGGER ALL;")
+                sql_content.append(
+                    SQL("ALTER TABLE {t} ENABLE TRIGGER ALL;")
+                    .format(t=name)
+                    .render("postgresql")
+                )
                 sql_content.append("")
 
             # Add footer
@@ -392,6 +438,8 @@ class DatabaseBackupRepository:
                 )
             )
             pg_tables = [row[0] for row in result.fetchall()]
+            # Every table's columns in one catalogue read, not one per table.
+            columns_by_table = await _public_column_rows(session)
 
             total_rows = 0
 
@@ -399,18 +447,7 @@ class DatabaseBackupRepository:
                 # Validate table name from pg_tables (defense-in-depth)
                 self._validate_identifier(table_name, "table name")
 
-                # Get table columns info (parameterized value query)
-                col_result = await session.execute(
-                    text("""
-                        SELECT column_name, data_type, is_nullable
-                        FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                        AND table_name = :table_name
-                        ORDER BY ordinal_position
-                    """),
-                    {"table_name": table_name},
-                )
-                columns = [(row[0], row[1], row[2]) for row in col_result.fetchall()]
+                columns = columns_by_table.get(table_name, [])
 
                 # Create SQLite table (table_name validated above)
                 create_table_sql = f"CREATE TABLE IF NOT EXISTS {table_name} ("
@@ -457,7 +494,9 @@ class DatabaseBackupRepository:
                 # Get data from PostgreSQL
                 result = await session.execute(
                     text(
-                        f"SELECT * FROM {table_name}"  # table validated above — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                        SQL("SELECT * FROM {t}")
+                        .format(t=Identifier(table_name, quote=False))
+                        .render("postgresql")
                     )
                 )
                 rows = result.fetchall()
@@ -467,8 +506,7 @@ class DatabaseBackupRepository:
                     col_names = [col[0] for col in columns]
                     for col_name in col_names:
                         self._validate_identifier(col_name, "column name")
-                    placeholders = ", ".join(["?" for _ in col_names])
-                    insert_sql = f"INSERT INTO {table_name} ({', '.join(col_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                    insert_sql = _sqlite_insert(table_name, col_names)
 
                     # Convert every row, then insert them in one executemany.
                     cursor.executemany(
@@ -543,22 +581,22 @@ class DatabaseBackupRepository:
         # Validate table name from backup file (untrusted source),
         # then quote it: a table name cannot be a bound parameter.
         self._validate_identifier(table_name, "table name")
-        table_sql = quote_identifier(table_name)
+        table_sql = Identifier(table_name, quote=True)
 
         # Get column names from backup table
-        table_info_sql = f"PRAGMA table_info({table_sql})"
-        backup_cursor.execute(table_info_sql)
+        table_info_sql = SQL("PRAGMA table_info({t})").format(t=table_sql)
+        backup_cursor.execute(table_info_sql.render("sqlite"))
         columns_info = backup_cursor.fetchall()
         column_names = self._column_names(columns_info)
 
         # Clear existing data in target table
-        clear_sql = f"DELETE FROM {table_sql}"
-        target_cursor.execute(clear_sql)
+        clear_sql = SQL("DELETE FROM {t}").format(t=table_sql)
+        target_cursor.execute(clear_sql.render("sqlite"))
         logger.info(f"[IMPORT]   Cleared {table_name} table")
 
         # Get all data from backup table
-        select_sql = f"SELECT * FROM {table_sql}"  # table validated and quoted above — nosemgrep: tmp.databricks.sql-injection.fstring-select  # fmt: skip
-        backup_cursor.execute(select_sql)
+        select_sql = SQL("SELECT * FROM {t}").format(t=table_sql)
+        backup_cursor.execute(select_sql.render("sqlite"))
         rows = backup_cursor.fetchall()
 
         if rows:
@@ -569,8 +607,7 @@ class DatabaseBackupRepository:
                 )
 
                 # Insert rows, but update admin user's UUID
-                placeholders = ",".join(["?" for _ in column_names])
-                insert_sql = f"INSERT INTO {table_name} ({','.join(column_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                insert_sql = _sqlite_insert(table_name, column_names)
 
                 admin_email = current_admin_info["email"]
                 admin_uuid = current_admin_info["id"]
@@ -601,8 +638,7 @@ class DatabaseBackupRepository:
                 target_cursor.executemany(insert_sql, prepared_rows)
             else:
                 # Regular table - insert all rows
-                placeholders = ",".join(["?" for _ in column_names])
-                insert_sql = f"INSERT INTO {table_name} ({','.join(column_names)}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                insert_sql = _sqlite_insert(table_name, column_names)
                 target_cursor.executemany(insert_sql, rows)
 
             logger.info(f"[IMPORT]   Imported {len(rows)} rows into {table_name}")
@@ -904,7 +940,11 @@ class DatabaseBackupRepository:
 
                     # Clear table
                     await db_session.execute(
-                        text(f"TRUNCATE TABLE {table_name} CASCADE")
+                        text(
+                            SQL("TRUNCATE TABLE {t} CASCADE")
+                            .format(t=Identifier(table_name, quote=False))
+                            .render("postgresql")
+                        )
                     )
 
                     # Insert rows: one executemany per column set, not one per row.
@@ -917,9 +957,19 @@ class DatabaseBackupRepository:
                             row_data
                         )
                     for keys, group in by_columns.items():
-                        columns = ", ".join(keys)
-                        placeholders = ", ".join([f":{k}" for k in keys])
-                        insert_query = f"INSERT INTO {table_name} ({columns}) VALUES ({placeholders})"  # identifiers validated; values bound — nosemgrep: tmp.databricks.sql-injection.fstring-insert
+                        insert_query = (
+                            SQL("INSERT INTO {t} ({cols}) VALUES ({vals})")
+                            .format(
+                                t=Identifier(table_name, quote=False),
+                                cols=SQL(", ").join(
+                                    Identifier(k, quote=False) for k in keys
+                                ),
+                                vals=SQL(", ").join(
+                                    SQL(":") + Identifier(k, quote=False) for k in keys
+                                ),
+                            )
+                            .render("postgresql")
+                        )
                         await db_session.execute(text(insert_query), group)
 
                     restored_tables.append(f"{table_name} ({len(rows)} rows)")
@@ -1118,6 +1168,83 @@ class DatabaseBackupRepository:
             logger.error(f"Error cleaning up old backups: {e}")
             return {"success": False, "error": str(e)}
 
+    async def _postgres_database_info(
+        self, db_session: AsyncSession
+    ) -> Dict[str, object]:
+        """Table counts, size and recent memory backends of a PostgreSQL session."""
+        # Detect whether this is a Lakebase session (kasal schema)
+        # by checking if the kasal schema exists
+        schema_check = await db_session.execute(
+            text(
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'kasal'"
+            )
+        )
+        has_kasal_schema = schema_check.scalar() is not None
+        target_schema = "kasal" if has_kasal_schema else "public"
+
+        # Get all tables from the target schema
+        result = await db_session.execute(
+            text("SELECT tablename FROM pg_tables WHERE schemaname = :schema"),
+            {"schema": target_schema},
+        )
+        tables = [row[0] for row in result.fetchall()]
+
+        # Get row counts for each table
+        table_info = {}
+        for table in tables:
+            self._validate_identifier(table, "table name")
+            result = await db_session.execute(
+                text(
+                    SQL("SELECT COUNT(*) FROM {t}")
+                    .format(t=Identifier(target_schema, table, quote=False))
+                    .render("postgresql")
+                )
+            )
+            count = result.scalar()
+            table_info[table] = count
+
+        # Get database size
+        result = await db_session.execute(
+            text("SELECT pg_database_size(current_database())")
+        )
+        db_size = result.scalar()
+
+        # Get memory backends if table exists
+        memory_backends = []
+        if "memory_backends" in table_info:
+            result = await db_session.execute(
+                text(
+                    SQL("""
+                    SELECT id, name, backend_type, is_default, created_at, group_id
+                    FROM {t}
+                    ORDER BY created_at DESC
+                    LIMIT 5
+                """)
+                    .format(t=Identifier(target_schema, "memory_backends", quote=False))
+                    .render("postgresql")
+                )
+            )
+            for row in result.fetchall():
+                memory_backends.append(
+                    {
+                        "id": row[0],
+                        "name": row[1],
+                        "backend_type": row[2],
+                        "is_default": bool(row[3]),
+                        "created_at": str(row[4]) if row[4] else None,
+                        "group_id": row[5] if len(row) > 5 else None,
+                    }
+                )
+
+        return {
+            "success": True,
+            "database_type": "postgres",
+            "size": db_size,
+            "tables": table_info,
+            "total_tables": len(tables),
+            "memory_backends": memory_backends,
+        }
+
     async def get_database_info(
         self, db_path: Optional[str] = None, session: Optional[AsyncSession] = None
     ) -> Dict[str, Any]:
@@ -1197,7 +1324,11 @@ class DatabaseBackupRepository:
                 table_info = {}
                 for table in tables:
                     self._validate_identifier(table, "table name")
-                    count_sql = f"SELECT COUNT(*) FROM {quote_identifier(table)}"  # table validated and quoted — nosemgrep: tmp.databricks.sql-injection.fstring-select
+                    count_sql = (
+                        SQL("SELECT COUNT(*) FROM {t}")
+                        .format(t=Identifier(table, quote=True))
+                        .render("sqlite")
+                    )
                     cursor.execute(count_sql)
                     count = cursor.fetchone()[0]
                     table_info[table] = count
@@ -1238,70 +1369,7 @@ class DatabaseBackupRepository:
                 }
 
             elif db_type == "postgres" and db_session:
-                # Detect whether this is a Lakebase session (kasal schema)
-                # by checking if the kasal schema exists
-                schema_check = await db_session.execute(
-                    text(
-                        "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'kasal'"
-                    )
-                )
-                has_kasal_schema = schema_check.scalar() is not None
-                target_schema = "kasal" if has_kasal_schema else "public"
-
-                # Get all tables from the target schema
-                result = await db_session.execute(
-                    text("SELECT tablename FROM pg_tables WHERE schemaname = :schema"),
-                    {"schema": target_schema},
-                )
-                tables = [row[0] for row in result.fetchall()]
-
-                # Get row counts for each table
-                table_info = {}
-                for table in tables:
-                    self._validate_identifier(table, "table name")
-                    result = await db_session.execute(
-                        text(
-                            f"SELECT COUNT(*) FROM {target_schema}.{table}"  # literal schema, validated table — nosemgrep: tmp.databricks.sql-injection.fstring-select
-                        )
-                    )
-                    count = result.scalar()
-                    table_info[table] = count
-
-                # Get database size
-                result = await db_session.execute(
-                    text("SELECT pg_database_size(current_database())")
-                )
-                db_size = result.scalar()
-
-                # Get memory backends if table exists
-                memory_backends = []
-                if "memory_backends" in table_info:
-                    result = await db_session.execute(text(f"""
-                            SELECT id, name, backend_type, is_default, created_at, group_id
-                            FROM {target_schema}.memory_backends
-                            ORDER BY created_at DESC
-                            LIMIT 5
-                        """))
-                    for row in result.fetchall():
-                        memory_backends.append(
-                            {
-                                "id": row[0],
-                                "name": row[1],
-                                "backend_type": row[2],
-                                "is_default": bool(row[3]),
-                                "created_at": str(row[4]) if row[4] else None,
-                                "group_id": row[5] if len(row) > 5 else None,
-                            }
-                        )
-
-                return {
-                    "success": True,
-                    "database_type": "postgres",
-                    "size": db_size,
-                    "tables": table_info,
-                    "total_tables": len(tables),
-                    "memory_backends": memory_backends,
-                }
+                return await self._postgres_database_info(db_session)
 
             else:
                 return {

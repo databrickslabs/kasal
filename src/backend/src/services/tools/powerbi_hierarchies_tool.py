@@ -31,8 +31,42 @@ from src.services.tools.powerbi_auth_utils import (
     POWERBI_LOCKED_KEYS,
     log_auth_summary,
 )
+from src.services.tools.powerbi_sql_text import (
+    Target,
+    comment_text,
+    sql_literal,
+    stmt,
+    values_row,
+)
+from src.utils.sql_compose import SQL, Identifier
 
 logger = logging.getLogger(__name__)
+
+#: What to tell the user when the Fabric API returns 404 (not a Fabric workspace).
+#: The XMLA query is advice for the user's own client; this tool never runs it.
+_NOT_FABRIC_HELP = (
+    "## ⚠️ Not a Fabric Workspace\n\n"
+    "The Fabric API returned 404, indicating this workspace is not a Microsoft Fabric "
+    "workspace or the semantic model ID is incorrect.\n\n"
+    "**Alternative Approaches for Legacy Power BI Workspaces:**\n\n"
+    "1. **XMLA Endpoint** (Premium/PPU):\n"
+    "   - Connect via XMLA endpoint\n"
+    "   - Use tools like DAX Studio or Tabular Editor\n"
+    "   - Query: `SELECT * FROM $SYSTEM.TMSCHEMA_HIERARCHIES`\n\n"
+    "2. **Power BI Desktop Export**:\n"
+    "   - Download the PBIX file\n"
+    "   - Open in Power BI Desktop\n"
+    "   - Export to PBIP format (contains TMDL with hierarchies)\n\n"
+    "3. **Migrate to Microsoft Fabric**:\n"
+    "   - Upgrade workspace to Fabric capacity\n"
+    "   - Re-run this tool with Fabric API access"
+)
+
+
+def _level_line(column: str, ordinal: int, name: str) -> str:
+    """One view column for a hierarchy level, its name in a comment kept to one line."""
+    column_ref = stmt("{col}", col=Identifier(column))
+    return f"    {column_ref}  -- Level {ordinal}: {comment_text(name)}"
 
 
 class PowerBIHierarchiesSchema(BaseModel):
@@ -366,22 +400,7 @@ class PowerBIHierarchiesTool(BaseTool):
                     "# Power BI Hierarchies Extraction\n\n"
                     f"**Workspace**: {workspace_id}\n"
                     f"**Dataset**: {dataset_id}\n\n"
-                    "## ⚠️ Not a Fabric Workspace\n\n"
-                    "The Fabric API returned 404, indicating this workspace is not a Microsoft Fabric "
-                    "workspace or the semantic model ID is incorrect.\n\n"
-                    "**Alternative Approaches for Legacy Power BI Workspaces:**\n\n"
-                    "1. **XMLA Endpoint** (Premium/PPU):\n"
-                    "   - Connect via XMLA endpoint\n"
-                    "   - Use tools like DAX Studio or Tabular Editor\n"
-                    "   - Query: `SELECT * FROM $SYSTEM.TMSCHEMA_HIERARCHIES`\n\n"
-                    "2. **Power BI Desktop Export**:\n"
-                    "   - Download the PBIX file\n"
-                    "   - Open in Power BI Desktop\n"
-                    "   - Export to PBIP format (contains TMDL with hierarchies)\n\n"
-                    "3. **Migrate to Microsoft Fabric**:\n"
-                    "   - Upgrade workspace to Fabric capacity\n"
-                    "   - Re-run this tool with Fabric API access"
-                )
+                ) + _NOT_FABRIC_HELP
             elif error_type == "unauthorized":
                 return (
                     "# Power BI Hierarchies Extraction\n\n"
@@ -759,80 +778,105 @@ class PowerBIHierarchiesTool(BaseTool):
         dimension_views = []
         metadata_inserts = []
 
+        target = Target(target_catalog, target_schema)
         for hier in hierarchies:
             table_clean = hier["table"].replace(" ", "_").replace("-", "_")
             hier_name_clean = hier["name"].lower().replace(" ", "_").replace("-", "_")
 
             # Build column list with level comments
-            column_defs = []
-            columns_ordered = hier["columns_ordered"]
-
-            for level in hier["levels"]:
-                column_defs.append(
-                    f"    {level['column']}  -- Level {level['ordinal']}: {level['name']}"
-                )
-
+            column_defs = [
+                _level_line(level["column"], level["ordinal"], level["name"])
+                for level in hier["levels"]
+            ]
             columns_sql = ",\n".join(column_defs)
+            columns_ordered = hier["columns_ordered"]
 
             # Build hierarchy_path CONCAT expression
             if len(columns_ordered) > 1:
-                path_parts = [f"CAST({col} AS STRING)" for col in columns_ordered[:-1]]
+                path_parts = [
+                    stmt("CAST({col} AS STRING)", col=Identifier(col))
+                    for col in columns_ordered[:-1]
+                ]
                 hierarchy_path_expr = "CONCAT(" + ", ' > ', ".join(path_parts) + ")"
             elif len(columns_ordered) == 1:
-                hierarchy_path_expr = f"CAST({columns_ordered[0]} AS STRING)"
+                hierarchy_path_expr = stmt(
+                    "CAST({col} AS STRING)", col=Identifier(columns_ordered[0])
+                )
             else:
                 hierarchy_path_expr = "''"
 
             # Build drill-down path string for comments
             drill_path = " → ".join([lvl["name"] for lvl in hier["levels"]])
+            order_by = SQL(", ").join(Identifier(col) for col in columns_ordered)
 
             # Generate dimension view SQL (Option B style)
-            view_sql = f"""-- ============================================================
--- Hierarchy: {hier['name']}
--- Table: {hier['table']}
--- Drill-down path: {drill_path}
--- Hidden: {hier['is_hidden']}
--- ============================================================
-CREATE OR REPLACE VIEW {target_catalog}.{target_schema}.dim_{table_clean}_{hier_name_clean} AS
-SELECT DISTINCT
-{columns_sql},
-    -- Hierarchy path for BI tools (drill-down navigation)
-    {hierarchy_path_expr} AS hierarchy_path
-FROM {target_catalog}.{target_schema}.{table_clean}
-ORDER BY {', '.join(columns_ordered)};"""
+            view_sql = "\n".join(
+                [
+                    "-- ============================================================",
+                    comment_text(f"-- Hierarchy: {hier['name']}"),
+                    comment_text(f"-- Table: {hier['table']}"),
+                    comment_text(f"-- Drill-down path: {drill_path}"),
+                    f"-- Hidden: {hier['is_hidden']}",
+                    "-- ============================================================",
+                    stmt(
+                        "CREATE OR REPLACE VIEW {view} AS",
+                        view=target.object(f"dim_{table_clean}_{hier_name_clean}"),
+                    ),
+                    "SELECT DISTINCT",
+                    f"{columns_sql},",
+                    "    -- Hierarchy path for BI tools (drill-down navigation)",
+                    f"    {hierarchy_path_expr} AS hierarchy_path",
+                    stmt("FROM {source}", source=target.object(table_clean)),
+                    stmt("ORDER BY {order};", order=order_by),
+                ]
+            )
 
             dimension_views.append(view_sql)
 
             # Generate metadata INSERT statements (Option C style)
             for level in hier["levels"]:
                 metadata_inserts.append(
-                    f"('{hier['name']}', '{hier['table']}', {level['ordinal']}, "
-                    f"'{level['column']}', '{level['name']}')"
+                    values_row(
+                        sql_literal(hier["name"]),
+                        sql_literal(hier["table"]),
+                        str(level["ordinal"]),
+                        sql_literal(level["column"]),
+                        sql_literal(level["name"]),
+                    )
                 )
 
+        metadata_table = target.object("_metadata_hierarchies")
         # Generate metadata table DDL
-        metadata_table_ddl = f"""-- ============================================================
--- Hierarchy Metadata Table
--- Stores Power BI hierarchy definitions for documentation and tooling
--- ============================================================
-CREATE TABLE IF NOT EXISTS {target_catalog}.{target_schema}._metadata_hierarchies (
-    hierarchy_name STRING COMMENT 'Name of the hierarchy',
-    table_name STRING COMMENT 'Source table containing the hierarchy',
-    level_order INT COMMENT 'Position in hierarchy (0 = top level)',
-    column_name STRING COMMENT 'Column name in the source table',
-    display_name STRING COMMENT 'Display name for the level',
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP() COMMENT 'When this record was created'
-)
-COMMENT 'Metadata table documenting Power BI hierarchies migrated to Unity Catalog';"""
+        metadata_table_ddl = "\n".join(
+            [
+                "-- ============================================================",
+                "-- Hierarchy Metadata Table",
+                "-- Stores Power BI hierarchy definitions for documentation and tooling",
+                "-- ============================================================",
+                stmt("CREATE TABLE IF NOT EXISTS {table} (", table=metadata_table),
+                "    hierarchy_name STRING COMMENT 'Name of the hierarchy',",
+                "    table_name STRING COMMENT 'Source table containing the hierarchy',",
+                "    level_order INT COMMENT 'Position in hierarchy (0 = top level)',",
+                "    column_name STRING COMMENT 'Column name in the source table',",
+                "    display_name STRING COMMENT 'Display name for the level',",
+                "    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP() COMMENT 'When this record was created'",
+                ")",
+                "COMMENT 'Metadata table documenting Power BI hierarchies migrated to Unity Catalog';",
+            ]
+        )
 
         # Generate bulk INSERT statement
         if metadata_inserts:
             values_str = ",\n    ".join(metadata_inserts)
-            metadata_insert_sql = f"""-- Insert hierarchy metadata
-INSERT INTO {target_catalog}.{target_schema}._metadata_hierarchies
-    (hierarchy_name, table_name, level_order, column_name, display_name)
-VALUES
-    {values_str};"""
+            metadata_insert_sql = "\n".join(
+                [
+                    "-- Insert hierarchy metadata",
+                    stmt("INSERT INTO {table}", table=metadata_table),
+                    "    (hierarchy_name, table_name, level_order, column_name, display_name)",
+                    "VALUES",
+                    f"    {values_str};",
+                ]
+            )
         else:
             metadata_insert_sql = "-- No hierarchies to insert"
 

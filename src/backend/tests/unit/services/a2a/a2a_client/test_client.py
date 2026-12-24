@@ -250,3 +250,34 @@ class TestTaskText:
     def test_a_task_with_nothing_readable_yields_empty_not_an_error(self):
         assert client.text_of_task({}) == ""
         assert client.text_of_task({"artifacts": [{"parts": [None]}]}) == ""
+
+
+class TestCardDeadline:
+    """fetch_card is bounded by the caller's deadline, and reports it as before."""
+
+    @pytest.mark.asyncio
+    async def test_a_card_that_never_answers_is_cut_off_as_a_remote_error(self):
+        never = MagicMock()
+
+        async def hang(*_args, **_kwargs):
+            import asyncio
+
+            await asyncio.Event().wait()
+
+        never.request = AsyncMock(side_effect=hang)
+        never.__aenter__ = AsyncMock(return_value=never)
+        never.__aexit__ = AsyncMock(return_value=None)
+        with (
+            _safe_url(),
+            patch("httpx.AsyncClient", return_value=never),
+            patch.object(client, "CARD_TIMEOUT_SECONDS", 0.05),
+            pytest.raises(client.RemoteAgentError, match="no answer within"),
+        ):
+            await client.fetch_card("https://agent.example.com")
+
+    @pytest.mark.asyncio
+    async def test_a_card_within_the_deadline_is_returned(self):
+        ctx, _http_mock = _http(payload={"name": "agent"})
+        with _safe_url(), ctx:
+            card = await client.fetch_card("https://agent.example.com")
+        assert card == {"name": "agent"}

@@ -352,3 +352,83 @@ class TestCrossProcessSignals:
         progress.report("step three")
         assert state_store.get_json("c1", "progress")["status"] == "step three"
         progress.clear_current()
+
+
+class _FakePgCursor:
+    def __init__(self, log, row):
+        self._log = log
+        self._row = row
+
+    def execute(self, sql, params=()):
+        self._log.append((sql, tuple(params)))
+
+    def fetchone(self):
+        return self._row
+
+    def close(self):
+        pass
+
+
+class _FakePgConnection:
+    def __init__(self, row=None):
+        self.statements = []
+        self.row = row
+        self.autocommit = False
+
+    def cursor(self):
+        return _FakePgCursor(self.statements, self.row)
+
+
+class TestPostgresStatements:
+    """The Lakebase backend's statements, checked against a fake connection.
+
+    No database is reached: the backend is built without ``__init__`` and handed
+    a recording connection, so the SQL text and the bound parameters are what
+    these tests pin down."""
+
+    @staticmethod
+    def _backend(template_env, row=None):
+        state_store = _import("state_store")
+        backend = state_store._PostgresBackend.__new__(state_store._PostgresBackend)
+        backend._conn = _FakePgConnection(row)
+        backend._table = state_store._pg_name("agent_server", "kasal_app_state")
+        return state_store, backend
+
+    def test_table_name_is_validated_and_schema_qualified(self, template_env):
+        state_store = _import("state_store")
+        assert (
+            state_store._pg_name("agent_server", "kasal_app_state")
+            == "agent_server.kasal_app_state"
+        )
+        for bad in ("", 'we"ird', "a b", "a;DROP", "a\x00b"):
+            with pytest.raises(ValueError):
+                state_store._pg_name(bad)
+
+    def test_get_binds_values_and_reads_the_quoted_table(self, template_env):
+        _, backend = self._backend(template_env, row=("v", 1.0))
+        assert backend.get("c1", "k") == ("v", 1.0)
+        sql, params = backend._conn.statements[0]
+        assert sql == (
+            "SELECT value, updated_at FROM agent_server.kasal_app_state "
+            "WHERE conversation_id = %s AND key = %s"
+        )
+        assert params == ("c1", "k")
+
+    def test_set_claim_delete_and_prune_use_the_same_table(self, template_env):
+        _, backend = self._backend(template_env, row=("c1",))
+        backend.set("c1", "k", "v", 5.0)
+        assert backend.set_if_absent("c1", "k", "v", 6.0) is True
+        backend.delete("c1", "k")
+        backend.prune(7.0)
+        statements = backend._conn.statements
+        assert [sql.split(" ")[0] for sql, _ in statements] == [
+            "INSERT",
+            "INSERT",
+            "DELETE",
+            "DELETE",
+        ]
+        assert all("agent_server.kasal_app_state" in sql for sql, _ in statements)
+        assert statements[0][1] == ("c1", "k", "v", 5.0)
+        assert statements[1][1] == ("c1", "k", "v", 6.0)
+        assert statements[2][1] == ("c1", "k")
+        assert statements[3][1] == (7.0,)

@@ -349,3 +349,18 @@ class TestCurrencyConverter:
     # ========== get_required_joins Tests ==========
 
     # ========== Integration Tests ==========
+
+
+class TestFixedConversionEscaping:
+    def test_currency_codes_are_escaped_and_dotted_tables_quoted_per_part(self):
+        """Codes are string literals (a quote is doubled); a dotted table keeps its parts."""
+        sql = CurrencyConverter().generate_sql_conversion(
+            "amount",
+            "U'SD",
+            "EUR",
+            "fixed",
+            exchange_rate_table="cat.sch.Rates",
+        )
+        assert "from_currency = 'U''SD'" in sql
+        assert "to_currency = 'EUR'" in sql
+        assert "FROM cat.sch.Rates" in sql

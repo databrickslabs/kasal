@@ -570,3 +570,33 @@ def test_extract_tables_with_mquery_excludes_tables_without_expressions():
 # ---------------------------------------------------------------------------
 # enrich_model_with_relationships tests
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_poll_request_is_bounded_by_the_callers_deadline(monkeypatch):
+    """check_scan_status bounds its request with asyncio.timeout(60), not a client timeout."""
+    import asyncio
+
+    from src.services.converters.formats.mquery import scanner as scanner_module
+
+    scanner = _make_scanner()
+    seen: list[float] = []
+    real_timeout = asyncio.timeout
+
+    class _Asyncio:
+        sleep = staticmethod(asyncio.sleep)
+
+        @staticmethod
+        def timeout(seconds):
+            seen.append(seconds)
+            return real_timeout(0.05)
+
+    async def hang(url, label):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(scanner_module, "asyncio", _Asyncio)
+    monkeypatch.setattr(scanner, "_get", hang)
+
+    with pytest.raises(TimeoutError):
+        await scanner.check_scan_status("scan-1")
+    assert seen == [60.0]

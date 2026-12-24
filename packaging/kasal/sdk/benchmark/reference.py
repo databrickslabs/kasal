@@ -26,6 +26,8 @@ from typing import Any, Mapping, Protocol, Sequence
 
 import yaml
 
+from kasal.sdk.benchmark.sql_text import Name, Text, compose, join
+
 __all__ = [
     "ABS_TOL",
     "REL_TOL",
@@ -173,8 +175,8 @@ def load_reference(path: Path) -> ReferenceSpec:
     return parse_reference(data)
 
 
-def view_name_sql(full_name: str) -> str:
-    """``catalog.schema.view`` as a quoted name for a statement.
+def _view_parts(full_name: str) -> list[str]:
+    """The three parts of ``catalog.schema.view``, checked.
 
     Raises:
         ReferenceSpecError: the name is not three parts.
@@ -184,7 +186,16 @@ def view_name_sql(full_name: str) -> str:
         raise ReferenceSpecError(f"{full_name!r} is not catalog.schema.view")
     if any("`" in part for part in parts):
         raise ReferenceSpecError(f"{full_name!r} holds a backtick")
-    return ".".join(f"`{part}`" for part in parts)
+    return parts
+
+
+def view_name_sql(full_name: str) -> str:
+    """``catalog.schema.view`` as a quoted name for a statement.
+
+    Raises:
+        ReferenceSpecError: the name is not three parts.
+    """
+    return Name(*_view_parts(full_name), quote=True).render()
 
 
 def view_query(view: str, measure: str, group_by: Sequence[str]) -> str:
@@ -195,17 +206,43 @@ def view_query(view: str, measure: str, group_by: Sequence[str]) -> str:
     """
     if "`" in measure:
         raise ReferenceSpecError(f"measure {measure!r} holds a backtick")
-    columns = [f"CAST({name} AS STRING) AS {name}" for name in group_by]
-    columns.append(f"CAST(MEASURE(`{measure}`) AS DOUBLE) AS value")
-    tail = f" GROUP BY {', '.join(group_by)}" if group_by else ""
-    return f"SELECT {', '.join(columns)} FROM {view_name_sql(view)}{tail}"
+    columns = [
+        compose("CAST({name} AS STRING) AS {name}", name=Name(name))
+        for name in group_by
+    ]
+    columns.append(
+        compose(
+            "CAST(MEASURE({measure}) AS DOUBLE) AS value",
+            measure=Name(measure, quote=True),
+        )
+    )
+    tail = Text("")
+    if group_by:
+        tail = compose(" GROUP BY {names}", names=join(Name(name) for name in group_by))
+    return compose(
+        "SELECT {columns} FROM {view}{tail}",
+        columns=join(columns),
+        view=Name(*_view_parts(view), quote=True),
+        tail=tail,
+    ).render()
 
 
 def reference_query(check: ReferenceCheck) -> str:
-    """The check's statement, with its dimensions and value as text and as numbers."""
-    columns = [f"CAST({name} AS STRING) AS {name}" for name in check.group_by]
-    columns.append("CAST(value AS DOUBLE) AS value")
-    return f"SELECT {', '.join(columns)} FROM ({check.sql}) AS reference_check"
+    """The check's statement, with its dimensions and value as text and as numbers.
+
+    The check's SQL is the statement the benchmark author wrote in
+    ``reference_sql.yml``; it is embedded as a subquery, not a bound value.
+    """
+    columns = [
+        compose("CAST({name} AS STRING) AS {name}", name=Name(name))
+        for name in check.group_by
+    ]
+    columns.append(Text("CAST(value AS DOUBLE) AS value"))
+    return compose(
+        "SELECT {columns} FROM ({sql}) AS reference_check",
+        columns=join(columns),
+        sql=Text(check.sql),
+    ).render()
 
 
 def cells_of(

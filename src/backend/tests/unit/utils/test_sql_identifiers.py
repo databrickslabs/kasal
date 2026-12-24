@@ -46,7 +46,7 @@ def test_the_pattern_is_anchored_for_plain_match_callers():
         "src.db.session",
         "src.services.databricks.lakebase.schema",
         "src.services.databricks.lakebase.migration",
-        "src.services.databricks.lakebase.service",
+        "src.services.databricks.lakebase.table_counts",
     ],
 )
 def test_every_module_validator_is_the_shared_one(module_path):

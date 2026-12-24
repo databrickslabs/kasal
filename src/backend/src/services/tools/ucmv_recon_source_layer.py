@@ -37,7 +37,6 @@ from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     error_text,
     result_rows,
     sanitize_namespace,
-    sql_name,
     string_literal,
 )
 from src.services.tools.metric_view_deployer_utils.target_schema import (
@@ -45,6 +44,7 @@ from src.services.tools.metric_view_deployer_utils.target_schema import (
 )
 from src.services.tools.metric_view_utils.raw_fields import RawMap, as_list, as_map
 from src.services.tools.ucmv_source_layer_utils.deploy_order import deploy_levels
+from src.utils.sql_compose import SQL, Identifier
 
 logger = logging.getLogger(__name__)
 
@@ -224,10 +224,14 @@ def existing_layer_kinds(
     one query. ``{}`` when it fails, and then no view is dropped (a wrong kind fails its create).
     """
     sql = (
-        "SELECT lower(table_name), table_type "
-        f"FROM {sql_name(catalog)}.information_schema.tables "
-        f"WHERE lower(table_schema) = lower({string_literal(schema)}) "
-        "AND table_type IN ('MATERIALIZED_VIEW', 'VIEW')"
+        SQL(
+            "SELECT lower(table_name), table_type "
+            "FROM {catalog}.information_schema.tables "
+            "WHERE lower(table_schema) = lower({schema}) "
+            "AND table_type IN ('MATERIALIZED_VIEW', 'VIEW')"
+        )
+        .format(catalog=Identifier(catalog), schema=SQL(string_literal(schema)))
+        .render("databricks")
     )
     outcome = runner(sql)
     if not outcome.get("success"):

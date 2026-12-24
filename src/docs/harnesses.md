@@ -111,7 +111,7 @@ run with Kasal switched off entirely — that is the point of an export.
 | --- | --- | --- |
 | Agent / Task / Crew | the vendored Kasal runtime | `crewai`, pinned exactly |
 | LLM calls, tools, events | Kasal's vendored transport | **the same** |
-| Third-party agent framework | none | `crewai==1.15.16` |
+| Third-party agent framework | none | `crewai==1.15.54` (the platform's pin) |
 
 The second row is the one that matters. A CrewAI bundle ships CrewAI **on top of**
 Kasal's transport, not instead of it — the same arrangement the platform runs. If

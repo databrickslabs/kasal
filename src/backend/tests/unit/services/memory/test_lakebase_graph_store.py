@@ -103,8 +103,13 @@ class TestDdl:
         await _store(session).acount()
         first = session.execute.call_count
         await _store(session).acount()
-        assert first == len(graph_ddl("crew_memory", 4)) + 1
+        # The whole DDL is ONE DO block (one round trip), then the query.
+        assert first == 2
         assert session.execute.call_count == first + 1
+        ddl = str(session.execute.call_args_list[0].args[0])
+        assert ddl.startswith("DO $$ BEGIN ")
+        for statement in graph_ddl("crew_memory", 4):
+            assert statement in ddl
 
     @pytest.mark.asyncio
     async def test_failed_creation_is_retried_next_time(self):
@@ -284,8 +289,11 @@ class TestReadSql:
 
     @pytest.mark.asyncio
     async def test_reset_deletes_only_this_tenant(self):
+        """Facts and entities go in ONE statement: one round trip, both tenant-scoped."""
         _, calls = await _run(lambda store: store.areset())
         assert [sql for sql, _ in calls] == [
-            "DELETE FROM crew_memory_facts WHERE group_id = :group_id",
+            "WITH dropped_facts AS (DELETE FROM crew_memory_facts "
+            "WHERE group_id = :group_id) "
             "DELETE FROM crew_memory_entities WHERE group_id = :group_id",
         ]
+        assert calls[0][1] == {"group_id": "grp"}

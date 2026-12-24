@@ -73,8 +73,8 @@ class TestCreatePostgresBackupValueTypes:
 
         columns_result = MagicMock()
         columns_result.fetchall.return_value = [
-            ("id", "integer"),
-            ("active", "boolean"),
+            ("agents", "id", "integer", "YES"),
+            ("agents", "active", "boolean", "YES"),
         ]
 
         data_result = MagicMock()
@@ -104,8 +104,8 @@ class TestCreatePostgresBackupValueTypes:
 
         columns_result = MagicMock()
         columns_result.fetchall.return_value = [
-            ("id", "integer"),
-            ("created_at", "timestamp"),
+            ("executions", "id", "integer", "YES"),
+            ("executions", "created_at", "timestamp", "YES"),
         ]
 
         ts = datetime(2024, 1, 15, 10, 30, 0)
@@ -134,7 +134,10 @@ class TestCreatePostgresBackupValueTypes:
         tables_result.fetchall.return_value = [("configs",)]
 
         columns_result = MagicMock()
-        columns_result.fetchall.return_value = [("id", "integer"), ("config", "jsonb")]
+        columns_result.fetchall.return_value = [
+            ("configs", "id", "integer", "YES"),
+            ("configs", "config", "jsonb", "YES"),
+        ]
 
         data_result = MagicMock()
         data_result.fetchall.return_value = [(1, {"key": "value"})]
@@ -162,8 +165,8 @@ class TestCreatePostgresBackupValueTypes:
 
         columns_result = MagicMock()
         columns_result.fetchall.return_value = [
-            ("id", "integer"),
-            ("description", "text"),
+            ("tasks", "id", "integer", "YES"),
+            ("tasks", "description", "text", "YES"),
         ]
 
         data_result = MagicMock()
@@ -191,7 +194,10 @@ class TestCreatePostgresBackupValueTypes:
         tables_result.fetchall.return_value = [("metrics",)]
 
         columns_result = MagicMock()
-        columns_result.fetchall.return_value = [("id", "integer"), ("score", "float")]
+        columns_result.fetchall.return_value = [
+            ("metrics", "id", "integer", "YES"),
+            ("metrics", "score", "float", "YES"),
+        ]
 
         data_result = MagicMock()
         data_result.fetchall.return_value = [(1, 3.14)]
@@ -227,8 +233,8 @@ class TestCreatePostgresToSqliteBackup:
 
         col_result = MagicMock()
         col_result.fetchall.return_value = [
-            ("id", "integer", "NO"),
-            ("name", "character varying", "YES"),
+            ("agents", "id", "integer", "NO"),
+            ("agents", "name", "character varying", "YES"),
         ]
 
         data_result = MagicMock()
@@ -265,11 +271,11 @@ class TestCreatePostgresToSqliteBackup:
 
         col_result = MagicMock()
         col_result.fetchall.return_value = [
-            ("id", "integer", "NO"),
-            ("count", "numeric", "YES"),
-            ("active", "boolean", "YES"),
-            ("created", "timestamp", "YES"),
-            ("meta", "jsonb", "YES"),
+            ("data", "id", "integer", "NO"),
+            ("data", "count", "numeric", "YES"),
+            ("data", "active", "boolean", "YES"),
+            ("data", "created", "timestamp", "YES"),
+            ("data", "meta", "jsonb", "YES"),
         ]
 
         data_result = MagicMock()
@@ -303,7 +309,7 @@ class TestCreatePostgresToSqliteBackup:
         tables_result.fetchall.return_value = [("agents",)]
 
         col_result = MagicMock()
-        col_result.fetchall.return_value = [("id", "integer", "NO")]
+        col_result.fetchall.return_value = [("agents", "id", "integer", "NO")]
 
         data_result = MagicMock()
         data_result.fetchall.return_value = []
@@ -375,8 +381,8 @@ class TestCreatePostgresToSqliteBackup:
 
         col_result = MagicMock()
         col_result.fetchall.return_value = [
-            ("id", "integer", "NO"),
-            ("event_date", "date", "YES"),
+            ("events", "id", "integer", "NO"),
+            ("events", "event_date", "date", "YES"),
         ]
 
         data_result = MagicMock()
@@ -409,8 +415,8 @@ class TestCreatePostgresToSqliteBackup:
 
         col_result = MagicMock()
         col_result.fetchall.return_value = [
-            ("id", "integer", "NO"),
-            ("items", "jsonb", "YES"),
+            ("tags", "id", "integer", "NO"),
+            ("tags", "items", "jsonb", "YES"),
         ]
 
         data_result = MagicMock()
@@ -443,8 +449,8 @@ class TestCreatePostgresToSqliteBackup:
 
         col_result = MagicMock()
         col_result.fetchall.return_value = [
-            ("id", "serial", "NO"),
-            ("val", "text", "YES"),
+            ("sequences", "id", "serial", "NO"),
+            ("sequences", "val", "text", "YES"),
         ]
 
         data_result = MagicMock()
@@ -477,8 +483,8 @@ class TestCreatePostgresToSqliteBackup:
 
         col_result = MagicMock()
         col_result.fetchall.return_value = [
-            ("id", "integer", "NO"),
-            ("value", "text", "YES"),
+            ("items", "id", "integer", "NO"),
+            ("items", "value", "text", "YES"),
         ]
 
         data_result = MagicMock()

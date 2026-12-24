@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Optional
 
+from src.utils.sql_compose import SQL, Identifier
+
 from ..dax_condition_sql import _sql_str_literal
 from ..raw_fields import DimensionValue
 from .mapping import Measure, UCMVMapping
@@ -140,13 +142,21 @@ def build_ucmv_query(
 
     # "catalog.schema.table" -> `catalog`.`schema`.`table`: every part quoted
     # (and escaped), since the table comes from a mapping, not from Kasal.
-    from_target = ".".join(_quote_ident(p) for p in binding.ucmv_table.split("."))
-
-    where_line = f"\n    WHERE {where_sql}" if where_clauses else ""
-    return f"""
-    SELECT
-        {select_sql}
-    FROM {from_target}{where_line}
-    GROUP BY {group_sql}
-    ORDER BY {dim_alias}, period
-""".strip()
+    from_target = Identifier(*binding.ucmv_table.split("."), quote=True)
+    where_line = SQL(f"\n    WHERE {where_sql}") if where_clauses else SQL("")
+    # The select, group and alias lists hold names this module already back-quoted.
+    return (
+        SQL(
+            "\n    SELECT\n        {select}\n    FROM {source}{where}\n"
+            "    GROUP BY {group}\n    ORDER BY {alias}, period\n"
+        )
+        .format(
+            select=SQL(select_sql),
+            source=from_target,
+            where=where_line,
+            group=SQL(group_sql),
+            alias=SQL(dim_alias),
+        )
+        .render("databricks")
+        .strip()
+    )

@@ -27,6 +27,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 
+from src.utils.sql_compose import SQL, Identifier
 from src.utils.sql_identifiers import quote_identifier
 
 from . import dax_shape_eval as ev
@@ -281,11 +282,17 @@ def _evaluation_queries(sql: str) -> tuple[str, str]:
     parameter. What makes running it safe is the sandbox the caller installs
     first (``_sandbox``): only SELECTs over ``shape``, within a step budget.
     """
-    group = quote_identifier(_GROUP)
-    return (
-        f"SELECT ({sql}) FROM shape AS source",
-        f"SELECT {group}, ({sql}) FROM shape AS source GROUP BY {group}",
+    group = Identifier(_GROUP, quote=True)
+    # The model's SQL is the statement under test: it is embedded as written, and the
+    # sandbox the caller installed is what keeps it to a read over ``shape``.
+    under_test = SQL(sql)
+    total = SQL("SELECT ({under_test}) FROM shape AS source").format(
+        under_test=under_test
     )
+    per_group = SQL(
+        "SELECT {group}, ({under_test}) FROM shape AS source GROUP BY {group}"
+    ).format(group=group, under_test=under_test)
+    return total.render("sqlite"), per_group.render("sqlite")
 
 
 def _run_sql(
@@ -312,9 +319,11 @@ def _run_sql(
         )
         create_sql = f"CREATE TABLE shape ({defs})"  # names quoted above
         con.execute(create_sql)
-        marks = ", ".join("?" for _ in range(len(keys) + 1))
+        marks = SQL(", ").join(SQL("?") for _ in range(len(keys) + 1))
         con.executemany(
-            f"INSERT INTO shape VALUES ({marks})",
+            SQL("INSERT INTO shape VALUES ({marks})")
+            .format(marks=marks)
+            .render("sqlite"),
             [[r[_GROUP], *(r[k] for k in keys)] for r in rows],
         )
         _sandbox(con)

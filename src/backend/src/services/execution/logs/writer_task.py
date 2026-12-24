@@ -111,7 +111,7 @@ class LogWriterTask:
                 logger.info("[LogWriterTask] Stopping logs writer task...")
                 from src.services.execution.logs.writer import stop_logs_writer
 
-                success = await stop_logs_writer(timeout=5.0)
+                success = await stop_logs_writer()
                 if success:
                     logger.info(
                         "[LogWriterTask] Logs writer task stopped successfully."

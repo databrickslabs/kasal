@@ -13,23 +13,31 @@ from collections.abc import Mapping, Sequence
 
 from src.services.tools.metric_view_deployer_utils.sql_helpers import (
     result_rows,
-    sql_name,
     string_literal,
 )
 from src.services.tools.ucmv_recon_source_layer import layer_session
+from src.utils.sql_compose import SQL, Identifier
 
 logger = logging.getLogger(__name__)
 
 
 def columns_query(catalog: str, schema: str, leaves: Sequence[str]) -> str:
     """The SQL listing the columns of the named views (lower-case leaf names) in one namespace."""
-    names = ", ".join(string_literal(leaf.lower()) for leaf in leaves)
+    names = SQL(", ").join(SQL(string_literal(leaf.lower())) for leaf in leaves)
     return (
-        "SELECT lower(table_name), column_name, data_type "
-        f"FROM {sql_name(catalog)}.information_schema.columns "
-        f"WHERE lower(table_schema) = lower({string_literal(schema)}) "
-        f"AND lower(table_name) IN ({names}) "
-        "ORDER BY lower(table_name), ordinal_position"
+        SQL(
+            "SELECT lower(table_name), column_name, data_type "
+            "FROM {catalog}.information_schema.columns "
+            "WHERE lower(table_schema) = lower({schema}) "
+            "AND lower(table_name) IN ({names}) "
+            "ORDER BY lower(table_name), ordinal_position"
+        )
+        .format(
+            catalog=Identifier(catalog),
+            schema=SQL(string_literal(schema)),
+            names=names,
+        )
+        .render("databricks")
     )
 
 

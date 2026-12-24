@@ -362,7 +362,7 @@ class UCMVReconciliationTool(BaseTool):
     def _authenticate_databricks(
         host_override: Optional[str] = None,
     ) -> Optional[AuthContext]:
-        """Resolve a Databricks AuthContext (OBO -> PAT -> SPN), once per run.
+        """Resolve a Databricks AuthContext (OBO -> SPN -> PAT), once per run.
 
         Through ``resolve_tool_auth``: the sign-in runs on a bounded worker loop with
         the caller's ContextVars, and a timeout returns instead of waiting for the

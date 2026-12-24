@@ -375,13 +375,9 @@ from src.services.databricks.lakebase.schema import (  # noqa: E402 - import fol
 from src.services.databricks.lakebase.schema import (  # noqa: E402 - import follows module initialization
     _validate_identifier as schema_validate_identifier,
 )
-from src.services.databricks.lakebase.service import (  # noqa: E402 - import follows module initialization
-    _validate_identifier as service_validate_identifier,
-)
 
 VALIDATE_IDENTIFIER_FNS = [
     pytest.param(schema_validate_identifier, id="schema_service"),
-    pytest.param(service_validate_identifier, id="lakebase_service"),
     pytest.param(migration_validate_identifier, id="migration_service"),
 ]
 
@@ -534,7 +530,6 @@ class TestLakebaseCrossImplementationConsistency:
             fn(name)
             for fn in [
                 schema_validate_identifier,
-                service_validate_identifier,
                 migration_validate_identifier,
             ]
         ]
@@ -544,7 +539,6 @@ class TestLakebaseCrossImplementationConsistency:
     def test_validate_rejects_consistently(self, bad):
         for fn in [
             schema_validate_identifier,
-            service_validate_identifier,
             migration_validate_identifier,
         ]:
             with pytest.raises(ValueError):

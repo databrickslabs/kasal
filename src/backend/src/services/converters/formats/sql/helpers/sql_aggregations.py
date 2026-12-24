@@ -7,6 +7,8 @@ import logging
 import re
 from typing import Any, Dict, List, Optional
 
+from src.utils.sql_compose import SQL
+
 from ..models import SQLAggregationType, SQLDialect
 
 logger = logging.getLogger(__name__)
@@ -388,7 +390,7 @@ class SQLAggregationBuilder:
             )
 
             # Build complete 3-level query
-            return f"""
+            statement = SQL("""
 SELECT {outer_select}, {outer_agg}
 FROM (
     SELECT {middle_select}, {middle_agg_func}(calc_value) AS agg_value
@@ -396,18 +398,36 @@ FROM (
         SELECT {inner_query_select}
         FROM {quoted_table}
     ) AS base_calc
-    GROUP BY {", ".join(middle_group_by)}
+    GROUP BY {middle_group_by}
 ) AS exception_agg
-GROUP BY {", ".join(outer_group_by)}"""
+GROUP BY {outer_group_by}""").format(
+                outer_select=SQL(outer_select),
+                outer_agg=SQL(outer_agg),
+                middle_select=SQL(middle_select),
+                middle_agg_func=SQL(middle_agg_func),
+                inner_query_select=SQL(inner_query_select),
+                quoted_table=SQL(quoted_table),
+                middle_group_by=SQL(", ".join(middle_group_by)),
+                outer_group_by=SQL(", ".join(outer_group_by)),
+            )
         else:
             # No target columns - just aggregate at exception level
-            return f"""
-SELECT {middle_select}, {middle_agg_func}(calc_value) AS {self._quote_identifier('result')}
+            statement = SQL("""
+SELECT {middle_select}, {middle_agg_func}(calc_value) AS {result_alias}
 FROM (
     SELECT {inner_query_select}
     FROM {quoted_table}
 ) AS base_calc
-GROUP BY {", ".join(middle_group_by)}"""
+GROUP BY {middle_group_by}""").format(
+                middle_select=SQL(middle_select),
+                middle_agg_func=SQL(middle_agg_func),
+                result_alias=SQL(self._quote_identifier("result")),
+                inner_query_select=SQL(inner_query_select),
+                quoted_table=SQL(quoted_table),
+                middle_group_by=SQL(", ".join(middle_group_by)),
+            )
+        # Every part above is quoted by _quote_identifier or a translated expression.
+        return statement.render("databricks")
 
     def _is_complex_formula(self, formula: str) -> bool:
         """Check if formula is complex (contains operators, functions) vs simple column reference"""

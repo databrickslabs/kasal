@@ -46,10 +46,12 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .data_classes import MetricViewSpec, TableInfo
 from .disconnected_filters import Refused, calculate_calls, suffix, where_sql
 from .measure_allocator import measure_home, move_measure_home
-from .source_template import Names, wrap_fact_source
+from .source_template import Names, select_all_from, wrap_fact_source
 from .utils import to_snake_case
 from .yaml_scalars import is_pbi_auto_date_table, uc_yaml_name
 
@@ -262,7 +264,7 @@ def table_query(info: TableInfo) -> str | None:
     if re.match(r"^\s*(SELECT|WITH)\b", info.full_sql or "", re.IGNORECASE):
         return info.full_sql
     if info.source_table:
-        return f"SELECT * FROM {uc_yaml_name(info.source_table)}"
+        return select_all_from(uc_yaml_name(info.source_table))
     return None
 
 
@@ -465,11 +467,14 @@ def _total_query(
         total["column_name"],
         str(total.get("where") or ""),
     )
-    where = f" WHERE {shaped.where}" if shaped.where else ""
-    return (
-        lambda names: f"SELECT {_total_sql(shaped, _TABLE)} FROM (\n"
-        f"{names.table(shaped.table, query)}\n) {_TABLE}{where}"
-    )
+    where = SQL(f" WHERE {shaped.where}") if shaped.where else SQL("")
+    statement = SQL("SELECT {total} FROM (\n{source}\n) {alias}{where}")
+    return lambda names: statement.format(
+        total=SQL(_total_sql(shaped, _TABLE)),
+        source=SQL(names.table(shaped.table, query)),
+        alias=Identifier(_TABLE),
+        where=where,
+    ).render("databricks")
 
 
 def _with_totals(

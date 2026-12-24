@@ -25,8 +25,9 @@ def _user_token() -> str | None:
 async def workspace_credential(group_id: str) -> WorkspaceCredential | None:
     """The workspace's Databricks host and bearer, or None when either is missing.
 
-    OBO first, then the workspace's PAT (looked up under ``group_id`` only, so
-    another workspace's token is never used), then the service principal.
+    OBO first, then the service principal when configured, then the workspace's PAT
+    (looked up under ``group_id`` only, so another workspace's token is never used,
+    and only when no service principal is configured).
     """
     from src.utils.databricks_auth import get_auth_context
 

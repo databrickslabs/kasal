@@ -22,7 +22,10 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from src.utils.sql_compose import SQL, Identifier
+
 from .data_classes import MetricViewSpec, TranslationResult
+from .source_template import select_all_from
 from .static_rank_filters import (
     filter_aggregates,
     foreign_aliases,
@@ -35,8 +38,8 @@ from .static_rank_shapes import (
     RankReader,
     RankShape,
     flag,
-    parse_reader,
     parse_rank,
+    parse_reader,
 )
 from .static_rank_sql import AGG_ALIAS, RankJoin, RankRelation, compose_source
 from .utils import spark_sql_compat, to_snake_case
@@ -172,12 +175,20 @@ def _aggregate(spec: MetricViewSpec, original: str) -> tuple[str | None, str]:
 
 def fact_query(spec: MetricViewSpec) -> str:
     """The fact as a query: its own SQL or its table, with the view's filter applied."""
-    body = spec.source_sql or f"SELECT * FROM {uc_yaml_name(spec.source_table)}"
+    body = spec.source_sql or select_all_from(uc_yaml_name(spec.source_table))
     if spec.source_filter:
         parts = spec.source_table.split(".")
         cat, sch = (parts[0], parts[1]) if len(parts) >= 2 else ("", "")
         condition = spark_sql_compat(spec.source_filter, cat, sch)
-        body = f"SELECT * FROM (\n{body}\n) {_FACT_FILTER_ALIAS} WHERE {condition}"
+        body = (
+            SQL("SELECT * FROM (\n{body}\n) {alias} WHERE {condition}")
+            .format(
+                body=SQL(body),
+                alias=Identifier(_FACT_FILTER_ALIAS),
+                condition=SQL(condition),
+            )
+            .render("databricks")
+        )
     return body
 
 

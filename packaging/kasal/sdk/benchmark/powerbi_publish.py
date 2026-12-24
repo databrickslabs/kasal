@@ -23,6 +23,7 @@ from kasal.sdk.benchmark.powerbi_model import (
     build_model,
     table_from_source,
 )
+from kasal.sdk.benchmark.sql_text import Name, compose, join
 
 __all__ = [
     "PUBLISH_PREFIX",
@@ -93,8 +94,8 @@ def _source_of(sql: str) -> str:
     return match.group(1).replace("`", "")
 
 
-def _columns(executor: SqlRows, source: str) -> list[ModelColumn]:
-    rows = executor.rows(f"DESCRIBE TABLE {source}")
+def _columns(executor: SqlRows, source: Name) -> list[ModelColumn]:
+    rows = executor.rows(compose("DESCRIBE TABLE {source}", source=source).render())
     columns = []
     for row in rows:
         name = (row.get("col_name") or "").strip()
@@ -104,16 +105,22 @@ def _columns(executor: SqlRows, source: str) -> list[ModelColumn]:
             ModelColumn(name=name, databricks_type=(row.get("data_type") or "").strip())
         )
     if not columns:
-        raise PublishError(f"{source} has no columns")
+        raise PublishError(f"{source.render()} has no columns")
     return columns
 
 
-def _table(executor: SqlRows, name: str, source: str) -> ModelTable:
+def _table(executor: SqlRows, name: str, source: Name) -> ModelTable:
     columns = _columns(executor, source)
-    quoted = ", ".join(f"`{c.name}`" for c in columns)
-    rows = executor.rows(f"SELECT {quoted} FROM {source} ORDER BY `{columns[0].name}`")
+    rows = executor.rows(
+        compose(
+            "SELECT {columns} FROM {source} ORDER BY {first}",
+            columns=join(Name(c.name, quote=True) for c in columns),
+            source=source,
+            first=Name(columns[0].name, quote=True),
+        ).render()
+    )
     values = [tuple(row.get(c.name) for c in columns) for row in rows]
-    return table_from_source(name, columns=columns, rows=values, source=source)
+    return table_from_source(name, columns=columns, rows=values, source=source.render())
 
 
 def build_definition(
@@ -136,7 +143,7 @@ def build_definition(
     tables = []
     for entry in mquery:
         last = _source_of(entry["transpiled_sql"]).split(".")[-1]
-        source = f"{source_schema}.{table_prefix}{last}"
+        source = Name(*source_schema.split("."), f"{table_prefix}{last}")
         tables.append(_table(executor, entry["table_name"], source))
     by_table: dict[str, list[dict[str, str]]] = {}
     for measure in measures:
