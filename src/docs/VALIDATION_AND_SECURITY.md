@@ -60,6 +60,13 @@ validated and quoted when they are not plain, and values written into generated
 SQL (metric views, returned scripts) are escaped per dialect. Ruff S608 reports no
 string-built SQL outside tests and migrations.
 
+In Databricks SQL a backslash is an escape inside `'...'`, and two adjacent
+literals are read as one string, so `'It''s'` reads back as `Its`. Generated
+Databricks SQL therefore writes a quote as `\'` and a backslash as `\\`
+(`'It\'s'`); PostgreSQL and SQLite keep the standard doubled quote. Every helper
+that writes a Databricks literal goes through the composer's `Literal`, and a
+shared test checks that they all agree.
+
 One feature runs SQL that someone else wrote: the Genie space checks run a space's
 example queries and snippets to see whether they still work. That text enters as
 `AuthoredSQL`, and each finished statement must pass `is_read_only_view_body`

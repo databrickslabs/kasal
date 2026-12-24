@@ -35,7 +35,7 @@ def test_an_apostrophe_in_a_name_cannot_break_out_of_a_literal():
     )
     assert "`dim_T_odd's`" in out["dimension_views"][0]
     assert "`col name`" in out["dimension_views"][0]
-    assert "('Odd''s', 'T', 0, 'col name', 'col name')" in out["metadata_insert_sql"]
+    assert "('Odd\\'s', 'T', 0, 'col name', 'col name')" in out["metadata_insert_sql"]
 
 
 def test_a_line_break_in_a_name_stays_inside_its_comment_line():
@@ -45,3 +45,33 @@ def test_a_line_break_in_a_name_stays_inside_its_comment_line():
     lines = out["dimension_views"][0].splitlines()
     assert "-- Hierarchy: Geo DROP TABLE x;" in lines
     assert not any(line.startswith("DROP TABLE") for line in lines)
+
+
+def _select_list(view: str) -> str:
+    """The SELECT list as the warehouse reads it: ``--`` comments removed."""
+    lines = (line.split("--")[0].strip() for line in view.splitlines())
+    code = " ".join(line for line in lines if line)
+    return code.split("SELECT DISTINCT", 1)[1].split(" FROM ", 1)[0].strip()
+
+
+def test_every_level_stays_its_own_column_after_the_comments_go():
+    # The comma used to follow the "-- Level n" comment, so it was commented out
+    # and the columns ran together: "Country City CONCAT(...)" (invalid SQL).
+    # The path also stopped one level short of the documented full path.
+    out = PowerBIHierarchiesTool()._generate_dimension_sql(
+        [_hierarchy(columns=("Country", "Region", "City"))], "main", "default"
+    )
+    assert _select_list(out["dimension_views"][0]) == (
+        "Country, Region, City, "
+        "CONCAT(CAST(Country AS STRING), ' > ', CAST(Region AS STRING), ' > ', "
+        "CAST(City AS STRING)) AS hierarchy_path"
+    )
+
+
+def test_a_single_level_is_followed_by_its_path_column():
+    out = PowerBIHierarchiesTool()._generate_dimension_sql(
+        [_hierarchy(columns=("Country",))], "main", "default"
+    )
+    assert _select_list(out["dimension_views"][0]) == (
+        "Country, CAST(Country AS STRING) AS hierarchy_path"
+    )

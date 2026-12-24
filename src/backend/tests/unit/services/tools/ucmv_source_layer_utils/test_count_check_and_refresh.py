@@ -279,7 +279,7 @@ def test_run_refresh_reports_each_view_and_continues_after_failure():
 
 def test_list_views_sql_escapes_schema_quote():
     sql = rp.list_views_sql("cat", "o'x")
-    assert "table_schema = 'o''x'" in sql
+    assert "table_schema = 'o\\'x'" in sql
     assert "MATERIALIZED_VIEW" in sql
 
 

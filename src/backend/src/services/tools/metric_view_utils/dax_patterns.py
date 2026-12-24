@@ -26,6 +26,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from src.utils.sql_compose import Literal
+
 from .dax_pattern_port import PatternTranslator
 from .sql_division import constant_alternate, divide_sql
 from .utils import to_snake_case
@@ -34,10 +36,9 @@ from .utils import to_snake_case
 # ── SQL literal escaping (mirrors dax_translator._sql_str_literal; kept local to
 #    avoid a circular import — dax_translator imports THIS module) ──────────────
 def _lit(value: object) -> str:
-    """Safe single-quoted SQL string literal: backslashes then quotes doubled,
-    NULs stripped (Databricks SQL reads backslash escapes inside ``'...'``)."""
-    s = str(value).replace("\x00", "").replace("\\", "\\\\")
-    return "'" + s.replace("'", "''") + "'"
+    """Safe single-quoted Databricks SQL string literal, NULs stripped (see
+    ``Literal``: backslashes doubled, quotes written ``\\'``)."""
+    return Literal(str(value).replace("\x00", "")).render("databricks")
 
 
 def _in_list_str(values: Iterable[object]) -> str:

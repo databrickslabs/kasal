@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from src.utils.sql_compose import Literal
+
 
 class PbiParameterResolver:
     """Resolve Power BI parameters (FiscperFilter, RE_Version, CurrencyFilter)
@@ -126,8 +128,10 @@ class PbiParameterResolver:
         currency_val = self._defaults.get("CurrencyFilter")
         if currency_val is None:
             return sql  # Not configured — leave CurrencyFilter references as-is
-        sql = re.sub(r"""'\$\{CurrencyFilter\}'""", f"'{currency_val}'", sql)
-        sql = re.sub(
-            r"""['"]+\s*&\s*CurrencyFilter\s*&\s*['"]+""", f"'{currency_val}'", sql
+        # Escaped as Databricks reads it, and passed as a function so re.sub
+        # does not read a backslash in the value as a group reference.
+        literal = Literal(str(currency_val).replace("\x00", "")).render("databricks")
+        sql = re.sub(r"""'\$\{CurrencyFilter\}'""", lambda _m: literal, sql)
+        return re.sub(
+            r"""['"]+\s*&\s*CurrencyFilter\s*&\s*['"]+""", lambda _m: literal, sql
         )
-        return sql

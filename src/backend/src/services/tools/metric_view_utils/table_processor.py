@@ -14,6 +14,7 @@ from typing import Any
 
 from . import approximations, window_specs
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
+from .dax_condition_sql import _sql_str_literal
 from .dependency_graph import build_dependency_graph
 from .filtered_measure_refs import plain_aggregate, resolve_filtered_references
 from .implicit_column_builder import build_implicit_measures
@@ -46,7 +47,7 @@ def _detect_common_exclusions(dax_measures: list[dict], source_cols: set) -> lis
     Matches ``Table[col] <> <val>`` and ``NOT Table[col] IN {..}`` on a column that
     is present on the fact source. Only predicates appearing in ≥50% of measures
     that carry DAX are lifted (a one-off filter belongs on its measure, not the
-    whole view). Values are taken verbatim from the DAX (already customer-supplied).
+    whole view). Each value from the DAX is written as an escaped SQL string literal.
     """
     # col -> set of normalized exclusion predicates -> count
     counts: dict[str, int] = {}
@@ -67,8 +68,7 @@ def _detect_common_exclusions(dax_measures: list[dict], source_cols: set) -> lis
             if col not in source_cols:
                 continue
             val = fm.group(2).strip().strip('"')
-            if not (val.startswith("'") and val.endswith("'")):
-                val = f"'{val}'"
+            val = _sql_str_literal(val[1:-1] if val[:1] == val[-1:] == "'" else val)
             key = f"{col} <> {val}"
             predicate_sql[key] = f"source.{col} <> {val}"
             seen_here.add(key)
@@ -78,7 +78,7 @@ def _detect_common_exclusions(dax_measures: list[dict], source_cols: set) -> lis
                 continue
             raw_vals = re.findall(r'"([^"]*)"|\'([^\']*)\'|([\w./-]+)', fm.group(2))
             vals = [
-                f"'{(a or b or c).strip()}'"
+                _sql_str_literal((a or b or c).strip())
                 for a, b, c in raw_vals
                 if (a or b or c).strip()
             ]

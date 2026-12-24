@@ -40,7 +40,7 @@ def test_rows_and_columns_are_decoded():
 def test_the_rows_become_values_with_escaped_literals():
     sql = embedded_table_sql(M)
     assert sql.startswith("SELECT Tab, Seq_ID, `AC_UC_%age` FROM VALUES")
-    assert "('Engaged Talent', '1', 'it''s')" in sql and "('Safety', '2', NULL)" in sql
+    assert "('Engaged Talent', '1', 'it\\'s')" in sql and "('Safety', '2', NULL)" in sql
 
 
 def test_the_source_layer_read_folds_the_steps_and_keeps_every_column():

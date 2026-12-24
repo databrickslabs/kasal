@@ -367,3 +367,40 @@ def test_all_kinds_have_ingestion_task():
         assert isinstance(task, IngestionTask)
         assert task.recommended_approach
         assert task.snapshot_loader_stub
+
+
+def _run_tmdl_stub(table_name: str, tmdl_name: str) -> list:
+    """Execute the generated TMDL loader against an expressions.tmdl holding ``tmdl_name``."""
+    import base64
+    import json
+    import zlib
+
+    deflate = zlib.compressobj(wbits=-15)
+    blob = deflate.compress(json.dumps([{"code": "A1"}]).encode()) + deflate.flush()
+    tmdl = (
+        f"expression {tmdl_name} = Binary.FromText("
+        f'"{base64.b64encode(blob).decode()}", BinaryEncoding.Base64)\n'
+    )
+    stub = build_ingestion_task(
+        table_name, PBIOnlyKind.TMDL_EXPRESSION, "cat", "sch"
+    ).snapshot_loader_stub
+    namespace: dict = {}
+    exec(compile(stub, "<loader>", "exec"), namespace)  # the generated script
+    executed: list = []
+    namespace["run"](
+        namespace["Config"](get_tmdl_fn=lambda: tmdl, execute_fn=executed.append)
+    )
+    return executed
+
+
+@pytest.mark.parametrize(
+    "table_name, tmdl_name",
+    [
+        ("CompanyCodesMapping", "CompanyCodesMapping"),
+        # TMDL quotes a name with a space; parentheses are regex syntax unescaped.
+        ("Company Codes (2024)", "'Company Codes (2024)'"),
+    ],
+)
+def test_the_tmdl_loader_finds_its_table_by_name(table_name, tmdl_name):
+    executed = _run_tmdl_stub(table_name, tmdl_name)
+    assert len(executed) == 1 and "('A1')" in executed[0]

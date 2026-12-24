@@ -74,9 +74,8 @@ class TestTypeMapping:
     def test_string_literal_is_escaped_not_spliced(self):
         literal = sql_literal("it's a \\ trap'); DROP TABLE x; --", "string")
         assert literal.startswith("'") and literal.endswith("'")
-        # the quote is doubled and the backslash escaped: nothing ends the literal early
-        assert "''" in literal
-        assert "\\\\" in literal
+        # the quote and the backslash are both escaped: nothing ends the literal early
+        assert literal == "'it\\'s a \\\\ trap\\'); DROP TABLE x; --'"
 
     def test_null_is_null_for_every_type(self):
         for pbi in ("string", "int64", "double", "boolean", "dateTime"):

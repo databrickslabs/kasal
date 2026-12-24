@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+from src.utils.sql_compose import Literal
+
 from .data_classes import MetricViewSpec, TranslationResult
 
 
@@ -21,7 +23,7 @@ def _sql_default(value: str) -> str:
     """The default as Databricks wants it: a SQL string literal inside the YAML scalar
     (``default: "'MTD'"``). A bare YAML string is read as an expression and refused
     ("default value must be a constant expression")."""
-    literal = "'" + value.replace("'", "''") + "'"
+    literal = Literal(value.replace("\x00", "")).render("databricks")
     return '"' + literal.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 

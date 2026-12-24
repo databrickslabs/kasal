@@ -35,6 +35,11 @@ class TestCurrencyFilter:
         assert "'30'" in result
         assert "${CurrencyFilter}" not in result
 
+    def test_currency_value_is_escaped_and_its_backslash_stays_text(self):
+        resolver = PbiParameterResolver(parameter_defaults={"CurrencyFilter": "3'0\\1"})
+        assert resolver.resolve("'${CurrencyFilter}'") == "'3\\'0\\\\1'"
+        assert resolver.resolve('"" & CurrencyFilter & ""') == "'3\\'0\\\\1'"
+
     def test_currency_filter_ampersand_format(self):
         resolver = PbiParameterResolver(parameter_defaults={"CurrencyFilter": "30"})
         sql = '"" & CurrencyFilter & ""'

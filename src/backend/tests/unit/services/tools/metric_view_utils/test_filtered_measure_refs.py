@@ -42,7 +42,7 @@ def _sql(dax: str, aggregates=_AGGREGATES, table: str = "Sales") -> str | None:
         ),
         (
             'CALCULATE ( [Sales Amount] , Sales[channel] = "O\'Neil" )',
-            "SUM(source.sales_amount) FILTER (WHERE source.channel = 'O''Neil')",
+            "SUM(source.sales_amount) FILTER (WHERE source.channel = 'O\\'Neil')",
         ),
     ],
 )

@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from src.services.tools.genie_space_sync_utils.sql_checks import quote_name
 from src.services.tools.genie_space_sync_utils.sql_results import SqlFn
 from src.services.tools.genie_space_sync_utils.verdicts import short
+from src.utils.sql_compose import Literal
 
 RESULT_COLUMNS: tuple[tuple[str, str], ...] = (
     ("run_id", "STRING"),
@@ -50,8 +51,7 @@ def sql_literal(value: object) -> str:
         if isinstance(value, float) and not math.isfinite(value):
             return "NULL"
         return repr(value)
-    text = _CONTROL.sub("", str(value)).replace("\\", "\\\\").replace("'", "''")
-    return f"'{text}'"
+    return Literal(_CONTROL.sub("", str(value))).render("databricks")
 
 
 def create_statement(table: str) -> str:

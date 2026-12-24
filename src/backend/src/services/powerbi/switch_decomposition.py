@@ -322,7 +322,7 @@ def _resolve_referenced_measure_dax(dax: str) -> dict | None:
     col = _to_snake_case(agg.group(2))
     base_expr = f"{spark_func}(source.{col})"
 
-    # Equality filters T[a] = "x" → a = 'x', the value escaped as a SQL literal
+    # Equality filters T[a] = "x" → a = 'x', escaped as Databricks reads it (\' and \\)
     filters: list[str] = []
     for fm in re.finditer(
         r"""(?:'[^']+'|\w+)\[(\w+)\]\s*=\s*("[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)""",
@@ -331,7 +331,7 @@ def _resolve_referenced_measure_dax(dax: str) -> dict | None:
         fcol = _to_snake_case(fm.group(1))
         val = fm.group(2)
         if val[0] in "\"'":
-            val = "'" + val[1:-1].replace("\\", "\\\\").replace("'", "''") + "'"
+            val = "'" + val[1:-1].replace("\\", "\\\\").replace("'", "\\'") + "'"
         filters.append(f"{fcol} = {val}")
 
     return {"base_expr": base_expr, "base_filters": filters}

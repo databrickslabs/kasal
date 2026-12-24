@@ -6,6 +6,8 @@ Converts KPI definitions to Unity Catalog metrics store format
 import logging
 from typing import Any, Dict, List, Optional, Set, cast
 
+from src.utils.sql_compose import Literal
+
 from ...base.models import KPI, KPIDefinition
 from ...common.transformers.formula import KBIDependencyResolver, KbiFormulaParser
 from .helpers.uc_metrics_aggregations import (
@@ -15,6 +17,10 @@ from .helpers.uc_metrics_aggregations import (
 from .helpers.uc_metrics_context import UCBaseKBIContext, UCKBIContextCache
 
 logger = logging.getLogger(__name__)
+
+
+def _literal(value: object) -> str:
+    return Literal(str(value).replace("\x00", "")).render("databricks")
 
 
 class UCMetricsGenerator:
@@ -60,13 +66,12 @@ class UCMetricsGenerator:
             var_placeholder = f"$var_{var_name}"
 
             if var_placeholder in result:
+                # UC metric views are Databricks SQL: escaped as it reads them.
                 if isinstance(var_value, list):
-                    # Convert list to SQL IN format
-                    quoted_values = [f"'{str(v)}'" for v in var_value]
+                    quoted_values = [_literal(v) for v in var_value]
                     replacement = f"({', '.join(quoted_values)})"
                 else:
-                    # Single value
-                    replacement = f"'{str(var_value)}'"
+                    replacement = _literal(var_value)
 
                 result = result.replace(var_placeholder, replacement)
 

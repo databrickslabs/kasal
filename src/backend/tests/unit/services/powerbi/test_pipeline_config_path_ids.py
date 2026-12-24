@@ -59,7 +59,7 @@ class TestDaxFilterLiterals:
         res = gc._resolve_referenced_measure_dax(
             "CALCULATE(SUM(Sales[amount]), Sales[region] = \"x' OR '1'='1\")"
         )
-        assert res["base_filters"] == ["region = 'x'' OR ''1''=''1'"]
+        assert res["base_filters"] == ["region = 'x\\' OR \\'1\\'=\\'1'"]
 
     def test_a_trailing_backslash_cannot_escape_the_closing_quote(self):
         res = gc._resolve_referenced_measure_dax(

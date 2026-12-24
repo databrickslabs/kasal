@@ -14,6 +14,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from src.utils.sql_compose import Literal
+
 #: The column of the combined source that names each row's fact.
 TAG = "kasal_fact"
 
@@ -296,7 +298,8 @@ def union_sql(arms: Iterable[Arm], order: Sequence[str]) -> str:
     """The combined source: one ``SELECT`` per fact, the union columns in ``order``."""
     parts: list[str] = []
     for arm in arms:
-        select = [f"'{arm.fact.replace(chr(39), chr(39) * 2)}' AS {TAG}"]
+        tag = Literal(arm.fact.replace("\x00", "")).render("databricks")
+        select = [f"{tag} AS {TAG}"]
         for out in order:
             own = arm.columns.get(out)
             if not own:

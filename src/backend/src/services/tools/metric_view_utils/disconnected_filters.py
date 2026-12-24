@@ -27,6 +27,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from src.utils.sql_compose import Literal
+
 _TOKEN = re.compile(
     r"""\s*(?:
         (?P<str>"(?:[^"]|"")*")
@@ -230,7 +232,7 @@ class _Parser:
 
 
 def _sql_text(value: str) -> str:
-    return "'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+    return Literal(value.replace("\x00", "")).render("databricks")
 
 
 def _equal(col: str, kind: str, value: str) -> str:

@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 
+from src.utils.sql_compose import Literal
+
 SqlRunner = Callable[[str], Mapping[str, object]]
 
 _UNSAFE_IDENTIFIER_CHARS = re.compile(r"[^a-zA-Z0-9_]")
@@ -53,10 +55,10 @@ def string_literal(value: str) -> str:
     Backslashes are doubled FIRST: Databricks SQL reads ``\\`` escapes inside
     ``'...'``, so a value ending in a backslash would otherwise turn the closing
     quote into ``\\'`` and let the rest of the statement out of the literal.
-    Then quotes are doubled and NULs dropped (as ``_sql_str_literal`` does).
+    Then quotes are written ``\\'`` (a doubled quote is two adjacent literals
+    there, so ``'It''s'`` reads ``Its``) and NULs dropped, as ``_sql_str_literal``.
     """
-    escaped = value.replace("\x00", "").replace("\\", "\\\\")
-    return "'" + escaped.replace("'", "''") + "'"
+    return Literal(value.replace("\x00", "")).render("databricks")
 
 
 def error_text(result: Mapping[str, object]) -> str:

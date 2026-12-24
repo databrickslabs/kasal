@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from src.services.powerbi.switch_decomposition import reaches_external_measure
+from src.utils.sql_compose import Literal
 
 from .data_classes import MetricViewSpec, TranslationResult
 from .selection_grouping import PREFIX as SELECTION_PREFIX
@@ -739,7 +740,8 @@ def _branch_sql(
 
 
 def _sql_string(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    # Backslashes escaped too: a slicer value ending in one used to end the literal.
+    return Literal(value.replace("\x00", "")).render("databricks")
 
 
 def _comment(plan: ViewSlicerPlan, cand: _Candidate, how: str) -> str:

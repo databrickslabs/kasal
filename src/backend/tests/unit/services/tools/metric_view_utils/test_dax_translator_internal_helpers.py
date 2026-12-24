@@ -2047,11 +2047,11 @@ class TestCalculateEqualityFilter:
         )
 
     def test_string_equality_escapes_quote(self, translator):
-        # SEC #1: a value with an embedded single quote must be doubled, not broken out.
+        # SEC #1: a value with an embedded single quote must be escaped, not broken out.
         out = self._sql(
             translator, 'CALCULATE(SUM(factsales[amount]), factsales[region]="a\'b")'
         )
-        assert "'a''b'" in out
+        assert "'a\\'b'" in out
 
     def test_numeric_equality(self, translator):
         assert (

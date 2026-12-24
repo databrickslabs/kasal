@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from typing import Callable, Iterable
 
+from src.utils.sql_compose import Literal
+
 _AliasOf = Callable[[str, str], tuple[str, str]]
 
 
@@ -26,11 +28,12 @@ def _sql_str_literal(value: object) -> str:
     dangerous-SQL deny-list does NOT catch quote-breakout. Escape backslashes
     first — Databricks SQL processes ``\\`` escapes in string literals, so a
     value ending in ``\\`` would otherwise turn the closing quote into ``\\'``
-    and let the NEXT value out of the literal — then double single quotes and
-    strip NULs. Always returns the value wrapped in single quotes.
+    and let the NEXT value out of the literal — then escape single quotes as
+    ``\\'`` and strip NULs. A doubled quote is NOT an escape there: two adjacent
+    literals are one string, so ``'It''s'`` reads as ``Its``. Always returns the
+    value wrapped in single quotes.
     """
-    s = str(value).replace("\x00", "").replace("\\", "\\\\")
-    return "'" + s.replace("'", "''") + "'"
+    return Literal(str(value).replace("\x00", "")).render("databricks")
 
 
 def _sql_in_list(values: Iterable[object]) -> str:

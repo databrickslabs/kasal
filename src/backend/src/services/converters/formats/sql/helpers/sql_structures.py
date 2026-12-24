@@ -19,6 +19,7 @@ from ..models import (
     SQLTranslationOptions,
 )
 from .sql_context import SQLBaseKBIContext, SQLKBIContextCache
+from .sql_literals import string_literal, substitute
 
 
 class SQLStructureExpander:
@@ -1027,19 +1028,14 @@ class SQLStructureExpander:
             for pattern in patterns:
                 if isinstance(var_value, list):
                     # Handle list variables for IN clauses
-                    quoted_values = [f"'{str(v)}'" for v in var_value]
+                    quoted_values = [self._quote_literal(v) for v in var_value]
                     replacement = f"({', '.join(quoted_values)})"
-                    result = re.sub(pattern, replacement, result)
-                    self.logger.debug(f"Replaced {pattern} with {replacement}")
                 elif isinstance(var_value, (int, float)):
-                    # Handle numeric variables (no quotes)
-                    result = re.sub(pattern, str(var_value), result)
-                    self.logger.debug(f"Replaced {pattern} with {str(var_value)}")
+                    replacement = str(var_value)  # numeric: no quotes
                 else:
-                    # Handle string variables
-                    replacement = f"'{str(var_value)}'"
-                    result = re.sub(pattern, replacement, result)
-                    self.logger.debug(f"Replaced {pattern} with {replacement}")
+                    replacement = self._quote_literal(var_value)
+                result = substitute(pattern, replacement, result)
+                self.logger.debug("Replaced %s with %s", pattern, replacement)
 
         self.logger.debug(f"Final substituted filter: {result}")
         return result
@@ -1050,10 +1046,6 @@ class SQLStructureExpander:
         q = "`" if self.dialect == SQLDialect.DATABRICKS else '"'
         return q + str(identifier).replace(q, q + q) + q
 
-    def _quote_literal(self, value: str) -> str:
-        """Single-quoted string literal. Databricks SQL also processes backslash
-        escapes, so those are escaped first there."""
-        text = str(value)
-        if self.dialect == SQLDialect.DATABRICKS:
-            text = text.replace("\\", "\\\\")
-        return "'" + text.replace("'", "''") + "'"
+    def _quote_literal(self, value: object) -> str:
+        """Single-quoted string literal, escaped as the dialect reads it."""
+        return string_literal(value, self.dialect)

@@ -34,8 +34,12 @@ from src.services.tools.powerbi_field_parameters_utils.sql_script import (
     build_sql_script,
 )
 from src.services.tools.powerbi_sql_text import (
+    Target,
+    one_line_literal,
     sql_int,
     sql_literal,
+    stmt,
+    values_row,
 )
 from src.services.tools.powerbi_tmdl_objects import (
     parse_all_measures,
@@ -702,13 +706,13 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
         if include_metadata_tables:
             output.append("---\n")
             output.append("## Unity Catalog SQL\n")
+            target = Target(target_catalog, target_schema)
 
             # Field Parameters Metadata Table
             output.append("### Field Parameters Config Table\n")
             output.append("```sql")
-            output.append(
-                f"CREATE TABLE IF NOT EXISTS {target_catalog}.{target_schema}._config_field_parameters ("
-            )
+            fp_table = target.object("_config_field_parameters")
+            output.append(stmt("CREATE TABLE IF NOT EXISTS {t} (", t=fp_table))
             output.append(
                 "    parameter_name STRING COMMENT 'Field parameter table name',"
             )
@@ -727,32 +731,29 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             # Insert statements for field parameters
             if field_parameters:
                 output.append("```sql")
-                output.append(
-                    f"INSERT INTO {target_catalog}.{target_schema}._config_field_parameters VALUES"  # emitted SQL script text returned to the user, never executed by Kasal — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                )
+                output.append(stmt("INSERT INTO {t} VALUES", t=fp_table))
                 inserts = []
                 for fp in field_parameters:
                     for item in fp["items"]:
-                        # SECURITY: escape single quotes so attacker-influenced PowerBI
-                        # metadata cannot break out of these string literals, and force
-                        # the numeric ordinal to an int (it is interpolated unquoted).
-                        _name = str(fp["name"]).replace("'", "''")
-                        _label = str(item["label"]).replace("'", "''")
-                        _src_table = str(item["source_table"]).replace("'", "''")
-                        _src_measure = str(item["source_measure"]).replace("'", "''")
-                        inserts.append(
-                            f"    ('{_name}', '{_label}', '{_src_table}', "
-                            f"'{_src_measure}', {int(item['ordinal'])}, CURRENT_TIMESTAMP())"
+                        # Model text reaches the script only as escaped literals,
+                        # and the ordinal (written unquoted) only as an int.
+                        row = values_row(
+                            _sql_lit(fp["name"]),
+                            _sql_lit(item["label"]),
+                            _sql_lit(item["source_table"]),
+                            _sql_lit(item["source_measure"]),
+                            str(int(item["ordinal"])),
+                            "CURRENT_TIMESTAMP()",
                         )
+                        inserts.append("    " + row)
                 output.append(",\n".join(inserts) + ";")
                 output.append("```\n")
 
             # Calculation Groups Metadata Table
             output.append("### Calculation Groups Config Table\n")
             output.append("```sql")
-            output.append(
-                f"CREATE TABLE IF NOT EXISTS {target_catalog}.{target_schema}._config_calculation_groups ("
-            )
+            cg_table = target.object("_config_calculation_groups")
+            output.append(stmt("CREATE TABLE IF NOT EXISTS {t} (", t=cg_table))
             output.append("    group_name STRING COMMENT 'Calculation group name',")
             output.append("    item_name STRING COMMENT 'Calculation item name',")
             output.append(
@@ -767,24 +768,19 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             # Insert statements for calculation groups
             if calculation_groups:
                 output.append("```sql")
-                output.append(
-                    f"INSERT INTO {target_catalog}.{target_schema}._config_calculation_groups VALUES"  # emitted SQL script text returned to the user, never executed by Kasal — nosemgrep: tmp.databricks.sql-injection.fstring-insert
-                )
+                output.append(stmt("INSERT INTO {t} VALUES", t=cg_table))
                 inserts = []
                 for cg in calculation_groups:
                     for item in cg["items"]:
-                        # SECURITY: escape single quotes in ALL string literals
-                        # (name fields too, not just the expression) and force the
-                        # unquoted numeric fields to ints.
-                        escaped_expr = (
-                            item["expression"].replace("'", "''").replace("\n", "\\n")
+                        row = values_row(
+                            _sql_lit(cg["name"]),
+                            _sql_lit(item["name"]),
+                            one_line_literal(item["expression"]),
+                            str(int(cg["precedence"])),
+                            str(int(item["ordinal"])),
+                            "CURRENT_TIMESTAMP()",
                         )
-                        _cg_name = str(cg["name"]).replace("'", "''")
-                        _item_name = str(item["name"]).replace("'", "''")
-                        inserts.append(
-                            f"    ('{_cg_name}', '{_item_name}', '{escaped_expr}', "
-                            f"{int(cg['precedence'])}, {int(item['ordinal'])}, CURRENT_TIMESTAMP())"
-                        )
+                        inserts.append("    " + row)
                 output.append(",\n".join(inserts) + ";")
                 output.append("```\n")
 
@@ -1016,7 +1012,7 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             flags=re.IGNORECASE,
         )
 
-        # Escape single quotes for SQL string
-        sql = sql.replace("'", "''")
-
+        # Returned as SQL: the KPI views use it as an expression, and the measure
+        # table escapes it once when it writes the row (sql_literal). Escaping here
+        # as well doubled every quote in both places.
         return sql

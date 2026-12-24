@@ -148,4 +148,4 @@ class TestDrafts:
         sql = emit_view_sql(m, "`cat`.`sch`.`date`") or ""
         assert "`Ye``ar`" in sql
         assert "*/ DROP" not in sql  # untranslatable body, kept as a TODO comment
-        assert "'a''b'" in sql  # M string escaped as a SQL literal
+        assert "'a\\'b'" in sql  # M string escaped as a SQL literal

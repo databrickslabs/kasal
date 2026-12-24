@@ -362,8 +362,10 @@ def _tmdl_decode_stub(table_name: str, uc_target: str) -> str:
 
         def run(cfg: Config) -> None:
             tmdl = cfg.get_tmdl_fn()
+            # TMDL quotes a name that is not a plain word; the name itself is text.
             m = re.search(
-                rf'expression {{TABLE_NAME}} =.*?Binary\\.FromText\\("([^"]+)"',
+                rf"expression '?{{re.escape(TABLE_NAME)}}'? ="
+                r'.*?Binary\\.FromText\\("([^"]+)"',
                 tmdl, re.S
             )
             if not m:

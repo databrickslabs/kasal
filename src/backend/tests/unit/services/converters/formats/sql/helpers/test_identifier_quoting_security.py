@@ -29,7 +29,8 @@ def test_identifiers_double_their_quote_char(dialect, name, quoted):
 
 def test_literals_escape_quotes_and_databricks_backslashes():
     databricks = SQLStructureExpander(dialect=SQLDialect.DATABRICKS)
-    assert databricks._quote_literal("it's") == "'it''s'"
+    # Databricks reads '' as two adjacent literals ('it''s' is "its"): a backslash.
+    assert databricks._quote_literal("it's") == "'it\\'s'"
     assert databricks._quote_literal("a\\") == "'a\\\\'"
     standard = SQLStructureExpander(dialect=SQLDialect.STANDARD)
     assert standard._quote_literal("a\\'") == "'a\\'''"

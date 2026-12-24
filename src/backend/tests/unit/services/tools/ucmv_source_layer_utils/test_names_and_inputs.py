@@ -44,7 +44,7 @@ def test_sql_literal_escapes_and_handles_types():
     assert sql_literal(True) == "TRUE"
     assert sql_literal(3) == "3"
     assert sql_literal(float("nan")) == "NULL"
-    assert sql_literal("o'neil\\x") == "'o''neil\\\\x'"
+    assert sql_literal("o'neil\\x") == "'o\\'neil\\\\x'"
 
 
 def test_parse_utc_accepts_z_long_fractions_and_naive_text():

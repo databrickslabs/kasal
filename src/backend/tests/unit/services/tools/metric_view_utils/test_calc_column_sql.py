@@ -121,7 +121,7 @@ def test_arithmetic_reads_blank_as_zero(expression, expected):
 
 def test_text_literal_is_escaped_and_has_no_null():
     result = tr('"it\'s"')
-    assert result.sql == "'it''s'"
+    assert result.sql == "'it\\'s'"
     assert result.may_be_blank is False
 
 

@@ -29,7 +29,7 @@ from src.services.tools.metric_view_utils.m_transform_folder import MTransformFo
             "CASE WHEN ((a > 0) AND (NOT ((b = 'X')))) THEN 1 ELSE 0 END",
         ),
         ('each Text.PadStart(Text.From([c]), 4, "0")', "lpad(string(c), 4, '0')"),
-        ('each "it\'s"', "'it''s'"),
+        ('each "it\'s"', "'it\\'s'"),
     ],
 )
 def test_supported_expressions(m, sql):

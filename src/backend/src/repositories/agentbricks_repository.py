@@ -405,7 +405,7 @@ class AgentBricksRepository:
             # Send request
             logger.debug(f"AgentBricks request payload: {payload}")
             response = await self._client.post(
-                url, headers=headers, json=payload, timeout=120
+                url, headers=headers, json=payload, timeout=request.timeout or 120
             )
 
             if response.status_code != 200:
@@ -492,6 +492,7 @@ class AgentBricksRepository:
                 messages=messages,
                 custom_inputs=request.custom_inputs,
                 return_trace=request.return_trace,
+                timeout=request.timeout,
             )
 
             # Execute query

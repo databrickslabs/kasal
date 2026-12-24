@@ -768,3 +768,14 @@ class TestUCMetricsGenerator:
         assert "dimensions:" in result
         assert "fiscal_period" in result
         assert "region" in result
+
+
+def test_a_variable_value_is_written_as_a_databricks_literal():
+    # Databricks reads 'O''Neil' as "ONeil": a quote is written \' there.
+    gen = UCMetricsGenerator()
+    assert gen._substitute_variables("b = $var_v", {"v": "O'Neil\\"}) == (
+        "b = 'O\\'Neil\\\\'"
+    )
+    assert gen._substitute_variables("b IN $var_v", {"v": ["a'b", 2]}) == (
+        "b IN ('a\\'b', '2')"
+    )

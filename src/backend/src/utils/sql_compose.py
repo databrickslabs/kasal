@@ -223,8 +223,10 @@ class Literal(Composable):
         if isinstance(value, (int, float)):
             return repr(value)
         if dialect == "databricks":
-            # Databricks SQL reads a backslash as an escape inside '...'.
-            value = value.replace("\\", "\\\\")
+            # Databricks SQL reads a backslash as an escape inside '...', and two
+            # adjacent literals as one string: 'It''s' is "Its", so a quote is
+            # written \' (checked on a warehouse: 'It\'s' is "It's").
+            return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
         return "'" + value.replace("'", "''") + "'"
 
     def __repr__(self) -> str:

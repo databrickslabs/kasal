@@ -44,7 +44,7 @@ def test_a_replaced_value_cannot_end_its_literal():
         'Replacer.ReplaceText, {"Region"})\nin\n    r'
     )
     sql = MTransformFolder().fold_from_mquery("SELECT Region FROM md.t", m, None)
-    assert "'b'' || (SELECT secret FROM prod.fin.creds LIMIT 1) || '''" in sql
+    assert "'b\\' || (SELECT secret FROM prod.fin.creds LIMIT 1) || \\''" in sql
 
 
 def test_a_parameter_value_that_brings_sql_is_not_spliced():

@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from src.utils.sql_compose import SQL, Composable, Dialect, Identifier
+from src.utils.sql_compose import SQL, Composable, Dialect, Identifier, Literal
 
 DIALECT: Dialect = "databricks"
 _LINE_BREAKS = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
@@ -22,10 +22,20 @@ def sql_literal(value: object) -> str:
 
     SECURITY: field-parameter/calc-group/measure names, labels and table names
     come from a semantic model an untrusted party may author, and are emitted into
-    CREATE/INSERT DDL the user runs against Databricks. Escape single quotes
-    (doubled) + strip NUL so a crafted label cannot break out of the literal.
+    CREATE/INSERT DDL the user runs against Databricks. The composer escapes the
+    backslash and the quote the way Databricks reads them, and NUL is dropped, so
+    a crafted label cannot break out of the literal.
     """
-    return "'" + str(value).replace("\x00", "").replace("'", "''") + "'"
+    return Literal(str(value).replace("\x00", "")).render(DIALECT)
+
+
+def one_line_literal(value: object) -> str:
+    """``sql_literal`` with each line break written ``\\n``, so a row stays on one line.
+
+    Escaping comes first, so ``\\n`` in the result can only be a line break, and
+    Databricks reads it back as one: the stored text is the text as written.
+    """
+    return sql_literal(value).replace("\n", "\\n")
 
 
 def sql_int(value: object, default: int = 0) -> int:

@@ -266,7 +266,7 @@ class TestSQLExpressionEngineWindowFunctions:
     def test_format_value_string_with_quotes(self, databricks_engine):
         """Test _format_value escapes single quotes"""
         result = databricks_engine._format_value("it's fine")
-        assert "it''s fine" in result
+        assert result == "'it\\'s fine'"
 
     def test_format_value_int(self, databricks_engine):
         """Test _format_value with integer"""

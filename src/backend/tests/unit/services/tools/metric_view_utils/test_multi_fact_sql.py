@@ -119,3 +119,9 @@ def test_union_aligns_the_columns_and_tags_the_rows() -> None:
     )
     assert second.endswith("FROM (SELECT * FROM t) AS f")
     assert "NULL AS `x`" in second and "f.`kb` AS `k`" in second
+
+
+def test_a_quote_in_a_fact_name_stays_in_its_tag():
+    # Databricks reads 'O''Neil' as "ONeil": the tag is written with a backslash.
+    sql = union_sql([Arm("O'Neil", "`c`.`s`.`a`", "", "", {"x": "x"})], ["x"])
+    assert sql.startswith("SELECT\n  'O\\'Neil' AS kasal_fact,")

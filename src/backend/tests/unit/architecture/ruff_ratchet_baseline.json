@@ -227,7 +227,7 @@
   "src/services/converters/formats/powerbi/dax_to_sql.py::G004": 1,
   "src/services/converters/formats/sql/helpers/sql_aggregations.py::BLE001": 1,
   "src/services/converters/formats/sql/helpers/sql_expression_builder.py::G004": 1,
-  "src/services/converters/formats/sql/helpers/sql_structures.py::G004": 12,
+  "src/services/converters/formats/sql/helpers/sql_structures.py::G004": 9,
   "src/services/converters/formats/sql/yaml_to_sql.py::BLE001": 1,
   "src/services/converters/formats/sql/yaml_to_sql.py::G004": 1,
   "src/services/converters/formats/sql/yaml_to_sql.py::TRY400": 1,

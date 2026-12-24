@@ -64,9 +64,14 @@ _NOT_FABRIC_HELP = (
 
 
 def _level_line(column: str, ordinal: int, name: str) -> str:
-    """One view column for a hierarchy level, its name in a comment kept to one line."""
+    """One view column for a hierarchy level, its name in a comment kept to one line.
+
+    The comma comes BEFORE the comment: after it, the comment would swallow it, and
+    the columns would run together (``a b`` reads as ``a`` aliased ``b``). Every level
+    is followed by another column (``hierarchy_path``), so every line takes one.
+    """
     column_ref = stmt("{col}", col=Identifier(column))
-    return f"    {column_ref}  -- Level {ordinal}: {comment_text(name)}"
+    return f"    {column_ref},  -- Level {ordinal}: {comment_text(name)}"
 
 
 class PowerBIHierarchiesSchema(BaseModel):
@@ -788,14 +793,15 @@ class PowerBIHierarchiesTool(BaseTool):
                 _level_line(level["column"], level["ordinal"], level["name"])
                 for level in hier["levels"]
             ]
-            columns_sql = ",\n".join(column_defs)
+            columns_sql = "\n".join(column_defs)
             columns_ordered = hier["columns_ordered"]
 
-            # Build hierarchy_path CONCAT expression
+            # Build hierarchy_path CONCAT expression: every level, top first
+            # (``Country > Region > City``). It used to stop one level short.
             if len(columns_ordered) > 1:
                 path_parts = [
                     stmt("CAST({col} AS STRING)", col=Identifier(col))
-                    for col in columns_ordered[:-1]
+                    for col in columns_ordered
                 ]
                 hierarchy_path_expr = "CONCAT(" + ", ' > ', ".join(path_parts) + ")"
             elif len(columns_ordered) == 1:
@@ -823,7 +829,7 @@ class PowerBIHierarchiesTool(BaseTool):
                         view=target.object(f"dim_{table_clean}_{hier_name_clean}"),
                     ),
                     "SELECT DISTINCT",
-                    f"{columns_sql},",
+                    columns_sql,
                     "    -- Hierarchy path for BI tools (drill-down navigation)",
                     f"    {hierarchy_path_expr} AS hierarchy_path",
                     stmt("FROM {source}", source=target.object(table_clean)),

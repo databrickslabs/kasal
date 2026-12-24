@@ -121,7 +121,7 @@ class TestWriteAndComment:
         inserts = [s for s in sql.statements if s.startswith("INSERT INTO")]
         assert len(inserts) == 1
         assert "CAST('1' AS BIGINT)" in inserts[0]
-        assert "'it''s \\\\ ok'" in inserts[0]
+        assert "'it\\'s \\\\ ok'" in inserts[0]
         assert "NULL, NULL" in inserts[0]
         assert "FALSE" in inserts[0]
 

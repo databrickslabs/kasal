@@ -12,6 +12,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..models import SQLAggregationType, SQLDialect
+from .sql_literals import string_literal
 
 
 class SQLExpressionEngine:
@@ -236,9 +237,7 @@ class SQLExpressionEngine:
         if value is None:
             return "NULL"
         elif isinstance(value, str):
-            # Escape single quotes
-            escaped = value.replace("'", "''")
-            return f"'{escaped}'"
+            return string_literal(value, self.dialect)
         elif isinstance(value, bool):
             return "TRUE" if value else "FALSE"
         elif isinstance(value, (int, float)):

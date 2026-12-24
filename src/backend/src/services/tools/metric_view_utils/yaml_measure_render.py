@@ -261,7 +261,9 @@ def render_dax_measures(
             elif '"' in expr:
                 lines.append(f"    expr: '{expr}'")
             else:
-                lines.append(f'    expr: "{expr}"')
+                # Double-quoted YAML reads a backslash as an escape, and a SQL
+                # string literal carries one (Databricks writes a quote as \').
+                lines.append('    expr: "' + expr.replace("\\", "\\\\") + '"')
         else:
             lines.append(f"    expr: {expr_value(expr)}")
         lines.extend(_window_lines(m.window_spec))

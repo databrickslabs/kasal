@@ -25,7 +25,7 @@ from tests.unit.services.tools.metric_view_utils.test_sql_literal_security impor
 
 class TestTypedValues:
     def test_date_and_timestamp_values_are_escaped(self):
-        assert sql_value_literal("2024'); DR", "DATE") == "DATE '2024''); DR'"
+        assert sql_value_literal("2024'); DR", "DATE") == "DATE '2024\\'); DR'"
         hostile = "2024-01-01' || (SELECT 1) || '"
         rendered = sql_value_literal(hostile, "TIMESTAMP")
         assert rendered.startswith("TIMESTAMP '")

@@ -45,7 +45,7 @@ class TestStringLiteralEscaping:
 
     def test_backslash_and_quote_are_both_escaped(self):
         assert _sql_str_literal("C:\\data\\") == "'C:\\\\data\\\\'"
-        assert _sql_str_literal("it's") == "'it''s'"
+        assert _sql_str_literal("it's") == "'it\\'s'"
 
 
 class TestSwitchFilterSets:
@@ -67,3 +67,14 @@ class TestSwitchFilterSets:
     def test_placeholder_values_stay_literals(self):
         sql = self._expr(None, num="SUM(source.amount) FILTER {a}")
         assert "OR 1=1" not in _outside_literals(sql)
+
+
+def test_a_quote_in_a_lifted_exclusion_stays_in_its_literal():
+    from src.services.tools.metric_view_utils.table_processor import (
+        _detect_common_exclusions,
+    )
+
+    dax = 'CALCULATE(SUM(f[x]), NOT f[comp_code] IN {"O\'Neil","b"})'
+    ms = [{"dax_expression": dax}, {"dax_expression": dax.replace("[x]", "[y]")}]
+    out = _detect_common_exclusions(ms, {"comp_code", "x", "y"})
+    assert out == ["source.comp_code NOT IN ('O\\'Neil', 'b')"]

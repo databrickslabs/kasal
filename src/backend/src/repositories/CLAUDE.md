@@ -188,6 +188,12 @@ await session.execute(text(stmt.render("postgresql")), {"group_id": group_id})
   another composer or escaping helper. Never wrap request, model or row data in it.
 - `Literal(...)` only for values in SQL that Kasal GENERATES for someone else to
   run (a metric view, a returned script). A statement Kasal executes binds them.
+  Never hand-roll the escaping: Databricks reads `''` as the end of one literal
+  and the start of the next (`'It''s'` is `Its`, checked on a warehouse) and a
+  backslash as an escape, so its form is `'It\'s'`; PostgreSQL and SQLite double
+  the quote. `Literal(v).render(dialect)` knows which. It refuses NUL; strip it first.
+  YAML double-quoted scalars read a backslash too, so SQL written into one (a
+  metric-view `expr`) must have its backslashes escaped for YAML as well.
 - `AuthoredSQL(...)` for another author's SQL that a feature exists to run (the
   Genie space checks). The caller must pass the finished statement through
   `is_read_only_view_body` before it executes.

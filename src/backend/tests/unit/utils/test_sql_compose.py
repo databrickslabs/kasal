@@ -89,7 +89,10 @@ class TestLiteral:
     def test_strings_escape_per_dialect(self):
         text = "it's a \\ path"
         assert Literal(text).render("postgresql") == "'it''s a \\ path'"
-        assert Literal(text).render("databricks") == "'it''s a \\\\ path'"
+        assert Literal(text).render("sqlite") == "'it''s a \\ path'"
+        # Databricks reads '' as two adjacent literals ('It''s' is "Its") and a
+        # backslash as an escape, so both are written with a backslash.
+        assert Literal(text).render("databricks") == "'it\\'s a \\\\ path'"
 
     def test_non_finite_nul_and_other_types_are_rejected(self):
         with pytest.raises(ValueError):

@@ -832,8 +832,8 @@ class TestSqlOutputEscaping:
     def test_field_param_label_is_escaped(self):
         tool = _make_tool()
         out = tool._format_sql_output(self._malicious(), [], [], "main", "default")
-        # the single quote must be doubled, not left to break out
-        assert "x''), (''evil" in out
+        # the single quote must be escaped, not left to break out
+        assert "x\\'), (\\'evil" in out
         assert "'x'), ('evil'" not in out  # the raw breakout must NOT appear
 
     def test_module_helpers_escape(self):
@@ -842,5 +842,21 @@ class TestSqlOutputEscaping:
             _sql_lit,
         )
 
-        assert _sql_lit("a'b") == "'a''b'"
+        assert _sql_lit("a'b") == "'a\\'b'"
         assert _sql_int("7") == 7 and _sql_int("nope", 3) == 3
+
+    def test_the_markdown_sql_escapes_values_and_quotes_its_target(self):
+        groups = [
+            {
+                "name": "G'1",
+                "precedence": 2,
+                "items": [{"name": "I", "ordinal": 0, "expression": "x\n'y'"}],
+            }
+        ]
+        out = _make_tool()._format_markdown_output(
+            "ws", "ds", self._malicious(), groups, [], "my-cat", "sch", False, True
+        )
+        assert "INSERT INTO `my-cat`.sch._config_field_parameters VALUES" in out
+        assert "INSERT INTO `my-cat`.sch._config_calculation_groups VALUES" in out
+        assert "('Sel', 'x\\'), (\\'evil', 't', 'm', 0, CURRENT_TIMESTAMP())" in out
+        assert "('G\\'1', 'I', 'x\\n\\'y\\'', 2, 0, CURRENT_TIMESTAMP())" in out

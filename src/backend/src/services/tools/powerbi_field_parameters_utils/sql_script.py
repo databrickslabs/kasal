@@ -15,6 +15,7 @@ from src.services.tools.powerbi_sql_text import (
     comment,
     comment_text,
     items_of,
+    one_line_literal,
     optional_text,
     sql_int,
     sql_literal,
@@ -148,13 +149,12 @@ def _calculation_group_table(
         inserts = []
         for cg in calculation_groups:
             for item in items_of(cg):
-                escaped_expr = str(item["expression"]).replace("\n", "\\n")
                 sql_pattern = pattern_for(str(item["name"]))
                 inserts.append(
                     values_row(
                         sql_literal(cg["name"]),
                         sql_literal(item["name"]),
-                        sql_literal(escaped_expr),
+                        one_line_literal(item["expression"]),
                         sql_literal(sql_pattern),
                         str(sql_int(cg["precedence"])),
                         str(sql_int(item["ordinal"])),
@@ -192,7 +192,6 @@ def _measure_table(
         sql_lines.append("VALUES")
         inserts = []
         for ref_m in referenced_measures:
-            dax_expr = str(ref_m.get("expression") or "").replace("\n", "\\n")
             sql_expr = translate(
                 optional_text(ref_m.get("expression")),
                 optional_text(ref_m.get("table")),
@@ -201,8 +200,9 @@ def _measure_table(
                 values_row(
                     sql_literal(ref_m["name"]),
                     sql_literal(ref_m.get("table", "")),
-                    sql_literal(dax_expr),
-                    sql_literal(sql_expr),
+                    one_line_literal(ref_m.get("expression") or ""),
+                    # No DAX means no translation: a NULL, not the text 'NULL'.
+                    sql_literal(sql_expr) if ref_m.get("expression") else "NULL",
                 )
             )
         sql_lines.append(",\n".join(inserts) + ";")

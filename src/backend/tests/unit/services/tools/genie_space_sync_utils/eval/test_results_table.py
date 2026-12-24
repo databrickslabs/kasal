@@ -12,10 +12,10 @@ from src.services.tools.genie_space_sync_utils.eval.results_table import (
 
 
 def test_strings_are_escaped_for_quotes_and_backslashes_and_controls_dropped():
-    assert sql_literal("O'Brien") == "'O''Brien'"
+    assert sql_literal("O'Brien") == "'O\\'Brien'"
     assert sql_literal("a\\b") == "'a\\\\b'"
     assert sql_literal("x\x00y") == "'xy'"
-    assert sql_literal("'); DROP TABLE t; --") == "'''); DROP TABLE t; --'"
+    assert sql_literal("'); DROP TABLE t; --") == "'\\'); DROP TABLE t; --'"
 
 
 def test_scalars_and_nulls():

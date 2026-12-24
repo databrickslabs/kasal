@@ -361,6 +361,6 @@ class TestFixedConversionEscaping:
             "fixed",
             exchange_rate_table="cat.sch.Rates",
         )
-        assert "from_currency = 'U''SD'" in sql
+        assert "from_currency = 'U\\'SD'" in sql
         assert "to_currency = 'EUR'" in sql
         assert "FROM cat.sch.Rates" in sql

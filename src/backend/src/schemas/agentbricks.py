@@ -111,6 +111,9 @@ class AgentBricksQueryRequest(BaseModel):
     )
     return_trace: bool = Field(False, description="Whether to return execution trace")
     stream: bool = Field(False, description="Whether to stream the response")
+    timeout: Optional[int] = Field(
+        120, description="Seconds to wait for the endpoint (120 when unset)"
+    )
 
 
 class AgentBricksQueryResponse(BaseModel):

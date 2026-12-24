@@ -87,7 +87,7 @@
   "src/backend/src/services/tools/metric_view_utils/yaml_emitter.py::emit_yaml": 339,
   "src/backend/src/services/tools/metric_view_validation_utils/expression_validator.py::ExpressionValidator._compare_aggregations": 210,
   "src/backend/src/services/tools/metric_view_validator_tool.py::MetricViewValidatorTool._run": 293,
-  "src/backend/src/services/tools/powerbi_field_parameters_calculation_groups_tool.py::PowerBIFieldParametersCalculationGroupsTool._format_markdown_output": 256,
+  "src/backend/src/services/tools/powerbi_field_parameters_calculation_groups_tool.py::PowerBIFieldParametersCalculationGroupsTool._format_markdown_output": 248,
   "src/backend/src/services/tools/powerbi_report_references_tool.py::PowerBIReportReferencesTool._format_markdown_output_multi": 222,
   "src/backend/src/services/tools/tool_factory.py::ToolFactory._create_tool_impl": 1203,
   "src/backend/src/services/tools/uc_metric_view_generator_tool.py::UCMetricViewGeneratorTool._run": 342

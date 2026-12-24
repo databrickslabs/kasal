@@ -56,9 +56,9 @@ def test_access_row_values_are_escaped_and_null_reason_is_null():
     )
     merge = access_setup_statements("cat.common", [], rows)[-1]
     assert merge.startswith("MERGE INTO `cat`.`common`.`row_access_map`")
-    assert "'grp''x'" in merge
-    assert "'a''); DROP TABLE t; --'" in merge
-    assert "'it''s'" in merge
+    assert "'grp\\'x'" in merge
+    assert "'a\\'); DROP TABLE t; --'" in merge
+    assert "'it\\'s'" in merge
     assert "CAST(NULL AS STRING)" in merge
 
 

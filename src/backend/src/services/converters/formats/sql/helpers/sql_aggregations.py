@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from src.utils.sql_compose import SQL
 
 from ..models import SQLAggregationType, SQLDialect
+from .sql_literals import string_literal, substitute
 
 logger = logging.getLogger(__name__)
 
@@ -581,18 +582,17 @@ class SQLFilterProcessor:
                 if isinstance(var_value, list):
                     # Handle list variables for IN clauses
                     if isinstance(var_value[0], str):
-                        quoted_values = [f"'{v}'" for v in var_value]
+                        quoted_values = [
+                            string_literal(v, self.dialect) for v in var_value
+                        ]
                     else:
                         quoted_values = [str(v) for v in var_value]
                     replacement = f"({', '.join(quoted_values)})"
+                elif isinstance(var_value, str):
+                    replacement = string_literal(var_value, self.dialect)
                 else:
-                    # Handle single variables
-                    if isinstance(var_value, str):
-                        replacement = f"'{var_value}'"
-                    else:
-                        replacement = str(var_value)
-
-                result = re.sub(pattern, replacement, result, flags=re.IGNORECASE)
+                    replacement = str(var_value)
+                result = substitute(pattern, replacement, result, re.IGNORECASE)
 
         return result
 
