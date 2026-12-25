@@ -1,8 +1,9 @@
 """Await and verify installation defaults before accepting the first request."""
 
-from typing import Optional
+from typing import List, Optional
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logger import get_logger
 from src.db.session import async_session_factory
@@ -45,11 +46,31 @@ async def seed_installed_database() -> None:
     # Verify usable defaults from a fresh session so an uncommitted/failed seed
     # cannot report readiness.
     async with async_session_factory() as session:
-        for model in (ModelConfig, PromptTemplate, Tool):
-            result = await session.execute(select(model.id).limit(1))
-            if result.scalar_one_or_none() is None:
-                raise RuntimeError(
-                    f"Lakebase initialization incomplete: {model.__tablename__} "
-                    "has no seeded defaults. Check the preceding seeder errors."
-                )
+        missing = await _tables_without_defaults(session)
+    if missing:
+        raise RuntimeError(
+            f"Lakebase initialization incomplete: {', '.join(missing)} "
+            f"{'has' if len(missing) == 1 else 'have'} no seeded defaults. "
+            "Check the preceding seeder errors."
+        )
     logger.info("Lakebase installation defaults verified")
+
+
+_ESSENTIAL_DEFAULTS = (ModelConfig, PromptTemplate, Tool)
+
+
+async def _tables_without_defaults(session: AsyncSession) -> List[str]:
+    """The essential tables that hold no row yet, asked in ONE query."""
+    result = await session.execute(
+        select(
+            *(
+                select(model.id).exists().label(model.__tablename__)
+                for model in _ESSENTIAL_DEFAULTS
+            )
+        )
+    )
+    return [
+        model.__tablename__
+        for model, present in zip(_ESSENTIAL_DEFAULTS, result.one(), strict=True)
+        if not present
+    ]

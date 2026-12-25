@@ -9,6 +9,7 @@ import json
 from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy import TextClause, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.logger import LoggerManager
@@ -24,6 +25,46 @@ logger = LoggerManager.get_instance().system
 
 #: In public, not the session's first schema (see db/installation_schema.py).
 _CREATE_EXTENSION = "CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA public"
+
+# The pgvector extension already installed, and the one the instance offers, in
+# ONE query. Lakebase documents it as 'vector'; some environments call it
+# 'pgvector'. 'vector' is preferred when both exist.
+_PGVECTOR_NAMES = ("vector", "pgvector")
+_PGVECTOR_STATE = text("""
+    SELECT
+        (SELECT extname FROM pg_extension
+         WHERE extname IN ('vector', 'pgvector')
+         ORDER BY extname = 'vector' DESC LIMIT 1),
+        (SELECT name FROM pg_available_extensions
+         WHERE name IN ('vector', 'pgvector')
+         ORDER BY name = 'vector' DESC LIMIT 1)
+    """)
+
+
+async def _enable_pgvector(session: AsyncSession) -> bool:
+    """Whether pgvector is usable, creating it when the instance offers it.
+
+    The SPN a deployed Databricks App runs as often lacks CREATE EXTENSION, but
+    can use an extension the instance owner already created, so that is checked
+    first. The create runs in a savepoint: refused, it leaves the session usable
+    and the caller reports the admin instructions.
+    """
+    installed, available = (await session.execute(_PGVECTOR_STATE)).one()
+    if installed:
+        logger.info("Extension '%s' already enabled", installed)
+        return True
+    if available not in _PGVECTOR_NAMES:
+        logger.debug("No pgvector extension is available on this instance")
+        return False
+    try:
+        async with session.begin_nested():
+            await session.execute(text(_CREATE_EXTENSION.format(available)))
+    except SQLAlchemyError as ext_err:
+        logger.debug("Extension '%s' could not be created: %s", available, ext_err)
+        return False
+    logger.info("Extension '%s' created successfully", available)
+    return True
+
 
 # pgvector ("vector") is NOT a trusted PostgreSQL extension, so CREATE EXTENSION
 # requires the databricks_superuser role. A deployed Databricks App's service
@@ -248,44 +289,7 @@ class LakebaseMemoryService:
             async with get_lakebase_session(
                 instance_name=self.instance_name
             ) as session:
-                from sqlalchemy import text
-
-                # Enable pgvector extension
-                # Lakebase documents the extension as 'vector'; some environments
-                # also accept 'pgvector'. Check if already installed first — the
-                # SPN used by deployed Databricks Apps often lacks CREATE EXTENSION
-                # privileges, but can use an extension the instance owner pre-created.
-                pgvector_enabled = False
-
-                result = await session.execute(
-                    text(
-                        "SELECT extname FROM pg_extension "
-                        "WHERE extname IN ('vector', 'pgvector')"
-                    )
-                )
-                existing_ext = result.scalar()
-                if existing_ext:
-                    pgvector_enabled = True
-                    logger.info(f"Extension '{existing_ext}' already enabled")
-                else:
-                    # Try to create — will succeed for instance owners / superusers
-                    for ext_name in ("vector", "pgvector"):
-                        try:
-                            await session.execute(text("SAVEPOINT ext_attempt"))
-                            await session.execute(
-                                text(_CREATE_EXTENSION.format(ext_name))
-                            )
-                            await session.execute(text("RELEASE SAVEPOINT ext_attempt"))
-                            pgvector_enabled = True
-                            logger.info(f"Extension '{ext_name}' created successfully")
-                            break
-                        except Exception as ext_err:
-                            await session.execute(
-                                text("ROLLBACK TO SAVEPOINT ext_attempt")
-                            )
-                            logger.debug(
-                                f"Extension '{ext_name}' not available: {ext_err}"
-                            )
+                pgvector_enabled = await _enable_pgvector(session)
 
                 if not pgvector_enabled:
                     return {

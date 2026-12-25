@@ -367,46 +367,54 @@ class TestResyncPostgresSequences:
                 await seed_runner.resync_postgres_sequences()
         # No exception means it returned early - success
 
+    @staticmethod
+    def _postgres_session(rows):
+        listing = MagicMock()
+        listing.fetchall.return_value = rows
+        session = AsyncMock()
+        session.execute = AsyncMock(side_effect=[listing, MagicMock()])
+        session.commit = AsyncMock()
+        ctx = AsyncMock()
+        ctx.__aenter__ = AsyncMock(return_value=session)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        settings = MagicMock()
+        settings.DATABASE_URI = "postgresql+asyncpg://u" ":p@h/db"
+        return session, MagicMock(return_value=ctx), MagicMock(settings=settings)
+
     @pytest.mark.asyncio
-    async def test_executes_setval_for_postgresql(self):
-        """For PostgreSQL, it should query tables and run setval."""
-        mock_settings = MagicMock()
-        mock_settings.DATABASE_URI = "postgresql+asyncpg://user" ":pass@host/db"
+    async def test_one_listing_then_one_statement_for_every_sequence(self):
+        from src.repositories.tool_repository import TOOL_ID_FLOOR
 
-        # Build mock session
-        mock_session = AsyncMock()
-        mock_result = MagicMock()
-        mock_result.fetchall.return_value = [("users",), ("tasks",)]
-        mock_session.execute = AsyncMock(return_value=mock_result)
-        mock_session.commit = AsyncMock()
+        session, factory, settings_mod = self._postgres_session(
+            [
+                ("kasal", "tools_id_seq", "tools", "id"),
+                ("kasal", "users_id_seq", "users", "id"),
+            ]
+        )
+        with patch.dict("sys.modules", {"src.config.settings": settings_mod}):
+            with patch("src.db.session.async_session_factory", factory, create=True):
+                await seed_runner.resync_postgres_sequences()
 
-        # Context manager for async_session_factory
-        mock_factory = AsyncMock()
-        mock_factory.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_factory.__aexit__ = AsyncMock(return_value=False)
+        assert session.execute.await_count == 2
+        resync, params = session.execute.await_args_list[1].args
+        assert str(resync).count("setval(") == 2
+        assert params == {
+            "seq0": '"kasal"."tools_id_seq"',
+            "floor0": TOOL_ID_FLOOR,
+            "seq1": '"kasal"."users_id_seq"',
+            "floor1": 1,
+        }
+        session.commit.assert_awaited_once()
 
-        settings_module = MagicMock(settings=mock_settings)
+    @pytest.mark.asyncio
+    async def test_no_owned_sequences_runs_no_resync(self):
+        session, factory, settings_mod = self._postgres_session([])
+        with patch.dict("sys.modules", {"src.config.settings": settings_mod}):
+            with patch("src.db.session.async_session_factory", factory, create=True):
+                await seed_runner.resync_postgres_sequences()
 
-        with patch.dict("sys.modules", {"src.config.settings": settings_module}):
-            with patch(
-                "src.seeds.seed_runner.async_session_factory",
-                return_value=mock_factory,
-                create=True,
-            ):
-                # We need to patch inside the function scope
-                # The function does 'from src.config.settings import settings'
-                # and 'from src.db.session import async_session_factory'
-                # Use a direct patch approach
-                with patch(
-                    "src.db.session.async_session_factory",
-                    return_value=mock_factory,
-                    create=True,
-                ):
-                    await seed_runner.resync_postgres_sequences()
-
-        # The function should have executed SQL statements
-        # At minimum: the initial query for tables + setval per table + commit
-        assert mock_session.execute.call_count >= 1
+        assert session.execute.await_count == 1
+        session.commit.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_handles_outer_exception_gracefully(self):
@@ -444,87 +452,6 @@ class TestResyncPostgresSequences:
                 await seed_runner.resync_postgres_sequences()
             # Should have logged a debug message about skipping
             # (may or may not depending on exact import behavior)
-
-    @pytest.mark.asyncio
-    async def test_skips_unsafe_table_names(self):
-        """Table names that don't match the safe_id regex should be skipped."""
-        mock_settings = MagicMock()
-        mock_settings.DATABASE_URI = "postgresql+asyncpg://user" ":pass@host/db"
-
-        mock_session = AsyncMock()
-        # Include a safe and an unsafe table name
-        mock_result = MagicMock()
-        mock_result.fetchall.return_value = [
-            ("valid_table",),
-            ("'; DROP TABLE--",),
-        ]
-        mock_session.execute = AsyncMock(return_value=mock_result)
-        mock_session.commit = AsyncMock()
-
-        mock_ctx = AsyncMock()
-        mock_ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_ctx.__aexit__ = AsyncMock(return_value=False)
-
-        mock_factory_fn = MagicMock(return_value=mock_ctx)
-
-        settings_mod = MagicMock(settings=mock_settings)
-
-        with patch.dict("sys.modules", {"src.config.settings": settings_mod}):
-            with patch(
-                "src.db.session.async_session_factory", mock_factory_fn, create=True
-            ):
-                await seed_runner.resync_postgres_sequences()
-
-        # execute should be called for: initial query + valid_table setval
-        # The unsafe table name should be skipped
-        # Total calls: 1 (initial) + 1 (valid_table setval) = 2
-        # But the commit also happens, which is separate
-        calls = mock_session.execute.call_args_list
-        # At least the initial query was made
-        assert len(calls) >= 1
-
-    @pytest.mark.asyncio
-    async def test_per_table_exception_does_not_abort(self):
-        """If setval fails for one table, others should still be processed."""
-        mock_settings = MagicMock()
-        mock_settings.DATABASE_URI = "postgresql+asyncpg://u" ":p@h/db"
-
-        call_count = {"execute": 0}
-        mock_session = AsyncMock()
-        mock_result = MagicMock()
-        mock_result.fetchall.return_value = [("tbl_a",), ("tbl_b",)]
-
-        async def execute_side_effect(stmt):
-            call_count["execute"] += 1
-            if call_count["execute"] == 1:
-                return mock_result  # table listing
-            elif call_count["execute"] == 2:
-                raise Exception("setval failed for tbl_a")  # tbl_a fails
-            else:
-                return MagicMock()  # tbl_b succeeds
-
-        mock_session.execute = AsyncMock(side_effect=execute_side_effect)
-        mock_session.commit = AsyncMock()
-
-        mock_ctx = AsyncMock()
-        mock_ctx.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_factory_fn = MagicMock(return_value=mock_ctx)
-
-        settings_mod = MagicMock(settings=mock_settings)
-        with patch.dict("sys.modules", {"src.config.settings": settings_mod}):
-            with patch(
-                "src.db.session.async_session_factory", mock_factory_fn, create=True
-            ):
-                await seed_runner.resync_postgres_sequences()
-
-        # 3 calls total: listing + tbl_a (fails) + tbl_b (succeeds)
-        assert call_count["execute"] == 3
-
-
-# ===========================================================================
-# run_seeders_with_factory()
-# ===========================================================================
 
 
 class TestRunSeedersWithFactory:

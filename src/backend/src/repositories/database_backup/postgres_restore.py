@@ -49,24 +49,30 @@ def _group_rows_by_columns(
 
 
 async def restore_json_tables(session: AsyncSession, tables: JsonTables) -> List[str]:
-    """Truncate each table in ``tables`` and insert its rows; return the summaries.
+    """Truncate every table in ``tables``, insert their rows; return the summaries.
 
-    Each table is truncated first. Its rows are inserted with one executemany
-    per column set, not one statement per row.
+    Every name is checked before anything runs, then ONE ``TRUNCATE`` empties all
+    the tables. Truncating them one at a time, between inserts, could undo a
+    restore: ``TRUNCATE parent CASCADE`` also empties every table referencing
+    ``parent``, so a child restored before its parent lost its rows. Each
+    table's rows are then inserted with one executemany per column set, not one
+    statement per row.
     """
-    restored_tables: List[str] = []
-    for table_name, rows in tables.items():
-        # Validate table name from backup JSON (untrusted source)
-        validate_identifier(table_name, "table name")
-
+    # Validate table names from backup JSON (untrusted source)
+    names = [validate_identifier(table_name, "table name") for table_name in tables]
+    if names:
         await session.execute(
             text(
-                SQL("TRUNCATE TABLE {t} CASCADE")
-                .format(t=Identifier(table_name, quote=False))
+                SQL("TRUNCATE TABLE {tables} CASCADE")
+                .format(
+                    tables=SQL(", ").join(Identifier(n, quote=False) for n in names)
+                )
                 .render("postgresql")
             )
         )
 
+    restored_tables: List[str] = []
+    for table_name, rows in tables.items():
         for keys, group in _group_rows_by_columns(rows).items():
             await session.execute(text(_insert_sql(table_name, keys)), group)
 

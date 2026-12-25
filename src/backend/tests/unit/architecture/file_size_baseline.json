@@ -19,7 +19,7 @@
   "src/backend/src/services/chat/dispatcher.py": 992,
   "src/backend/src/services/converters/formats/sql/helpers/sql_structures.py": 959,
   "src/backend/src/services/databricks/lakebase/management.py": 837,
-  "src/backend/src/services/databricks/lakebase/migration.py": 850,
+  "src/backend/src/services/databricks/lakebase/migration.py": 823,
   "src/backend/src/services/databricks/lakebase/service.py": 976,
   "src/backend/src/services/execution/history.py": 979,
   "src/backend/src/services/execution/kasal_service.py": 896,
@@ -54,7 +54,7 @@
   "src/backend/src/services/tools/metric_view_utils/dax_translator.py": 863,
   "src/backend/src/services/tools/metric_view_utils/pipeline.py": 899,
   "src/backend/src/services/tools/pipeline_config_generator_tool.py": 978,
-  "src/backend/src/services/tools/powerbi_report_references_tool.py": 2098,
+  "src/backend/src/services/tools/powerbi_report_references_tool.py": 2092,
   "src/backend/src/services/tools/tool_factory.py": 1764,
   "src/backend/src/services/trace/service.py": 827,
   "src/backend/src/utils/databricks_auth.py": 1372,
@@ -91,7 +91,7 @@
   "src/backend/tests/unit/schemas/test_schema_schema.py": 864,
   "src/backend/tests/unit/schemas/test_task_generation.py": 914,
   "src/backend/tests/unit/seeds/test_model_configs.py": 813,
-  "src/backend/tests/unit/seeds/test_seed_runner.py": 969,
+  "src/backend/tests/unit/seeds/test_seed_runner.py": 904,
   "src/backend/tests/unit/services/agent_builder/test_crew_preparation.py": 2036,
   "src/backend/tests/unit/services/agent_builder/test_crew_preparation_agent_task_creation.py": 1053,
   "src/backend/tests/unit/services/agent_builder/test_process_crew_executor_async.py": 853,
@@ -180,8 +180,6 @@
   "src/frontend/src/features/executions/components/InputVariablesDialog.test.tsx": 939,
   "src/frontend/src/features/executions/trace/lib/traceEventProcessors.ts": 902,
   "src/frontend/src/features/memory/components/MemoryConfiguration.test.tsx": 1314,
-  "src/frontend/src/features/tools/components/SecurityDisclaimer.tsx": 824,
   "src/frontend/src/features/workflow/assistant/components/ChatMessageItem.test.tsx": 1012,
-  "src/frontend/src/features/workflow/assistant/components/MessageRenderer.test.tsx": 855,
-  "src/frontend/src/features/workflow/canvas/components/FlowCanvas.tsx": 844
+  "src/frontend/src/features/workflow/assistant/components/MessageRenderer.test.tsx": 855
 }

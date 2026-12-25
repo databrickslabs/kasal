@@ -443,10 +443,13 @@ class LakebaseStorageBackend:
                     "updated_at": to_aware_utc(record.last_accessed),
                 }
             )
+        # One call for every record: a list of parameter sets is an executemany,
+        # which the driver sends as one pipelined batch, so splitting it into
+        # chunks only added round trips.
         async with self._session() as session:
-            for start in range(0, len(parameters), 100):
-                batch = parameters[start : start + 100]
-                await session.execute(sql, batch[0] if len(batch) == 1 else batch)
+            await session.execute(
+                sql, parameters[0] if len(parameters) == 1 else parameters
+            )
 
     async def asearch(
         self,

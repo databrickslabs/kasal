@@ -5,6 +5,7 @@ Tests for LakebaseMemoryService (unified single-table model).
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.services.memory.config.lakebase_service import (
     PGVECTOR_ADMIN_INSTRUCTIONS,
@@ -23,7 +24,18 @@ def mock_session():
     """Create a mock async session."""
     session = AsyncMock()
     session.execute = AsyncMock()
+    session.begin_nested = MagicMock(side_effect=lambda: _Savepoint())
     return session
+
+
+class _Savepoint:
+    """``session.begin_nested()``: an async context manager that re-raises."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
 
 
 def _make_lakebase_ctx(mock_session):
@@ -111,7 +123,7 @@ class TestInitializeTables:
         """Test successful initialization when pgvector extension already exists."""
         # First execute: SELECT extname ... -> scalar returns existing extension
         ext_result = MagicMock()
-        ext_result.scalar.return_value = "vector"
+        ext_result.one.return_value = ("vector", "vector")
 
         # All subsequent DDL executes return a generic mock
         generic = MagicMock()
@@ -140,10 +152,10 @@ class TestInitializeTables:
     async def test_initialize_tables_create_extension_fallback(
         self, service, mock_session
     ):
-        """Test the CREATE EXTENSION fallback loop succeeds for 'vector'."""
+        """Not installed but available: it is created once, and the setup goes on."""
         # First execute: extension probe returns None (not existing)
         ext_probe = MagicMock()
-        ext_probe.scalar.return_value = None
+        ext_probe.one.return_value = (None, "vector")
         generic = MagicMock()
 
         call_count = {"n": 0}
@@ -170,7 +182,7 @@ class TestInitializeTables:
     ):
         """Test PGVECTOR_ADMIN_INSTRUCTIONS path when CREATE EXTENSION always fails."""
         ext_probe = MagicMock()
-        ext_probe.scalar.return_value = None
+        ext_probe.one.return_value = (None, "vector")
 
         call_count = {"n": 0}
 
@@ -178,10 +190,10 @@ class TestInitializeTables:
             call_count["n"] += 1
             if call_count["n"] == 1:
                 return ext_probe  # probe -> None
-            # SAVEPOINT, CREATE EXTENSION (fail), ROLLBACK ... raise on CREATE EXTENSION
+            # The CREATE EXTENSION in its savepoint is refused
             sql_text = str(args[0]) if args else ""
             if "CREATE EXTENSION" in sql_text:
-                raise Exception("permission denied to create extension")
+                raise SQLAlchemyError("permission denied to create extension")
             return MagicMock()
 
         mock_session.execute = AsyncMock(side_effect=_side_effect)
@@ -200,7 +212,7 @@ class TestInitializeTables:
         """CREATE TABLE, one ALTER with every added column, one DO block with the
         six indexes: not eleven round trips."""
         ext_result = MagicMock()
-        ext_result.scalar.return_value = "vector"
+        ext_result.one.return_value = ("vector", "vector")
         generic = MagicMock()
         calls = {"n": 0}
 
@@ -236,7 +248,7 @@ class TestInitializeTables:
     async def test_initialize_tables_custom_name(self, service, mock_session):
         """Test initialization with a custom memory table name."""
         ext_result = MagicMock()
-        ext_result.scalar.return_value = "vector"
+        ext_result.one.return_value = ("vector", "vector")
         generic = MagicMock()
 
         call_count = {"n": 0}
@@ -261,7 +273,7 @@ class TestInitializeTables:
     async def test_initialize_tables_per_table_exception(self, service, mock_session):
         """Test per-table exception handling (failed CREATE TABLE)."""
         ext_result = MagicMock()
-        ext_result.scalar.return_value = "vector"
+        ext_result.one.return_value = ("vector", "vector")
 
         call_count = {"n": 0}
 

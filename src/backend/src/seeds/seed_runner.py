@@ -14,7 +14,11 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 # Use centralized logger - no need for basicConfig
 from src.core.logger import get_logger
 from src.seeds.errors import SeedingError
-from src.utils.sql_compose import SQL, Identifier, Literal
+from src.utils.sql_sequences import (
+    OWNED_SEQUENCES_SQL,
+    OwnedSequence,
+    sequence_resync_statement,
+)
 
 # Create module logger using centralized configuration
 logger = get_logger(__name__)
@@ -250,47 +254,29 @@ async def resync_postgres_sequences() -> None:
         ):
             return  # SQLite uses ROWID, no sequences
 
-        import re
-
         from sqlalchemy import text as sa_text
 
-        from src.db.session import async_session_factory as async_session_factory
+        from src.repositories.tool_repository import TOOL_ID_FLOOR
 
-        safe_id_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
         async with async_session_factory() as session:
-            # Get all tables that have a serial/identity 'id' column
-            result = await session.execute(
-                sa_text(
-                    "SELECT table_name FROM information_schema.columns "
-                    "WHERE column_name = 'id' AND table_schema = current_schema() "
-                    "AND (is_identity = 'YES' OR column_default LIKE 'nextval%')"
+            # Every sequence a column owns in the current schema, with its table
+            # and column, then ONE statement that resyncs them all.
+            rows = (
+                await session.execute(sa_text(OWNED_SEQUENCES_SQL), {"schema": None})
+            ).fetchall()
+            # tools ids below the floor are reserved for seeded tools, so the
+            # sequence never hands one out.
+            sequences = [
+                OwnedSequence(
+                    schema, seq, table, column, TOOL_ID_FLOOR if table == "tools" else 1
                 )
-            )
-            tables = [row[0] for row in result.fetchall()]
-
-            from src.repositories.tool_repository import TOOL_ID_FLOOR
-
-            for table_name in tables:
-                try:
-                    if not safe_id_re.match(table_name):
-                        continue
-                    seq_name = f"{table_name}_id_seq"
-                    # tools ids below the floor are reserved for seeded tools,
-                    # so the sequence never hands one out.
-                    floor = TOOL_ID_FLOOR if table_name == "tools" else 1
-                    resync = SQL(
-                        "SELECT setval({seq}, GREATEST(COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, {floor}), false)"
-                    ).format(
-                        seq=Literal(seq_name),
-                        table=Identifier(table_name, quote=True),
-                        floor=Literal(int(floor)),
-                    )
-                    await session.execute(sa_text(resync.render("postgresql")))
-                except Exception as exc:
-                    logger.debug("Sequence resync skipped for %s: %s", table_name, exc)
-
-            await session.commit()
-            logger.info(f"Resynced PostgreSQL sequences for {len(tables)} table(s)")
+                for schema, seq, table, column in rows
+            ]
+            if sequences:
+                statement, params = sequence_resync_statement(sequences)
+                await session.execute(sa_text(statement.render("postgresql")), params)
+                await session.commit()
+            logger.info("Resynced PostgreSQL sequences for %d table(s)", len(sequences))
     except Exception as e:
         logger.debug(f"Sequence resync skipped: {e}")
 

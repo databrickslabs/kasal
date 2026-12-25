@@ -154,7 +154,7 @@ async def _initialize_memory(monkeypatch, *, schema_exists: bool) -> tuple[dict,
         found = "vector"  # pgvector present, every other lookup answered
         if "pg_namespace" in str(statement):
             found = 1 if schema_exists else None
-        return SimpleNamespace(scalar=lambda: found)
+        return SimpleNamespace(scalar=lambda: found, one=lambda: (found, found))
 
     session = MagicMock()
     session.execute = AsyncMock(side_effect=execute)

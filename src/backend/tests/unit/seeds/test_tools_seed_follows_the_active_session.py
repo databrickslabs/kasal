@@ -5,10 +5,12 @@ local database; the factory is then swapped to Lakebase. A seeder that read the
 existing tool ids up front and wrote afterwards inserted rows Lakebase already
 held, and every insert failed with a unique violation on ``tools_pkey``. These
 tests make the swap happen between the seeder's first session and its writes.
+The seeder now reads and writes every tool in one session, so the run lands
+whole in whichever database that session opened on.
 """
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -77,9 +79,14 @@ async def test_a_swap_between_the_first_read_and_the_writes_is_not_an_error(
     assert await lakebase.tool_count() == len(tool_seed.tools_data)
 
 
-async def test_a_swap_during_a_first_run_still_seeds_every_tool(
+async def test_a_swap_during_a_first_run_seeds_every_tool_into_one_database(
     local_and_lakebase, monkeypatch
 ):
+    """One session reads and writes every tool, so a run is never split.
+
+    It used to open a session per tool, so a swap after the first left one tool
+    on the local file and the rest on Lakebase. The next start seeds Lakebase.
+    """
     local, lakebase = local_and_lakebase
     opened = 0
 
@@ -91,8 +98,27 @@ async def test_a_swap_during_a_first_run_still_seeds_every_tool(
     monkeypatch.setattr(tool_seed, "async_session_factory", swapping_factory)
     await tool_seed.seed_async()
 
-    assert await lakebase.tool_count() == len(tool_seed.tools_data) - 1
-    assert await local.tool_count() == 1
+    assert await local.tool_count() == len(tool_seed.tools_data)
+    assert await lakebase.tool_count() == 0
+
+
+async def test_every_shipped_tool_is_read_in_one_query(local_and_lakebase, monkeypatch):
+    local, _ = local_and_lakebase
+    statements = []
+    event.listen(
+        local.engine.sync_engine,
+        "before_cursor_execute",
+        lambda conn, cursor, sql, *rest: statements.append(sql),
+    )
+    monkeypatch.setattr(tool_seed, "async_session_factory", local.open)
+
+    await tool_seed.seed_async()
+
+    reads = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    # One read for the upsert and one for the sweep of tools no longer shipped,
+    # however many tools there are.
+    assert len(reads) == 2
+    assert await local.tool_count() == len(tool_seed.tools_data)
 
 
 async def test_a_database_that_cannot_be_read_fails_the_seed(monkeypatch):

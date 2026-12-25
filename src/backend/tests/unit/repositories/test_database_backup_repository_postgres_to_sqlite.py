@@ -1085,7 +1085,7 @@ class TestGetDatabaseInfoExtended:
 
         # Count result
         count_result = MagicMock()
-        count_result.scalar.return_value = 5
+        count_result.one.return_value = (5,)
 
         # DB size result
         size_result = MagicMock()
@@ -1115,7 +1115,7 @@ class TestGetDatabaseInfoExtended:
         tables_result.fetchall.return_value = [("crews",)]
 
         count_result = MagicMock()
-        count_result.scalar.return_value = 3
+        count_result.one.return_value = (3,)
 
         size_result = MagicMock()
         size_result.scalar.return_value = 512 * 1024
@@ -1142,7 +1142,7 @@ class TestGetDatabaseInfoExtended:
         tables_result.fetchall.return_value = [("memory_backends",)]
 
         count_result = MagicMock()
-        count_result.scalar.return_value = 2
+        count_result.one.return_value = (2,)
 
         size_result = MagicMock()
         size_result.scalar.return_value = 256 * 1024

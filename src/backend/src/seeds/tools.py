@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.session import async_session_factory
@@ -612,68 +613,81 @@ def _seed_session() -> AsyncSession:
     return factory()
 
 
+def _new_global_tool(tool_id: int, title: str, description: str, icon: str) -> Tool:
+    """A shipped tool's global row; every tool in the curated list starts enabled."""
+    now = datetime.now().replace(tzinfo=None)
+    return Tool(
+        id=tool_id,
+        title=title,
+        description=description,
+        icon=icon,
+        config=get_tool_configs().get(str(tool_id), {}),
+        enabled=True,
+        group_id=None,  # Global tools available to all groups
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class _ToolCounts:
+    """What one seeding pass did."""
+
+    def __init__(self) -> None:
+        self.added = 0
+        self.updated = 0
+        self.skipped = 0
+        self.errors = 0
+
+
+async def _upsert_global_tools(counts: _ToolCounts) -> None:
+    """Add or refresh every shipped tool: one read, one commit, one session.
+
+    The rows are looked up in the same session that writes them. A list of
+    existing ids read in one session and written in others came from whichever
+    database the factory pointed at then: at startup that can be SQLite, while
+    the writes go to Lakebase once it is swapped in, and every insert then
+    collided with the row already there.
+    """
+    async with _seed_session() as session:
+        result = await session.execute(
+            select(Tool).where(Tool.id.in_([row[0] for row in tools_data]))
+        )
+        existing = {tool.id: tool for tool in result.scalars()}
+        for tool_id, title, description, icon in tools_data:
+            tool = existing.get(tool_id)
+            if tool is None:
+                session.add(_new_global_tool(tool_id, title, description, icon))
+                counts.added += 1
+            elif tool.group_id is not None:
+                # A workspace row created before non-seeded ids started at
+                # ToolRepository's TOOL_ID_FLOOR holds this id. It is theirs:
+                # never rewrite it or make it global, and never fail startup
+                # over it.
+                logger.warning(
+                    "Tool id %s (%r) is a workspace row; the global tool "
+                    "was not seeded",
+                    tool_id,
+                    title,
+                )
+                counts.skipped += 1
+            else:
+                _refresh_global_tool(tool, title, description, icon, tool_id)
+                counts.updated += 1
+        try:
+            await session.commit()
+        except SQLAlchemyError as e:
+            await session.rollback()
+            logger.error("Failed to commit the shipped tools: %s", e)
+            counts.errors = counts.added + counts.updated
+            counts.added = counts.updated = 0
+
+
 async def seed_async() -> None:
     """Seed the global tools (``group_id IS NULL``); workspace rows are never touched."""
     logger.info("Seeding tools table (async)...")
 
-    tools_added = 0
-    tools_updated = 0
-    tools_skipped = 0
-    tools_error = 0
-
-    for tool_id, title, description, icon in tools_data:
-        try:
-            # The row is looked up in the same session that writes it. A list of
-            # existing ids read up front came from whichever database the factory
-            # pointed at then: at startup that can be SQLite, while the writes go
-            # to Lakebase once it is swapped in, and every insert then collides
-            # with the row already there.
-            async with _seed_session() as session:
-                result = await session.execute(select(Tool).filter(Tool.id == tool_id))
-                existing_tool = result.scalars().first()
-                if existing_tool is None:
-                    # Add new tool - all tools in the list are enabled by default
-                    tool = Tool(
-                        id=tool_id,
-                        title=title,
-                        description=description,
-                        icon=icon,
-                        config=get_tool_configs().get(str(tool_id), {}),
-                        enabled=True,  # All tools in this curated list are enabled
-                        group_id=None,  # Global tools available to all groups
-                        created_at=datetime.now().replace(tzinfo=None),
-                        updated_at=datetime.now().replace(tzinfo=None),
-                    )
-                    session.add(tool)
-                    tools_added += 1
-                elif existing_tool.group_id is not None:
-                    # A workspace row created before non-seeded ids started
-                    # at ToolRepository's TOOL_ID_FLOOR holds this id. It is
-                    # theirs: never rewrite it or make it global, and never
-                    # fail startup over it.
-                    logger.warning(
-                        "Tool id %s (%r) is a workspace row; the global tool "
-                        "was not seeded",
-                        tool_id,
-                        title,
-                    )
-                    tools_skipped += 1
-                    continue
-                else:
-                    _refresh_global_tool(
-                        existing_tool, title, description, icon, tool_id
-                    )
-                    tools_updated += 1
-
-                try:
-                    await session.commit()
-                except Exception as e:
-                    await session.rollback()
-                    logger.error(f"Failed to commit tool {tool_id}: {str(e)}")
-                    tools_error += 1
-        except Exception as e:
-            logger.error(f"Error processing tool {tool_id}: {str(e)}")
-            tools_error += 1
+    counts = _ToolCounts()
+    await _upsert_global_tools(counts)
 
     # Remove GLOBAL rows this file no longer defines. Without this the seeder
     # only ever ADDED, so every tool a previous version seeded stayed in the
@@ -711,11 +725,16 @@ async def seed_async() -> None:
     tools_removed = len(stale_ids)
 
     logger.info(
-        f"Tools seeding summary: Added {tools_added}, Updated {tools_updated}, "
-        f"Removed {tools_removed}, Skipped {tools_skipped}, Errors {tools_error}"
+        "Tools seeding summary: Added %d, Updated %d, Removed %d, Skipped %d, "
+        "Errors %d",
+        counts.added,
+        counts.updated,
+        tools_removed,
+        counts.skipped,
+        counts.errors,
     )
-    if tools_error:
-        raise SeederIncomplete("tools", tools_error, len(tools_data))
+    if counts.errors:
+        raise SeederIncomplete("tools", counts.errors, len(tools_data))
 
 
 async def seed() -> None:

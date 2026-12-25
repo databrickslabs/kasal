@@ -243,7 +243,7 @@ class TestBackgroundSeedingAtStartup:
 def _session_factory_with_rows(present: bool) -> MagicMock:
     session = AsyncMock()
     result = MagicMock()
-    result.scalar_one_or_none.return_value = 1 if present else None
+    result.one.return_value = (present, present, present)
     session.execute = AsyncMock(return_value=result)
     ctx = MagicMock()
     ctx.__aenter__ = AsyncMock(return_value=session)
@@ -308,3 +308,51 @@ class TestFreshLakebaseInstallation:
         ):
             with pytest.raises(RuntimeError, match="no seeded defaults"):
                 await installation.seed_installed_database()
+
+
+class TestReadinessIsOneQuery:
+    """The essential-defaults check asks for all three tables in one statement."""
+
+    @pytest.fixture
+    def sessions(self, tmp_path):
+        from sqlalchemy import create_engine
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from sqlalchemy.pool import NullPool
+
+        from src.models.base import Base
+        from src.models.model_config import ModelConfig
+        from src.models.template import PromptTemplate
+        from src.models.tool import Tool
+
+        path = tmp_path / "ready.db"
+        sync = create_engine(f"sqlite:///{path}")
+        Base.metadata.create_all(
+            sync,
+            tables=[ModelConfig.__table__, PromptTemplate.__table__, Tool.__table__],
+        )
+        sync.dispose()
+        engine = create_async_engine(f"sqlite+aiosqlite:///{path}", poolclass=NullPool)
+        return async_sessionmaker(engine, expire_on_commit=False)
+
+    @pytest.mark.asyncio
+    async def test_every_empty_table_is_named_from_one_query(self, sessions):
+        from src.seeds.installation import _tables_without_defaults
+
+        async with sessions() as session:
+            session.execute = AsyncMock(wraps=session.execute)
+            missing = await _tables_without_defaults(session)
+
+        assert missing == ["modelconfig", "prompttemplate", "tools"]
+        assert session.execute.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_seeded_table_is_not_named(self, sessions):
+        from src.models.tool import Tool
+        from src.seeds.installation import _tables_without_defaults
+
+        async with sessions() as session:
+            session.add(Tool(id=1, title="t", description="d", icon="i"))
+            await session.commit()
+            missing = await _tables_without_defaults(session)
+
+        assert "tools" not in missing

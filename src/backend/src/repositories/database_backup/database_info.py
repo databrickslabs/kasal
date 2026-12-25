@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.utils.sql_compose import SQL, Identifier
 from src.utils.sql_identifiers import validate_identifier
+from src.utils.sql_row_counts import row_counts_statement
 
 
 def memory_backend_rows(rows: Sequence[Sequence[object]]) -> List[Dict[str, object]]:
@@ -43,17 +44,15 @@ def sqlite_database_info(db_path: str) -> Dict[str, object]:
         cursor.execute("SELECT name FROM sqlite_master WHERE type='table'")
         tables = [row[0] for row in cursor.fetchall()]
 
-        # Get row counts for each table
+        # Every table's row count, in one statement.
         table_info: Dict[str, int] = {}
-        for table in tables:
-            validate_identifier(table, "table name")
-            count_sql = (
-                SQL("SELECT COUNT(*) FROM {t}")
-                .format(t=Identifier(table, quote=True))
-                .render("sqlite")
-            )
-            cursor.execute(count_sql)
-            table_info[table] = cursor.fetchone()[0]
+        if tables:
+            names = [
+                Identifier(validate_identifier(table, "table name"), quote=True)
+                for table in tables
+            ]
+            cursor.execute(row_counts_statement(names).render("sqlite"))
+            table_info = dict(zip(tables, cursor.fetchone(), strict=True))
 
         # Get memory backends if table exists
         memory_backends: List[Dict[str, object]] = []
@@ -101,18 +100,19 @@ async def postgres_database_info(session: AsyncSession) -> Dict[str, object]:
     )
     tables = [row[0] for row in result.fetchall()]
 
-    # Get row counts for each table
+    # Every table's row count, in one statement: one round trip, not one per table.
     table_info: Dict[str, object] = {}
-    for table in tables:
-        validate_identifier(table, "table name")
-        result = await session.execute(
-            text(
-                SQL("SELECT COUNT(*) FROM {t}")
-                .format(t=Identifier(target_schema, table, quote=False))
-                .render("postgresql")
+    if tables:
+        names = [
+            Identifier(
+                target_schema, validate_identifier(table, "table name"), quote=False
             )
+            for table in tables
+        ]
+        result = await session.execute(
+            text(row_counts_statement(names).render("postgresql"))
         )
-        table_info[table] = result.scalar()
+        table_info = dict(zip(tables, result.one(), strict=True))
 
     result = await session.execute(text("SELECT pg_database_size(current_database())"))
     db_size = result.scalar()

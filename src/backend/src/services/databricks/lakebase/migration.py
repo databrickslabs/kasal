@@ -15,14 +15,20 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.models.base import Base
 from src.services.base import BaseService
 from src.services.databricks.lakebase import migration_tables
 from src.utils.databricks_app import database_schema
-from src.utils.sql_compose import SQL, Composable, Identifier, Literal
+from src.utils.sql_compose import SQL, Composable, Identifier
 from src.utils.sql_identifiers import validate_identifier as _validate_identifier
+from src.utils.sql_sequences import (
+    OWNED_SEQUENCES_SQL,
+    OwnedSequence,
+    sequence_resync_statement,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -781,68 +787,35 @@ class LakebaseMigrationService(BaseService):
                 conn.execute(text(f"SET search_path TO {database_schema()}"))
                 conn.commit()
 
-                # Find all sequences owned by columns in the kasal schema
-                seq_rows = conn.execute(
-                    text(
-                        "SELECT sequencename FROM pg_sequences " "WHERE schemaname = :s"
-                    ).bindparams(s=database_schema())
+                # Every sequence a column owns in the schema, with its table and
+                # column, then ONE statement that resets them all.
+                schema = database_schema()
+                owned_rows = conn.execute(
+                    text(OWNED_SEQUENCES_SQL), {"schema": schema}
                 ).fetchall()
-
-                if not seq_rows:
+                sequences = [OwnedSequence(*row) for row in owned_rows]
+                if not sequences:
                     logger.info("No sequences found in kasal schema — nothing to reset")
                     return results
 
-                for (seq_name,) in seq_rows:
-                    try:
-                        # Extract table name from sequence name (e.g. executionhistory_id_seq -> executionhistory)
-                        # PostgreSQL naming convention: {table}_{column}_seq
-                        parts = seq_name.rsplit("_", 2)
-                        if len(parts) >= 3:
-                            table_name = "_".join(parts[:-2])
-                        else:
-                            table_name = parts[0]
-
-                        safe_seq = _validate_identifier(seq_name, "sequence")
-                        safe_table = _validate_identifier(table_name, "table")
-
-                        # Get max id; if table is empty setval to 1 with is_called=false
-                        row = conn.execute(
-                            text(
-                                SQL("SELECT COALESCE(MAX(id), 0) FROM {t}")
-                                .format(t=Identifier(safe_table, quote=True))
-                                .render("postgresql")
-                            )
-                        ).scalar()
-                        # The sequence's qualified name, as a regclass string literal.
-                        seq_ref = Literal(f'"{database_schema()}"."{safe_seq}"')
-
-                        if row and row > 0:
-                            conn.execute(
-                                text(
-                                    SQL("SELECT setval({seq}, {n})")
-                                    .format(seq=seq_ref, n=Literal(int(row)))
-                                    .render("postgresql")
-                                )
-                            )
-                            logger.info(f"  ✓ Reset sequence {seq_name} to {row}")
-                        else:
-                            conn.execute(
-                                text(
-                                    SQL("SELECT setval({seq}, 1, false)")
-                                    .format(seq=seq_ref)
-                                    .render("postgresql")
-                                )
-                            )
-                            logger.info(
-                                f"  ✓ Reset sequence {seq_name} to 1 (empty table)"
-                            )
-                        conn.commit()
-                        results.append((seq_name, True, None))
-                    except Exception as e:
-                        logger.warning(f"  ⚠ Could not reset sequence {seq_name}: {e}")
-                        results.append((seq_name, False, str(e)))
-                        with contextlib.suppress(Exception):
-                            conn.rollback()
+                statement, params = sequence_resync_statement(sequences)
+                try:
+                    next_values = conn.execute(
+                        text(statement.render("postgresql")), params
+                    ).one()
+                    conn.commit()
+                except SQLAlchemyError as e:
+                    logger.warning("  ⚠ Could not reset the sequences: %s", e)
+                    with contextlib.suppress(SQLAlchemyError):
+                        conn.rollback()
+                    return [(owned.sequence, False, str(e)) for owned in sequences]
+                for owned, next_value in zip(sequences, next_values, strict=True):
+                    logger.info(
+                        "  ✓ Reset sequence %s (next value %s)",
+                        owned.sequence,
+                        next_value,
+                    )
+                    results.append((owned.sequence, True, None))
 
         except Exception as e:
             logger.error(f"Error resetting sequences: {e}")

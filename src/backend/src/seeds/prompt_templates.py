@@ -4,9 +4,11 @@ Seed the prompt_templates table with default template definitions.
 
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Tuple
+from typing import Dict, List, TypedDict
 
-from sqlalchemy import Select, select
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.session import async_session_factory
 from src.models.template import PromptTemplate
@@ -510,7 +512,17 @@ shapes that fit it.
 never replace one with a data URL or a path.
 """
 
-DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
+
+class ShippedTemplate(TypedDict):
+    """One prompt template as Kasal ships it."""
+
+    name: str
+    description: str
+    template: str
+    is_active: bool
+
+
+DEFAULT_TEMPLATES: List[ShippedTemplate] = [
     {
         "name": "generate_agent",
         "description": "Template for generating an AI agent based on user description",
@@ -598,13 +610,38 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
 ]
 
 
-def _global_row(name: str) -> Select[Tuple[PromptTemplate]]:
-    """SELECT the global (``group_id IS NULL``) template called ``name``."""
-    return (
+async def _global_templates_by_name(
+    session: AsyncSession,
+) -> Dict[str, PromptTemplate]:
+    """The global (``group_id IS NULL``) row of each shipped template, in ONE query.
+
+    The pick is the lowest-id global row per name: the unique constraint on
+    ``(name, group_id)`` does not cover a NULL ``group_id``, so a name can repeat
+    among global rows.
+    """
+    result = await session.execute(
         select(PromptTemplate)
-        .where(PromptTemplate.name == name, PromptTemplate.group_id.is_(None))
+        .where(
+            PromptTemplate.name.in_([t["name"] for t in DEFAULT_TEMPLATES]),
+            PromptTemplate.group_id.is_(None),
+        )
         .order_by(PromptTemplate.id)
-        .limit(1)
+    )
+    rows: Dict[str, PromptTemplate] = {}
+    for row in result.scalars():
+        rows.setdefault(row.name, row)
+    return rows
+
+
+def _new_template(template_data: ShippedTemplate) -> PromptTemplate:
+    now = datetime.now().replace(tzinfo=None)
+    return PromptTemplate(
+        name=template_data["name"],
+        description=template_data["description"],
+        template=template_data["template"],
+        is_active=template_data["is_active"],
+        created_at=now,
+        updated_at=now,
     )
 
 
@@ -623,105 +660,42 @@ def _refresh_global_template(
 
 
 async def seed_async() -> None:
-    """Seed the global prompt templates (``group_id IS NULL``) only."""
+    """Seed the global prompt templates (``group_id IS NULL``) only.
+
+    One session reads every shipped template's global row in one query, adds the
+    missing ones, refreshes the rest and commits once: two round trips, where a
+    session, a query and a commit per template used to be one each. A
+    workspace's same-name row (its customised or GEPA-applied prompt) is theirs:
+    it is never read here, so it neither counts as existing nor is rewritten.
+    The read and the writes share the session, so both reach the same database.
+    """
     logger.info("Seeding prompt_templates table (async)...")
-
-    # Names of the GLOBAL rows. A workspace's same-name row (its customised or
-    # GEPA-applied prompt) is theirs: it must neither count as "exists" nor be
-    # what the update below rewrites.
+    added = 0
+    updated = 0
     async with async_session_factory() as session:
-        name_result = await session.execute(
-            select(PromptTemplate.name).where(PromptTemplate.group_id.is_(None))
-        )
-        # scalars() already yields the name strings; indexing row[0] took each
-        # name's FIRST CHARACTER, so no real name ever matched.
-        existing_names = set(name_result.scalars().all())
-
-    # Insert new templates
-    templates_added = 0
-    templates_updated = 0
-    templates_skipped = 0
-    templates_error = 0
-
-    # Process each template individually with its own session to avoid transaction problems
-    for template_data in DEFAULT_TEMPLATES:
+        existing = await _global_templates_by_name(session)
+        for template_data in DEFAULT_TEMPLATES:
+            row = existing.get(template_data["name"])
+            if row is None:
+                session.add(_new_template(template_data))
+                added += 1
+            else:
+                _refresh_global_template(
+                    row, template_data["description"], template_data["template"]
+                )
+                updated += 1
         try:
-            # Create a fresh session for each template to avoid transaction conflicts
-            async with async_session_factory() as session:
-                if template_data["name"] not in existing_names:
-                    # Check again to be extra sure - this helps with race conditions
-                    check_result = await session.execute(
-                        _global_row(template_data["name"])
-                    )
-                    existing_template = check_result.scalars().first()
-
-                    if existing_template:
-                        # If it exists now (race condition), update it instead
-                        _refresh_global_template(
-                            existing_template,
-                            template_data["description"],
-                            template_data["template"],
-                        )
-                        logger.debug(
-                            f"Updating existing template: {template_data['name']}"
-                        )
-                        templates_updated += 1
-                    else:
-                        # Add new template
-                        template = PromptTemplate(
-                            name=template_data["name"],
-                            description=template_data["description"],
-                            template=template_data["template"],
-                            is_active=template_data["is_active"],
-                            created_at=datetime.now().replace(tzinfo=None),
-                            updated_at=datetime.now().replace(tzinfo=None),
-                        )
-                        session.add(template)
-                        logger.debug(f"Adding new template: {template_data['name']}")
-                        templates_added += 1
-                else:
-                    # Update existing template
-                    result = await session.execute(_global_row(template_data["name"]))
-                    existing_template = result.scalars().first()
-
-                    if existing_template:
-                        _refresh_global_template(
-                            existing_template,
-                            template_data["description"],
-                            template_data["template"],
-                        )
-                        logger.debug(
-                            f"Updating existing template: {template_data['name']}"
-                        )
-                        templates_updated += 1
-
-                # Commit the session for this template
-                try:
-                    await session.commit()
-                except Exception as e:
-                    await session.rollback()
-                    if "UNIQUE constraint failed" in str(e):
-                        logger.warning(
-                            f"Template {template_data['name']} already exists, skipping insert"
-                        )
-                        templates_skipped += 1
-                    else:
-                        logger.error(
-                            f"Failed to commit template {template_data['name']}: {str(e)}"
-                        )
-                        templates_error += 1
-        except Exception as e:
+            await session.commit()
+        except SQLAlchemyError as e:
             await session.rollback()
-            logger.error(f"Error processing template {template_data['name']}: {str(e)}")
-            templates_error += 1
+            logger.error("Failed to commit the prompt templates: %s", e)
+            raise SeederIncomplete(
+                "prompt_templates", len(DEFAULT_TEMPLATES), len(DEFAULT_TEMPLATES)
+            ) from e
 
     logger.info(
-        f"Prompt templates seeding summary: Added {templates_added}, Updated {templates_updated}, Skipped {templates_skipped}, Errors {templates_error}"
+        "Prompt templates seeding summary: Added %d, Updated %d", added, updated
     )
-    if templates_error:
-        raise SeederIncomplete(
-            "prompt_templates", templates_error, len(DEFAULT_TEMPLATES)
-        )
 
 
 async def seed() -> None:

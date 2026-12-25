@@ -212,7 +212,6 @@
   "src/schemas/user.py::Any": 6,
   "src/seeds/example_crews.py::Any": 4,
   "src/seeds/model_configs.py::Any": 1,
-  "src/seeds/prompt_templates.py::Any": 1,
   "src/seeds/schemas.py::Any": 1,
   "src/seeds/seed_runner.py::Any": 4,
   "src/seeds/skills.py::Any": 1,

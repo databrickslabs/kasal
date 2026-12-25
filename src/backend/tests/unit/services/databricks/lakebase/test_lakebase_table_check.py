@@ -2,7 +2,8 @@
 
 It used to ask ``pg_tables`` again for ``alembic_version`` and once more for
 each of nine Kasal tables. The listing it starts with already names every public
-table, so the only further queries are the per-table row counts.
+table, so the only further queries are the row counts (one read check and one
+count, for every table at once).
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -48,10 +49,12 @@ async def test_the_checks_come_from_the_listing_not_extra_queries():
         ("public", "alembic_version"),
         ("other", "users"),
     ]
-    conn = AsyncMock()
-    conn.execute = AsyncMock(
-        side_effect=[_result(rows=listing)] + [_result(scalar=3)] * len(listing)
-    )
+    readable = _result(rows=[(f'"{s}"."{t}"',) for s, t in listing])
+    counts = MagicMock()
+    counts.one = MagicMock(return_value=(3,) * len(listing))
+    conn = MagicMock()
+    conn.execute = AsyncMock(side_effect=[_result(rows=listing), readable, counts])
+    conn.begin_nested = MagicMock(return_value=_Begin(None))
     svc = _make_service()
     svc.get_config = AsyncMock(return_value={"instance_name": "inst"})
     svc.get_instance = AsyncMock(
@@ -72,5 +75,6 @@ async def test_the_checks_come_from_the_listing_not_extra_queries():
     # Only public tables count: "users" lives in another schema.
     assert result["kasal_tables_found"] == ["agents"]
     assert "users" in result["kasal_tables_missing"]
-    # One listing, then one row count per table; nothing else.
-    assert conn.execute.await_count == 1 + len(listing)
+    # One listing, one read check and one count for every table; nothing else.
+    assert conn.execute.await_count == 3
+    assert [t["row_count"] for t in result["tables"]] == [3, 3, 3]

@@ -395,7 +395,8 @@ class PowerBIReportReferencesTool(BaseTool):
                     reports_to_analyze.append(
                         {
                             "id": report.get("id"),
-                            "name": report.get("name", "Unknown"),
+                            # a null or empty name falls back to the id
+                            "name": report.get("name") or report.get("id") or "Unknown",
                             "webUrl": report.get("webUrl", ""),
                         }
                     )
@@ -2029,14 +2030,10 @@ class PowerBIReportReferencesTool(BaseTool):
             report_names.append(rname)
 
             for measure in r["cross_ref"].get("measure_pages", {}).keys():
-                if measure not in measure_reports:
-                    measure_reports[measure] = set()
-                measure_reports[measure].add(rname)
+                measure_reports.setdefault(measure, set()).add(rname)
 
             for table in r["cross_ref"].get("table_pages", {}).keys():
-                if table not in table_reports:
-                    table_reports[table] = set()
-                table_reports[table].add(rname)
+                table_reports.setdefault(table, set()).add(rname)
 
         # Measures x Reports matrix
         output.append("## Measure Usage Matrix (Measures × Reports)\n")
@@ -2045,11 +2042,10 @@ class PowerBIReportReferencesTool(BaseTool):
 
         for measure in sorted(measure_reports.keys()):
             row = [f"`{measure}`"]
-            for rname in report_names:
-                if rname in measure_reports[measure]:
-                    row.append("✓")
-                else:
-                    row.append("")
+            row += [
+                "✓" if rname in measure_reports[measure] else ""
+                for rname in report_names
+            ]
             output.append("| " + " | ".join(row) + " |")
         output.append("")
 
@@ -2060,11 +2056,9 @@ class PowerBIReportReferencesTool(BaseTool):
 
         for table in sorted(table_reports.keys()):
             row = [f"`{table}`"]
-            for rname in report_names:
-                if rname in table_reports[table]:
-                    row.append("✓")
-                else:
-                    row.append("")
+            row += [
+                "✓" if rname in table_reports[table] else "" for rname in report_names
+            ]
             output.append("| " + " | ".join(row) + " |")
         output.append("")
 
