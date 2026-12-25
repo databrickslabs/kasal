@@ -6,6 +6,7 @@ lines 842-1270 inside prepare_and_run().
 """
 
 import contextlib
+import logging
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -35,7 +36,7 @@ def _make_db_session_mock():
 
 @contextlib.contextmanager
 def _crew_execution_context(
-    crew, mlflow_result=None, mcp_warnings=None, otel_bridge=None
+    crew, mlflow_result=None, mcp_warnings=None, otel_bridge=None, writer_error=None
 ):
     """Context manager that patches all crew execution dependencies."""
     mock_event_bus = MagicMock()
@@ -48,7 +49,7 @@ def _crew_execution_context(
     mock_task_listener.setup_listeners = MagicMock()
 
     mock_trace_manager = MagicMock()
-    mock_trace_manager.ensure_writer_started = AsyncMock()
+    mock_trace_manager.ensure_writer_started = AsyncMock(side_effect=writer_error)
 
     if mlflow_result is None:
         mock_mlflow_result = MagicMock()
@@ -224,6 +225,74 @@ class TestRunCrewInProcessWithMockCrew:
         assert result["status"] == "FAILED"
         assert "hitl notify could not be imported" in result["error"]
         mock_crew.kickoff_async.assert_not_awaited()
+
+    def test_a_log_writer_that_cannot_start_leaves_the_other_hooks_in_place(self):
+        """Tracing, streaming and the step hooks do not depend on the log writer.
+
+        All of them sat in one ``try`` after the writer start, so a writer
+        failure skipped every one: no trace, no stream, no step logs.
+        """
+        from src.services.agent_builder.process_executor import run_crew_in_process
+
+        config = {
+            "agents": [{"role": "r", "goal": "g", "backstory": "b"}],
+            "tasks": [{"description": "d", "expected_output": "o", "agent": "r"}],
+            "group_id": "grp-writer",
+        }
+        mock_crew = MagicMock()
+        mock_crew.kickoff_async = AsyncMock(return_value=MagicMock(raw="done"))
+        bridge = MagicMock()
+
+        with (
+            _crew_execution_context(
+                mock_crew,
+                otel_bridge=bridge,
+                writer_error=RuntimeError("log queue unavailable"),
+            ),
+            patch("src.services.execution.event_pipe.EventPipeWriter") as pipe,
+            patch(
+                "src.services.execution.kernel.execution_callback"
+                ".create_execution_callbacks",
+                return_value=("step", "task"),
+            ),
+        ):
+            result = run_crew_in_process("exec-writer", config)
+
+        assert result["status"] == "COMPLETED"
+        bridge.register.assert_called_once()
+        pipe.return_value.register.assert_called_once()
+        assert mock_crew.step_callback == "step"
+        assert mock_crew.task_callback == "task"
+
+    def test_the_crew_logger_keeps_the_handlers_it_was_configured_with(self):
+        """No mid-run reset of the crew logger's handlers.
+
+        The executor used to clear them and attach a new file handler. In
+        Databricks Apps that removed the console handler the platform reads,
+        so a crew's log stopped reaching the app logs part-way through.
+        """
+        from src.services.agent_builder.process_executor import run_crew_in_process
+
+        config = {
+            "agents": [{"role": "r", "goal": "g", "backstory": "b"}],
+            "tasks": [{"description": "d", "expected_output": "o", "agent": "r"}],
+            "group_id": "grp-handlers",
+        }
+        mock_crew = MagicMock()
+        mock_crew.kickoff_async = AsyncMock(return_value=MagicMock(raw="done"))
+        crew_logger = logging.getLogger("crew")
+        saved = (crew_logger.handlers[:], crew_logger.level, crew_logger.propagate)
+        console = logging.StreamHandler(sys.__stderr__)
+        crew_logger.addHandler(console)
+        try:
+            with _crew_execution_context(mock_crew):
+                result = run_crew_in_process("exec-handlers", config)
+            assert result["status"] == "COMPLETED"
+            assert console in crew_logger.handlers
+        finally:
+            crew_logger.handlers = saved[0]
+            crew_logger.setLevel(saved[1])
+            crew_logger.propagate = saved[2]
 
     def test_crew_execution_with_inputs(self):
         """Execution with inputs covers the inputs-provided logging branch."""

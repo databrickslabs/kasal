@@ -8,10 +8,13 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.services.execution.subprocess_bootstrap import (
     configure_subprocess_logging,
     prepare_child_environment,
     restore_stdout_stderr,
+    run_log_level,
     suppress_stdout_stderr,
 )
 from src.services.settings.auth_store import ServiceAuthStore
@@ -242,6 +245,81 @@ class TestConfigureSubprocessLogging:
             with patch("logging.FileHandler") as mock_fh:
                 mock_fh.return_value = MagicMock()
                 configure_subprocess_logging("exec-env-logdir", "crew")
+
+
+class TestRunLogLevel:
+    """The first of KASAL_LOG_<TYPE>, KASAL_DEBUG_ALL, KASAL_LOG_LEVEL wins."""
+
+    @pytest.mark.parametrize(
+        "env, expected",
+        [
+            ({}, logging.INFO),
+            ({"KASAL_LOG_CREW": "warning"}, logging.WARNING),
+            ({"KASAL_LOG_CREW": "OFF"}, logging.CRITICAL + 1),
+            ({"KASAL_LOG_CREW": "ERROR", "KASAL_DEBUG_ALL": "true"}, logging.ERROR),
+            ({"KASAL_DEBUG_ALL": "yes", "KASAL_LOG_LEVEL": "ERROR"}, logging.DEBUG),
+            ({"KASAL_LOG_LEVEL": "critical"}, logging.CRITICAL),
+            ({"KASAL_LOG_CREW": "verbose", "KASAL_LOG_LEVEL": "ERROR"}, logging.ERROR),
+            ({"KASAL_LOG_FLOW": "DEBUG"}, logging.INFO),
+        ],
+    )
+    def test_crew(self, monkeypatch, env, expected):
+        for name in (
+            "KASAL_LOG_CREW",
+            "KASAL_LOG_FLOW",
+            "KASAL_DEBUG_ALL",
+            "KASAL_LOG_LEVEL",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        assert run_log_level("crew") == expected
+
+
+class TestPackageLoggersAreRouted:
+    """Whole service packages log to the run's file, and to the console in Apps."""
+
+    PACKAGES = (
+        "src.services.agent_builder",
+        "src.services.execution",
+        "src.services.otel_tracing",
+    )
+
+    def test_each_package_gets_the_file_and_the_apps_console(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("DATABRICKS_APP_NAME", "kasal-test")
+        monkeypatch.setenv("LOG_DIR", str(tmp_path))
+        for name in ("CREWAI_VERBOSE", "PYTHONUNBUFFERED", "KASAL_LOG_CREW"):
+            monkeypatch.delenv(name, raising=False)
+        names = (*self.PACKAGES, "", "kasal-test-crew")
+        saved = {
+            name: (logging.getLogger(name).handlers[:], logging.getLogger(name).level)
+            for name in names
+        }
+        exec_logger = logging.getLogger("kasal-test-crew")
+        manager = MagicMock(crew=exec_logger)
+        try:
+            with (
+                patch("src.core.logger.LoggerManager") as manager_class,
+                patch("src.core.logger.get_logger", side_effect=logging.getLogger),
+            ):
+                manager_class.get_instance.return_value = manager
+                configure_subprocess_logging("exec-routing", "crew")
+            for name in self.PACKAGES:
+                package_logger = logging.getLogger(name)
+                kinds = sorted(type(h).__name__ for h in package_logger.handlers)
+                assert kinds == ["FileHandler", "StreamHandler"], name
+                assert package_logger.propagate is False
+                assert package_logger.level == logging.INFO
+        finally:
+            for handler in exec_logger.handlers:
+                handler.close()
+            for name, (handlers, level) in saved.items():
+                logging.getLogger(name).handlers = handlers
+                logging.getLogger(name).setLevel(level)
+            for name in self.PACKAGES:
+                logging.getLogger(name).propagate = True
 
 
 class TestPrepareChildEnvironment:

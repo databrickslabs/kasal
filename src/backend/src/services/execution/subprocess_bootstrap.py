@@ -20,6 +20,59 @@ from src.services.execution.logs.context import (
 
 logger = logging.getLogger(__name__)
 
+#: The levels a KASAL_LOG_* variable may name; OFF silences the logger.
+_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+    "OFF": logging.CRITICAL + 1,
+}
+
+#: The loggers a run's log file receives (and, in Databricks Apps, the
+#: console the platform reads). Each is set up once, at startup.
+RUN_LOGGERS = (
+    "kasal_engine",  # engine logs (crew kickoff, task execution, etc.)
+    "src.services.execution.kernel.execution_callback",
+    "src.services.execution.logs.writer_task",
+    "src.services.trace.queue",  # Add trace queue logger
+    "src.services.agent_builder.execution_runner",  # Add execution runner logger
+    "src.services.knowledge.databricks_service",  # Add knowledge service logger for search debugging
+    "src.services.tools.tool_factory",  # Tool factory creation + config injection logs
+    "src.services.tools.databricks_jobs_tool",  # Add Databricks jobs tool logger
+    "src.services.agent_builder.task_adapter",  # Task tool resolution logs
+    "src.services.agent_builder.agent_adapter",  # Agent tool resolution logs
+    "src.services.security.tool_capability_manifest",  # Trifecta detection warnings
+    "src.services.security.prompt_injection_detector",  # Injection detection warnings
+    "src.utils.telemetry",  # Add telemetry logger for LogfoodTelemetry logging
+    "__main__",  # For any direct logging in subprocess
+    # Whole packages: a module logger in one of them with no handler of its
+    # own propagates here. The crew executor used to route these mid-run by
+    # clearing their handlers, which also dropped the console handler the
+    # Databricks Apps platform reads and overrode the run's log level.
+    "src.services.agent_builder",
+    "src.services.execution",
+    "src.services.otel_tracing",
+)
+
+#: Tool loggers kept at DEBUG whatever the run's level: the DAX generation logs.
+_DEBUG_LOGGERS = ("databricks_jobs_tool", "tool_factory")
+
+
+def run_log_level(process_type: str) -> int:
+    """A run's log level, from the first of these that is set.
+
+    ``KASAL_LOG_<TYPE>`` (``KASAL_LOG_CREW`` / ``KASAL_LOG_FLOW``), then DEBUG
+    when ``KASAL_DEBUG_ALL`` is on, then ``KASAL_LOG_LEVEL``, else INFO.
+    """
+    named = os.environ.get(f"KASAL_LOG_{process_type.upper()}", "").upper()
+    if named in _LEVELS:
+        return _LEVELS[named]
+    if os.environ.get("KASAL_DEBUG_ALL", "").lower() in ("true", "1", "yes"):
+        return logging.DEBUG
+    return _LEVELS.get(os.environ.get("KASAL_LOG_LEVEL", "").upper(), logging.INFO)
+
 
 def adopt_payload(payload: Union[dict, None]) -> None:
     """Pin the harness and the run's own time limit from the payload a child got.
@@ -232,51 +285,7 @@ def configure_subprocess_logging(
         console_handler.setLevel(logging.INFO)
         exec_logger.addHandler(console_handler)
 
-    # Check if debug logging is enabled via environment variables
-
-    # Determine which environment variable to check based on process_type
-    env_var_name = f"KASAL_LOG_{process_type.upper()}"
-
-    debug_enabled = (
-        os.environ.get("KASAL_DEBUG_ALL", "").lower() in ["true", "1", "yes"]
-        or os.environ.get(env_var_name, "").upper() == "DEBUG"
-    )
-
-    # Determine log level from environment
-    process_log_level = os.environ.get(env_var_name, "").upper()
-    if process_log_level == "DEBUG":
-        log_level = logging.DEBUG
-    elif process_log_level == "INFO":
-        log_level = logging.INFO
-    elif process_log_level == "WARNING":
-        log_level = logging.WARNING
-    elif process_log_level == "ERROR":
-        log_level = logging.ERROR
-    elif process_log_level == "CRITICAL":
-        log_level = logging.CRITICAL
-    elif process_log_level == "OFF":
-        log_level = logging.CRITICAL + 1
-    elif debug_enabled:
-        log_level = logging.DEBUG
-    else:
-        # Fall back to global KASAL_LOG_LEVEL or INFO
-        # CRITICAL: Default to INFO for subprocess execution logging
-        global_level = os.environ.get("KASAL_LOG_LEVEL", "").upper()
-        if global_level == "DEBUG":
-            log_level = logging.DEBUG
-        elif global_level == "INFO":
-            log_level = logging.INFO
-        elif global_level == "WARNING":
-            log_level = logging.WARNING
-        elif global_level == "ERROR":
-            log_level = logging.ERROR
-        elif global_level == "CRITICAL":
-            log_level = logging.CRITICAL
-        elif global_level == "OFF":
-            log_level = logging.CRITICAL + 1
-        else:
-            # No environment variables set - default to INFO for subprocess logging
-            log_level = logging.INFO
+    log_level = run_log_level(process_type)
 
     # Set the logger level
     exec_logger.setLevel(log_level)
@@ -287,35 +296,14 @@ def configure_subprocess_logging(
         )
 
     # Apply file handler (and console handler in Databricks Apps) to all relevant loggers
-    for logger_name in [
-        "kasal_engine",  # engine logs (crew kickoff, task execution, etc.)
-        "src.services.execution.kernel.execution_callback",
-        "src.services.execution.logs.writer_task",
-        "src.services.trace.queue",  # Add trace queue logger
-        "src.services.agent_builder.execution_runner",  # Add execution runner logger
-        "src.services.knowledge.databricks_service",  # Add knowledge service logger for search debugging
-        "src.services.tools.tool_factory",  # Tool factory creation + config injection logs
-        "src.services.tools.databricks_jobs_tool",  # Add Databricks jobs tool logger
-        "src.services.agent_builder.task_adapter",  # Task tool resolution logs
-        "src.services.agent_builder.agent_adapter",  # Agent tool resolution logs
-        "src.services.security.tool_capability_manifest",  # Trifecta detection warnings
-        "src.services.security.prompt_injection_detector",  # Injection detection warnings
-        "src.utils.telemetry",  # Add telemetry logger for LogfoodTelemetry logging
-        "__main__",  # For any direct logging in subprocess
-    ]:
+    for logger_name in RUN_LOGGERS:
         module_logger = get_logger(logger_name)
         module_logger.handlers = []  # Clear existing handlers
         module_logger.addHandler(file_handler)
         if console_handler:  # Also add console handler in Databricks Apps
             module_logger.addHandler(console_handler)
         # IMPORTANT: Set to DEBUG for tool loggers to capture all DAX Generation logs
-        if any(
-            t in logger_name
-            for t in [
-                "databricks_jobs_tool",
-                "tool_factory",
-            ]
-        ):
+        if any(t in logger_name for t in _DEBUG_LOGGERS):
             module_logger.setLevel(logging.DEBUG)
         else:
             module_logger.setLevel(log_level)

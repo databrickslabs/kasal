@@ -1072,8 +1072,10 @@ class TestRunFlowInProcessDeep:
         assert r["status"] == "COMPLETED"
 
     def test_deep_bridge_exc(self):
+        """A trace bridge that cannot register fails the run, not silently."""
         r = self._deep_run(bridge_exc=True, gc=_gc())
-        assert r["status"] == "COMPLETED"
+        assert r["status"] == "FAILED"
+        assert "bridge_fail" in r["error"]
 
     def test_deep_gc_group_ids_fallback(self):
         gc = MagicMock(spec=[])
@@ -3491,143 +3493,6 @@ class TestStdoutCaptureLoggerFails:
             "suppress": MagicMock(return_value=(sys.stdout, sys.stderr, bad_capture)),
             "restore": MagicMock(),
             "configure": MagicMock(return_value=bad_logger),
-        }
-        mock_session = AsyncMock()
-        mock_session_cm = AsyncMock()
-        mock_session_cm.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session_cm.__aexit__ = AsyncMock(return_value=False)
-        mock_frs = MagicMock()
-
-        async def run_flow_ok(**kw):
-            return {"status": "COMPLETED", "result": "ok"}
-
-        mock_frs.run_flow = run_flow_ok
-        mock_ds_instance = MagicMock()
-        mock_ds_cls = MagicMock(return_value=mock_ds_instance)
-
-        async def get_config_none():
-            return None
-
-        mock_ds_instance.get_databricks_config = get_config_none
-        mock_tm = MagicMock()
-        mock_tm.ensure_writer_started = AsyncMock()
-        mock_tm.stop_writer = AsyncMock()
-        mock_event_bus = MagicMock()
-        mock_event_bus.flush = MagicMock(return_value=True)
-
-        async def mock_exec_mlflow(kickoff_coro_fn=None, **kw):
-            return await kickoff_coro_fn(**kw)
-
-        mock_post_cleanup = AsyncMock()
-        mock_uc = MagicMock()
-        mock_uc.set_group_context = MagicMock()
-        mock_uc.set_user_token = MagicMock()
-        mock_uc.get_group_context = MagicMock(return_value=MagicMock())
-        mock_otel_provider = MagicMock()
-        mock_otel_provider.get_tracer = MagicMock(return_value=MagicMock())
-        crewai_events_mod = MagicMock()
-        crewai_events_mod.event_bus = mock_event_bus
-        all_patches = []
-        all_patches.append(
-            patch(
-                "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-                p["suppress"],
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                p["configure"],
-            )
-        )
-        all_patches.append(patch("signal.signal"))
-        all_patches.append(
-            patch.dict("sys.modules", {"src.core.events": crewai_events_mod})
-        )
-        all_patches.append(
-            patch("src.services.execution.logs.writer_task.LogWriterTask", mock_tm)
-        )
-        all_patches.append(patch("src.utils.user_context.UserContext", mock_uc))
-        all_patches.append(
-            patch("src.db.session.async_session_factory", return_value=mock_session_cm)
-        )
-        all_patches.append(
-            patch(
-                "src.services.flow_builder.flow_runner_service.FlowRunnerService",
-                return_value=mock_frs,
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.databricks.workspace.service.DatabricksService",
-                mock_ds_cls,
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
-                mock_exec_mlflow,
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
-                mock_post_cleanup,
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.mlflow.tracing.cleanup_async_db_connections", MagicMock()
-            )
-        )
-        all_patches.append(
-            patch(
-                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
-                return_value=mock_otel_provider,
-            )
-        )
-        all_patches.append(
-            patch("src.services.otel_tracing.shutdown_provider", MagicMock())
-        )
-        ctx_stack = []
-        for p_ctx in all_patches:
-            p_ctx.__enter__()
-            ctx_stack.append(p_ctx)
-        try:
-            r = run_flow_in_process(
-                "deep_exec", {"k": "v", "user_token": "tok"}, group_context=_gc()
-            )
-        finally:
-            for p_ctx in reversed(ctx_stack):
-                p_ctx.__exit__(None, None, None)
-        assert r["status"] == "COMPLETED"
-
-
-class TestOtelLoggerHandlerRouting:
-    """Line 427: OTel logger handler routing needs async_logger with handlers."""
-
-    def test_logger_with_handlers(self):
-        """Line 427: async_logger.handlers has entries so addHandler is called."""
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        # Create a logger mock that has actual handlers
-        mock_handler = MagicMock()
-        mock_logger = MagicMock()
-        mock_logger.handlers = [mock_handler]
-        mock_logger.info = MagicMock()
-        mock_logger.error = MagicMock()
-        mock_logger.warning = MagicMock()
-        mock_logger.debug = MagicMock()
-        p = {
-            "suppress": MagicMock(return_value=(sys.stdout, sys.stderr, StringIO())),
-            "restore": MagicMock(),
-            "configure": MagicMock(return_value=mock_logger),
         }
         mock_session = AsyncMock()
         mock_session_cm = AsyncMock()

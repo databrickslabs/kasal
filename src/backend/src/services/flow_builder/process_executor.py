@@ -437,53 +437,20 @@ def run_flow_in_process(
                 service_name="kasal-flow-engine",
             )
 
-            # Register OTel Event Bridge on the CrewAI event bus
-            try:
-                from src.services.otel_tracing.event_bridge import (
-                    OTelEventBridge,
-                )
+            from src.services.execution.kernel.run_observers import (
+                register_run_observers,
+            )
 
-                _bridge_tracer = otel_provider.get_tracer("kasal-event-bridge")
-                _otel_bridge = OTelEventBridge(
-                    _bridge_tracer, execution_id, group_context, flow_config
-                )
-                _otel_bridge.register(event_bus)
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] OTel Event Bridge registered on event bus for {execution_id}"
-                )
-            except Exception as bridge_err:
-                async_logger.warning(
-                    f"[FLOW_SUBPROCESS] OTel Event Bridge registration failed (non-fatal): {bridge_err}"
-                )
-
-            # Live event pipe: forward coalesced LLM token chunks to the
-            # parent over log_queue (same channel the crew path uses).
-            try:
-                from src.services.execution.event_pipe import EventPipeWriter
-
-                EventPipeWriter(log_queue, execution_id).register(event_bus)
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Event pipe writer registered for {execution_id}"
-                )
-            except Exception as pipe_err:
-                async_logger.warning(
-                    f"[FLOW_SUBPROCESS] Event pipe registration failed (non-fatal): {pipe_err}"
-                )
-
-            # Route OTel tracing loggers to flow.log for visibility
-            for otel_logger_name in [
-                "src.services.otel_tracing",
-                "src.services.otel_tracing.db_exporter",
-                "src.services.otel_tracing.otel_config",
-                "src.services.otel_tracing.sse_processor",
-                "src.services.otel_tracing.mlflow_exporter",
-            ]:
-                _otel_logger = logging.getLogger(otel_logger_name)
-                _otel_logger.handlers = []
-                for h in async_logger.handlers:
-                    _otel_logger.addHandler(h)
-                _otel_logger.setLevel(logging.INFO)
-                _otel_logger.propagate = False
+            register_run_observers(
+                execution_id,
+                group_context,
+                flow_config,
+                bus=event_bus,
+                provider=otel_provider,
+                log_queue=log_queue,
+                logger=async_logger,
+                label="[FLOW_SUBPROCESS]",
+            )
 
             async_logger.info(
                 "[FLOW_SUBPROCESS] Successfully initialized tracing and event listeners"

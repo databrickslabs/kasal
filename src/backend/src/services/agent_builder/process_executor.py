@@ -704,8 +704,12 @@ def run_crew_in_process(
 
                 # The crew's own step/task hooks (execution logs + secret
                 # redaction). Event SUBSCRIPTIONS are the OTel bridge's job.
+                from src.core.events import event_bus
                 from src.services.execution.kernel.execution_callback import (
                     create_execution_callbacks,
+                )
+                from src.services.execution.kernel.run_observers import (
+                    register_run_observers,
                 )
                 from src.services.execution.logs.writer_task import LogWriterTask
 
@@ -713,182 +717,75 @@ def run_crew_in_process(
                     f"Process {os.getpid()} initializing event listeners for {execution_id}"
                 )
 
-                # Initialize event listeners
-
+                # Each hook below is independent: one that fails to install is
+                # logged and leaves the others in place. Logging needs no setup
+                # here; configure_subprocess_logging routed it at startup.
                 try:
-                    import sys
-
-                    print(
-                        f"[SUBPROCESS ASYNC] Starting event listener setup for {execution_id}",
-                        file=sys.stderr,
-                    )
-
-                    # Start the trace writer to process queued traces
                     await LogWriterTask.ensure_writer_started()
                     async_logger.info(
-                        f"LogWriterTask writer started in subprocess for {execution_id}"
+                        "LogWriterTask writer started in subprocess for %s",
+                        execution_id,
+                    )
+                except Exception as writer_err:
+                    async_logger.error(
+                        "[SUBPROCESS] Log writer not started for %s: %s",
+                        execution_id,
+                        writer_err,
+                        exc_info=True,
                     )
 
-                    # Event subscriptions belong to the OTel bridge, registered
-                    # just below on this same bus.
-                    from src.core.events import event_bus
+                register_run_observers(
+                    execution_id,
+                    group_context,
+                    crew_config,
+                    bus=event_bus,
+                    provider=otel_provider,
+                    log_queue=log_queue,
+                    logger=async_logger,
+                    label="[SUBPROCESS]",
+                )
 
-                    async_logger.info("[SUBPROCESS] Direct DB writes enabled")
-
-                    # Register OTel Event Bridge on the CrewAI event bus
-                    # (OTel provider was initialized earlier, before crew preparation)
-                    try:
-                        from src.services.otel_tracing.event_bridge import (
-                            OTelEventBridge,
-                        )
-
-                        _bridge_tracer = otel_provider.get_tracer("kasal-event-bridge")
-                        _otel_bridge = OTelEventBridge(
-                            _bridge_tracer, execution_id, group_context, crew_config
-                        )
-                        _otel_bridge.register(event_bus)
-                        async_logger.info(
-                            f"[SUBPROCESS] OTel Event Bridge registered on event bus for {execution_id}"
-                        )
-                    except Exception as bridge_err:
-                        async_logger.warning(
-                            f"[SUBPROCESS] OTel Event Bridge registration failed (non-fatal): {bridge_err}"
-                        )
-
-                    # Live event pipe: forward coalesced LLM token chunks to the
-                    # parent over the (previously producer-less) log_queue so the
-                    # UI streams subprocess runs like the in-process light path.
-                    try:
-                        from src.services.execution.event_pipe import EventPipeWriter
-
-                        EventPipeWriter(log_queue, execution_id).register(event_bus)
-                        async_logger.info(
-                            f"[SUBPROCESS] Event pipe writer registered for {execution_id}"
-                        )
-                    except Exception as pipe_err:
-                        async_logger.warning(
-                            f"[SUBPROCESS] Event pipe registration failed (non-fatal): {pipe_err}"
-                        )
-
-                    # Crash-resume checkpointing: persist every completed task's
-                    # output so a killed/crashed run can resume without redoing
-                    # finished tasks (POST /executions/{id}/resume). Fail-open.
-                    try:
-                        from src.services.agent_builder.checkpoint_adapter import (
-                            CrewTaskCheckpointRecorder,
-                        )
-
-                        CrewTaskCheckpointRecorder(execution_id, crew).register(
-                            event_bus
-                        )
-                        async_logger.info(
-                            f"[SUBPROCESS] Crew task checkpoint recorder registered for {execution_id}"
-                        )
-                    except Exception as ckpt_err:
-                        async_logger.warning(
-                            f"[SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
-                        )
-
-                    # Debug: Print that we're about to configure logging
-                    import sys  # Import sys for stderr debugging
-
-                    print(
-                        f"[SUBPROCESS ASYNC] Event listeners created, configuring logging for {execution_id}",
-                        file=sys.stderr,
+                # Crash-resume checkpointing: persist every completed task's
+                # output so a killed/crashed run can resume without redoing
+                # finished tasks (POST /executions/{id}/resume). Fail-open.
+                try:
+                    from src.services.agent_builder.checkpoint_adapter import (
+                        CrewTaskCheckpointRecorder,
                     )
 
-                    # Configure loggers to write to crew.log file only
-                    # The main process will read crew.log after execution and write to execution_logs
-                    # This avoids the complexity of queue-based logging from subprocess
-                    import logging
-
-                    # os is already imported at the top of prepare_and_run()
-                    # Get log directory from environment or determine dynamically
-                    log_dir: str | os.PathLike | None = os.environ.get("LOG_DIR")
-                    if not log_dir:
-                        # Determine log directory relative to backend root
-                        import pathlib
-
-                        backend_root = pathlib.Path(__file__).parent.parent.parent
-                        log_dir = backend_root / "logs"
-
-                    crew_log_path = os.path.join(log_dir, "crew.log")
-
-                    # Create file handler for crew.log
-                    from src.services.execution.logs import (
-                        ExecutionContextFormatter,
-                        set_execution_context,
-                    )
-
-                    set_execution_context(execution_id)
-
-                    # File handler for crew.log
-                    file_handler = logging.FileHandler(crew_log_path)
-                    file_handler.setFormatter(
-                        ExecutionContextFormatter(
-                            fmt="[CREW] %(asctime)s - %(levelname)s - %(message)s",
-                            datefmt="%Y-%m-%d %H:%M:%S",
-                        )
-                    )
-                    file_handler.setLevel(logging.INFO)
-
-                    # Apply to specific named loggers (do not touch the root logger)
-                    loggers_to_configure = [
-                        logging.getLogger("crew"),  # Main crew logger
-                        logging.getLogger(
-                            "src.services.execution.kernel.execution_callback"
-                        ),
-                        logging.getLogger("src.services.agent_builder"),
-                        logging.getLogger("src.services.execution"),
-                        logging.getLogger("mlflow"),
-                        logging.getLogger("mlflow.tracing"),
-                        logging.getLogger("__main__"),
-                        # OTel tracing loggers (required for visibility into trace pipeline)
-                        logging.getLogger("src.services.otel_tracing"),
-                        logging.getLogger("src.services.otel_tracing.db_exporter"),
-                        logging.getLogger("src.services.otel_tracing.otel_config"),
-                        logging.getLogger("src.services.otel_tracing.sse_processor"),
-                        logging.getLogger("src.services.otel_tracing.event_bridge"),
-                    ]
-
-                    for logger_obj in loggers_to_configure:
-                        # Clear existing handlers to avoid duplicates
-                        logger_obj.handlers = []
-                        # Add file handler only
-                        logger_obj.addHandler(file_handler)
-                        logger_obj.setLevel(logging.INFO)
-                        logger_obj.propagate = False
-
+                    CrewTaskCheckpointRecorder(execution_id, crew).register(event_bus)
                     async_logger.info(
-                        f"[SUBPROCESS] Configured all loggers to write to crew.log for {execution_id}"
+                        f"[SUBPROCESS] Crew task checkpoint recorder registered for {execution_id}"
+                    )
+                except Exception as ckpt_err:
+                    async_logger.warning(
+                        f"[SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
                     )
 
-                    # CRITICAL: Set callbacks on the crew so it knows about our event listeners
-                    # Create execution callbacks for step and task tracking
+                # The crew's own step and task hooks.
+                try:
                     step_callback, task_callback = create_execution_callbacks(
                         job_id=execution_id,
                         config=crew_config,
-                        group_context=group_context,  # Pass group_context
+                        group_context=group_context,
                         crew=crew,
                     )
-
-                    # Set the callbacks on the crew instance
                     if crew:
                         crew.step_callback = step_callback
                         crew.task_callback = task_callback
-                        subprocess_logger.info(
-                            f"Set execution callbacks on crew for {execution_id}"
+                        async_logger.info(
+                            "Set execution callbacks on crew for %s", execution_id
                         )
-
-                except Exception as e:
-                    subprocess_logger.error(
-                        f"Failed to initialize event listeners: {e}"
+                except Exception as callback_err:
+                    async_logger.error(
+                        "[SUBPROCESS] Execution callbacks not installed for %s: %s",
+                        execution_id,
+                        callback_err,
                     )
-                    # Continue without listeners - don't fail the execution
 
-                # The tool gates sit OUTSIDE the block above, which continues
-                # on any error: a run whose approval gate cannot be installed
-                # must fail rather than call approval-flagged tools unasked.
+                # The tool gates are not best-effort: a run whose approval gate
+                # cannot be installed fails rather than call approval-flagged
+                # tools without asking anyone.
                 from src.services.execution.kernel.tool_gates import (
                     install_tool_gates,
                 )
