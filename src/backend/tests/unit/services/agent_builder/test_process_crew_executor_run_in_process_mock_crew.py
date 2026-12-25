@@ -196,6 +196,35 @@ class TestRunCrewInProcessWithMockCrew:
         # which may stringify as 'None'. Just verify we got COMPLETED status.
         assert "result" in result
 
+    def test_a_run_whose_approval_gate_cannot_be_installed_fails(self):
+        """The approval gate fails closed: no kickoff, FAILED, the error named.
+
+        It used to be logged as "non-fatal" and the run went on, so a tool
+        flagged for approval would have been called without asking anyone.
+        """
+        from src.services.agent_builder.process_executor import run_crew_in_process
+
+        config = {
+            "agents": [{"role": "r", "goal": "g", "backstory": "b"}],
+            "tasks": [{"description": "d", "expected_output": "o", "agent": "r"}],
+            "group_id": "grp-gate",
+        }
+        mock_crew = MagicMock()
+        mock_crew.kickoff_async = AsyncMock()
+
+        with (
+            _crew_execution_context(mock_crew),
+            patch(
+                "src.services.execution.kernel.tool_gates.install_tool_approval_hook",
+                side_effect=ImportError("hitl notify could not be imported"),
+            ),
+        ):
+            result = run_crew_in_process("exec-gate", config)
+
+        assert result["status"] == "FAILED"
+        assert "hitl notify could not be imported" in result["error"]
+        mock_crew.kickoff_async.assert_not_awaited()
+
     def test_crew_execution_with_inputs(self):
         """Execution with inputs covers the inputs-provided logging branch."""
         from src.services.agent_builder.process_executor import run_crew_in_process
@@ -282,7 +311,7 @@ class TestRunCrewInProcessWithMockCrew:
         with (
             _crew_execution_context(mock_crew, otel_bridge=mock_otel_bridge),
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             ),
             patch("opentelemetry.trace.set_tracer_provider"),

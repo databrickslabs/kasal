@@ -202,21 +202,21 @@ def _deep_run_extended(
     if otel_import_err:
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 side_effect=ImportError("no otel"),
             )
         )
     elif otel_general_err:
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 side_effect=RuntimeError("otel_broken"),
             )
         )
     else:
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -390,13 +390,17 @@ class TestOTelBranchesCov:
         r = _deep_run_extended(gc=_gc(), crewai_instrumentor_import_err=True)
         assert r["status"] == "COMPLETED"
 
-    def test_otel_import_error(self):
+    # Building the tracer pipeline only stores arguments, so a failure there is
+    # a bug: the run fails and names it instead of running untraced.
+    def test_a_tracer_pipeline_import_failure_fails_the_run(self):
         r = _deep_run_extended(gc=_gc(), otel_import_err=True)
-        assert r["status"] == "COMPLETED"
+        assert r["status"] == "FAILED"
+        assert "no otel" in r["error"]
 
-    def test_otel_general_exception(self):
+    def test_a_tracer_pipeline_build_failure_fails_the_run(self):
         r = _deep_run_extended(gc=_gc(), otel_general_err=True)
-        assert r["status"] == "COMPLETED"
+        assert r["status"] == "FAILED"
+        assert "otel_broken" in r["error"]
 
     def test_otel_logger_handler_routing(self):
         r = _deep_run_extended(gc=_gc(), logger_has_handlers=True)

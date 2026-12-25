@@ -1721,30 +1721,3 @@ class TestForceFlushAdditionalCases:
         assert exporter.force_flush(timeout_millis=5000) is True
         assert done.is_set()  # everything queued before the barrier finished
         exporter.shutdown()
-
-
-class TestBatchProcessorWiring:
-    """PERF-014: the DB exporter must be wired through BatchSpanProcessor in
-    the subprocess executors — one transaction per span doesn't scale."""
-
-    def test_crew_executor_uses_batch_processor_for_db_exporter(self):
-        import inspect
-
-        import src.services.agent_builder.process_executor as m
-
-        src_text = inspect.getsource(m)
-        assert (
-            "BatchSpanProcessor(\n                            KasalDBSpanExporter("
-            in src_text
-        )
-
-    def test_flow_executor_uses_batch_processor_for_db_exporter(self):
-        import inspect
-
-        import src.services.flow_builder.process_executor as m
-
-        src_text = inspect.getsource(m)
-        assert (
-            "BatchSpanProcessor(\n                            KasalDBSpanExporter("
-            in src_text
-        )

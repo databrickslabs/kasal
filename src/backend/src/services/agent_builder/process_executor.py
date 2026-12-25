@@ -211,6 +211,10 @@ def run_crew_in_process(
         }
 
     # This must be done early before any other imports that might configure logging
+    from src.services.agent_builder.run_config_log import (
+        log_crew_plan,
+        log_run_received,
+    )
     from src.services.execution.subprocess_bootstrap import (
         configure_subprocess_logging,
         open_child_database,
@@ -320,55 +324,9 @@ def run_crew_in_process(
             f"[EXECUTION_START] ========== Execution {execution_id} Started =========="
         )
 
-        # Log the job configuration early to ensure it's captured
-        subprocess_logger.info(
-            f"[JOB_CONFIGURATION] ========== EXECUTION {execution_id} =========="
+        log_run_received(
+            subprocess_logger, execution_id, crew_config, inputs, group_context
         )
-
-        # Now safely access the config
-        if isinstance(crew_config, dict):
-            try:
-                subprocess_logger.info(
-                    f"[JOB_CONFIGURATION] Crew: {crew_config.get('run_name', 'Unnamed')} v{crew_config.get('version', '1.0')}"
-                )
-                subprocess_logger.info(
-                    f"[JOB_CONFIGURATION] Agents: {len(crew_config.get('agents', []))}"
-                )
-                subprocess_logger.info(
-                    f"[JOB_CONFIGURATION] Tasks: {len(crew_config.get('tasks', []))}"
-                )
-                # Keys only: the config carries decrypted tool_configs (V5-1)
-                subprocess_logger.info(
-                    f"[JOB_CONFIGURATION] Config keys: {sorted(crew_config)}"
-                )
-            except AttributeError as e:
-                subprocess_logger.error(
-                    f"[JOB_CONFIGURATION] AttributeError accessing crew_config: {e}"
-                )
-                subprocess_logger.error(
-                    f"[JOB_CONFIGURATION] crew_config type: {type(crew_config)}"
-                )
-                subprocess_logger.error(
-                    f"[JOB_CONFIGURATION] crew_config keys: {sorted(crew_config)}"
-                )
-                # Re-raise to see the full error
-                raise
-
-            # Force flush all handlers to ensure logs are written
-            for handler in subprocess_logger.handlers:
-                handler.flush()
-        else:
-            subprocess_logger.error(
-                f"[JOB_CONFIGURATION] crew_config is not a dict: {type(crew_config)}"
-            )
-
-        if inputs:
-            if isinstance(inputs, str):
-                subprocess_logger.info(f"[JOB_CONFIGURATION] Inputs (string): {inputs}")
-            else:
-                subprocess_logger.info(
-                    f"[JOB_CONFIGURATION] Inputs: {json.dumps(inputs)}"
-                )
 
         # Debug: Print to stderr to see subprocess progress
         print(
@@ -696,146 +654,23 @@ def run_crew_in_process(
                     crew_config, api_keys_service, user_token
                 )
 
-                # Initialize OTel tracing BEFORE crew preparation so traces
-                # are captured even when MCP tool creation or other prep is slow.
-                otel_provider = None
-                try:
-                    from opentelemetry import trace as _otel_trace
-                    from opentelemetry.sdk.trace.export import (
-                        BatchSpanProcessor,
-                        SimpleSpanProcessor,
-                    )
-
-                    from src.services.otel_tracing import (
-                        create_kasal_tracer_provider,
-                    )
-
-                    otel_provider = create_kasal_tracer_provider(job_id=execution_id)
-
-                    # DB exporter + SSE processor. BatchSpanProcessor
-                    # (PERF-014): spans are queued and exported in batches on
-                    # its own worker thread instead of one DB transaction per
-                    # span inline with span end; _write_batch commits a whole
-                    # batch at once. 1s schedule delay keeps UI trace polling
-                    # near-live while still aggregating bursts.
-                    from src.services.otel_tracing.db_exporter import (
-                        KasalDBSpanExporter,
-                    )
-                    from src.services.otel_tracing.sse_processor import (
-                        KasalSSESpanProcessor,
-                    )
-
-                    otel_provider.add_span_processor(
-                        BatchSpanProcessor(
-                            KasalDBSpanExporter(execution_id, group_context),
-                            schedule_delay_millis=1000,
-                        )
-                    )
-                    otel_provider.add_span_processor(
-                        KasalSSESpanProcessor(execution_id)
-                    )
-
-                    # MLflow exporter (conditional on mlflow being ready).
-                    # In UC trace-storage mode the imperative KasalMLflowSpanExporter
-                    # is NOT used: it writes via MlflowClient.start_trace/end_trace to
-                    # the managed artifact store (the unreachable blob), which cannot
-                    # populate the `<prefix>_otel_*` Delta tables. Instead native
-                    # autolog + the inline start_root_trace wrapper produce the spans
-                    # through MLflow's tracer, which DatabricksUCTableSpanExporter
-                    # writes to UC. Leaving otel_exporter_active=False here keeps the
-                    # inline wrapper enabled (execute_with_mlflow_trace).
-                    if (
-                        mlflow_result
-                        and mlflow_result.tracing_ready
-                        and not getattr(mlflow_result, "uc_trace_storage", False)
-                    ):
-                        from src.services.otel_tracing.mlflow_exporter import (
-                            KasalMLflowSpanExporter,
-                        )
-
-                        otel_provider.add_span_processor(
-                            SimpleSpanProcessor(
-                                KasalMLflowSpanExporter(
-                                    execution_id, mlflow_result, group_context
-                                )
-                            )
-                        )
-                        mlflow_result.otel_exporter_active = True
-                        async_logger.info(
-                            f"[SUBPROCESS] MLflow span exporter added to OTel pipeline for {execution_id}"
-                        )
-                    elif mlflow_result and getattr(
-                        mlflow_result, "uc_trace_storage", False
-                    ):
-                        async_logger.info(
-                            "[SUBPROCESS] UC trace storage active — native MLflow autolog writes "
-                            "the UC trace; imperative KasalMLflowSpanExporter not added"
-                        )
-
-                    _otel_trace.set_tracer_provider(otel_provider)
-
-                    # Instrument CrewAI if instrumentor available
-                    try:
-                        from openinference.instrumentation.crewai import (
-                            CrewAIInstrumentor,
-                        )
-
-                        CrewAIInstrumentor().instrument(tracer_provider=otel_provider)
-                        async_logger.info(
-                            f"[SUBPROCESS] OTel tracing enabled with CrewAI instrumentation for {execution_id}"
-                        )
-                    except ImportError:
-                        async_logger.info(
-                            f"[SUBPROCESS] OTel tracing enabled (no CrewAI instrumentor) for {execution_id}"
-                        )
-
-                    # Diagnostic: confirm span processors are attached
-                    try:
-                        proc_count = (
-                            len(otel_provider._active_span_processor._span_processors)
-                            if hasattr(otel_provider, "_active_span_processor")
-                            else "unknown"
-                        )
-                    except Exception:
-                        proc_count = "unknown"
-                    async_logger.info(
-                        f"[SUBPROCESS] OTel pipeline: provider has {proc_count} span processor(s) for {execution_id}"
-                    )
-                except ImportError as otel_import_err:
-                    if otel_provider is None:
-                        async_logger.debug(
-                            "[SUBPROCESS] OTel SDK packages not available, skipping"
-                        )
-                    else:
-                        async_logger.warning(
-                            "[SUBPROCESS] OTel processor setup ImportError "
-                            "(provider created but processors NOT attached — traces will be lost): %s",
-                            otel_import_err,
-                            exc_info=True,
-                        )
-                except Exception as otel_err:
-                    async_logger.warning(
-                        f"[SUBPROCESS] OTel initialization error (non-fatal): {otel_err}"
-                    )
-
-                # Log the JobConfiguration BEFORE crew preparation to ensure it's captured
-                import json
-
-                # async_logger already defined above - no need to redefine
-                # Log configuration immediately
-                async_logger.info(
-                    f"[JOB_CONFIGURATION] ========== CONFIGURATION FOR {execution_id} =========="
+                # Tracing BEFORE crew preparation, so a slow MCP tool build or
+                # other preparation is still traced.
+                from src.services.otel_tracing.run_pipeline import (
+                    install_run_tracer_provider,
                 )
 
-                # Use the CrewPreparation class for crew setup
-                # Debug log to check knowledge_sources right before CrewPreparation
-                async_logger.info("[DEBUG] Before CrewPreparation creation:")
-                for idx, agent_cfg in enumerate(crew_config.get("agents", [])):
-                    agent_id = agent_cfg.get("id", f"agent_{idx}")
-                    ks = agent_cfg.get("knowledge_sources", [])
-                    async_logger.info(
-                        f"[DEBUG] Agent {agent_id} has {len(ks)} knowledge_sources: {ks}"
-                    )
+                otel_provider = install_run_tracer_provider(
+                    execution_id,
+                    group_context,
+                    async_logger,
+                    "[SUBPROCESS]",
+                    mlflow_result=mlflow_result,
+                )
+
+                # Logged before preparation, so a crew that fails to build
+                # still shows what it was asked to build.
+                log_crew_plan(async_logger, execution_id, crew_config)
 
                 # CRITICAL: Pass user_token from crew_config for OBO authentication
                 # This is needed for Databricks memory upserts to authenticate properly
@@ -864,105 +699,6 @@ def run_crew_in_process(
 
                 # Get the prepared crew
                 crew: Any = crew_preparation.crew
-
-                # Log the full configuration with pretty formatting (only if crew_config is valid)
-                if isinstance(crew_config, dict):
-                    try:
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION] Starting execution for job {execution_id}"
-                        )
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION] Crew Name: {crew_config.get('run_name', 'Unnamed')}"
-                        )
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION] Version: {crew_config.get('version', '1.0')}"
-                        )
-
-                        # Log agents configuration
-                        agents = crew_config.get("agents", [])
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION] Number of Agents: {len(agents)}"
-                        )
-                        for i, agent in enumerate(agents, 1):
-                            async_logger.info(
-                                f"[JOB_CONFIGURATION]   Agent {i}: {agent.get('role', 'Unknown Role')}"
-                            )
-                            async_logger.info(
-                                f"[JOB_CONFIGURATION]     Goal: {agent.get('goal', 'No goal specified')}"
-                            )
-                            # Log knowledge_sources if present
-                            if "knowledge_sources" in agent:
-                                ks = agent["knowledge_sources"]
-                                async_logger.info(
-                                    f"[JOB_CONFIGURATION]     Knowledge Sources: {len(ks)} sources"
-                                )
-                                for j, source in enumerate(ks):
-                                    async_logger.info(
-                                        f"[JOB_CONFIGURATION]       Source {j + 1}: {source}"
-                                    )
-                            else:
-                                async_logger.info(
-                                    "[JOB_CONFIGURATION]     Knowledge Sources: None"
-                                )
-                            if agent.get("llm"):
-                                llm_config = agent["llm"]
-                                # Handle both string and dict formats for llm
-                                if isinstance(llm_config, str):
-                                    async_logger.info(
-                                        f"[JOB_CONFIGURATION]     LLM: {llm_config}"
-                                    )
-                                elif isinstance(llm_config, dict):
-                                    async_logger.info(
-                                        f"[JOB_CONFIGURATION]     LLM: {llm_config.get('model', 'default')} (temp: {llm_config.get('temperature', 0.7)})"
-                                    )
-                                else:
-                                    async_logger.info(
-                                        f"[JOB_CONFIGURATION]     LLM: {type(llm_config).__name__}"
-                                    )
-
-                        # Log tasks configuration
-                        tasks = crew_config.get("tasks", [])
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION] Number of Tasks: {len(tasks)}"
-                        )
-                        for i, task in enumerate(tasks, 1):
-                            async_logger.info(
-                                f"[JOB_CONFIGURATION]   Task {i}: {task.get('description', 'No description')[:100]}..."
-                            )
-                            async_logger.info(
-                                f"[JOB_CONFIGURATION]     Agent: {task.get('agent', 'Unknown')}"
-                            )
-                            async_logger.info(
-                                f"[JOB_CONFIGURATION]     Expected Output: {task.get('expected_output', 'Not specified')[:100]}..."
-                            )
-
-                        # Log inputs if provided
-                        if inputs:
-                            async_logger.info(
-                                f"[JOB_CONFIGURATION] Inputs provided: {json.dumps(inputs, indent=2)}"
-                            )
-                        else:
-                            async_logger.info("[JOB_CONFIGURATION] No inputs provided")
-
-                        # Keys only: the config carries decrypted tool_configs
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION] Config keys: {sorted(crew_config)}"
-                        )
-                    except AttributeError as e:
-                        async_logger.error(
-                            f"[JOB_CONFIGURATION ASYNC] AttributeError accessing crew_config: {e}"
-                        )
-                        async_logger.error(
-                            f"[JOB_CONFIGURATION ASYNC] crew_config type: {type(crew_config)}"
-                        )
-                        async_logger.error(
-                            f"[JOB_CONFIGURATION ASYNC] crew_config keys: {sorted(crew_config)}"
-                        )
-                        raise
-                else:
-                    async_logger.error(
-                        f"[JOB_CONFIGURATION] crew_config is not a dict in async function: {type(crew_config)}"
-                    )
 
                 async_logger.info(f"Starting execution for job {execution_id}")
 
@@ -1001,26 +737,23 @@ def run_crew_in_process(
 
                     # Register OTel Event Bridge on the CrewAI event bus
                     # (OTel provider was initialized earlier, before crew preparation)
-                    if otel_provider is not None:
-                        try:
-                            from src.services.otel_tracing.event_bridge import (
-                                OTelEventBridge,
-                            )
+                    try:
+                        from src.services.otel_tracing.event_bridge import (
+                            OTelEventBridge,
+                        )
 
-                            _bridge_tracer = otel_provider.get_tracer(
-                                "kasal-event-bridge"
-                            )
-                            _otel_bridge = OTelEventBridge(
-                                _bridge_tracer, execution_id, group_context, crew_config
-                            )
-                            _otel_bridge.register(event_bus)
-                            async_logger.info(
-                                f"[SUBPROCESS] OTel Event Bridge registered on event bus for {execution_id}"
-                            )
-                        except Exception as bridge_err:
-                            async_logger.warning(
-                                f"[SUBPROCESS] OTel Event Bridge registration failed (non-fatal): {bridge_err}"
-                            )
+                        _bridge_tracer = otel_provider.get_tracer("kasal-event-bridge")
+                        _otel_bridge = OTelEventBridge(
+                            _bridge_tracer, execution_id, group_context, crew_config
+                        )
+                        _otel_bridge.register(event_bus)
+                        async_logger.info(
+                            f"[SUBPROCESS] OTel Event Bridge registered on event bus for {execution_id}"
+                        )
+                    except Exception as bridge_err:
+                        async_logger.warning(
+                            f"[SUBPROCESS] OTel Event Bridge registration failed (non-fatal): {bridge_err}"
+                        )
 
                     # Live event pipe: forward coalesced LLM token chunks to the
                     # parent over the (previously producer-less) log_queue so the
@@ -1054,38 +787,6 @@ def run_crew_in_process(
                     except Exception as ckpt_err:
                         async_logger.warning(
                             f"[SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
-                        )
-
-                    # Tool-approval gates: approval-flagged tools pause and wait
-                    # for the human (approval row + hitl_request over the pipe).
-                    try:
-                        from src.services.execution.kernel.tool_approval import (
-                            install_tool_approval_hook,
-                        )
-
-                        install_tool_approval_hook(execution_id, group_context)
-                        async_logger.info(
-                            f"[SUBPROCESS] Tool approval hook installed for {execution_id}"
-                        )
-                    except Exception as approval_err:
-                        async_logger.warning(
-                            f"[SUBPROCESS] Tool approval hook not installed (non-fatal): {approval_err}"
-                        )
-
-                    # Replay cassette: a tool marked replayable is answered from
-                    # an earlier run's recording instead of being called again.
-                    try:
-                        from src.services.execution.kernel.tool_replay import (
-                            install_tool_replay_hook,
-                        )
-
-                        if install_tool_replay_hook(execution_id, group_context):
-                            async_logger.info(
-                                f"[SUBPROCESS] Tool replay hook installed for {execution_id}"
-                            )
-                    except Exception as replay_err:
-                        async_logger.warning(
-                            f"[SUBPROCESS] Tool replay hook not installed (non-fatal): {replay_err}"
                         )
 
                     # Debug: Print that we're about to configure logging
@@ -1162,123 +863,6 @@ def run_crew_in_process(
                         f"[SUBPROCESS] Configured all loggers to write to crew.log for {execution_id}"
                     )
 
-                    # async_logger already defined above - no need to redefine
-
-                    # Log configuration parameters at the start of execution
-                    try:
-                        config_summary = {
-                            "execution_id": execution_id,
-                            "crew_name": crew_config.get("run_name", "Unnamed"),
-                            "crew_version": crew_config.get("version", "1.0"),
-                            "process_type": crew_config.get("process", "sequential"),
-                            "agent_count": len(crew_config.get("agents", [])),
-                            "task_count": len(crew_config.get("tasks", [])),
-                            "agents": [
-                                agent.get("role", "Unknown")
-                                for agent in crew_config.get("agents", [])
-                            ],
-                            "tasks": [
-                                task.get("description", "Unknown")[:100]
-                                for task in crew_config.get("tasks", [])
-                            ],  # First 100 chars
-                            "memory_config": {
-                                "provider": crew_config.get("memory", {}).get(
-                                    "provider", "None"
-                                ),
-                                # Was reported as "short_term"/"long_term",
-                                # which named a split that no longer exists —
-                                # and the long_term key it read has been absent
-                                # for as long, so it always logged "Disabled".
-                                # This value is, and always was, the embedder.
-                                "embedder": (
-                                    crew_config.get("memory", {})
-                                    .get("config", {})
-                                    .get("embedder", {})
-                                    .get("config", {})
-                                    .get("model", "N/A")
-                                    if crew_config.get("memory")
-                                    else "Disabled"
-                                ),
-                            },
-                            "model": crew_config.get("model_name", "default"),
-                            "max_iterations": crew_config.get("max_iter", "default"),
-                            "inputs_provided": list(inputs.keys()) if inputs else [],
-                            # ⚠️ IMPORTANT: group_context here must use getattr() not dict access
-                            # Even though we can't pickle GroupContext with access_token, it still
-                            # arrives as an object (not dict) in the subprocess
-                            "group_context": {
-                                "group_id": (
-                                    getattr(group_context, "primary_group_id", "N/A")
-                                    if group_context
-                                    else "N/A"
-                                ),
-                                "group_email": (
-                                    getattr(group_context, "group_email", "N/A")
-                                    if group_context
-                                    else "N/A"
-                                ),
-                            },
-                        }
-
-                        # Format the configuration as a readable log message
-                        async_logger.info("=" * 80)
-                        async_logger.info("JOB CONFIGURATION PARAMETERS")
-                        async_logger.info("=" * 80)
-                        async_logger.info(
-                            f"Execution ID: {config_summary['execution_id']}"
-                        )
-                        async_logger.info(
-                            f"Crew: {config_summary['crew_name']} v{config_summary['crew_version']}"
-                        )
-                        async_logger.info(
-                            f"Process Type: {config_summary['process_type']}"
-                        )
-                        async_logger.info(f"Model: {config_summary['model']}")
-                        async_logger.info(
-                            f"Max Iterations: {config_summary['max_iterations']}"
-                        )
-                        async_logger.info(
-                            f"Agents ({config_summary['agent_count']}): {', '.join(config_summary['agents'])}"
-                        )
-                        async_logger.info(
-                            f"Tasks ({config_summary['task_count']}): {len(config_summary['tasks'])} tasks configured"
-                        )
-                        async_logger.info(
-                            f"Memory Provider: {config_summary['memory_config']['provider']}"
-                        )
-                        if config_summary["memory_config"]["provider"] != "None":
-                            async_logger.info(
-                                f"  - Embedder: {config_summary['memory_config']['embedder']}"
-                            )
-                        async_logger.info(
-                            f"Inputs: {', '.join(config_summary['inputs_provided']) if config_summary['inputs_provided'] else 'None'}"
-                        )
-                        async_logger.info(
-                            f"Group ID: {config_summary['group_context']['group_id']}"
-                        )
-                        async_logger.info(
-                            f"Group Email: {config_summary['group_context']['group_email']}"
-                        )
-                        async_logger.info("=" * 80)
-
-                        # Also log as JSON for structured parsing if needed
-                        import json
-
-                        async_logger.info(
-                            f"Configuration JSON: {json.dumps(config_summary, indent=2)}"
-                        )
-
-                        # Add explicit marker for Job Configuration to make it easily searchable
-                        async_logger.info(
-                            f"[JOB_CONFIGURATION_COMPLETE] Configuration for execution {execution_id} has been logged successfully"
-                        )
-
-                    except Exception as e:
-                        async_logger.error(
-                            f"Failed to log configuration parameters: {e}"
-                        )
-                        # Continue execution even if config logging fails
-
                     # CRITICAL: Set callbacks on the crew so it knows about our event listeners
                     # Create execution callbacks for step and task tracking
                     step_callback, task_callback = create_execution_callbacks(
@@ -1301,6 +885,17 @@ def run_crew_in_process(
                         f"Failed to initialize event listeners: {e}"
                     )
                     # Continue without listeners - don't fail the execution
+
+                # The tool gates sit OUTSIDE the block above, which continues
+                # on any error: a run whose approval gate cannot be installed
+                # must fail rather than call approval-flagged tools unasked.
+                from src.services.execution.kernel.tool_gates import (
+                    install_tool_gates,
+                )
+
+                install_tool_gates(
+                    execution_id, group_context, async_logger, "[SUBPROCESS]"
+                )
 
                 # Execute the crew synchronously (CrewAI's kickoff is sync)
                 async_logger.info(f"🚀 Starting crew execution for {execution_id}")

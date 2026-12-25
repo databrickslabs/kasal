@@ -139,8 +139,6 @@ FLAG_PREFIXES = ("has_", "is_", "include_", "use_")
 # Reviewed: these names hold no credentials. Each entry must still match, so
 # the list can only shrink.
 REVIEWED_NOT_SECRET = {
-    # Model name: the str branch of the job-configuration summary.
-    ("services/agent_builder/process_executor.py", "llm_config"),
     # Volume upload settings (catalog/schema/volume path, flags).
     ("api/databricks_knowledge_router.py", "volume_config"),
     ("services/knowledge/databricks_service.py", "volume_config"),

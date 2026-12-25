@@ -5,11 +5,13 @@ This module handles the preparation and configuration of CrewAI agents and tasks
 """
 
 import asyncio
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from src.core.logger import LoggerManager
+from src.services.agent_builder import task_wiring
 from src.services.agent_builder.agent_adapter import create_agent
 from src.services.agent_builder.task_adapter import is_data_missing
+from src.services.agent_builder.task_wiring import TaskConfig, WiredTask
 from src.services.execution.config.crew_config_builder import CrewConfigBuilder
 from src.services.execution.config.embedder_config_builder import EmbedderConfigBuilder
 from src.services.execution.config.manager_config_builder import ManagerConfigBuilder
@@ -75,6 +77,13 @@ async def process_crew_output(result: Any) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Error processing crew output: {e}")
         return {"error": f"Failed to process output: {str(e)}"}
+
+
+def _preview(description: object) -> object:
+    """A task description cut to 40 characters, for a log line."""
+    if isinstance(description, str) and len(description) > 40:
+        return description[:40] + "..."
+    return description
 
 
 class CrewPreparation:
@@ -434,8 +443,11 @@ class CrewPreparation:
             return False
 
     async def _create_tasks(self) -> bool:
-        """
-        Create all tasks defined in the configuration
+        """Create a Task for every configured task, then wire them together.
+
+        Two passes: build every task, then point each at the tasks its context
+        names (a reference may name a task that comes later). A parallel crew
+        with more than one async task then gets a join task at the end.
 
         Returns:
             bool: True if all tasks were created successfully
@@ -444,244 +456,28 @@ class CrewPreparation:
             from src.services.agent_builder.task_adapter import create_task
 
             tasks = self.config.get("tasks", [])
-            # Predefined UI Configurator surfaces are now composed POST-execution by
-            # the shared A2UI composer (a2ui_runner.wrap_result_with_surface, wired
-            # into the crew completion paths in execution_runner) — the same
-            # implementation the light-agent path and the exported app use. The old
-            # ui_emission prompt-injection was retired so there is ONE A2UI path.
-            len(tasks)
+            process = task_wiring.crew_process(self.config)
+            execution_name = task_wiring.execution_name(self.config)
+            built: List[Tuple[str, TaskConfig, WiredTask]] = []
+            tasks_by_id: Dict[str, WiredTask] = {}
 
-            # Create a dictionary to store tasks by ID for reference
-            task_dict = {}
+            for index, task_config in enumerate(tasks):
+                picked = self._task_agent(task_config)
+                if picked is None:
+                    logger.error("No agents available for tasks")
+                    return False
+                agent_name, agent = picked
+                if index == 0:
+                    await self._nudge_knowledge_search(task_config, agent_name)
 
-            # First pass: create all tasks without setting context
-            for i, task_config in enumerate(tasks):
-                # Get the agent for this task, default to first agent if not specified
-                agent_name = task_config.get("agent", "unknown")
-                agent = self._find_agent_by_reference(agent_name)
-
-                # Handle missing agent
-                if not agent:
-                    if not self.agents:
-                        logger.error("No agents available for tasks")
-                        return False
-
-                    # Use the first available agent as fallback
-                    fallback_agent_name, agent = next(iter(self.agents.items()))
-                    logger.warning(
-                        f"Invalid agent '{agent_name}' specified for task. Using '{fallback_agent_name}' instead."
-                    )
-
-                # Define task_name first so it can be used in logging
-                # If this is the first task and it has the Databricks knowledge tool, add context
-                try:
-                    if i == 0 and agent is not None:
-                        # Check if DatabricksKnowledgeSearchTool is in the task's tools list.
-                        # IMPORTANT: the tool can be referenced by NAME or by any of its
-                        # numeric IDs (the seed registers it as 36, but the dispatcher-
-                        # generated crew may reference a duplicate row, e.g. 83). Hardcoding
-                        # a single ID misses those, so resolve IDs -> names via the tool
-                        # service first. This is what makes weaker models (e.g. Haiku) get
-                        # the "you MUST call the tool" nudge — Opus calls it unprompted, Haiku
-                        # does not, so a missed nudge looks like a model bug.
-                        task_tools = task_config.get("tools", []) or task_config.get(
-                            "_original_tools", []
-                        )
-                        resolved_task_tool_names = []
-                        if task_tools and self.tool_service:
-                            try:
-                                from src.services.execution.kernel.tool_helpers import (
-                                    resolve_tool_ids_to_names,
-                                )
-
-                                resolved_task_tool_names = (
-                                    await resolve_tool_ids_to_names(
-                                        task_tools, self.tool_service
-                                    )
-                                )
-                            except Exception as _resolve_err:
-                                logger.warning(
-                                    f"[CrewPreparation] Could not resolve task tool names "
-                                    f"for nudge detection: {_resolve_err}"
-                                )
-                        has_db_knowledge_tool = (
-                            "DatabricksKnowledgeSearchTool" in resolved_task_tool_names
-                            or "DatabricksKnowledgeSearchTool" in task_tools
-                            or "36" in [str(t) for t in task_tools]
-                        )
-
-                        if has_db_knowledge_tool:
-                            # Extract available file information from the task's assigned agent's knowledge_sources
-                            available_files = []
-
-                            # Find the agent config that matches the current task's agent
-                            task_agent_ref = task_config.get("agent", "")
-                            agent_config_for_files = None
-
-                            for agent_cfg in self.config.get("agents", []):
-                                agent_id = agent_cfg.get("id", "")
-                                agent_role = agent_cfg.get("role", "")
-                                # Match by ID or role
-                                if (
-                                    agent_id == task_agent_ref
-                                    or agent_role == task_agent_ref
-                                ):
-                                    agent_config_for_files = agent_cfg
-                                    break
-
-                            if not agent_config_for_files:
-                                # Fallback to first agent if no match found
-                                agent_config_for_files = self.config.get(
-                                    "agents", [{}]
-                                )[0]
-
-                            knowledge_sources = agent_config_for_files.get(
-                                "knowledge_sources", []
-                            )
-
-                            for ks in knowledge_sources:
-                                if isinstance(ks, dict):
-                                    # Extract filename from fileInfo or metadata
-                                    file_info = ks.get("fileInfo", {})
-                                    metadata = ks.get("metadata", {})
-                                    filename = file_info.get(
-                                        "filename"
-                                    ) or metadata.get("filename")
-
-                                    if filename:
-                                        available_files.append(filename)
-
-                            # Build file list string
-                            files_info = ""
-                            if available_files:
-                                files_list = "\n".join(
-                                    [f"  - {fname}" for fname in available_files]
-                                )
-                                files_info = f"\n\n**Available Knowledge Files:**\n{files_list}\n"
-
-                            # Prepend a STRONG instruction to REQUIRE tool use with file context.
-                            # The "already uploaded / do NOT ask for paths" wording matters for
-                            # the chat/dispatched path, where available_files is empty (the
-                            # generated agent has no knowledge_sources). Without it, weaker
-                            # models reply "please provide file paths" instead of calling the tool.
-                            nudge = (
-                                "**CRITICAL INSTRUCTION**: You MUST call the DatabricksKnowledgeSearchTool BEFORE answering. "
-                                f"{files_info}"
-                                "The user's documents are ALREADY uploaded and indexed in the knowledge base — "
-                                "you do NOT need file paths and you MUST NOT ask the user to provide any files or paths. "
-                                "Call DatabricksKnowledgeSearchTool with a search query derived from the request, read the "
-                                "retrieved passages, then base your answer ONLY on that retrieved content and cite the specific "
-                                "passages. DO NOT answer from your own knowledge and DO NOT proceed without calling this tool first.\n\n"
-                            )
-                            # Only inject once, and keep original description intact after the nudge
-                            original_desc = task_config.get("description", "") or ""
-                            if nudge.strip() not in original_desc:
-                                task_config["description"] = f"{nudge}{original_desc}"
-                                t_name_for_log = task_config.get("name", "first_task")
-                                logger.info(
-                                    f"[CrewPreparation] Injected STRONG knowledge-search requirement with {len(available_files)} files into first task '{t_name_for_log}' for agent '{agent_name}'"
-                                )
-
-                            # Also ensure DatabricksKnowledgeSearchTool is in the task's tools
-                            # list — but only if it isn't already present under a name OR a
-                            # numeric id (e.g. 83). has_db_knowledge_tool already accounts for
-                            # the resolved names, so appending here would only duplicate the tool.
-                            if not has_db_knowledge_tool:
-                                task_tools = task_config.get("tools", [])
-                                task_tools.append("DatabricksKnowledgeSearchTool")
-                                task_config["tools"] = task_tools
-                                logger.info(
-                                    f"[CrewPreparation] Added DatabricksKnowledgeSearchTool to task '{t_name_for_log}' tools list"
-                                )
-                except Exception as _nudge_err:
-                    logger.warning(
-                        f"[CrewPreparation] Failed to inject knowledge-search nudge: {_nudge_err}"
-                    )
-
-                task_name = task_config.get("name", f"task_{len(self.tasks)}")
-                task_id = task_config.get("id", task_name)
-
-                # Store any context IDs for second pass resolution (only if multiple tasks)
-                if len(tasks) > 1 and "context" in task_config:
-                    context_value = task_config.pop("context")
-                    # Only process non-empty context values
-                    if context_value:  # Skip empty lists, empty strings, etc.
-                        logger.info(
-                            f"Saved context references for task {task_name}: {context_value}"
-                        )
-                        # Store the references for resolution in second pass
-                        if isinstance(context_value, list) and context_value:
-                            task_config["_context_refs"] = [
-                                str(item) for item in context_value
-                            ]
-                        elif isinstance(context_value, str) and context_value.strip():
-                            task_config["_context_refs"] = [context_value]
-                        elif (
-                            isinstance(context_value, dict)
-                            and "task_ids" in context_value
-                            and context_value["task_ids"]
-                        ):
-                            task_config["_context_refs"] = context_value["task_ids"]
-                elif "context" in task_config:
-                    # Remove context from single-task configurations to avoid issues
-                    task_config.pop("context")
-
-                # Get the async execution setting
-                # Tasks with async_execution=True will run in parallel (if they have no context dependencies)
-                # CrewAI validation requires that a crew ends with at most one async task
-                # We handle this by auto-creating a completion task after the loop if needed
-                #
-                # The crew's process is the ONLY input: "parallel" runs every
-                # task that does not consume another's output concurrently.
-                # There is deliberately no per-task override — the task form used
-                # to carry an Async Execution toggle, a second invisible input
-                # for the same behaviour that did nothing unless every
-                # independent task happened to be ticked, and that could
-                # contradict the crew's own process. A stored value from that era
-                # is ignored rather than honoured, so what the crew says is what
-                # runs; it is logged so an old crew's behaviour change is
-                # traceable.
-                has_context = "_context_refs" in task_config or task_config.get(
-                    "context"
-                )
-                crew_process = str(
-                    (self.config.get("crew") or {}).get("process", "") or ""
-                ).lower()
-                stored_async = bool(task_config.get("async_execution", False))
-                is_async = crew_process == "parallel" and not has_context
-
-                if stored_async != is_async:
+                task_name = str(task_config.get("name", f"task_{len(self.tasks)}"))
+                task_id = str(task_config.get("id", task_name))
+                refs = task_wiring.take_context(task_config, multi_task=len(tasks) > 1)
+                if refs:
                     logger.info(
-                        f"Task '{task_name}': async_execution {stored_async} -> {is_async} "
-                        f"(crew process '{crew_process or 'sequential'}', "
-                        f"{'has' if has_context else 'no'} context)"
+                        "Saved context references for task %s: %s", task_name, refs
                     )
-                # create_task builds the Task from task_config, so the decision
-                # has to land there — computing it and only logging it would
-                # leave the Task synchronous.
-                task_config["async_execution"] = is_async
-
-                if is_async:
-                    # Mark that this task wants async execution for later processing
-                    task_config["_wanted_async"] = True
-                    if has_context:
-                        logger.info(
-                            f"Task '{task_name}' has async_execution=True with context - will wait for dependencies"
-                        )
-                    else:
-                        logger.info(
-                            f"Task '{task_name}' has async_execution=True - will run in parallel"
-                        )
-
-                logger.info(f"Task '{task_name}' async_execution setting: {is_async}")
-
-                # Create the task
-                # Get execution_name from config (can be run_name or execution_id)
-                execution_name = (
-                    self.config.get("run_name")
-                    or self.config.get("inputs", {}).get("run_name")
-                    or self.config.get("execution_id")
-                )
+                self._apply_crew_process(task_config, task_name, process)
 
                 task = await create_task(
                     task_key=task_name,
@@ -692,151 +488,178 @@ class CrewPreparation:
                     tool_factory=self.tool_factory,
                     execution_name=execution_name,
                 )
-
-                # A vLLM workaround used to live here: it copied each task's
-                # resolved tools onto its AGENT, because crewAI engaged native
-                # tool-calling only when `agent.tools` was populated (its executor
-                # gated native mode on `bool(original_tools)`, taken from the agent,
-                # not the task). Without it Qwen3-Coder fell back to ReAct text and
-                # skipped the tool.
-                #
-                # Both halves of that are gone. The engine passes a task's tools
-                # straight into the LLM call (`Agent.execute_task` → `run_agent` →
-                # `build_tool_context` → `call_llm(tools=…)`), so native calling now
-                # depends on what is PASSED, and `Agent.create_agent_executor` — the
-                # rebuild the workaround relied on — is a documented no-op ("the
-                # engine builds execution state per call").
-                #
-                # So its only surviving effect was the mutation, and the mutation
-                # leaked: `agent.tools` persisted for the agent's WHOLE run, and
-                # `Agent.execute_task` falls back to `task.tools or self.tools`
-                # (with `Task._run_agent` collapsing an empty list to None on the
-                # way). A later task configured with NO tools therefore inherited
-                # the earlier task's. Run 2d7133e2 is the shape of it: task 2's run
-                # config read `tools: (none)` and it made three PerplexityTool calls
-                # anyway — after its own task_started and llm_call spans, so it was
-                # genuinely executing them, not mis-attributed. Every generation-side
-                # fix for that duplicate search was aimed at the wrong layer.
-                #
-                # NOT replaced with a per-task assign/restore: nothing needs the
-                # agent to hold them any more.
-
+                # Tools stay on the task. A vLLM workaround once copied them onto
+                # the agent, which leaked them into every later task of that agent
+                # (run 2d7133e2: a task configured with no tools made three
+                # PerplexityTool calls). The engine passes a task's tools straight
+                # into the LLM call, so nothing needs the agent to hold them.
                 self.tasks.append(task)
-                # Store in our dictionary for context resolution
-                task_dict[task_id] = task
-                logger.info(f"Created task: {task_name} for agent: {agent_name}")
+                tasks_by_id[task_id] = task
+                built.append((task_id, task_config, task))
+                logger.info("Created task: %s for agent: %s", task_name, agent_name)
 
-            # Second pass: Resolve context references to actual Task objects
-            for task_config in tasks:
-                task_id = task_config.get("id", task_config.get("name"))
-                task = task_dict.get(task_id)
-
-                if not task:
-                    logger.warning(
-                        f"Could not find task for ID {task_id} during context resolution"
-                    )
-                    continue
-
-                # If this task has context references, resolve them
-                if "_context_refs" in task_config:
-                    context_refs = task_config["_context_refs"]
-                    context_tasks = []
-
-                    for ref in context_refs:
-                        # Try direct lookup first
-                        resolved_task = task_dict.get(ref)
-                        if not resolved_task:
-                            # Frontend sends refs with "task_" prefix (e.g. "task_<uuid>")
-                            # but task_dict keys are raw IDs from task_config['id'].
-                            # Strip the prefix and retry.
-                            stripped = (
-                                ref.replace("task_", "", 1)
-                                if ref.startswith("task_")
-                                else None
-                            )
-                            if stripped:
-                                resolved_task = task_dict.get(stripped)
-                        if resolved_task:
-                            context_tasks.append(resolved_task)
-                        else:
-                            logger.warning(
-                                f"Could not resolve context reference '{ref}' for task {task_id}"
-                            )
-
-                    if context_tasks:
-                        logger.info(
-                            f"Setting context for task {task_id} to {len(context_tasks)} Task objects"
-                        )
-                        task.context = context_tasks
-                    else:
-                        logger.warning(
-                            f"No context tasks could be resolved for task {task_id}"
-                        )
-
-            # Handle parallel execution for multiple async tasks
-            # CrewAI validation: "A crew must end with at most one async task"
-            # Solution: Keep ALL async tasks as async (they run in parallel), add a minimal
-            # completion task with context=[all_async_tasks] to satisfy CrewAI validation
-            #
-            # IMPORTANT: Tasks with async_execution=True must NOT have context set,
-            # otherwise they will wait for that context and not run in parallel!
-            if self.tasks:
-                async_tasks = [
-                    t for t in self.tasks if getattr(t, "async_execution", False)
-                ]
-
-                if len(async_tasks) > 1:
-                    logger.info(
-                        f"Found {len(async_tasks)} async tasks - configuring for parallel execution"
-                    )
-
-                    # Remove any context from async tasks so they can run truly in parallel
-                    for async_task in async_tasks:
-                        if getattr(async_task, "context", None):
-                            logger.info(
-                                "Removing context from async task to enable parallel execution"
-                            )
-                            async_task.context = None
-
-                    # Add a minimal completion task that waits for all async tasks.
-                    # Both runtimes require a sync task to join on; this satisfies
-                    # that while still running the real work in parallel.
-                    # Use the last async task's agent for the completion task
-                    completion_agent = async_tasks[-1].agent
-
-                    # Create a minimal completion task
-                    completion_task = active_harness().build_task(
-                        description="Return the combined outputs from the parallel tasks.",
-                        expected_output="The outputs from all parallel tasks.",
-                        agent=completion_agent,
-                        context=async_tasks,  # Wait for ALL async tasks to complete
-                        async_execution=False,  # Sync task to join the async ones
-                    )
-
-                    # Add completion task to the crew's task list
-                    self.tasks.append(completion_task)
-
-                    # Log the parallel execution setup
-                    parallel_descriptions = [
-                        (
-                            getattr(t, "description", "unknown")[:40] + "..."
-                            if len(getattr(t, "description", "")) > 40
-                            else getattr(t, "description", "unknown")
-                        )
-                        for t in async_tasks
-                    ]
-
-                    logger.info(
-                        f"  {len(async_tasks)} tasks will run in PARALLEL: {parallel_descriptions}"
-                    )
-                    logger.info(
-                        "  Added completion task to collect results and satisfy CrewAI validation"
-                    )
-
+            self._resolve_contexts(built, tasks_by_id)
+            self._join_parallel_tasks()
             return True
         except Exception as e:
             handle_crew_error(e, "Error creating tasks")
             return False
+
+    def _task_agent(
+        self, task_config: Mapping[str, object]
+    ) -> Optional[Tuple[str, object]]:
+        """The agent a task names, else the first agent; None when there is none.
+
+        The name returned is the one the task gave, so later logs show what the
+        configuration asked for.
+        """
+        reference = task_config.get("agent")
+        agent_name = str(reference) if reference else "unknown"
+        agent = self._find_agent_by_reference(agent_name)
+        if agent:
+            return agent_name, agent
+        if not self.agents:
+            return None
+        fallback_name, agent = next(iter(self.agents.items()))
+        logger.warning(
+            "Invalid agent '%s' specified for task. Using '%s' instead.",
+            agent_name,
+            fallback_name,
+        )
+        return agent_name, agent
+
+    async def _nudge_knowledge_search(
+        self, task_config: TaskConfig, agent_name: str
+    ) -> None:
+        """Make the first task's agent call the knowledge search before answering.
+
+        Only for a task that already has DatabricksKnowledgeSearchTool. The tool
+        can be listed by name or by any of its ids (the seed registers 36, a
+        dispatcher-generated crew may reference a duplicate row such as 83), so
+        ids are resolved to names first. Weaker models (Haiku) skip the tool
+        without the nudge while Opus calls it unprompted, so a missed nudge looks
+        like a model bug.
+        """
+        task_tools = task_wiring.task_tool_refs(task_config)
+        resolved_names: List[str] = []
+        if task_tools and self.tool_service:
+            from src.services.execution.kernel.tool_helpers import (
+                resolve_tool_ids_to_names,
+            )
+
+            # Logs and blanks any id it cannot resolve; it does not raise.
+            resolved_names = await resolve_tool_ids_to_names(
+                task_tools, self.tool_service
+            )
+        if not task_wiring.has_knowledge_tool(task_tools, resolved_names):
+            return
+        files = task_wiring.knowledge_files(
+            self.config.get("agents") or [], task_config.get("agent", "")
+        )
+        if task_wiring.prepend_knowledge_nudge(task_config, files):
+            logger.info(
+                "[CrewPreparation] Injected STRONG knowledge-search requirement with "
+                "%d files into first task '%s' for agent '%s'",
+                len(files),
+                task_config.get("name", "first_task"),
+                agent_name,
+            )
+
+    def _apply_crew_process(
+        self, task_config: TaskConfig, task_name: str, process: str
+    ) -> None:
+        """Set ``async_execution`` from the crew's process, before the task is built.
+
+        create_task reads the value from ``task_config``, so it has to land there.
+        A stored value that disagrees is logged, so an old crew's change in
+        behaviour can be traced.
+        """
+        is_async = task_wiring.runs_async(task_config, process)
+        stored_async = bool(task_config.get("async_execution", False))
+        if stored_async != is_async:
+            has_context = "_context_refs" in task_config
+            logger.info(
+                "Task '%s': async_execution %s -> %s (crew process '%s', %s context)",
+                task_name,
+                stored_async,
+                is_async,
+                process or "sequential",
+                "has" if has_context else "no",
+            )
+        task_config["async_execution"] = is_async
+        if is_async:
+            logger.info(
+                "Task '%s' has async_execution=True - will run in parallel", task_name
+            )
+        logger.info("Task '%s' async_execution setting: %s", task_name, is_async)
+
+    def _resolve_contexts(
+        self,
+        built: List[Tuple[str, TaskConfig, WiredTask]],
+        tasks_by_id: Dict[str, WiredTask],
+    ) -> None:
+        """Point each task at the Task objects its context references name."""
+        for task_id, task_config, task in built:
+            refs = task_wiring.saved_context_refs(task_config)
+            if refs is None:
+                continue
+            context_tasks: List[WiredTask] = []
+            for ref in refs:
+                found = task_wiring.find_task(ref, tasks_by_id)
+                if found is None:
+                    logger.warning(
+                        "Could not resolve context reference '%s' for task %s",
+                        ref,
+                        task_id,
+                    )
+                else:
+                    context_tasks.append(found)
+            if context_tasks:
+                logger.info(
+                    "Setting context for task %s to %d Task objects",
+                    task_id,
+                    len(context_tasks),
+                )
+                task.context = context_tasks
+            else:
+                logger.warning(
+                    "No context tasks could be resolved for task %s", task_id
+                )
+
+    def _join_parallel_tasks(self) -> None:
+        """Let a crew's async tasks run together, then join them in one sync task.
+
+        Both runtimes require a crew to end with at most one async task. So every
+        async task keeps running async with no context (a context would make it
+        wait), and a minimal sync task that reads all of them closes the crew.
+        """
+        async_tasks = [t for t in self.tasks if getattr(t, "async_execution", False)]
+        if len(async_tasks) <= 1:
+            return
+        logger.info(
+            "Found %d async tasks - configuring for parallel execution",
+            len(async_tasks),
+        )
+        for async_task in async_tasks:
+            if getattr(async_task, "context", None):
+                logger.info(
+                    "Removing context from async task to enable parallel execution"
+                )
+                async_task.context = None
+        self.tasks.append(
+            active_harness().build_task(
+                description="Return the combined outputs from the parallel tasks.",
+                expected_output="The outputs from all parallel tasks.",
+                agent=async_tasks[-1].agent,
+                context=async_tasks,
+                async_execution=False,
+            )
+        )
+        previews = [_preview(getattr(t, "description", "unknown")) for t in async_tasks]
+        logger.info("  %d tasks will run in PARALLEL: %s", len(async_tasks), previews)
+        logger.info(
+            "  Added completion task to collect results and satisfy CrewAI validation"
+        )
 
     async def _create_crew(self) -> bool:
         """

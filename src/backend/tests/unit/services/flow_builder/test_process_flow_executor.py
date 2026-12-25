@@ -1025,7 +1025,7 @@ class TestRunFlowInProcessDeep:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -1065,10 +1065,11 @@ class TestRunFlowInProcessDeep:
         assert "flow_exec_fail" in r.get("error", "")
 
     def test_deep_trace_init_exc(self):
-        """When LogWriterTask.ensure_writer_started raises, otel_provider is unbound
-        causing UnboundLocalError at line 487 -> flow fails."""
+        """A logs writer that cannot start costs the run its stored logs, not the
+        run. It used to leave otel_provider unbound and fail the flow on an
+        UnboundLocalError, against its own "continue" comment."""
         r = self._deep_run(trace_init_exc=True, gc=_gc())
-        assert r["status"] == "FAILED"
+        assert r["status"] == "COMPLETED"
 
     def test_deep_bridge_exc(self):
         r = self._deep_run(bridge_exc=True, gc=_gc())
@@ -2376,7 +2377,6 @@ class TestDeepAsyncBranches:
     def _deep_run_ext(
         self,
         gc=None,
-        otel_import_error=False,
         otel_general_error=False,
         mlflow_ready=False,
         mlflow_error=False,
@@ -2470,10 +2470,6 @@ class TestDeepAsyncBranches:
         crewai_events_mod = MagicMock()
         crewai_events_mod.event_bus = mock_event_bus
         patches_dict = {"src.core.events": crewai_events_mod}
-        if otel_import_error:
-            patches_dict["opentelemetry"] = None
-            patches_dict["opentelemetry.trace"] = None
-            patches_dict["opentelemetry.sdk.trace.export"] = None
         all_patches = []
         all_patches.append(
             patch(
@@ -2537,21 +2533,20 @@ class TestDeepAsyncBranches:
                 "src.services.mlflow.tracing.cleanup_async_db_connections", MagicMock()
             )
         )
-        if not otel_import_error:
-            if otel_general_error:
-                all_patches.append(
-                    patch(
-                        "src.services.otel_tracing.create_kasal_tracer_provider",
-                        side_effect=RuntimeError("otel fail"),
-                    )
+        if otel_general_error:
+            all_patches.append(
+                patch(
+                    "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
+                    side_effect=RuntimeError("otel fail"),
                 )
-            else:
-                all_patches.append(
-                    patch(
-                        "src.services.otel_tracing.create_kasal_tracer_provider",
-                        return_value=mock_otel_provider,
-                    )
+            )
+        else:
+            all_patches.append(
+                patch(
+                    "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
+                    return_value=mock_otel_provider,
                 )
+            )
         all_patches.append(
             patch("src.services.otel_tracing.shutdown_provider", MagicMock())
         )
@@ -2582,11 +2577,6 @@ class TestDeepAsyncBranches:
             for p_ctx in reversed(ctx_stack):
                 p_ctx.__exit__(None, None, None)
         return result
-
-    def test_otel_import_error(self):
-        """Lines 431-434: OTel ImportError branch."""
-        r = self._deep_run_ext(gc=_gc(), otel_import_error=True)
-        assert r["status"] == "COMPLETED"
 
     def test_otel_general_error(self):
         """Lines 435-438: OTel general exception branch."""
@@ -2761,7 +2751,7 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -2887,7 +2877,7 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -3028,7 +3018,7 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -3150,7 +3140,7 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -3316,7 +3306,7 @@ class TestAsyncCleanupException:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -3449,7 +3439,7 @@ class TestAsyncCleanupException:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -3598,7 +3588,7 @@ class TestStdoutCaptureLoggerFails:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )
@@ -3735,7 +3725,7 @@ class TestOtelLoggerHandlerRouting:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.create_kasal_tracer_provider",
+                "src.services.otel_tracing.run_pipeline.create_kasal_tracer_provider",
                 return_value=mock_otel_provider,
             )
         )

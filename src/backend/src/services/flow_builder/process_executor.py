@@ -369,207 +369,133 @@ def run_flow_in_process(
             # failure into a NameError that kills the run.
             flow_checkpoint_recorder = None
 
-            # Initialize LogWriterTask and event listeners FIRST (in same loop as execution)
-            # This is CRITICAL - LogWriterTask must be started in the same loop that will call stop_writer()
+            # The logs writer starts FIRST, in the same loop that will call
+            # stop_writer(). A writer that cannot start costs the run its stored
+            # logs, not the run: everything below is installed either way. It
+            # all used to sit inside this one try, so a writer failure also
+            # dropped checkpointing, tracing and the event pipe, and then
+            # failed the run on an unbound otel_provider further down.
+            from src.core.events import event_bus
+            from src.services.execution.logs.writer_task import LogWriterTask
+
+            async_logger.info(
+                f"[FLOW_SUBPROCESS] Initializing LogWriterTask and event listeners for {execution_id}"
+            )
             try:
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Initializing LogWriterTask and event listeners for {execution_id}"
-                )
-
-                from src.core.events import event_bus
-                from src.services.execution.logs.writer_task import LogWriterTask
-
-                # Start trace and logs writers
                 await LogWriterTask.ensure_writer_started()
                 async_logger.info(
                     f"[FLOW_SUBPROCESS] LogWriterTask writer started for {execution_id}"
                 )
-
-                # Crash-resume checkpointing: persist every crew's output as
-                # it completes, so a flow killed part-way through its method
-                # graph resumes from the last crew that finished instead of
-                # re-running everything. Written, not derived from traces —
-                # telemetry can be sampled or pruned for reasons that have
-                # nothing to do with resume, and a resume that silently
-                # degrades is worse than one that reports "no checkpoint".
-                #
-                # Registered BEFORE and OUTSIDE the OTel block on purpose:
-                # checkpointing is crash recovery, not telemetry, and must not
-                # be switched off by tracing being unavailable.
-                #
-                # FlowCrewCheckpointRecorder is imported at MODULE level, not
-                # here: it pulls in src.core.events.types, and importing that
-                # inside a window where a test has stubbed src.core.events into
-                # sys.modules caches a mock-holding module that then breaks
-                # unrelated suites on the same worker (see
-                # services/execution/CLAUDE.md).
-                try:
-                    flow_checkpoint_recorder = FlowCrewCheckpointRecorder(
-                        execution_id,
-                        flow_uuid=flow_config.get("flow_uuid")
-                        or flow_config.get("resume_from_flow_uuid"),
-                    ).register(event_bus)
-                    async_logger.info(
-                        f"[FLOW_SUBPROCESS] Flow checkpoint recorder registered for {execution_id}"
-                    )
-                except Exception as ckpt_err:
-                    async_logger.warning(
-                        f"[FLOW_SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
-                    )
-
-                # Initialize OTel tracing (always-on, sole trace source)
-                otel_provider = None
-                try:
-                    from opentelemetry import trace as _otel_trace
-                    from opentelemetry.sdk.trace.export import (
-                        BatchSpanProcessor,
-                        SimpleSpanProcessor,
-                    )
-
-                    from src.services.otel_tracing import (
-                        create_kasal_tracer_provider,
-                    )
-
-                    otel_provider = create_kasal_tracer_provider(
-                        job_id=execution_id,
-                        service_name="kasal-flow-engine",
-                    )
-
-                    # DB exporter + SSE processor. BatchSpanProcessor
-                    # (PERF-014): batch DB commits on a worker thread instead
-                    # of one transaction per span; 1s delay keeps UI polling
-                    # near-live.
-                    from src.services.otel_tracing.db_exporter import (
-                        KasalDBSpanExporter,
-                    )
-                    from src.services.otel_tracing.sse_processor import (
-                        KasalSSESpanProcessor,
-                    )
-
-                    otel_provider.add_span_processor(
-                        BatchSpanProcessor(
-                            KasalDBSpanExporter(execution_id, group_context),
-                            schedule_delay_millis=1000,
-                        )
-                    )
-                    otel_provider.add_span_processor(
-                        KasalSSESpanProcessor(execution_id)
-                    )
-
-                    _otel_trace.set_tracer_provider(otel_provider)
-
-                    # Instrument CrewAI if instrumentor available
-                    try:
-                        from openinference.instrumentation.crewai import (
-                            CrewAIInstrumentor,
-                        )
-
-                        CrewAIInstrumentor().instrument(tracer_provider=otel_provider)
-                        async_logger.info(
-                            f"[FLOW_SUBPROCESS] OTel tracing enabled with CrewAI instrumentation for {execution_id}"
-                        )
-                    except ImportError:
-                        async_logger.info(
-                            f"[FLOW_SUBPROCESS] OTel tracing enabled (no CrewAI instrumentor) for {execution_id}"
-                        )
-
-                    # Register OTel Event Bridge on the CrewAI event bus
-                    try:
-                        from src.services.otel_tracing.event_bridge import (
-                            OTelEventBridge,
-                        )
-
-                        _bridge_tracer = otel_provider.get_tracer("kasal-event-bridge")
-                        _otel_bridge = OTelEventBridge(
-                            _bridge_tracer, execution_id, group_context, flow_config
-                        )
-                        _otel_bridge.register(event_bus)
-                        async_logger.info(
-                            f"[FLOW_SUBPROCESS] OTel Event Bridge registered on event bus for {execution_id}"
-                        )
-                    except Exception as bridge_err:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] OTel Event Bridge registration failed (non-fatal): {bridge_err}"
-                        )
-
-                    # Live event pipe: forward coalesced LLM token chunks to the
-                    # parent over log_queue (same channel the crew path uses).
-                    try:
-                        from src.services.execution.event_pipe import EventPipeWriter
-
-                        EventPipeWriter(log_queue, execution_id).register(event_bus)
-                        async_logger.info(
-                            f"[FLOW_SUBPROCESS] Event pipe writer registered for {execution_id}"
-                        )
-                    except Exception as pipe_err:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] Event pipe registration failed (non-fatal): {pipe_err}"
-                        )
-
-                    # Tool-approval gates (same machinery as the crew path).
-                    try:
-                        from src.services.execution.kernel.tool_approval import (
-                            install_tool_approval_hook,
-                        )
-
-                        install_tool_approval_hook(execution_id, group_context)
-                        async_logger.info(
-                            f"[FLOW_SUBPROCESS] Tool approval hook installed for {execution_id}"
-                        )
-                    except Exception as approval_err:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] Tool approval hook not installed (non-fatal): {approval_err}"
-                        )
-
-                    # Replay cassette (same machinery as the crew path).
-                    try:
-                        from src.services.execution.kernel.tool_replay import (
-                            install_tool_replay_hook,
-                        )
-
-                        if install_tool_replay_hook(execution_id, group_context):
-                            async_logger.info(
-                                f"[FLOW_SUBPROCESS] Tool replay hook installed for {execution_id}"
-                            )
-                    except Exception as replay_err:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] Tool replay hook not installed (non-fatal): {replay_err}"
-                        )
-
-                    # Route OTel tracing loggers to flow.log for visibility
-                    for otel_logger_name in [
-                        "src.services.otel_tracing",
-                        "src.services.otel_tracing.db_exporter",
-                        "src.services.otel_tracing.otel_config",
-                        "src.services.otel_tracing.sse_processor",
-                        "src.services.otel_tracing.mlflow_exporter",
-                    ]:
-                        _otel_logger = logging.getLogger(otel_logger_name)
-                        _otel_logger.handlers = []
-                        for h in async_logger.handlers:
-                            _otel_logger.addHandler(h)
-                        _otel_logger.setLevel(logging.INFO)
-                        _otel_logger.propagate = False
-
-                except ImportError:
-                    async_logger.debug(
-                        "[FLOW_SUBPROCESS] OTel packages not available, skipping"
-                    )
-                except Exception as otel_err:
-                    async_logger.warning(
-                        f"[FLOW_SUBPROCESS] OTel initialization error (non-fatal): {otel_err}"
-                    )
-
-                async_logger.info(
-                    "[FLOW_SUBPROCESS] Successfully initialized tracing and event listeners"
-                )
-
             except Exception as trace_init_error:
                 async_logger.error(
                     f"[FLOW_SUBPROCESS] Failed to initialize LogWriterTask: {trace_init_error}",
                     exc_info=True,
                 )
-                # Continue execution even if trace initialization fails
+
+            # Crash-resume checkpointing: persist every crew's output as
+            # it completes, so a flow killed part-way through its method
+            # graph resumes from the last crew that finished instead of
+            # re-running everything. Written, not derived from traces —
+            # telemetry can be sampled or pruned for reasons that have
+            # nothing to do with resume, and a resume that silently
+            # degrades is worse than one that reports "no checkpoint".
+            #
+            # Registered BEFORE and OUTSIDE the OTel block on purpose:
+            # checkpointing is crash recovery, not telemetry, and must not
+            # be switched off by tracing being unavailable.
+            #
+            # FlowCrewCheckpointRecorder is imported at MODULE level, not
+            # here: it pulls in src.core.events.types, and importing that
+            # inside a window where a test has stubbed src.core.events into
+            # sys.modules caches a mock-holding module that then breaks
+            # unrelated suites on the same worker (see
+            # services/execution/CLAUDE.md).
+            try:
+                flow_checkpoint_recorder = FlowCrewCheckpointRecorder(
+                    execution_id,
+                    flow_uuid=flow_config.get("flow_uuid")
+                    or flow_config.get("resume_from_flow_uuid"),
+                ).register(event_bus)
+                async_logger.info(
+                    f"[FLOW_SUBPROCESS] Flow checkpoint recorder registered for {execution_id}"
+                )
+            except Exception as ckpt_err:
+                async_logger.warning(
+                    f"[FLOW_SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
+                )
+
+            # Tracing: always on, the sole trace source.
+            from src.services.otel_tracing.run_pipeline import (
+                install_run_tracer_provider,
+            )
+
+            otel_provider = install_run_tracer_provider(
+                execution_id,
+                group_context,
+                async_logger,
+                "[FLOW_SUBPROCESS]",
+                service_name="kasal-flow-engine",
+            )
+
+            # Register OTel Event Bridge on the CrewAI event bus
+            try:
+                from src.services.otel_tracing.event_bridge import (
+                    OTelEventBridge,
+                )
+
+                _bridge_tracer = otel_provider.get_tracer("kasal-event-bridge")
+                _otel_bridge = OTelEventBridge(
+                    _bridge_tracer, execution_id, group_context, flow_config
+                )
+                _otel_bridge.register(event_bus)
+                async_logger.info(
+                    f"[FLOW_SUBPROCESS] OTel Event Bridge registered on event bus for {execution_id}"
+                )
+            except Exception as bridge_err:
+                async_logger.warning(
+                    f"[FLOW_SUBPROCESS] OTel Event Bridge registration failed (non-fatal): {bridge_err}"
+                )
+
+            # Live event pipe: forward coalesced LLM token chunks to the
+            # parent over log_queue (same channel the crew path uses).
+            try:
+                from src.services.execution.event_pipe import EventPipeWriter
+
+                EventPipeWriter(log_queue, execution_id).register(event_bus)
+                async_logger.info(
+                    f"[FLOW_SUBPROCESS] Event pipe writer registered for {execution_id}"
+                )
+            except Exception as pipe_err:
+                async_logger.warning(
+                    f"[FLOW_SUBPROCESS] Event pipe registration failed (non-fatal): {pipe_err}"
+                )
+
+            # Route OTel tracing loggers to flow.log for visibility
+            for otel_logger_name in [
+                "src.services.otel_tracing",
+                "src.services.otel_tracing.db_exporter",
+                "src.services.otel_tracing.otel_config",
+                "src.services.otel_tracing.sse_processor",
+                "src.services.otel_tracing.mlflow_exporter",
+            ]:
+                _otel_logger = logging.getLogger(otel_logger_name)
+                _otel_logger.handlers = []
+                for h in async_logger.handlers:
+                    _otel_logger.addHandler(h)
+                _otel_logger.setLevel(logging.INFO)
+                _otel_logger.propagate = False
+
+            async_logger.info(
+                "[FLOW_SUBPROCESS] Successfully initialized tracing and event listeners"
+            )
+
+            # A run whose approval gate cannot be installed fails here rather
+            # than call approval-flagged tools without asking anyone.
+            from src.services.execution.kernel.tool_gates import install_tool_gates
+
+            install_tool_gates(
+                execution_id, group_context, async_logger, "[FLOW_SUBPROCESS]"
+            )
 
             # Configure MLflow in subprocess (same as crew executor)
             mlflow_result = None
@@ -611,52 +537,17 @@ def run_flow_in_process(
                     f"[FLOW_SUBPROCESS] MLflow initialization failed (non-fatal): {mlflow_init_err}"
                 )
 
-            # Add MLflow exporter to OTel pipeline (after mlflow_result is available).
-            # In UC trace-storage mode the imperative KasalMLflowSpanExporter is NOT
-            # used (it writes to the managed artifact store, which cannot populate the
-            # `<prefix>_otel_*` Delta tables). Native autolog + the inline
-            # start_root_trace wrapper produce the spans through MLflow's tracer, which
-            # DatabricksUCTableSpanExporter writes to UC. Keeping otel_exporter_active
-            # False leaves the inline wrapper enabled.
-            if (
-                otel_provider
-                and mlflow_result
-                and mlflow_result.tracing_ready
-                and not getattr(mlflow_result, "uc_trace_storage", False)
-            ):
-                try:
-                    from opentelemetry.sdk.trace.export import (
-                        SimpleSpanProcessor,
-                    )
+            # The MLflow exporter joins the pipeline once MLflow is configured.
+            from src.services.otel_tracing.run_pipeline import attach_mlflow_exporter
 
-                    from src.services.otel_tracing.mlflow_exporter import (
-                        KasalMLflowSpanExporter,
-                    )
-
-                    otel_provider.add_span_processor(
-                        SimpleSpanProcessor(
-                            KasalMLflowSpanExporter(
-                                execution_id, mlflow_result, group_context
-                            )
-                        )
-                    )
-                    mlflow_result.otel_exporter_active = True
-                    async_logger.info(
-                        f"[FLOW_SUBPROCESS] MLflow span exporter added to OTel pipeline for {execution_id}"
-                    )
-                except Exception as mlflow_otel_err:
-                    async_logger.warning(
-                        f"[FLOW_SUBPROCESS] Could not add MLflow exporter to OTel pipeline: {mlflow_otel_err}"
-                    )
-            elif (
-                otel_provider
-                and mlflow_result
-                and getattr(mlflow_result, "uc_trace_storage", False)
-            ):
-                async_logger.info(
-                    "[FLOW_SUBPROCESS] UC trace storage active — native MLflow autolog writes "
-                    "the UC trace; imperative KasalMLflowSpanExporter not added"
-                )
+            attach_mlflow_exporter(
+                otel_provider,
+                execution_id,
+                group_context,
+                mlflow_result,
+                async_logger,
+                "[FLOW_SUBPROCESS]",
+            )
 
             # Reset MCP warnings at the start of each flow execution
             with contextlib.suppress(Exception):
