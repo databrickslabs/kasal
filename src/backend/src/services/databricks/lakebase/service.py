@@ -80,13 +80,7 @@ from src.utils.databricks_app import database_schema
 
 # Try to import DatabaseInstance, but make it optional
 try:
-    from databricks.sdk.service.database import (
-        DatabaseInstance,
-        DatabaseInstanceRole,
-        DatabaseInstanceRoleAttributes,
-        DatabaseInstanceRoleIdentityType,
-        DatabaseInstanceRoleMembershipRole,
-    )
+    from databricks.sdk.service.database import DatabaseInstance
 
     LAKEBASE_AVAILABLE = True
 except ImportError:
@@ -94,10 +88,6 @@ except ImportError:
         "Warning: DatabaseInstance not available in databricks-sdk. Lakebase features will be disabled."
     )
     DatabaseInstance = None  # type: ignore[misc,assignment]  # optional SDK feature
-    DatabaseInstanceRole = None  # type: ignore[misc,assignment]  # optional SDK feature
-    DatabaseInstanceRoleAttributes = None  # type: ignore[misc,assignment]  # optional SDK feature
-    DatabaseInstanceRoleMembershipRole = None  # type: ignore[misc,assignment]  # optional SDK feature
-    DatabaseInstanceRoleIdentityType = None  # type: ignore[misc,assignment]  # optional SDK feature
     LAKEBASE_AVAILABLE = False
 
 # Migration timeout constants

@@ -209,7 +209,7 @@ class FlowRunnerService:
                     logger.error(f"Invalid UUID format for flow_id: {flow_id}")
                     raise BadRequestError(
                         detail=f"Invalid UUID format: {str(e)}",
-                    )
+                    ) from e
 
             logger.info(f"Running flow execution for flow {flow_id}, job {job_id}")
 
@@ -423,7 +423,7 @@ class FlowRunnerService:
             logger.error(f"Error running flow execution: {e}", exc_info=True)
             raise KasalError(
                 detail=f"Error running flow execution: {str(e)}",
-            )
+            ) from e
 
     async def _run_dynamic_flow(
         self, execution_id: int, job_id: str, config: Dict[str, Any]

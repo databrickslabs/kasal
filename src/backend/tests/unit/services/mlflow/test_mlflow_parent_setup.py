@@ -18,7 +18,7 @@ from src.services.mlflow.mlflow_parent_setup import (
     invalidate_parent_mlflow_cache,
     set_root_span_outputs,
 )
-from src.services.otel_tracing.mlflow_setup import uc_experiment_name
+from src.services.mlflow.mlflow_setup import uc_experiment_name
 
 
 @pytest.fixture(autouse=True)
@@ -108,7 +108,7 @@ class TestSetupSyncUcRouting:
             sys.modules, {"mlflow": mock_mlflow, "databricks.sdk": _mock_sdk()}
         ):
             with patch(
-                "src.services.otel_tracing.mlflow_setup._build_uc_trace_location",
+                "src.services.mlflow.mlflow_setup._build_uc_trace_location",
                 return_value=MagicMock(),
             ):
                 ok = _setup_sync(
@@ -143,7 +143,7 @@ class TestSetupSyncUcRouting:
             },
         ):
             with patch(
-                "src.services.otel_tracing.mlflow_setup._build_uc_trace_location",
+                "src.services.mlflow.mlflow_setup._build_uc_trace_location",
                 return_value=None,
             ):
                 ok = _setup_sync("/Shared/base", "cat", "sch", None, "Dispatcher")
@@ -174,7 +174,7 @@ class TestSetupSyncAuth:
             sys.modules, {"mlflow": mock_mlflow, "databricks.sdk": _mock_sdk()}
         ):
             with patch(
-                "src.services.otel_tracing.mlflow_setup._build_uc_trace_location",
+                "src.services.mlflow.mlflow_setup._build_uc_trace_location",
                 return_value=MagicMock(),
             ):
                 ok = _setup_sync("/Shared/base", "c", "s", "wh", "X")
@@ -201,7 +201,7 @@ class TestSetupSyncAuth:
         sdk.WorkspaceClient.return_value.config.authenticate.side_effect = _auth
         with patch.dict(sys.modules, {"mlflow": _mock_mlflow(), "databricks.sdk": sdk}):
             with patch(
-                "src.services.otel_tracing.mlflow_setup._build_uc_trace_location",
+                "src.services.mlflow.mlflow_setup._build_uc_trace_location",
                 return_value=None,
             ):
                 ok = _setup_sync("/Shared/base", "c", "s", None, "X")
@@ -229,7 +229,7 @@ class TestSetupSyncAuth:
             sys.modules, {"mlflow": _mock_mlflow(), "databricks.sdk": _mock_sdk()}
         ):
             with patch(
-                "src.services.otel_tracing.mlflow_setup._build_uc_trace_location",
+                "src.services.mlflow.mlflow_setup._build_uc_trace_location",
                 return_value=None,
             ):
                 ok = _setup_sync("/Shared/base", "c", "s", None, "X")

@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Query
 
@@ -26,9 +26,13 @@ def get_log_service(session: SessionDep) -> LLMLogService:
     return LLMLogService.create(session)
 
 
+LogServiceDep = Annotated[LLMLogService, Depends(get_log_service)]
+
+
 @router.get("", response_model=List[LLMLogResponse])
 async def get_llm_logs(
     group_context: GroupContextDep,
+    log_service: LogServiceDep,
     page: int = Query(0, ge=0, description="Page number, starting from 0"),
     per_page: int = Query(
         10, ge=1, le=100, description="Items per page, between 1 and 100"
@@ -36,7 +40,6 @@ async def get_llm_logs(
     endpoint: Optional[str] = Query(
         None, description="Filter by endpoint, 'all' or None for all endpoints"
     ),
-    log_service: LLMLogService = Depends(get_log_service),
 ) -> List[LLMLogResponse]:
     """
     Get LLM logs with pagination and optional endpoint filtering for the current group.
@@ -64,10 +67,10 @@ async def get_llm_logs(
 @router.get("/count", response_model=int)
 async def count_llm_logs(
     group_context: GroupContextDep,
+    log_service: LogServiceDep,
     endpoint: Optional[str] = Query(
         None, description="Filter by endpoint, 'all' or None for all endpoints"
     ),
-    log_service: LLMLogService = Depends(get_log_service),
 ) -> int:
     """
     Count LLM logs with optional endpoint filtering for the current group.
@@ -90,7 +93,7 @@ async def count_llm_logs(
 @router.get("/endpoints", response_model=List[str])
 async def get_unique_endpoints(
     group_context: GroupContextDep,
-    log_service: LLMLogService = Depends(get_log_service),
+    log_service: LogServiceDep,
 ) -> List[str]:
     """
     Get list of unique endpoints in the logs for the current group.
@@ -112,10 +115,10 @@ async def get_unique_endpoints(
 @router.get("/stats", response_model=Dict[str, Any])
 async def get_log_stats(
     group_context: GroupContextDep,
+    log_service: LogServiceDep,
     days: int = Query(
         30, ge=1, le=365, description="Number of days to include in stats"
     ),
-    log_service: LLMLogService = Depends(get_log_service),
 ) -> Dict[str, Any]:
     """
     Get statistics about LLM usage for the current group.

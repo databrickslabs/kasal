@@ -37,6 +37,7 @@ Example:
 # Global hardening: disable CrewAI cloud tracing/telemetry and suppress interactive prompts at module import time
 import contextlib
 import traceback
+from functools import partial
 
 with contextlib.suppress(Exception):
     import os as _kasal_ce_env
@@ -557,7 +558,7 @@ def run_crew_in_process(
 
             # CRITICAL: Configure MLflow in subprocess before any LLM operations
             # This ensures MLflow autolog captures LiteLLM calls made in the subprocess
-            from src.services.otel_tracing.mlflow_setup import (
+            from src.services.mlflow.mlflow_setup import (
                 configure_mlflow_in_subprocess,
             )
 
@@ -581,10 +582,9 @@ def run_crew_in_process(
                 # Extract group_id first for service initialization
                 group_id = None
                 try:
-                    if group_context and getattr(
-                        group_context, "primary_group_id", None
-                    ):
-                        group_id = getattr(group_context, "primary_group_id")
+                    primary = getattr(group_context, "primary_group_id", None)
+                    if group_context and primary:
+                        group_id = primary
                         async_logger.info(
                             f"[SUBPROCESS] Using group_id for services: {group_id}"
                         )
@@ -811,7 +811,7 @@ def run_crew_in_process(
                     async_logger.info("No inputs provided")
                 async_logger.info("[SUBPROCESS] ABOUT TO CALL crew.kickoff()")
 
-                from src.services.otel_tracing.mlflow_setup import (
+                from src.services.mlflow.mlflow_setup import (
                     execute_with_mlflow_trace_async,
                     post_execution_mlflow_cleanup,
                 )
@@ -872,12 +872,10 @@ def run_crew_in_process(
                         f"({len((resume_checkpoint.get('completed') or []))} completed task(s))"
                     )
 
-                async def kickoff_fn() -> Any:
-                    if inputs:
-                        return await crew.kickoff_async(
-                            inputs=inputs, from_checkpoint=resume_checkpoint
-                        )
-                    return await crew.kickoff_async(from_checkpoint=resume_checkpoint)
+                kickoff_kwargs = {"from_checkpoint": resume_checkpoint}
+                if inputs:
+                    kickoff_kwargs["inputs"] = inputs
+                kickoff_fn = partial(crew.kickoff_async, **kickoff_kwargs)
 
                 # The active engine's event bridge, for the life of the run.
                 #

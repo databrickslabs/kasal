@@ -16,6 +16,7 @@ from src.services.tools.base import BaseTool
 from src.services.tools.metric_view_utils.config_target import (
     add_notes as add_config_target_notes,
 )
+from src.services.tools.metric_view_utils.utils import run_async as _run_async
 from src.services.tools.uc_metric_view_generator_utils.conversion_history_writer import (
     DaxHistoryRecord,
     save_dax_to_conversion_history,
@@ -68,11 +69,6 @@ from src.services.tools.uc_metric_view_generator_utils.single_pass import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-from src.services.tools.metric_view_utils.utils import (  # noqa: E402 - import follows module initialization
-    run_async as _run_async,
-)
 
 
 def _attach_refinement_feedback(llm_config: dict | None, raw: object) -> None:

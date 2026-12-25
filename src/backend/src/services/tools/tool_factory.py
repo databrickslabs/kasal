@@ -2,6 +2,9 @@ import asyncio
 import logging
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, TypeVar, Union
 
+from src.schemas.tool import (
+    ToolResponse,
+)
 from src.services.tools.a2a_agent_tool import A2AAgentTool
 from src.services.tools.async_bridge import run_async_with_context
 from src.services.tools.base import BaseTool
@@ -44,6 +47,9 @@ from src.services.tools.tool_policies import (
     merge_tool_config_override,
     stamp_tool_policies,
 )
+from src.utils.encryption_utils import (
+    EncryptionUtils,
+)
 
 # SECURITY: mask decrypted secrets (PATs, client_secret, api_key, password,
 # access_token, ...) before they are written to logs / the volume log sink.
@@ -66,14 +72,6 @@ _ToolCtor = Callable[..., BaseTool]
 _TOOL_API_KEY_NAMES: Dict[str, str] = {
     "Image Generation Tool": "OPENAI_API_KEY",
 }
-
-# Import request-scoped session helper
-from src.schemas.tool import (  # noqa: E402 - import follows module initialization
-    ToolResponse,
-)
-from src.utils.encryption_utils import (  # noqa: E402 - import follows module initialization
-    EncryptionUtils,
-)
 
 
 class ToolFactory:

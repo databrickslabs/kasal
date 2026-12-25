@@ -13,7 +13,6 @@ from pydantic import ValidationError
 
 from src.schemas.crew import (
     Agent,
-    AgentConfig,
     Crew,
     CrewBase,
     CrewCreate,
@@ -714,67 +713,6 @@ class TestCrewGenerationRequest:
             error["loc"][0] for error in errors if error["type"] == "missing"
         ]
         assert "prompt" in missing_fields
-
-
-class TestAgentConfig:
-    """Test cases for AgentConfig schema."""
-
-    def test_agent_config_defaults(self):
-        """Test AgentConfig with default values."""
-        config = AgentConfig()
-        assert config.llm == DEFAULT_ENGINE_MODEL
-        assert config.function_calling_llm is None
-        assert config.max_iter == 25
-        assert config.max_rpm is None
-        assert config.max_execution_time is None
-        assert config.verbose is False
-        assert config.allow_delegation is False
-        assert config.cache is True
-        assert config.system_template is None
-        assert config.prompt_template is None
-        assert config.response_template is None
-        assert config.allow_code_execution is False
-        assert config.code_execution_mode == "safe"
-        assert config.max_retry_limit == 2
-        assert config.use_system_prompt is True
-        assert config.respect_context_window is True
-
-    def test_agent_config_custom_values(self):
-        """Test AgentConfig with custom values."""
-        config = AgentConfig(
-            llm="gpt-4",
-            function_calling_llm="gpt-3.5-turbo",
-            max_iter=50,
-            max_rpm=100,
-            max_execution_time=600,
-            verbose=True,
-            allow_delegation=True,
-            cache=False,
-            system_template="Custom system template",
-            prompt_template="Custom prompt template",
-            response_template="Custom response template",
-            allow_code_execution=True,
-            code_execution_mode="unsafe",
-            max_retry_limit=5,
-            use_system_prompt=False,
-            respect_context_window=False,
-        )
-        assert config.llm == "gpt-4"
-        assert config.function_calling_llm == "gpt-3.5-turbo"
-        assert config.max_iter == 50
-        assert config.max_rpm == 100
-        assert config.max_execution_time == 600
-        assert config.verbose is True
-        assert config.allow_delegation is True
-        assert config.cache is False
-        assert config.system_template == "Custom system template"
-        assert config.prompt_template == "Custom prompt template"
-        assert config.response_template == "Custom response template"
-        assert config.allow_code_execution is True
-        assert config.code_execution_mode == "unsafe"
-        assert config.max_retry_limit == 5
-        assert config.use_system_prompt is False
-        assert config.respect_context_window is False
 
 
 class TestAgent:

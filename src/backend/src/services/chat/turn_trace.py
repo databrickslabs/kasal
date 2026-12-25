@@ -129,11 +129,11 @@ async def kickoff_with_mlflow_trace(
             discard_stop_event(execution_id)
 
     try:
-        from src.services.mlflow.tracing import start_root_trace
-        from src.services.otel_tracing.mlflow_setup import (
+        from src.services.mlflow.mlflow_setup import (
             extract_trace_outputs,
             set_trace_attributes,
         )
+        from src.services.mlflow.tracing import start_root_trace
 
         ready = await _tracing_ready(group_context)
     except Exception as setup_err:  # noqa: BLE001 — tracing is best-effort

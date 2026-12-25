@@ -40,12 +40,21 @@ configure_early_logging()
 
 # Now import everything else
 from src.api import api_router  # noqa: E402 - import follows module initialization
+from src.api.a2a_router import (  # noqa: E402 - import follows module initialization
+    well_known_router as _a2a_well_known_router,
+)
+from src.api.mcp_jsonrpc_router import (  # noqa: E402 - import follows module initialization
+    router as _mcp_jsonrpc_router,
+)
 from src.config.settings import (  # noqa: E402 - import follows module initialization
     settings,
 )
+from src.core.exceptions import KasalError  # noqa: E402
 from src.core.logger import (  # noqa: E402 - import follows module initialization
     LoggerManager,
 )
+from src.core.rate_limit import RateLimitMiddleware  # noqa: E402
+from src.core.security_headers import SecurityHeadersMiddleware  # noqa: E402
 from src.db.session import (  # noqa: E402 - import follows module initialization
     async_session_factory,
 )
@@ -59,6 +68,8 @@ from src.services.settings.auth_store import (  # noqa: E402 - import follows mo
     register_service_auth_store,
 )
 from src.utils.memory_paths import warn_if_local_memory_is_ephemeral  # noqa: E402
+from src.utils.request_identity import UntrustedIdentityHeadersMiddleware  # noqa: E402
+from src.utils.user_context import UserContextMiddleware  # noqa: E402
 
 if TYPE_CHECKING:
     from src.services.triggers import TriggerQueueConsumerService
@@ -1002,8 +1013,6 @@ class LocalDevAuthMiddleware:
 # way around left the group context unset on local-dev requests, so group-scoped
 # auth (the API-Keys PAT lookup) silently found nothing and Lakebase / LLM calls
 # couldn't authenticate.
-from src.utils.user_context import UserContextMiddleware  # noqa: E402
-
 app.add_middleware(UserContextMiddleware)
 
 
@@ -1015,8 +1024,6 @@ app.add_middleware(LocalDevAuthMiddleware)
 # API rate limiting (pure-ASGI, SSE-safe). No-op if the `limits` package is
 # unavailable or RATE_LIMIT_ENABLED is false, so this never breaks a running
 # server that hasn't synced the dependency yet.
-from src.core.rate_limit import RateLimitMiddleware  # noqa: E402
-
 app.add_middleware(RateLimitMiddleware)
 
 
@@ -1024,22 +1031,17 @@ app.add_middleware(RateLimitMiddleware)
 # by the Databricks AI Security team (Security advice for LLM usage in Databricks
 # Apps, Feb 2026). The policy and why each directive is there live in
 # src/core/security_headers.py; entrypoint.py sends the same set on the SPA page.
-from src.core.security_headers import SecurityHeadersMiddleware  # noqa: E402
-
 app.add_middleware(SecurityHeadersMiddleware)
 
 # Added LAST so it is OUTERMOST: inside Databricks Apps it drops the
 # client-supplied X-Auth-Request-* headers before the rate limiter, the context
 # middleware or any dependency can read them (audit C1).
-from src.utils.request_identity import UntrustedIdentityHeadersMiddleware  # noqa: E402
-
 app.add_middleware(UntrustedIdentityHeadersMiddleware)
 
 
 # ---------------------------------------------------------------------------
 # Global exception handlers
 # ---------------------------------------------------------------------------
-from src.core.exceptions import KasalError  # noqa: E402
 
 
 @app.exception_handler(KasalError)
@@ -1104,19 +1106,11 @@ app.include_router(api_router, prefix=settings.API_V1_STR)
 # root. Mounted without the API prefix for that reason — under /api/v1 no A2A
 # client would ever look for it. The task operations themselves stay on the
 # prefixed api_router.
-from src.api.a2a_router import (  # noqa: E402 - import follows module initialization
-    well_known_router as _a2a_well_known_router,
-)
-
 app.include_router(_a2a_well_known_router)
 
 # The MCP Streamable HTTP transport, at the domain root. A client configured
 # with https://host/mcp POSTs JSON-RPC there; under the API prefix it would 404
 # on initialize and never attempt anything else.
-from src.api.mcp_jsonrpc_router import (  # noqa: E402 - import follows module initialization
-    router as _mcp_jsonrpc_router,
-)
-
 app.include_router(_mcp_jsonrpc_router)
 
 

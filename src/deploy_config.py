@@ -187,7 +187,7 @@ def _is_subset(desired, current) -> bool:
         return (
             isinstance(current, list)
             and len(desired) == len(current)
-            and all(_is_subset(d, c) for d, c in zip(desired, current))
+            and all(_is_subset(d, c) for d, c in zip(desired, current, strict=True))
         )
     return desired == current
 

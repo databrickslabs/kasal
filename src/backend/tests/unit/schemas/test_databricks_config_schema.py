@@ -5,13 +5,11 @@ Tests validation, defaults, required fields, and schema interactions.
 """
 
 import pytest
-from pydantic import ValidationError
 
 from src.schemas.databricks_config import (
     DatabricksConfigBase,
     DatabricksConfigCreate,
     DatabricksConfigResponse,
-    DatabricksTokenStatus,
 )
 
 
@@ -186,56 +184,3 @@ class TestDatabricksConfigResponse:
         assert response.workspace_url == "https://example.com"
         assert response.warehouse_id == "wh1"
         assert response.db_schema == "schema1"
-
-
-class TestDatabricksTokenStatus:
-    """Test cases for DatabricksTokenStatus schema."""
-
-    def test_token_required(self):
-        """Test DatabricksTokenStatus when token is required."""
-        status = DatabricksTokenStatus(
-            personal_token_required=True,
-            message="Personal access token is required",
-        )
-        assert status.personal_token_required is True
-        assert status.message == "Personal access token is required"
-
-    def test_token_not_required(self):
-        """Test DatabricksTokenStatus when token is not required."""
-        status = DatabricksTokenStatus(
-            personal_token_required=False,
-            message="Workspace is accessible",
-        )
-        assert status.personal_token_required is False
-
-    def test_missing_message_field(self):
-        """Test validation with missing message field."""
-        with pytest.raises(ValidationError) as exc_info:
-            DatabricksTokenStatus(personal_token_required=True)
-
-        errors = exc_info.value.errors()
-        missing_fields = [e["loc"][0] for e in errors if e["type"] == "missing"]
-        assert "message" in missing_fields
-
-    def test_missing_token_required_field(self):
-        """Test validation with missing personal_token_required field."""
-        with pytest.raises(ValidationError) as exc_info:
-            DatabricksTokenStatus(message="test")
-
-        errors = exc_info.value.errors()
-        missing_fields = [e["loc"][0] for e in errors if e["type"] == "missing"]
-        assert "personal_token_required" in missing_fields
-
-    def test_boolean_coercion(self):
-        """Test boolean field coercion from non-boolean values."""
-        status = DatabricksTokenStatus(
-            personal_token_required="true",
-            message="Test",
-        )
-        assert status.personal_token_required is True
-
-        status_false = DatabricksTokenStatus(
-            personal_token_required=0,
-            message="Test",
-        )
-        assert status_false.personal_token_required is False

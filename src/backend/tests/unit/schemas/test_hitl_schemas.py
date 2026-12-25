@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from src.schemas.hitl import (  # Enums; Gate Configuration; Approval Schemas; Action Schemas; Status Schema; Webhook Schemas; Node Configuration
+from src.schemas.hitl import (
     ExecutionHITLStatus,
     HITLActionResponse,
     HITLApprovalBase,
@@ -18,7 +18,6 @@ from src.schemas.hitl import (  # Enums; Gate Configuration; Approval Schemas; A
     HITLApprovalResponse,
     HITLApprovalStatusEnum,
     HITLApproveRequest,
-    HITLGateConfig,
     HITLRejectionActionEnum,
     HITLRejectRequest,
     HITLTimeoutActionEnum,
@@ -126,81 +125,6 @@ class TestHITLWebhookEventEnum:
 # =============================================================================
 # Gate Configuration Tests
 # =============================================================================
-
-
-class TestHITLGateConfig:
-    """Test cases for HITLGateConfig schema."""
-
-    def test_default_values(self):
-        """Test HITLGateConfig with default values."""
-        config = HITLGateConfig()
-        assert config.message == "Approval required to proceed"
-        assert config.timeout_seconds == 3600
-        assert config.timeout_action == HITLTimeoutActionEnum.AUTO_REJECT
-        assert config.require_comment is False
-        assert config.allowed_approvers is None
-
-    def test_custom_values(self):
-        """Test HITLGateConfig with custom values."""
-        config = HITLGateConfig(
-            message="Please review the research output",
-            timeout_seconds=7200,
-            timeout_action=HITLTimeoutActionEnum.FAIL,
-            require_comment=True,
-            allowed_approvers=["admin@example.com", "manager@example.com"],
-        )
-        assert config.message == "Please review the research output"
-        assert config.timeout_seconds == 7200
-        assert config.timeout_action == HITLTimeoutActionEnum.FAIL
-        assert config.require_comment is True
-        assert config.allowed_approvers == ["admin@example.com", "manager@example.com"]
-
-    def test_timeout_seconds_minimum(self):
-        """Test that timeout_seconds respects minimum of 60."""
-        with pytest.raises(ValidationError) as exc_info:
-            HITLGateConfig(timeout_seconds=59)
-        assert "timeout_seconds" in str(exc_info.value)
-
-    def test_timeout_seconds_maximum(self):
-        """Test that timeout_seconds respects maximum of 604800 (7 days)."""
-        with pytest.raises(ValidationError) as exc_info:
-            HITLGateConfig(timeout_seconds=604801)
-        assert "timeout_seconds" in str(exc_info.value)
-
-    def test_timeout_seconds_valid_boundary_min(self):
-        """Test timeout_seconds at minimum boundary."""
-        config = HITLGateConfig(timeout_seconds=60)
-        assert config.timeout_seconds == 60
-
-    def test_timeout_seconds_valid_boundary_max(self):
-        """Test timeout_seconds at maximum boundary."""
-        config = HITLGateConfig(timeout_seconds=604800)
-        assert config.timeout_seconds == 604800
-
-    def test_extra_fields_forbidden(self):
-        """Test that extra fields are forbidden."""
-        with pytest.raises(ValidationError) as exc_info:
-            HITLGateConfig(unknown_field="value")
-        assert (
-            "extra_forbidden" in str(exc_info.value).lower()
-            or "extra" in str(exc_info.value).lower()
-        )
-
-    def test_serialization(self):
-        """Test HITLGateConfig serialization to dict."""
-        config = HITLGateConfig(
-            message="Test message",
-            timeout_seconds=1800,
-            timeout_action=HITLTimeoutActionEnum.FAIL,
-            require_comment=True,
-            allowed_approvers=["user@example.com"],
-        )
-        data = config.model_dump()
-        assert data["message"] == "Test message"
-        assert data["timeout_seconds"] == 1800
-        assert data["timeout_action"] == "fail"
-        assert data["require_comment"] is True
-        assert data["allowed_approvers"] == ["user@example.com"]
 
 
 # =============================================================================

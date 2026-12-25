@@ -1035,14 +1035,14 @@ class FlowMethodFactory:
                         # ── end CI/CD aggregation ──────────────────────────────
 
                 return serializable_result
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 elapsed_time = time.time() - start_time if "start_time" in dir() else 0
                 logger.exception(
                     f"❌ Crew '{crew_name}' execution timed out after {elapsed_time:.2f} seconds (limit: {flow_crew_kickoff_timeout():.0f}s)"
                 )
                 raise TimeoutError(
                     f"Crew '{crew_name}' execution timed out after {flow_crew_kickoff_timeout() / 60:.0f} minutes"
-                )
+                ) from exc
             except Exception as e:
                 elapsed_time = time.time() - start_time if "start_time" in dir() else 0
                 logger.error(
@@ -1736,14 +1736,14 @@ class FlowMethodFactory:
                         )
 
                 return serializable_result
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 elapsed_time = time.time() - start_time if "start_time" in dir() else 0
                 # With the traceback: it names the timeout's true source (a run/agent
                 # deadline vs a DB call hung on a dropped idle connection).
                 logger.exception(
                     f"❌ Listener crew execution timed out after {elapsed_time:.2f} seconds (limit: {flow_crew_kickoff_timeout():.0f}s)"
                 )
-                raise TimeoutError("Listener crew execution timed out")
+                raise TimeoutError("Listener crew execution timed out") from exc
             except Exception as e:
                 elapsed_time = time.time() - start_time if "start_time" in dir() else 0
                 logger.error(
@@ -2231,7 +2231,7 @@ class FlowMethodFactory:
                 if hasattr(self, "state"):
                     try:
                         if hasattr(self.state, "id"):
-                            setattr(self.state, "id", flow_uuid)
+                            self.state.id = flow_uuid
                         elif isinstance(self.state, dict):
                             self.state["id"] = flow_uuid
                         logger.info("   ✅ Stored generated flow_uuid in state")

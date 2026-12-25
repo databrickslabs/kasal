@@ -12,32 +12,11 @@ from pydantic import ValidationError
 
 from src.models.enums import UserRole, UserStatus
 from src.schemas.user import (
-    GroupCreate,
-    GroupUpdate,
-    IdentityProviderType,
     UserBase,
     UserInDB,
     UserPermissionUpdate,
     UserUpdate,
 )
-
-
-class TestIdentityProviderType:
-    """Test cases for IdentityProviderType enum."""
-
-    def test_identity_provider_type_values(self):
-        """Test IdentityProviderType enum values."""
-        assert IdentityProviderType.LOCAL == "local"
-        assert IdentityProviderType.OAUTH == "oauth"
-        assert IdentityProviderType.OIDC == "oidc"
-        assert IdentityProviderType.SAML == "saml"
-        assert IdentityProviderType.CUSTOM == "custom"
-
-    def test_identity_provider_type_all_values(self):
-        """Test that all expected IdentityProviderType values are present."""
-        expected_values = {"local", "oauth", "oidc", "saml", "custom"}
-        actual_values = {provider.value for provider in IdentityProviderType}
-        assert actual_values == expected_values
 
 
 class TestUserBase:
@@ -318,47 +297,6 @@ class TestUserInDB:
         assert user.is_system_admin is True
         assert user.is_personal_workspace_manager is True
         assert user.last_login == now
-
-
-class TestGroupSchemas:
-    """Test cases for Group schemas."""
-
-    def test_group_create(self):
-        """Test GroupCreate schema."""
-        group = GroupCreate(name="test-group", description="A test group")
-
-        assert group.name == "test-group"
-        assert group.description == "A test group"
-
-    def test_group_create_minimal(self):
-        """Test GroupCreate with minimal fields."""
-        group = GroupCreate(name="minimal-group")
-
-        assert group.name == "minimal-group"
-        assert group.description is None
-
-    def test_group_update(self):
-        """Test GroupUpdate schema."""
-        group_update = GroupUpdate(
-            name="updated-group", description="Updated description"
-        )
-
-        assert group_update.name == "updated-group"
-        assert group_update.description == "Updated description"
-
-    def test_group_update_all_optional(self):
-        """Test GroupUpdate with all optional fields."""
-        group_update = GroupUpdate()
-
-        assert group_update.name is None
-        assert group_update.description is None
-
-    def test_group_update_partial(self):
-        """Test GroupUpdate with partial data."""
-        group_update = GroupUpdate(description="Only description updated")
-
-        assert group_update.name is None
-        assert group_update.description == "Only description updated"
 
 
 class TestSchemaInteraction:

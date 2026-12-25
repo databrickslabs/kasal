@@ -16,6 +16,9 @@ from typing import Any, Callable, Dict, Final, List, Optional, cast
 
 from src.core.logger import LoggerManager
 from src.services.execution.kernel.execution_callback import create_execution_callbacks
+from src.services.flow_builder.checkpoint_skip import (
+    CrewSkipPolicy,
+)
 from src.services.flow_builder.conversation.state_model import (
     DictLikeState,
     build_state_model,
@@ -23,6 +26,9 @@ from src.services.flow_builder.conversation.state_model import (
 from src.services.flow_builder.conversation.turn import (
     ConversationState,
     is_conversational,
+)
+from src.services.flow_builder.crew_sequence import (
+    sequences_by_method,
 )
 from src.services.flow_builder.modules.connection_approval import route_approval_gates
 from src.services.flow_builder.modules.crew_completion import track_completion
@@ -87,13 +93,6 @@ def pick_legacy_route(condition_value: Any, route_names: Any) -> Any:
 #: shared with the frontend (flowConfigBuilder.DEFAULT_ROUTE_NAME); it was four
 #: bare literals here, two of which mean something different.
 DEFAULT_ROUTE: Final[str] = "default"
-
-from src.services.flow_builder.checkpoint_skip import (  # noqa: E402 - import follows module initialization
-    CrewSkipPolicy,
-)
-from src.services.flow_builder.crew_sequence import (  # noqa: E402
-    sequences_by_method,
-)
 
 _FLOW_CONDITION_CALLS = frozenset(
     {"int", "float", "str", "bool", "len", "abs", "min", "max", "where"}
@@ -292,7 +291,7 @@ class FlowBuilder:
             )
 
             # Build all_agents from all_tasks
-            for task_id, task_obj in all_tasks.items():
+            for task_obj in all_tasks.values():
                 if hasattr(task_obj, "agent") and task_obj.agent:
                     agent = task_obj.agent
                     if hasattr(agent, "role"):
@@ -430,7 +429,7 @@ class FlowBuilder:
             return dynamic_flow
         except Exception as e:
             logger.error(f"Error building flow: {e}", exc_info=True)
-            raise ValueError(f"Failed to build flow: {str(e)}")
+            raise ValueError(f"Failed to build flow: {str(e)}") from e
 
     @staticmethod
     async def _create_dynamic_flow(
@@ -630,7 +629,7 @@ class FlowBuilder:
         )
 
         # starting_points now contains tuples: (method_name, task_ids_list, task_objects_list, crew_name, crew_data)
-        for i, starting_point_info in enumerate(starting_points):
+        for starting_point_info in starting_points:
             # Unpack the tuple
             method_name, task_ids, crew_tasks, db_crew_name, crew_data = (
                 starting_point_info
@@ -1239,12 +1238,11 @@ class FlowBuilder:
                 router_route_conditions: Any,
                 router_condition_field: Any,
                 router_method_name: str,
+                router_listens_to: str,
             ) -> Any:
-                @router(listen_to_method)
+                @router(router_listens_to)
                 def route_method(self: Any, *args: Any, **kwargs: Any) -> Any:
                     logger.info(f"Router {router_method_name} evaluating condition")
-
-                    # Build evaluation context for condition evaluation
 
                     # If we have per-route conditions (routeConditions), evaluate each route's condition
                     if router_route_conditions:
@@ -1477,6 +1475,7 @@ class FlowBuilder:
                 route_conditions,
                 condition_field,
                 router_method_name,
+                listen_to_method,
             )
             class_methods[router_method_name] = bound_router
             router_dependencies[router_method_name] = listen_to_method

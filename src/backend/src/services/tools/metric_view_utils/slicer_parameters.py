@@ -56,12 +56,6 @@ from .slicer_parameter_dax import (
     expanded_body,
     reads_query_grouping,
 )
-from .slicer_parameter_model import (  # noqa: F401 - re-exported
-    NOTHING_SELECTED,
-    SelectorParameter,
-    _param_name,
-    _unique,
-)
 from .slicer_parameter_plan import SlicerScope as SlicerScope
 from .slicer_parameter_plan import ViewSlicerPlan, _Candidate
 from .slicer_parameter_plan import plan_view as plan_view

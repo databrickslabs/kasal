@@ -312,43 +312,6 @@ class CrewFromConversationRequest(BaseModel):
     model: Optional[str] = Field(None, description="LLM model to use for the synthesis")
 
 
-class AgentConfig(BaseModel):
-    """Configuration for an agent in the crew."""
-
-    llm: Optional[str] = Field(
-        DEFAULT_ENGINE_MODEL, description="LLM model for the agent"
-    )
-    function_calling_llm: Optional[str] = Field(
-        None, description="LLM model for function calling"
-    )
-    max_iter: Optional[int] = Field(25, description="Maximum iterations for the agent")
-    max_rpm: Optional[int] = Field(None, description="Maximum requests per minute")
-    max_execution_time: Optional[int] = Field(
-        None, description="Maximum execution time in seconds"
-    )
-    verbose: Optional[bool] = Field(False, description="Whether to use verbose output")
-    allow_delegation: Optional[bool] = Field(
-        False, description="Whether to allow delegation"
-    )
-    cache: Optional[bool] = Field(True, description="Whether to use cache")
-    system_template: Optional[str] = Field(None, description="System template")
-    prompt_template: Optional[str] = Field(None, description="Prompt template")
-    response_template: Optional[str] = Field(None, description="Response template")
-    allow_code_execution: Optional[bool] = Field(
-        False, description="Whether to allow code execution"
-    )
-    code_execution_mode: Optional[str] = Field(
-        "safe", description="Code execution mode"
-    )
-    max_retry_limit: Optional[int] = Field(2, description="Maximum retry limit")
-    use_system_prompt: Optional[bool] = Field(
-        True, description="Whether to use system prompt"
-    )
-    respect_context_window: Optional[bool] = Field(
-        True, description="Whether to respect context window"
-    )
-
-
 class Agent(BaseModel):
     """Agent in the crew."""
 

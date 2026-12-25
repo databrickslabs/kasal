@@ -12,15 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field
 # ===== ENUMS =====
 
 
-class ConversionStatus(str, Enum):
-    """Conversion status enumeration"""
-
-    PENDING = "pending"
-    RUNNING = "running"
-    SUCCESS = "success"
-    FAILED = "failed"
-
-
 class JobStatus(str, Enum):
     """Job status enumeration"""
 

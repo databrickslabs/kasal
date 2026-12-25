@@ -282,7 +282,7 @@ class TestMaybeEnableMlflowTracing:
         svc = _build_service()
         gc = _make_group_context()
         with patch(
-            "src.services.otel_tracing.mlflow_parent_setup.configure_parent_mlflow_tracing",
+            "src.services.mlflow.mlflow_parent_setup.configure_parent_mlflow_tracing",
             new_callable=AsyncMock,
             return_value=True,
         ) as mock_cfg:
@@ -294,7 +294,7 @@ class TestMaybeEnableMlflowTracing:
     async def test_returns_false_when_setup_returns_false(self):
         svc = _build_service()
         with patch(
-            "src.services.otel_tracing.mlflow_parent_setup.configure_parent_mlflow_tracing",
+            "src.services.mlflow.mlflow_parent_setup.configure_parent_mlflow_tracing",
             new_callable=AsyncMock,
             return_value=False,
         ):

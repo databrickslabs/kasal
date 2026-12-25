@@ -390,16 +390,16 @@ class PowerBIReportReferencesTool(BaseTool):
             logger.info(f"Discovering reports using dataset {dataset_id}")
             all_reports = await self._list_workspace_reports(workspace_id, token)
 
-            for report in all_reports:
-                if report.get("datasetId") == dataset_id:
-                    reports_to_analyze.append(
-                        {
-                            "id": report.get("id"),
-                            # a null or empty name falls back to the id
-                            "name": report.get("name") or report.get("id") or "Unknown",
-                            "webUrl": report.get("webUrl", ""),
-                        }
-                    )
+            reports_to_analyze.extend(
+                {
+                    "id": report.get("id"),
+                    # a null or empty name falls back to the id
+                    "name": report.get("name") or report.get("id") or "Unknown",
+                    "webUrl": report.get("webUrl", ""),
+                }
+                for report in all_reports
+                if report.get("datasetId") == dataset_id
+            )
 
             if not reports_to_analyze:
                 return (
@@ -1142,13 +1142,13 @@ class PowerBIReportReferencesTool(BaseTool):
         columns: Set[str],
     ) -> None:
         """Extract references from visualContainerObjects (filters, slicers)."""
-        for _key, value in container_objects.items():
+        for value in container_objects.values():
             if isinstance(value, list):
                 for item in value:
                     if isinstance(item, dict):
                         # Check properties
                         props = item.get("properties", {})
-                        for _prop_name, prop_value in props.items():
+                        for prop_value in props.values():
                             if isinstance(prop_value, dict):
                                 expr = prop_value.get("expr", {})
                                 self._extract_from_expression(
@@ -1358,7 +1358,7 @@ class PowerBIReportReferencesTool(BaseTool):
                     tables.add(entity)
 
         # Recurse into nested structures
-        for _key, value in expr.items():
+        for value in expr.values():
             if isinstance(value, dict):
                 self._extract_from_expression(value, measures, tables, columns)
             elif isinstance(value, list):
@@ -1555,14 +1555,12 @@ class PowerBIReportReferencesTool(BaseTool):
 
                 if page_measures:
                     output.append("**Measures Used**:")
-                    for m in sorted(page_measures):
-                        output.append(f"- `{m}`")
+                    output.extend(f"- `{m}`" for m in sorted(page_measures))
                     output.append("")
 
                 if page_tables:
                     output.append("**Tables Referenced**:")
-                    for t in sorted(page_tables):
-                        output.append(f"- `{t}`")
+                    output.extend(f"- `{t}`" for t in sorted(page_tables))
                     output.append("")
 
                 if include_visual_details:
@@ -1591,8 +1589,7 @@ class PowerBIReportReferencesTool(BaseTool):
                 pages_list = measure_pages[measure]
                 output.append(f"### `{measure}`\n")
                 output.append(f"**Used in {len(pages_list)} page(s)**:")
-                for p in pages_list:
-                    output.append(f"- {p}")
+                output.extend(f"- {p}" for p in pages_list)
                 output.append("")
 
         elif group_by == "table":
@@ -1605,8 +1602,7 @@ class PowerBIReportReferencesTool(BaseTool):
                 pages_list = table_pages[table]
                 output.append(f"### `{table}`\n")
                 output.append(f"**Referenced in {len(pages_list)} page(s)**:")
-                for p in pages_list:
-                    output.append(f"- {p}")
+                output.extend(f"- {p}" for p in pages_list)
                 output.append("")
 
         # Cross-Reference Matrix
@@ -1660,16 +1656,15 @@ class PowerBIReportReferencesTool(BaseTool):
     ) -> str:
         """Format output as JSON."""
         # Clean pages for output
-        clean_pages = []
-        for p in pages:
-            clean_pages.append(
-                {
-                    "id": p["id"],
-                    "name": p["name"],
-                    "displayName": p["displayName"],
-                    "ordinal": p.get("ordinal", 0),
-                }
-            )
+        clean_pages = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "displayName": p["displayName"],
+                "ordinal": p.get("ordinal", 0),
+            }
+            for p in pages
+        ]
 
         result = {
             "workspace_id": workspace_id,
@@ -1750,8 +1745,10 @@ class PowerBIReportReferencesTool(BaseTool):
         # Failed reports
         if failed_reports:
             output.append("### Failed Reports\n")
-            for fr in failed_reports:
-                output.append(f"- **{fr['name']}** (`{fr['id']}`): {fr['error']}")
+            output.extend(
+                f"- **{fr['name']}** (`{fr['id']}`): {fr['error']}"
+                for fr in failed_reports
+            )
             output.append("")
 
         # Per-report details
@@ -1804,14 +1801,12 @@ class PowerBIReportReferencesTool(BaseTool):
 
                     if page_measures:
                         output.append("**Measures**:")
-                        for m in sorted(page_measures):
-                            output.append(f"- `{m}`")
+                        output.extend(f"- `{m}`" for m in sorted(page_measures))
                         output.append("")
 
                     if page_tables:
                         output.append("**Tables**:")
-                        for t in sorted(page_tables):
-                            output.append(f"- `{t}`")
+                        output.extend(f"- `{t}`" for t in sorted(page_tables))
                         output.append("")
 
                     if include_visual_details:

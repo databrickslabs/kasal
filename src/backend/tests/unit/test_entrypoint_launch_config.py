@@ -51,6 +51,27 @@ def test_postgres_without_url_uses_the_local_default_with_asyncpg(tmp_path):
     assert env["DATABASE_URI"].endswith("@localhost:5432/kasal")
 
 
+def test_postgres_without_url_has_no_built_in_password(tmp_path):
+    env = launcher._database_environment("postgres", None, tmp_path, environ={})
+    url = "postgresql+asyncpg://postgres@localhost:5432/kasal"
+    assert env["DATABASE_URI"] == url
+    assert env["SYNC_DATABASE_URI"] == url
+
+
+def test_postgres_without_url_reads_the_postgres_settings(tmp_path):
+    environ = {
+        "POSTGRES_USER": "kasal",
+        "POSTGRES_PASSWORD": "s3cret",
+        "POSTGRES_SERVER": "db.example.com",
+        "POSTGRES_PORT": "6543",
+        "POSTGRES_DB": "agents",
+    }
+    env = launcher._database_environment("postgres", None, tmp_path, environ=environ)
+    assert env["DATABASE_URI"] == (
+        "postgresql+asyncpg://kasal:s3cret@db.example.com:6543/agents"
+    )
+
+
 def test_sqlite_sets_database_type_and_honours_sqlite_db_path(tmp_path):
     db = str(tmp_path / "x.db")
     env = launcher._database_environment(

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -82,23 +82,6 @@ class StateWrite(BaseModel):
     variable: str
     value: Optional[Any] = None
     expression: Optional[str] = None  # Python expression to compute value
-
-
-class StateOperations(BaseModel):
-    """Configuration for state operations during flow transitions."""
-
-    reads: Optional[List[str]] = None  # State variables to read
-    writes: Optional[List[StateWrite]] = None  # State variables to write
-    condition: Optional[str] = None  # State-based condition for routing
-
-
-class StateConfig(BaseModel):
-    """Configuration for flow state management."""
-
-    enabled: bool = False
-    type: Literal["unstructured", "structured"] = "unstructured"
-    model: Optional[str] = None  # Pydantic model definition for structured state
-    initialValues: Optional[Dict[str, Any]] = None
 
 
 class Edge(BaseModel):

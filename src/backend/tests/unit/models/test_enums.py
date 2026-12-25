@@ -13,7 +13,6 @@ from src.models.enums import (
     GroupStatus,
     GroupUserRole,
     GroupUserStatus,
-    IdentityProviderType,
     UserRole,
     UserStatus,
 )
@@ -143,26 +142,6 @@ class TestGroupUserStatus:
         """Test that all expected GroupUserStatus values are present."""
         expected_values = {"active", "inactive", "suspended"}
         actual_values = {status.value for status in GroupUserStatus}
-        assert actual_values == expected_values
-
-
-class TestIdentityProviderType:
-    """Test cases for IdentityProviderType enum."""
-
-    def test_identity_provider_type_values(self):
-        """Test IdentityProviderType enum values."""
-        assert IdentityProviderType.LOCAL == "local"
-        assert IdentityProviderType.OAUTH == "oauth"
-
-    def test_identity_provider_type_is_string_enum(self):
-        """Test that IdentityProviderType inherits from str and Enum."""
-        assert issubclass(IdentityProviderType, str)
-        assert issubclass(IdentityProviderType, Enum)
-
-    def test_identity_provider_type_all_values(self):
-        """Test that all expected IdentityProviderType values are present."""
-        expected_values = {"local", "oauth", "oidc", "saml", "custom"}
-        actual_values = {provider.value for provider in IdentityProviderType}
         assert actual_values == expected_values
 
 

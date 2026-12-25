@@ -32,7 +32,7 @@ for _module in (
     "src.services.databricks.workspace.service",
     "src.services.mlflow.service",
     "src.services.mlflow.tracing",
-    "src.services.otel_tracing.mlflow_setup",
+    "src.services.mlflow.mlflow_setup",
 ):
     importlib.import_module(_module)
 
@@ -111,7 +111,7 @@ def stack(request):
         patch.object(mlflow.tracing, "disable", lambda: None),
         # The per-turn subprocess setup chat used to run: asserted unused.
         patch(
-            "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+            "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
             subprocess_setup,
         ),
         patch(

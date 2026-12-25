@@ -1,6 +1,6 @@
 import logging
 import os
-from typing import Any, ClassVar, List, Optional, Tuple, Type
+from typing import Any, ClassVar, List, Mapping, Optional, Tuple, Type
 
 from pydantic import ValidationInfo, field_validator, model_validator
 from pydantic.fields import FieldInfo
@@ -39,6 +39,27 @@ ENV_FIELDS = frozenset(
         "KASAL_LOCAL_PROFILE",
     }
 )
+
+
+def _postgres_uri(fields: Mapping[str, object]) -> str:
+    """The asyncpg URL built from the ``POSTGRES_*`` fields.
+
+    The password is part of the URL only when one is configured. Without one,
+    asyncpg reads ``~/.pgpass`` (the libpq convention), and a server that trusts
+    local connections needs none. ``PGPASSWORD`` works in this process only: the
+    crew and flow subprocesses drop credential-named variables except
+    ``POSTGRES_PASSWORD`` (``utils/databricks_app.CHILD_ENV_CREDENTIALS``). There
+    is no built-in password: a guessable default is the one a misconfigured
+    server accepts.
+    """
+    user = fields.get("POSTGRES_USER")
+    password = fields.get("POSTGRES_PASSWORD")
+    login = f"{user}:{password}" if password else f"{user}"
+    host = fields.get("POSTGRES_SERVER")
+    port = fields.get("POSTGRES_PORT", 5432)
+    return (
+        f"postgresql+asyncpg://{login}@{host}:{port}/{fields.get('POSTGRES_DB') or ''}"
+    )
 
 
 class _OnlyEnvFields:
@@ -108,7 +129,9 @@ class Settings(BaseSettings):
     DATABASE_TYPE: str = os.getenv("DATABASE_TYPE", "sqlite")
     POSTGRES_SERVER: str = "localhost"
     POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = "postgres"  # fmt: skip  # local-dev default for a localhost Postgres — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
+    # No default: set it in the environment, or leave it unset and let asyncpg
+    # read ~/.pgpass (see ``_postgres_uri``).
+    POSTGRES_PASSWORD: Optional[str] = None
     POSTGRES_DB: str = "kasal"
     POSTGRES_PORT: str = "5432"
 
@@ -156,7 +179,7 @@ class Settings(BaseSettings):
             return f"sqlite+aiosqlite:///{sqlite_path}"
         else:
             # PostgreSQL - return string instead of PostgresDsn to avoid validation issues
-            return f"postgresql+asyncpg://{info.data.get('POSTGRES_USER')}:{info.data.get('POSTGRES_PASSWORD')}@{info.data.get('POSTGRES_SERVER')}:{info.data.get('POSTGRES_PORT', 5432)}/{info.data.get('POSTGRES_DB') or ''}"
+            return _postgres_uri(info.data)
 
     @field_validator("SYNC_DATABASE_URI", mode="before")
     def assemble_sync_db_connection(cls, v: Optional[str], info: ValidationInfo) -> Any:
@@ -171,7 +194,7 @@ class Settings(BaseSettings):
             return f"sqlite:///{sqlite_path}"
         else:
             # Use asyncpg for sync operations too - avoid psycopg2 dependency
-            return f"postgresql+asyncpg://{info.data.get('POSTGRES_USER')}:{info.data.get('POSTGRES_PASSWORD')}@{info.data.get('POSTGRES_SERVER')}:{info.data.get('POSTGRES_PORT', 5432)}/{info.data.get('POSTGRES_DB') or ''}"
+            return _postgres_uri(info.data)
 
     # API Documentation
     DOCS_ENABLED: bool = True

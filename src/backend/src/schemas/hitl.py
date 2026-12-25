@@ -71,34 +71,6 @@ class HITLWebhookEventEnum(str, Enum):
 # =============================================================================
 
 
-class HITLGateConfig(BaseModel):
-    """Configuration for an HITL gate node in a flow."""
-
-    message: str = Field(
-        default="Approval required to proceed",
-        description="Message displayed to the approver",
-    )
-    timeout_seconds: int = Field(
-        default=3600,
-        ge=60,
-        le=604800,  # Max 7 days
-        description="Seconds before timeout action is triggered",
-    )
-    timeout_action: HITLTimeoutActionEnum = Field(
-        default=HITLTimeoutActionEnum.AUTO_REJECT,
-        description="Action to take when approval times out",
-    )
-    require_comment: bool = Field(
-        default=False, description="Whether approver must provide a comment"
-    )
-    allowed_approvers: Optional[List[str]] = Field(
-        default=None,
-        description="List of emails allowed to approve. If null, anyone in group can approve",
-    )
-
-    model_config = ConfigDict(extra="forbid")
-
-
 # =============================================================================
 # Approval Request/Response Schemas
 # =============================================================================

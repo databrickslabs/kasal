@@ -170,7 +170,7 @@ class DatabricksService:
 
             # New catalog/schema/warehouse/experiment must reach parent-process
             # MLflow tracing on the next dispatch, not after the memo TTL.
-            from src.services.otel_tracing.mlflow_parent_setup import (
+            from src.services.mlflow.mlflow_parent_setup import (
                 invalidate_parent_mlflow_cache,
             )
 

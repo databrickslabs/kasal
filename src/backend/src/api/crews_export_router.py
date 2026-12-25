@@ -170,7 +170,7 @@ async def download_export(
     crew_id: str,
     service: ExportServiceDep,
     group_context: GroupContextDep,
-    format: ExportFormat = Query(..., description="Export format"),
+    format: Annotated[ExportFormat, Query(description="Export format")],
     include_custom_tools: bool = Query(
         True, description="Include custom tool implementations"
     ),

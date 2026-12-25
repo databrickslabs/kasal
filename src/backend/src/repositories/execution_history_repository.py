@@ -21,6 +21,7 @@ from src.models.execution_history import ErrorTrace, ExecutionHistory, TaskStatu
 from src.models.execution_status import ExecutionStatus
 from src.models.execution_trace import ExecutionTrace
 from src.models.flow_state import FlowState
+from src.utils.sql_in_list import in_values
 
 # Removed async_session_factory import - using injected session only
 
@@ -330,18 +331,15 @@ class ExecutionHistoryRepository:
     async def get_execution_statuses_by_job_ids(
         self, job_ids: List[str]
     ) -> List[Row[Any]]:
-        """Scalar status snapshots for the internal poller; bounded IN clauses."""
-        rows: List[Row[Any]] = []
-        for start in range(0, len(job_ids), 500):
-            result = await self.session.execute(
-                select(
-                    ExecutionHistory.job_id,
-                    ExecutionHistory.status,
-                    ExecutionHistory.completed_at,
-                ).where(ExecutionHistory.job_id.in_(job_ids[start : start + 500]))
-            )
-            rows.extend(result.all())
-        return rows
+        """Scalar status snapshots for the internal poller, in one query."""
+        result = await self.session.execute(
+            select(
+                ExecutionHistory.job_id,
+                ExecutionHistory.status,
+                ExecutionHistory.completed_at,
+            ).where(in_values(ExecutionHistory.job_id, job_ids))
+        )
+        return list(result.all())
 
     async def get_execution_summary_by_job_id(
         self, job_id: str, group_ids: Optional[List[str]] = None

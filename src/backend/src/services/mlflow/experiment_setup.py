@@ -55,7 +55,7 @@ def create_databricks_experiment(
         trace_location = None
         if uc_catalog and uc_schema and warehouse_id:
             try:
-                from src.services.otel_tracing.mlflow_setup import (
+                from src.services.mlflow.mlflow_setup import (
                     _build_uc_trace_location,
                 )
 

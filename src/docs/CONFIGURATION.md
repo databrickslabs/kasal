@@ -103,7 +103,7 @@ The database variables are:
 | `POSTGRES_SERVER` | `localhost` | PostgreSQL host | `src/backend/src/config/settings.py` |
 | `POSTGRES_PORT` | `5432` | PostgreSQL port | `src/backend/src/config/settings.py` |
 | `POSTGRES_USER` | `postgres` | PostgreSQL user | `src/backend/src/config/settings.py` |
-| `POSTGRES_PASSWORD` | `postgres` | PostgreSQL password | `src/backend/src/config/settings.py` |
+| `POSTGRES_PASSWORD` | Unset | PostgreSQL password. There is no built-in default: when unset the password is left out of the URL and asyncpg reads `~/.pgpass` (or a server that trusts local connections needs none). Use this variable rather than `PGPASSWORD`, which the crew and flow subprocesses do not inherit | `src/backend/src/config/settings.py`, `src/entrypoint.py` |
 | `POSTGRES_DB` | `kasal` | PostgreSQL database name | `src/backend/src/config/settings.py` |
 | `KASAL_REQUIRE_LAKEBASE_RESOURCE` | Unset (commented out in `src/app.yaml`) | When `true` inside Databricks Apps, startup fails unless the `lakebase` resource is attached, and `src/deploy.py` refuses to deploy without it. Unset, Kasal starts on the container's SQLite file and logs a warning | `src/backend/src/db/session.py`, `src/deployment_resources.py` |
 | `KASAL_LAKEBASE_RESOURCE` | Empty | Lakebase endpoint name, injected from the app resource by `src/app.yaml` | `src/backend/src/utils/databricks_app.py` |

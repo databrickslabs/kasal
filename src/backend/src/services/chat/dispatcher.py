@@ -459,7 +459,7 @@ class DispatcherService:
         self, group_context: Optional[GroupContext]
     ) -> bool:
         """Enable MLflow tracing for dispatcher intent (shared parent-process setup)."""
-        from src.services.otel_tracing.mlflow_parent_setup import (
+        from src.services.mlflow.mlflow_parent_setup import (
             configure_parent_mlflow_tracing,
         )
 

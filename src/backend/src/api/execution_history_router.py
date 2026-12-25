@@ -36,16 +36,21 @@ logger = LoggerManager.get_instance().system
 router = APIRouter(prefix="/executions", tags=["Execution History"])
 
 
+HistoryServiceDep = Annotated[
+    ExecutionHistoryService, Depends(get_execution_history_service)
+]
+
+
 @router.get("/history/all-groups", response_model=ExecutionHistoryList)
 async def get_all_groups_execution_history(
     session: SessionDep,
     user_email: RequestEmailDep,
+    service: HistoryServiceDep,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     # Rows are summaries unless the caller opts in; the full payload is on
     # GET /executions/history/{execution_id}.
     include_payload: Annotated[bool, Query()] = False,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
 ) -> ExecutionHistoryList:
     """
     Get execution history from all groups the user belongs to.
@@ -100,12 +105,12 @@ async def get_all_groups_execution_history(
 @router.get("/history", response_model=ExecutionHistoryList)
 async def get_execution_history(
     group_context: GroupContextDep,
+    service: HistoryServiceDep,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     # Rows are summaries unless the caller opts in; the full payload is on
     # GET /executions/history/{execution_id}.
     include_payload: Annotated[bool, Query()] = False,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
 ) -> ExecutionHistoryList:
     """
     Get a paginated list of execution history with group filtering.
@@ -131,7 +136,7 @@ async def get_execution_history(
 async def check_execution_exists(
     execution_id: int,
     group_context: GroupContextDep,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
+    service: HistoryServiceDep,
 ) -> Response:
     """
     Check if an execution exists by ID. This is a lightweight HEAD request
@@ -157,7 +162,7 @@ async def check_execution_exists(
 async def get_execution_by_id(
     execution_id: int,
     group_context: GroupContextDep,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
+    service: HistoryServiceDep,
 ) -> ExecutionHistoryItem:
     """
     Get execution details by ID with group filtering.
@@ -182,9 +187,9 @@ async def get_execution_by_id(
 async def get_execution_outputs(
     execution_id: str,
     group_context: GroupContextDep,
+    service: HistoryServiceDep,
     limit: int = Query(1000, ge=1, le=5000),
     offset: int = Query(0, ge=0),
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
 ) -> ExecutionOutputList:
     """
     Get outputs for an execution.
@@ -207,7 +212,7 @@ async def get_execution_outputs(
 async def get_execution_debug_outputs(
     execution_id: str,
     group_context: GroupContextDep,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
+    service: HistoryServiceDep,
 ) -> ExecutionOutputDebugList:
     """
     Get debug information about outputs for an execution.
@@ -232,7 +237,7 @@ async def update_execution_result(
     job_id: str,
     request: UpdateExecutionResultRequest,
     group_context: GroupContextDep,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
+    service: HistoryServiceDep,
 ) -> Dict[str, Any]:
     """
     Update the result data for an execution by job_id.
@@ -263,8 +268,8 @@ async def update_execution_result(
 @router.delete("/history", response_model=DeleteResponse)
 async def delete_all_executions(
     group_context: GroupContextDep,
+    service: HistoryServiceDep,
     job_id: Annotated[Optional[str], Query()] = None,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
 ) -> DeleteResponse:
     """
     Delete all executions and their associated data in the selected workspace.
@@ -294,7 +299,7 @@ async def delete_all_executions(
 async def delete_execution(
     execution_id: int,
     group_context: GroupContextDep,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
+    service: HistoryServiceDep,
 ) -> DeleteResponse:
     """
     Delete a specific execution and its associated data.
@@ -322,7 +327,7 @@ async def delete_execution(
 async def delete_execution_by_job_id(
     job_id: str,
     group_context: GroupContextDep,
-    service: ExecutionHistoryService = Depends(get_execution_history_service),
+    service: HistoryServiceDep,
 ) -> DeleteResponse:
     """
     Delete an execution by its job_id.

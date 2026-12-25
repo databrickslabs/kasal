@@ -1,20 +1,11 @@
 import re
 from datetime import datetime
-from enum import Enum
 from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 
 # Import enums from models to ensure consistency
 from src.models.enums import UserRole, UserStatus
-
-
-class IdentityProviderType(str, Enum):
-    LOCAL = "local"
-    OAUTH = "oauth"
-    OIDC = "oidc"
-    SAML = "saml"
-    CUSTOM = "custom"
 
 
 # Base schemas
@@ -109,14 +100,6 @@ class UserInDB(UserBase):
 
 
 # Group schemas (for backward compatibility)
-class GroupCreate(BaseModel):
-    name: str
-    description: Optional[str] = None
-
-
-class GroupUpdate(BaseModel):
-    name: Optional[str] = None
-    description: Optional[str] = None
 
 
 # Complex RBAC and Databricks role schemas removed - using simplified group-based roles

@@ -82,7 +82,7 @@ class MLflowService:
         """Drop the memoized parent-process setup so an enable toggle takes
         effect on the next dispatch instead of after the cache TTL. Called
         AFTER the commit, so the next dispatch reads the new value."""
-        from src.services.otel_tracing.mlflow_parent_setup import (
+        from src.services.mlflow.mlflow_parent_setup import (
             invalidate_parent_mlflow_cache,
         )
 
@@ -393,7 +393,7 @@ class MLflowService:
         THE single source of truth. The name comes from the MLflow configuration
         (Configuration.tsx) resolved via ``local.local_experiment_name``, and —
         crucially on Databricks — carries the SAME ``-uc`` suffix the OTel tracer
-        applies (``otel_tracing.mlflow_setup.uc_experiment_name``). Without that
+        applies (``mlflow.mlflow_setup.uc_experiment_name``). Without that
         suffix, crew-execution traces land in ``<base>-uc`` while judges/GEPA
         watched ``<base>``: two experiments for one teamspace (the exact bug this
         unifies). A UC trace destination permanently refuses to link to an
@@ -418,7 +418,7 @@ class MLflowService:
         # Databricks workspace path, and on a local server it made judges and
         # GEPA watch a different experiment from the one traces land in.
         if await self._configured_workspace_url():
-            from src.services.otel_tracing.mlflow_setup import uc_experiment_name
+            from src.services.mlflow.mlflow_setup import uc_experiment_name
 
             return uc_experiment_name(f"/Shared/{name}")
         return name

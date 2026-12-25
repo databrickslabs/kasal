@@ -88,13 +88,6 @@ class DatabricksConfigResponse(DatabricksConfigBase):
     default_model: Optional[str] = None
 
 
-class DatabricksTokenStatus(BaseModel):
-    """Schema for Databricks token status response."""
-
-    personal_token_required: bool
-    message: str
-
-
 class AIGatewayStatusUpdate(BaseModel):
     """Lightweight payload for the AI Gateway toggle — persists just the flag
     on the active Databricks config without a full config payload."""

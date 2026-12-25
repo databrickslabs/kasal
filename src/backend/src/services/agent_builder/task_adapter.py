@@ -415,7 +415,7 @@ async def create_task(
                                 tool_info = {
                                     "name": getattr(tool_instance, "name", "unknown"),
                                     "type": type(tool_instance).__name__,
-                                    "has_func": hasattr(tool_instance, "__call__"),
+                                    "has_func": callable(tool_instance),
                                     "result_as_answer": tool_config.get(
                                         "result_as_answer", False
                                     ),

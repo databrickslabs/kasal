@@ -379,7 +379,7 @@ class DatabricksJobsTool(BaseTool):
                 logger.error(f"❌ Runtime API key retrieval failed: {e}")
                 raise Exception(
                     f"🚨 AUTHENTICATION FAILURE: Cannot get authentication token - {str(e)}"
-                )
+                ) from e
 
         if not auth_token:
             logger.error(
@@ -432,11 +432,11 @@ class DatabricksJobsTool(BaseTool):
                 ) as response:
                     return await self._read_response(response, start_time)
 
-            except asyncio.TimeoutError:
+            except asyncio.TimeoutError as exc:
                 api_time = time.time() - start_time
                 error_msg = f"API call timed out after {api_time:.3f}s"
                 logger.error(error_msg)
-                raise Exception(error_msg)
+                raise Exception(error_msg) from exc
 
     async def _read_response(
         self, response: aiohttp.ClientResponse, start_time: float
@@ -459,7 +459,7 @@ class DatabricksJobsTool(BaseTool):
             except json.JSONDecodeError as e:
                 logger.error(f"❌ Failed to parse JSON response: {e}")
                 logger.error(f"Raw response: {response_text[:500]}...")
-                raise Exception(f"Invalid JSON response: {e}")
+                raise Exception(f"Invalid JSON response: {e}") from e
 
         # Log detailed error information
         logger.error(f"❌ API call failed with status {response.status}")

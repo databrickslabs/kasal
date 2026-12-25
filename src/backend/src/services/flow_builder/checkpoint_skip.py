@@ -146,7 +146,7 @@ class CrewSkipPolicy:
             if _identity_changed(name, tasks, identities):
                 changed.add(seq)
 
-        for method_name, task_ids, tasks, db_name, _crew_data in starting_points or []:
+        for _method_name, task_ids, tasks, db_name, _crew_data in starting_points or []:
             sequence = next(sequences)
             note(
                 sequence,

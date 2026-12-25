@@ -91,6 +91,15 @@ class GateExpiry:
                 logger.exception("Error processing expired approval %s", approval.id)
         return closed
 
+    async def _close(self, gate: HITLApproval) -> bool:
+        """Time out one abandoned gate; False when it was decided meanwhile."""
+        return await self.approval_repo.update_status(
+            approval_id=gate.id,
+            status=HITLApprovalStatus.TIMEOUT,
+            responded_by="system",
+            rejection_reason=_ABANDONED,
+        )
+
     async def reap_abandoned(self, started_before: datetime) -> List[int]:
         """Close the in-run gates a server process that is gone left open.
 
@@ -111,14 +120,7 @@ class GateExpiry:
         for gates in by_run.values():
             if not all(_abandoned(gate, current, started_before) for gate in gates):
                 continue
-            for gate in gates:
-                if await self.approval_repo.update_status(
-                    approval_id=gate.id,
-                    status=HITLApprovalStatus.TIMEOUT,
-                    responded_by="system",
-                    rejection_reason=_ABANDONED,
-                ):
-                    closed.append(gate.id)
+            closed.extend([gate.id for gate in gates if await self._close(gate)])
             if await self._run_waiting(gates[0]):
                 await self._set_run_status(
                     gates[0],

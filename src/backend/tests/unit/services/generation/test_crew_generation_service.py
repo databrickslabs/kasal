@@ -1656,7 +1656,7 @@ class TestCreateCrewComplete:
 # SQLAlchemy raises "Table 'llm_usage_billing' is already defined" (21 tests
 # failed this way, order-dependently). With the chain cached up front, the
 # patched window imports nothing new, so nothing gets evicted.
-import src.services.otel_tracing.mlflow_parent_setup  # noqa: F401,E402
+import src.services.mlflow.mlflow_parent_setup  # noqa: F401,E402
 from src.core.exceptions import (  # noqa: E402 - import follows module initialization
     BadRequestError,
     KasalError,

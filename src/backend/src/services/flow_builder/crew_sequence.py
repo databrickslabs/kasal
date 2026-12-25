@@ -111,4 +111,4 @@ def sequences_by_method(
     """``{method_name: sequence}`` for the builder, which asks by method name."""
     entries = list(starting_points or []) + list(listener_crews or [])
     sequences = assign_crew_sequences(starting_points, listener_crews)
-    return {str(entry[0]): seq for entry, seq in zip(entries, sequences)}
+    return {str(entry[0]): seq for entry, seq in zip(entries, sequences, strict=True)}

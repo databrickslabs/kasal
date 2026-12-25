@@ -14,16 +14,9 @@ from src.services.flow_builder.mcp_assignments import (
     flow_task_tool_ids,
 )
 from src.services.flow_builder.modules.canvas_fallback import canvas_task_data
-
-# Re-exported for stable import paths (callers and tests import these from here).
-from src.services.flow_builder.modules.stale_task_config import (  # noqa: F401
-    load_current_crew_tasks as _load_current_crew_tasks,
-)
-from src.services.flow_builder.modules.stale_task_config import (  # noqa: F401
+from src.services.flow_builder.modules.stale_task_config import (
     merge_task_tool_configs,
-    recover_mcp_from_current_tasks,
     resync_stale_task_configs,
-    resync_tool_configs_from_current_task,
 )
 from src.utils.sensitive_data_utils import safe_log_tool_configs
 

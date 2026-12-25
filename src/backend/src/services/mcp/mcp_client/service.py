@@ -267,10 +267,7 @@ class MCPService:
             MCPServerListResponse with list of enabled servers and count
         """
         servers = await self.server_repository.find_enabled(group_ids)
-        server_responses = []
-
-        for server in servers:
-            server_responses.append(self._masked_response(server))
+        server_responses = [self._masked_response(server) for server in servers]
 
         return MCPServerListResponse(servers=server_responses, count=len(servers))
 
@@ -285,10 +282,7 @@ class MCPService:
             MCPServerListResponse with list of globally enabled servers and count
         """
         servers = await self.server_repository.find_global_enabled(group_ids)
-        server_responses = []
-
-        for server in servers:
-            server_responses.append(self._masked_response(server))
+        server_responses = [self._masked_response(server) for server in servers]
 
         return MCPServerListResponse(servers=server_responses, count=len(servers))
 
@@ -467,9 +461,9 @@ class MCPService:
         catalog. A base server is "available to all workspaces" when enabled.
         """
         servers = await self.server_repository.find_all_base()
-        server_responses: List[MCPServerResponse] = []
-        for server in servers:
-            server_responses.append(self._masked_response(server))
+        server_responses: List[MCPServerResponse] = [
+            self._masked_response(server) for server in servers
+        ]
         return MCPServerListResponse(
             servers=server_responses, count=len(server_responses)
         )
@@ -601,9 +595,9 @@ class MCPService:
             return self._masked_response(server)
         except KasalError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to create MCP server")
-            raise KasalError(detail="Failed to create MCP server")
+            raise KasalError(detail="Failed to create MCP server") from exc
 
     async def update_server(
         self, server_id: int, server_data: MCPServerUpdate, group_context: Any
@@ -642,9 +636,9 @@ class MCPService:
             return self._masked_response(updated_server)
         except KasalError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to update MCP server")
-            raise KasalError(detail="Failed to update MCP server")
+            raise KasalError(detail="Failed to update MCP server") from exc
 
     async def delete_server(self, server_id: int, group_context: Any) -> bool:
         """
@@ -681,9 +675,9 @@ class MCPService:
                         f"Cascade-deleted {removed} workspace override(s) for global MCP server '{server_name}'"
                     )
             return True
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to delete MCP server")
-            raise KasalError(detail="Failed to delete MCP server")
+            raise KasalError(detail="Failed to delete MCP server") from exc
 
     async def toggle_server_enabled(
         self, server_id: int, group_context: Any
@@ -714,9 +708,9 @@ class MCPService:
             )
         except KasalError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to toggle MCP server")
-            raise KasalError(detail="Failed to toggle MCP server")
+            raise KasalError(detail="Failed to toggle MCP server") from exc
 
     async def toggle_server_global_enabled(
         self, server_id: int, group_context: Any
@@ -752,9 +746,11 @@ class MCPService:
             )
         except KasalError:
             raise
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to toggle MCP server global status")
-            raise KasalError(detail="Failed to toggle MCP server global status")
+            raise KasalError(
+                detail="Failed to toggle MCP server global status"
+            ) from exc
 
     async def test_connection(
         self, test_data: MCPTestConnectionRequest
@@ -873,9 +869,9 @@ class MCPService:
         try:
             settings = await self.settings_repository.get_settings()
             return MCPSettingsResponse.model_validate(settings)
-        except Exception:
+        except Exception as exc:
             logger.exception("Error getting MCP settings")
-            raise KasalError(detail="Error getting MCP settings")
+            raise KasalError(detail="Error getting MCP settings") from exc
 
     async def update_settings(
         self, settings_data: MCPSettingsUpdate
@@ -900,6 +896,6 @@ class MCPService:
             )
 
             return MCPSettingsResponse.model_validate(updated_settings)
-        except Exception:
+        except Exception as exc:
             logger.exception("Error updating MCP settings")
-            raise KasalError(detail="Error updating MCP settings")
+            raise KasalError(detail="Error updating MCP settings") from exc

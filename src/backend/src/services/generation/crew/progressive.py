@@ -108,7 +108,7 @@ def _trace_context(
 def _set_trace_outputs(root_span: object, data: Dict[str, object]) -> None:
     """Populate the trace response, which otherwise shows null."""
     try:
-        from src.services.otel_tracing.mlflow_parent_setup import (
+        from src.services.mlflow.mlflow_parent_setup import (
             set_root_span_outputs,
         )
 

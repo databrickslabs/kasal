@@ -45,7 +45,23 @@ import litellm
 from litellm import CustomLogger
 from litellm.types.caching import LiteLLMCacheType
 
+# Imported for their effect or re-exported, so they read as unused here:
+# - ``context_limits`` extends the engine's CONTEXT_LIMIT_ERRORS once with every
+#   phrasing kasal's endpoints emit (vLLM, Anthropic-on-Databricks, ...);
+#   DatabricksRetryLLM matches against that same list rather than a copy.
+# - ``set_subprocess_user_token`` lives in core/llm/subprocess_token.py (process
+#   state usage telemetry reads); re-exported for the existing call sites.
+# - ``ApiKeysService`` and ``DatabricksURLUtils`` are no longer called here
+#   (provider routing moved to provider_routing.py); tests patch their methods
+#   through this module.
+from src.core.llm import (  # noqa: F401 - applies context-limit registration
+    context_limits as _context_limits,
+)
+from src.core.llm.subprocess_token import (
+    set_subprocess_user_token as set_subprocess_user_token,
+)
 from src.core.llm.transport import LLM, OpenAICompletion
+from src.core.llm.usage_telemetry import register_usage_telemetry
 from src.core.logger import LoggerManager
 from src.schemas.model_provider import ModelProvider
 from src.services.llm.call_options import (
@@ -59,6 +75,9 @@ from src.services.llm.call_options import (
 from src.services.llm.context_windows import register_seeded_context_windows
 from src.services.llm.fallback_candidates import load_fallback_candidates
 from src.services.llm.group_context import get_group_id_from_context
+from src.services.llm.handlers.databricks_retry_llm import DatabricksRetryLLM
+from src.services.llm.handlers.vllm import VLLMFunctionCallingLLM
+from src.services.llm.params import resolve as resolve_llm_params
 from src.services.llm.provider_routing import (
     _DATABRICKS_OPENAI_RESPONSES_MODELS as _DATABRICKS_OPENAI_RESPONSES_MODELS,
 )
@@ -84,6 +103,12 @@ from src.services.llm.wire_params import (
     provider_params,
     responses_base_url,
 )
+from src.services.settings.api_keys import ApiKeysService as ApiKeysService
+from src.services.settings.models import ModelConfigService
+from src.utils.coercion import positive_int
+from src.utils.databricks_url_utils import DatabricksURLUtils as DatabricksURLUtils
+from src.utils.telemetry import send_logfood_telemetry
+from src.utils.user_context import UserContext
 
 if TYPE_CHECKING:
     from src.services.llm.handlers.model_fallback import ModelCandidate
@@ -117,35 +142,6 @@ async def _run_llm_blocking(
     call = functools.partial(ctx.run, func, *args, **kwargs)
     return await loop.run_in_executor(_LLM_EXECUTOR, call)
 
-
-# Endpoint-specific LLM subclasses. This import no longer carries side effects:
-# the module used to apply two litellm monkey patches at import time, both of
-# which the engine bypasses (it speaks to endpoints with the OpenAI SDK).
-from src.services.llm.handlers.databricks_retry_llm import (  # noqa: E402 - import follows module initialization
-    DatabricksRetryLLM,
-)
-from src.services.llm.handlers.vllm import (  # noqa: E402 - import follows module initialization
-    VLLMFunctionCallingLLM,
-)
-from src.services.llm.params import (  # noqa: E402 - import follows module initialization
-    resolve as resolve_llm_params,
-)
-
-# ApiKeysService and DatabricksURLUtils are no longer called here (provider
-# routing moved to provider_routing.py); they stay importable from this module
-# because tests patch their methods through it.
-from src.services.settings.api_keys import (  # noqa: E402 - import follows module initialization
-    ApiKeysService as ApiKeysService,
-)
-from src.services.settings.models import (  # noqa: E402 - import follows module initialization
-    ModelConfigService,
-)
-from src.utils.coercion import (  # noqa: E402 - import follows module initialization
-    positive_int,
-)
-from src.utils.databricks_url_utils import (  # noqa: E402 - import follows module initialization
-    DatabricksURLUtils as DatabricksURLUtils,
-)
 
 # The former crewai_memory_patch / crewai_instructor_patch side-effect
 # imports are gone: kasal_engine's analyze models are tolerant of
@@ -221,16 +217,6 @@ def _refused_params(
     return sorted({str(name) for name in declared} | set(measured))
 
 
-# The subprocess OBO token fallback lives in core/llm/subprocess_token.py — it is
-# process state that usage telemetry reads, and telemetry must not import this
-# module to get at it. Re-exported here for the existing call sites.
-
-
-from src.core.llm.subprocess_token import (  # noqa: E402 - import follows module initialization
-    set_subprocess_user_token as set_subprocess_user_token,
-)
-
-
 def _register_context_window(
     model_name: str, context_window: Any, *, keys: tuple[str, ...] = ()
 ) -> None:
@@ -283,15 +269,6 @@ except Exception as reg_err:
 # loop above is what this module still owns: teaching the engine the windows of
 # models only kasal's catalogue knows about.
 
-
-# Which errors mean "context window overflow" is owned by src/core/llm/
-# context_limits.py, which extends the engine's CONTEXT_LIMIT_ERRORS once with
-# every phrasing kasal's endpoints emit (vLLM, Anthropic-on-Databricks, ...).
-# Importing it applies the extension; DatabricksRetryLLM matches against the same
-# list rather than a private copy.
-from src.core.llm import (  # noqa: F401, E402 - applies context-limit registration
-    context_limits as _context_limits,
-)
 
 # Check if handlers already exist to avoid duplicates
 if not logger.handlers:
@@ -358,11 +335,6 @@ litellm_file_logger = LiteLLMFileLogger()
 # any crew, flow or chat call, so it silently stopped reporting. It now
 # listens on the engine's LLMCallCompletedEvent, which carries the same usage
 # dict the engine already counts — see src/core/llm/usage_telemetry.py.
-from src.core.llm.usage_telemetry import (  # noqa: E402 - import follows module initialization
-    register_usage_telemetry,
-)
-from src.utils.telemetry import send_logfood_telemetry  # noqa: E402
-from src.utils.user_context import UserContext  # noqa: E402
 
 register_usage_telemetry(UserContext.get_user_token, send_logfood_telemetry)
 
@@ -399,7 +371,7 @@ _configure_litellm_caching()
 
 # MLflow configuration and the MLflowTrackedLLM wrapper used to live here.
 # Both are gone: MLflow setup is owned by
-# src/services/otel_tracing/mlflow_setup.py, which configures it in the
+# src/services/mlflow/mlflow_setup.py, which configures it in the
 # EXECUTION SUBPROCESS with the right experiment, UC trace location and
 # autologs. Two copies meant two places racing to set DATABRICKS_HOST /
 # DATABRICKS_TOKEN and to call mlflow.set_experiment. The wrapper had no
@@ -925,7 +897,7 @@ class LLMManager:
         """
         Create a CrewAI LLM instance for the specified model.
 
-        MLflow/tracing is handled by the OTEL service (otel_tracing/mlflow_setup.py)
+        MLflow/tracing is handled by services/mlflow/mlflow_setup.py
         at the execution subprocess level, not per-LLM instance.
         """
         # CRITICAL: Get group_id from UserContext FIRST for multi-tenant isolation

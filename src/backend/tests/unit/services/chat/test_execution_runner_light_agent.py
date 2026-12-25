@@ -1708,9 +1708,9 @@ def _patch_mlflow_uc_stack(tracing_ready, update_mock):
             return_value=True,
         ),
         patch("src.services.mlflow.tracing.start_root_trace", _fake_trace),
-        patch("src.services.otel_tracing.mlflow_setup.set_trace_attributes"),
+        patch("src.services.mlflow.mlflow_setup.set_trace_attributes"),
         patch(
-            "src.services.otel_tracing.mlflow_setup.extract_trace_outputs",
+            "src.services.mlflow.mlflow_setup.extract_trace_outputs",
             return_value=None,
         ),
         patch.object(mlflow, "update_current_trace", update_mock),

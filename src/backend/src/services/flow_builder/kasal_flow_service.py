@@ -297,7 +297,7 @@ class KasalFlowService:
         except Exception as e:
             error_msg = f"Error executing flow: {str(e)}"
             logger.error(error_msg, exc_info=True)
-            raise KasalError(detail=error_msg)
+            raise KasalError(detail=error_msg) from e
 
     async def get_flow_execution(
         self, execution_id: int, group_ids: Optional[List[str]] = None
@@ -322,7 +322,7 @@ class KasalFlowService:
         except Exception as e:
             error_msg = f"Error getting flow execution: {str(e)}"
             logger.error(error_msg, exc_info=True)
-            raise KasalError(detail=error_msg)
+            raise KasalError(detail=error_msg) from e
 
     async def get_flow_executions_by_flow(
         self, flow_id: Union[uuid.UUID, str], group_ids: Optional[List[str]] = None
@@ -343,10 +343,10 @@ class KasalFlowService:
             if isinstance(flow_id, str):
                 try:
                     flow_id = uuid.UUID(flow_id)
-                except ValueError:
+                except ValueError as exc:
                     raise BadRequestError(
                         detail=f"Invalid flow_id format: {flow_id}",
-                    )
+                    ) from exc
 
             flow_runner = self._get_flow_runner()
             return await flow_runner.get_flow_executions_by_flow(
@@ -358,4 +358,4 @@ class KasalFlowService:
         except Exception as e:
             error_msg = f"Error getting flow executions: {str(e)}"
             logger.error(error_msg, exc_info=True)
-            raise KasalError(detail=error_msg)
+            raise KasalError(detail=error_msg) from e

@@ -143,12 +143,12 @@ class FlowService:
 
         except ValueError as ve:
             logger.error(f"Validation error while creating flow: {str(ve)}")
-            raise BadRequestError(detail=str(ve))
+            raise BadRequestError(detail=str(ve)) from ve
         except KasalError:
             raise
         except Exception as e:
             logger.error(f"Error creating flow: {str(e)}")
-            raise KasalError(detail=f"Error creating flow: {str(e)}")
+            raise KasalError(detail=f"Error creating flow: {str(e)}") from e
 
     async def get_flow(self, flow_id: uuid.UUID) -> Flow:
         """
@@ -377,7 +377,7 @@ class FlowService:
             raise
         except Exception as e:
             logger.error(f"Error updating flow: {str(e)}")
-            raise KasalError(detail=f"Error updating flow: {str(e)}")
+            raise KasalError(detail=f"Error updating flow: {str(e)}") from e
 
     async def force_delete_flow_with_executions(self, flow_id: uuid.UUID) -> bool:
         """
@@ -428,7 +428,7 @@ class FlowService:
             logger.error(f"Error force deleting flow with executions: {str(e)}")
             raise KasalError(
                 detail=f"Error force deleting flow with executions: {str(e)}"
-            )
+            ) from e
 
     async def _withdraw_publication(
         self, flow_id: uuid.UUID, group_context: Optional[GroupContext] = None
@@ -517,7 +517,7 @@ class FlowService:
             )
             raise KasalError(
                 detail=f"Error force deleting flow with executions: {str(e)}"
-            )
+            ) from e
 
     # Backward compatibility methods (no group isolation)
 
@@ -593,12 +593,12 @@ class FlowService:
 
         except ValueError as ve:
             logger.error(f"Validation error while creating flow: {str(ve)}")
-            raise BadRequestError(detail=str(ve))
+            raise BadRequestError(detail=str(ve)) from ve
         except KasalError:
             raise
         except Exception as e:
             logger.error(f"Error creating flow: {str(e)}")
-            raise KasalError(detail=f"Error creating flow: {str(e)}")
+            raise KasalError(detail=f"Error creating flow: {str(e)}") from e
 
     async def get_all_flows(self) -> List[Flow]:
         """

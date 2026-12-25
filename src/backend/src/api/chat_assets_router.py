@@ -1,7 +1,7 @@
 """Chat assets — images attached in the chat, uploaded, served and deleted."""
 
 import logging
-from typing import Any, Dict
+from typing import Annotated, Any, Dict
 
 from fastapi import APIRouter, File, Form, Response, UploadFile
 
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 async def upload_asset(
     session: SessionDep,
     group_context: GroupContextDep,
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File()],
     session_id: str = Form(""),
     width: int = Form(0),
     height: int = Form(0),

@@ -222,3 +222,31 @@ class TestBindHost:
     def test_loopback_everywhere_else(self):
         with patch.dict(os.environ, {"KASAL_BIND_HOST": "", "DATABRICKS_APP_NAME": ""}):
             assert _bind_host() == "127.0.0.1"
+
+
+class TestPostgresPasswordHasNoDefault:
+    """A guessable built-in password is the one a misconfigured server accepts."""
+
+    def _postgres(self, monkeypatch, **env):
+        for name in ("POSTGRES_PASSWORD", "DATABASE_URI", "SYNC_DATABASE_URI"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        return Settings(DATABASE_TYPE="postgres")
+
+    def test_an_unset_password_is_left_out_of_both_urls(self, monkeypatch):
+        from sqlalchemy.engine import make_url
+
+        settings = self._postgres(monkeypatch)
+        assert settings.POSTGRES_PASSWORD is None
+        for uri in (settings.DATABASE_URI, settings.SYNC_DATABASE_URI):
+            assert uri == "postgresql+asyncpg://postgres@localhost:5432/kasal"
+            # no password in the URL, so asyncpg falls back to ~/.pgpass
+            assert make_url(uri).password is None
+
+    def test_a_password_from_the_environment_is_used(self, monkeypatch):
+        settings = self._postgres(monkeypatch, POSTGRES_PASSWORD="s3cret")
+        assert settings.DATABASE_URI == (
+            "postgresql+asyncpg://postgres:s3cret@localhost:5432/kasal"
+        )
+        assert settings.SYNC_DATABASE_URI == settings.DATABASE_URI

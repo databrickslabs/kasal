@@ -125,7 +125,7 @@ class ChatFastPathMixin(CrewGenerationBase):
         logger.info(f"PROGRESSIVE [{generation_id}]: chat fast-path complete")
 
         try:
-            from src.services.otel_tracing.mlflow_parent_setup import (
+            from src.services.mlflow.mlflow_parent_setup import (
                 set_root_span_outputs,
             )
 

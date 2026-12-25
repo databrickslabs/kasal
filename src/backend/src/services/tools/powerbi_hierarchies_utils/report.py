@@ -129,10 +129,10 @@ def _hierarchy_lines(hier: Hierarchy) -> list[str]:
         lines.append(f"- **Description**: {hier['description']}")
     lines.append("")
     lines.append("**Level Details:**")
-    for level in hier["levels"]:
-        lines.append(
-            f"  {level['ordinal']}. **{level['name']}** → Column: `{level['column']}`"
-        )
+    lines.extend(
+        f"  {level['ordinal']}. **{level['name']}** → Column: `{level['column']}`"
+        for level in hier["levels"]
+    )
     lines.append("")
     return lines
 

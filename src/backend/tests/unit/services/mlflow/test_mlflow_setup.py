@@ -1,5 +1,5 @@
 """
-Comprehensive unit tests for services/otel_tracing/mlflow_setup.py
+Comprehensive unit tests for services/mlflow/mlflow_setup.py
 """
 
 import asyncio

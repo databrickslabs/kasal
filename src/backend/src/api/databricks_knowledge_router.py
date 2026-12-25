@@ -60,7 +60,7 @@ async def upload_knowledge_file(
         DatabricksKnowledgeService, Depends(get_databricks_knowledge_service)
     ],
     group_context: GroupContextDep,
-    file: UploadFile = File(...),
+    file: Annotated[UploadFile, File()],
     volume_config: str = Form("{}"),
     agent_ids: str = Form("[]"),  # JSON array of agent IDs
 ) -> Dict[str, Any]:

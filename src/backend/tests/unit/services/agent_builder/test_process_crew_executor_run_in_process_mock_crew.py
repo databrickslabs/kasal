@@ -79,15 +79,15 @@ def _crew_execution_context(
         ),
         patch("src.core.events.event_bus", mock_event_bus),
         patch(
-            "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace",
+            "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace",
             side_effect=mock_execute_with_mlflow_trace,
         ),
         patch(
-            "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+            "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
             new_callable=AsyncMock,
         ),
         patch(
-            "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+            "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
             new_callable=AsyncMock,
             return_value=mock_mlflow_result,
         ),
@@ -427,15 +427,15 @@ class TestRunCrewInProcessWithMockCrew:
             ),
             patch("src.core.events.event_bus", mock_event_bus),
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace",
                 return_value=mock_result,
             ),
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 new_callable=AsyncMock,
             ),
             patch(
-                "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+                "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
                 new_callable=AsyncMock,
                 return_value=MagicMock(tracer_provider=None),
             ),

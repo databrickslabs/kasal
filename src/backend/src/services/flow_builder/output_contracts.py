@@ -95,7 +95,8 @@ def compile_groups(groups: list[RouteConditionGroup], schema: dict[str, Any]) ->
             if len(names) != len(set(names)):
                 raise ValueError("Duplicate comparisons on the same item field")
             arguments = ", ".join(
-                f"{name}={term.value!r}" for name, term in zip(names, group.terms)
+                f"{name}={term.value!r}"
+                for name, term in zip(names, group.terms, strict=True)
             )
             expression = f"where({group.subject!r}, {arguments})"  # Python expression run by safe_eval, not SQL — nosemgrep: tmp.databricks.sql-injection.fstring-where
         else:

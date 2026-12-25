@@ -478,7 +478,7 @@ def run_flow_in_process(
                     db_config = await databricks_service.get_databricks_config()
 
                 if db_config:
-                    from src.services.otel_tracing.mlflow_setup import (
+                    from src.services.mlflow.mlflow_setup import (
                         configure_mlflow_in_subprocess,
                     )
 
@@ -558,7 +558,7 @@ def run_flow_in_process(
                     # lifecycle events to the Kasal bus (and therefore to the
                     # checkpoint recorder and the trace).
                     from src.services.execution.harnesses import active_harness
-                    from src.services.otel_tracing.mlflow_setup import (
+                    from src.services.mlflow.mlflow_setup import (
                         execute_with_mlflow_trace_async,
                         post_execution_mlflow_cleanup,
                     )
@@ -710,7 +710,7 @@ def run_flow_in_process(
                     _event_bus.flush(timeout=10.0)
                 # Flush MLflow on error too
                 try:
-                    from src.services.otel_tracing.mlflow_setup import (
+                    from src.services.mlflow.mlflow_setup import (
                         post_execution_mlflow_cleanup,
                     )
 

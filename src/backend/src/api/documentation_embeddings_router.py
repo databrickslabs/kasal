@@ -90,7 +90,9 @@ async def create_documentation_embedding(
 async def search_documentation_embeddings(
     service: DocumentationEmbeddingServiceDep,
     group_context: GroupContextDep,
-    query_embedding: List[float] = Query(..., description="Query embedding vector"),
+    query_embedding: Annotated[
+        List[float], Query(description="Query embedding vector")
+    ],
     limit: int = Query(5, ge=1, le=20, description="Maximum number of results"),
 ) -> List[DocumentationEmbeddingModel]:
     """Search for similar documentation embeddings."""

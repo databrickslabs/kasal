@@ -133,7 +133,7 @@ def set_root_span_outputs(span: Any, result: Any) -> None:
         out = result
         if hasattr(result, "model_dump") and callable(result.model_dump):
             out = result.model_dump()
-        elif hasattr(result, "dict") and callable(getattr(result, "dict")):
+        elif hasattr(result, "dict") and callable(result.dict):
             try:
                 out = result.dict()
             except Exception:

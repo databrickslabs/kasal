@@ -201,9 +201,7 @@ class Flow(Generic[T]):
             trigger = self._listeners.get(method)
             if not trigger:
                 continue
-            for name in trigger["methods"]:
-                if name in known:
-                    stack.append(name)
+            stack.extend(name for name in trigger["methods"] if name in known)
         # A start method is how the graph begins; if none survived the walk the
         # targets are unreachable and narrowing would run nothing at all.
         if not required & set(self._start_methods):
@@ -570,8 +568,7 @@ class Flow(Generic[T]):
     def plot(self, filename: str = "flow_plot") -> str:
         """Write a plain-text outline of the flow graph; returns the path."""
         lines = [f"Flow: {type(self).__name__}"]
-        for name in self._start_methods:
-            lines.append(f"  start: {name}")
+        lines.extend(f"  start: {name}" for name in self._start_methods)
         for listener, trigger in self._listeners.items():
             kind = "router" if listener in self._routers else "listen"
             joiner = " and " if trigger["type"] == _AND else " or "

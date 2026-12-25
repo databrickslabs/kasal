@@ -6,7 +6,7 @@ from enum import Enum
 from typing import Any, Dict, Optional, Union
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class FlowExecutionStatus(str, Enum):
@@ -18,28 +18,6 @@ class FlowExecutionStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     WAITING_FOR_APPROVAL = "waiting_for_approval"  # HITL gate pause
-
-
-class FlowExecutionBase(BaseModel):
-    """Base model for flow execution data"""
-
-    flow_id: Optional[Union[UUID, str]] = None  # Optional for ad-hoc executions
-    job_id: str
-    status: FlowExecutionStatus = FlowExecutionStatus.PENDING
-    config: Optional[Dict[str, Any]] = Field(default_factory=dict)
-    run_name: Optional[str] = None  # Descriptive name for the execution
-    group_id: Optional[str] = None  # Multi-tenant isolation
-
-
-class FlowNodeExecutionBase(BaseModel):
-    """Base model for flow node execution data"""
-
-    flow_execution_id: int
-    node_id: str
-    status: FlowExecutionStatus = FlowExecutionStatus.PENDING
-    agent_id: Optional[int] = None
-    task_id: Optional[int] = None
-    group_id: Optional[str] = None  # Multi-tenant isolation
 
 
 class FlowExecutionRequest(BaseModel):

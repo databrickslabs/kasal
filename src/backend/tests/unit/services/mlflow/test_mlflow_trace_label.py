@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.services.otel_tracing import mlflow_setup
+from src.services.mlflow import mlflow_setup
 
 
 def _ready_result():

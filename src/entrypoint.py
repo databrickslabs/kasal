@@ -98,6 +98,20 @@ def _async_postgres_url(url: str) -> str:
     return url
 
 
+def _postgres_url_from(environ) -> str:
+    """The URL ``Settings`` would build from ``POSTGRES_*``, with its defaults.
+
+    The password is in the URL only when ``POSTGRES_PASSWORD`` is set; without
+    it asyncpg reads ``~/.pgpass``. There is no built-in password.
+    """
+    user = environ.get("POSTGRES_USER") or "postgres"
+    password = environ.get("POSTGRES_PASSWORD")
+    login = f"{user}:{password}" if password else user
+    host = environ.get("POSTGRES_SERVER") or "localhost"
+    port = environ.get("POSTGRES_PORT") or "5432"
+    return f"postgresql://{login}@{host}:{port}/{environ.get('POSTGRES_DB') or 'kasal'}"
+
+
 def _database_environment(
     db_type: str, db_url: "str | None", project_root: Path, environ=os.environ
 ) -> "dict[str, str]":
@@ -109,14 +123,7 @@ def _database_environment(
     sent its children down the SQLite code paths.
     """
     if db_type == "postgres":
-        if db_url:
-            url = db_url
-        else:
-            # Local-dev default (postgres/postgres on localhost), assembled so
-            # secret scanners don't flag a literal credential-bearing DSN.
-            default_user = default_password = "postgres"  # fmt: skip  # local-dev default, localhost only — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-            url = f"postgresql://{default_user}:{default_password}@localhost:5432/kasal"
-        url = _async_postgres_url(url)
+        url = _async_postgres_url(db_url or _postgres_url_from(environ))
         return {
             "DATABASE_TYPE": "postgres",
             "DATABASE_URL": url,
@@ -517,7 +524,10 @@ def run_app():
     # Set database configuration: exported, so the crew/flow subprocesses (and
     # a --reload worker) agree with this process.
     if args.db_type == "postgres" and not args.db_url:
-        logger.warning("No database URL provided for PostgreSQL. Using default.")
+        logger.warning(
+            "No --db-url for PostgreSQL: connecting with the POSTGRES_* settings "
+            "(postgres@localhost:5432/kasal unless set)"
+        )
     database = _database_environment(args.db_type, args.db_url, project_root)
     _apply_environment(database)
     if args.db_type == "postgres":

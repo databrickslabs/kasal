@@ -405,12 +405,8 @@ class LakebaseMigrationService(BaseService):
         Returns:
             Sorted list of table names
         """
-        sorted_tables = []
-
         # Add tables in dependency order
-        for table in self.dependency_order:
-            if table in tables:
-                sorted_tables.append(table)
+        sorted_tables = [table for table in self.dependency_order if table in tables]
 
         # Add any remaining tables not in dependency list
         for table in tables:

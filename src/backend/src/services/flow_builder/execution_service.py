@@ -95,7 +95,7 @@ class FlowExecutionService:
                 flow_id = uuid.UUID(flow_id)
             except ValueError as e:
                 logger.error(f"Invalid UUID format for flow_id: {flow_id}")
-                raise ValueError(f"Invalid UUID format: {str(e)}")
+                raise ValueError(f"Invalid UUID format: {str(e)}") from e
 
         # Check the caller's scope before any inference or record mutation.
         execution = await self.get_owned_existing_execution(job_id, group_id)

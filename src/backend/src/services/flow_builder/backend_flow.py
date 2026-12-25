@@ -131,9 +131,9 @@ class BackendFlow:
         else:
             try:
                 self._flow_id = uuid.UUID(flow_id)
-            except (ValueError, AttributeError, TypeError):
+            except (ValueError, AttributeError, TypeError) as exc:
                 logger.error(f"Invalid flow_id format: {flow_id}")
-                raise ValueError(f"Invalid flow_id format: {flow_id}")
+                raise ValueError(f"Invalid flow_id format: {flow_id}") from exc
 
         self._flow_data: Optional[Dict[str, Any]] = None
         # Set when a turn was answered from state and no crew ran.
@@ -298,7 +298,7 @@ class BackendFlow:
 
         except Exception as e:
             logger.error(f"Error creating flow: {e}", exc_info=True)
-            raise ValueError(f"Failed to create flow: {str(e)}")
+            raise ValueError(f"Failed to create flow: {str(e)}") from e
 
     def _init_callbacks(self) -> None:
         """
@@ -521,7 +521,7 @@ class BackendFlow:
             # which crew this turn selected; reading it from state gave it the
             # last turn's answer, so it protected the wrong crew and re-ran the
             # material it should have reused.
-            setattr(engine_flow, "_kasal_selected_outcome", outcome)
+            engine_flow._kasal_selected_outcome = outcome
             # And into state through the INPUTS, which kickoff merges AFTER the
             # restore — so the `last_outcome` channel a condition or the next
             # turn reads is finally this turn's choice rather than the last

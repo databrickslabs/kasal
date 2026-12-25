@@ -8,7 +8,7 @@ Provides SSE endpoints for:
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Mapping, Optional
+from typing import Annotated, Any, Dict, Mapping, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -144,7 +144,7 @@ async def stream_execution_updates(
     job_id: str,
     group_context: GroupContextDep,
     session: SessionDep,
-    window: _StreamWindow = Depends(_job_stream_window),
+    window: Annotated[_StreamWindow, Depends(_job_stream_window)],
 ) -> StreamingResponse:
     """
     Stream real-time updates for a specific execution via Server-Sent Events.
@@ -198,7 +198,7 @@ async def stream_execution_updates(
 async def stream_all_executions(
     request: Request,
     group_context: GroupContextDep,
-    window: _StreamWindow = Depends(_all_stream_window),
+    window: Annotated[_StreamWindow, Depends(_all_stream_window)],
 ) -> StreamingResponse:
     """
     Stream updates for all executions in the user's groups.
@@ -239,7 +239,7 @@ async def stream_generation_updates(
     request: Request,
     generation_id: str,
     group_context: GroupContextDep,
-    window: _StreamWindow = Depends(_generation_stream_window),
+    window: Annotated[_StreamWindow, Depends(_generation_stream_window)],
 ) -> StreamingResponse:
     """
     Stream real-time updates for a progressive crew generation via SSE.

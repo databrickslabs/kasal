@@ -87,7 +87,7 @@ class AgentGenerationService:
         generation, task generation and crew execution)."""
         from contextlib import nullcontext
 
-        from src.services.otel_tracing.mlflow_parent_setup import (
+        from src.services.mlflow.mlflow_parent_setup import (
             configure_parent_mlflow_tracing,
             set_root_span_outputs,
         )

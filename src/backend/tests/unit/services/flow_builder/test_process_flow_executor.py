@@ -1008,13 +1008,13 @@ class TestRunFlowInProcessDeep:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -2514,19 +2514,19 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+                "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
                 mock_configure_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -2730,19 +2730,19 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+                "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
                 mock_configure_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -2862,13 +2862,13 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -2997,19 +2997,19 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+                "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
                 mock_configure_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -3125,13 +3125,13 @@ class TestDeepAsyncBranches:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -3291,13 +3291,13 @@ class TestAsyncCleanupException:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -3424,13 +3424,13 @@ class TestAsyncCleanupException:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )
@@ -3573,13 +3573,13 @@ class TestStdoutCaptureLoggerFails:
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.execute_with_mlflow_trace_async",
+                "src.services.mlflow.mlflow_setup.execute_with_mlflow_trace_async",
                 mock_exec_mlflow,
             )
         )
         all_patches.append(
             patch(
-                "src.services.otel_tracing.mlflow_setup.post_execution_mlflow_cleanup",
+                "src.services.mlflow.mlflow_setup.post_execution_mlflow_cleanup",
                 mock_post_cleanup,
             )
         )

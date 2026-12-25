@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.tool import Tool
 from src.repositories.base_repository import BaseRepository
+from src.utils.sql_in_list import in_values
 
 #: Ids below this are reserved for the tools ``seeds/tools.py`` ships, which it
 #: writes with explicit ids. Every other row (a workspace's copy, credentials
@@ -40,15 +41,12 @@ class ToolRepository(BaseRepository[Tool]):
         return await super().create(obj_in)
 
     async def find_by_ids(self, tool_ids: List[int]) -> List[Tool]:
-        """Resolve an execution's already-selected catalogue IDs in batches."""
+        """Resolve an execution's already-selected catalogue IDs, in one query."""
         ids = list(dict.fromkeys(tool_ids))
-        tools: List[Tool] = []
-        for start in range(0, len(ids), 500):
-            result = await self.session.execute(
-                select(self.model).where(self.model.id.in_(ids[start : start + 500]))
-            )
-            tools.extend(result.scalars().all())
-        return tools
+        result = await self.session.execute(
+            select(self.model).where(in_values(self.model.id, ids))
+        )
+        return list(result.scalars().all())
 
     async def find_by_title(
         self, title: str, group_id: Optional[str] = None

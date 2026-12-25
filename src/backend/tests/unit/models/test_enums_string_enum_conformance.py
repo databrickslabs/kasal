@@ -10,7 +10,6 @@ from src.models.enums import (
     GroupStatus,
     GroupUserRole,
     GroupUserStatus,
-    IdentityProviderType,
     UserRole,
     UserStatus,
 )
@@ -159,37 +158,6 @@ class TestGroupUserStatus:
         assert GroupUserStatus.SUSPENDED == "suspended"
 
 
-class TestIdentityProviderType:
-    """Test IdentityProviderType enum."""
-
-    def test_identity_provider_type_values(self):
-        """Test IdentityProviderType enum values."""
-        assert IdentityProviderType.LOCAL == "local"
-        assert IdentityProviderType.OAUTH == "oauth"
-        assert IdentityProviderType.OIDC == "oidc"
-        assert IdentityProviderType.SAML == "saml"
-        assert IdentityProviderType.CUSTOM == "custom"
-
-    def test_identity_provider_type_inheritance(self):
-        """Test IdentityProviderType inherits from str and Enum."""
-        assert issubclass(IdentityProviderType, str)
-        assert issubclass(IdentityProviderType, Enum)
-
-    def test_identity_provider_type_all_members(self):
-        """Test IdentityProviderType has expected members."""
-        expected_members = {"LOCAL", "OAUTH", "OIDC", "SAML", "CUSTOM"}
-        actual_members = set(IdentityProviderType.__members__.keys())
-        assert actual_members == expected_members
-
-    def test_identity_provider_type_string_comparison(self):
-        """Test IdentityProviderType can be compared with strings."""
-        assert IdentityProviderType.LOCAL == "local"
-        assert IdentityProviderType.OAUTH == "oauth"
-        assert IdentityProviderType.OIDC == "oidc"
-        assert IdentityProviderType.SAML == "saml"
-        assert IdentityProviderType.CUSTOM == "custom"
-
-
 class TestEnumInteroperability:
     """Test enum interoperability and edge cases."""
 
@@ -203,22 +171,10 @@ class TestEnumInteroperability:
         assert len(statuses) == 3
         assert UserStatus.ACTIVE in statuses
 
-    def test_enum_serialization(self):
-        """Test enum serialization to string."""
-        assert UserRole.ADMIN.value == "admin"
-        assert GroupStatus.ACTIVE.value == "active"
-        assert IdentityProviderType.OAUTH.value == "oauth"
-
     def test_enum_representation(self):
         """Test enum representation."""
         assert repr(UserRole.ADMIN) == "<UserRole.ADMIN: 'admin'>"
         assert repr(GroupStatus.ACTIVE) == "<GroupStatus.ACTIVE: 'active'>"
-
-    def test_enum_membership_testing(self):
-        """Test enum membership testing."""
-        assert "admin" in [role.value for role in UserRole]
-        assert "active" in [status.value for status in GroupStatus]
-        assert "oauth" in [provider.value for provider in IdentityProviderType]
 
     def test_enum_case_sensitivity(self):
         """Test enum case sensitivity."""

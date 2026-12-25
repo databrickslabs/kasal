@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.services.otel_tracing.mlflow_setup import configure_mlflow_in_subprocess
+from src.services.mlflow.mlflow_setup import configure_mlflow_in_subprocess
 
 
 def _db_config(enabled=True):

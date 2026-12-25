@@ -87,7 +87,6 @@ _BASELINE = {
     "services/guardrails/test_guardrail_events.py",
     "services/guardrails/test_guardrail_trace_integration.py",
     "services/memory/test_memory_optimization.py",
-    "services/mlflow/test_mlflow_trace_label.py",
     "test_chat_history_workflow.py",
     "test_execution_workflow.py",
     "test_global_exception_handlers.py",

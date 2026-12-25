@@ -73,7 +73,7 @@ def _run_with_prepare_false(crew_config):
         # Stub MLflow subprocess setup so it does no real work.
         stack.enter_context(
             patch(
-                "src.services.otel_tracing.mlflow_setup.configure_mlflow_in_subprocess",
+                "src.services.mlflow.mlflow_setup.configure_mlflow_in_subprocess",
                 new=AsyncMock(return_value=None),
             )
         )
