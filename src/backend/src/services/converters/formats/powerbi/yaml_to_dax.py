@@ -18,6 +18,12 @@ from ...common.transformers.formula import KBIDependencyResolver, KbiFormulaPars
 from ...common.transformers.uom import UnitOfMeasureConverter
 
 # Common translators and transformers
+from ...common.translators.filter_literals import (
+    SQL_LITERAL,
+    dax_from_sql_literal,
+    outside_literals,
+    sql_literals_to_dax,
+)
 from ...common.translators.filters import FilterResolver
 from ...common.translators.formula import FormulaTranslator
 
@@ -139,22 +145,26 @@ class DAXGenerator:
 
         result = filter_condition.strip()
 
+        # A value list: literals (a ) or a doubled quote inside one is text) or
+        # anything that is neither a quote nor the closing parenthesis.
+        values_list = rf"((?:{SQL_LITERAL.pattern}|[^)'])+)"
+
         # Step 1: Fix NOT IN patterns
-        not_in_pattern = r"(\w+)\s+NOT\s+IN\s*\(([^)]+)\)"
+        not_in_pattern = rf"(\w+)\s+NOT\s+IN\s*\({values_list}\)"
 
         def fix_not_in(match: re.Match[str]) -> str:
             column = match.group(1)
-            values = match.group(2).replace("'", '"')
+            values = sql_literals_to_dax(match.group(2))
             return f"NOT {table_name}[{column}] IN {{{values}}}"
 
         result = re.sub(not_in_pattern, fix_not_in, result)
 
         # Step 2: Fix regular IN patterns
-        in_pattern = r"(\w+)\s+IN\s*\(([^)]+)\)"
+        in_pattern = rf"(\w+)\s+IN\s*\({values_list}\)"
 
         def fix_in(match: re.Match[str]) -> str:
             column = match.group(1)
-            values = match.group(2).replace("'", '"')
+            values = sql_literals_to_dax(match.group(2))
             return f"{table_name}[{column}] IN {{{values}}}"
 
         result = re.sub(in_pattern, fix_in, result)
@@ -171,12 +181,11 @@ class DAXGenerator:
         result = re.sub(between_pattern, fix_between, result)
 
         # Step 4: Fix simple equality patterns
-        equality_pattern = r"(\w+)\s*=\s*'([^']+)'"
+        equality_pattern = r"(\w+)\s*=\s*('(?:[^']|'')+')"
 
         def fix_equality(match: re.Match[str]) -> str:
             column = match.group(1)
-            value = match.group(2)
-            return f'{table_name}[{column}] = "{value}"'
+            return f"{table_name}[{column}] = {dax_from_sql_literal(match.group(2))}"
 
         result = re.sub(equality_pattern, fix_equality, result)
 
@@ -200,15 +209,13 @@ class DAXGenerator:
 
         result = re.sub(equality_pattern_number, fix_equality_number, result)
 
-        # Step 7: Convert SQL operators to DAX operators
-        result = result.replace(" AND ", " && ")
-        result = result.replace(" OR ", " || ")
+        # Steps 7 and 8: SQL operators and NULL become their DAX forms, outside
+        # string literals only ("R AND D" and "NULL" as values stay text).
+        def to_dax_words(text: str) -> str:
+            text = text.replace(" AND ", " && ").replace(" OR ", " || ")
+            return re.sub(r"\bNULL\b", "BLANK()", text)
 
-        # Step 8: Convert NULL to BLANK() for DAX compatibility
-        # Handle various NULL comparison patterns
-        result = re.sub(r"\bNULL\b", "BLANK()", result)
-
-        return result
+        return outside_literals(result, to_dax_words)
 
     def _add_filters_to_dax(
         self,

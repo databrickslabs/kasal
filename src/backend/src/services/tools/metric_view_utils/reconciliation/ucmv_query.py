@@ -45,8 +45,8 @@ def _quote_sql_string(value: object) -> str:
 
     The values come from Power BI data or a mapping, so they are escaped the way
     every other generated literal is (backslashes first, then quotes; see
-    ``_sql_str_literal``) — doubling quotes alone lets a value ending in ``\``
-    turn its closing quote into ``\'`` and free the next value.
+    ``_sql_str_literal``) — doubling quotes alone lets a value ending in a
+    backslash escape its own closing quote and free the next value.
     """
     return _sql_str_literal(value)
 

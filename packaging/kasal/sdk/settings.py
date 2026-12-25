@@ -26,6 +26,8 @@ import yaml
 SETTINGS_VERSION = 1
 DEFAULT_TIMEOUT_MINUTES = 120
 #: The server's per-run ceiling (``schemas/run_timeout.MAX_RUN_TIMEOUT_SECONDS``).
+#: The SDK cannot import the server; tests/unit/schemas/test_run_timeout_sdk_ceiling.py
+#: fails when the two differ.
 MAX_TIMEOUT_MINUTES = 720
 AUTH_MODES = ("profile", "env")
 

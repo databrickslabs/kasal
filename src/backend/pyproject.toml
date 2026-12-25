@@ -158,9 +158,23 @@ dev = [
 # a wheel. The app runs from source via PYTHONPATH (see app.yaml), and the deployed
 # bundle root has no matching package layout, so `uv sync` must not try to build it.
 package = false
-# No override-dependencies: crewai 1.15.54 declares mcp>=1.30,<2 and crewai-cli
-# uv>=0.13.4 itself, so the security floors (mcp 1.30.0 for CVE-2026-59951, uv
-# 0.13.4 for PYSEC-2026-4321) resolve from the wheel's own requirements.
+# The platforms Kasal runs and is developed on. Resolving for these only keeps a
+# package that is never installed (the override below) out of uv.lock.
+environments = [
+    "sys_platform == 'linux'",
+    "sys_platform == 'darwin'",
+    "sys_platform == 'win32'",
+]
+# matplotlib is never installed: only the full mlflow package requires it, for
+# log_figure and plots Kasal does not call (mlflow imports it for type checking
+# only). It is the sole route to pillow, which has an advisory with no fixed
+# release (CVE-2026-137940). Keeping the full mlflow package matters: it shares
+# its files with mlflow-skinny, so removing it from an installed environment
+# deletes modules mlflow-skinny still needs.
+# The security floors (mcp 1.30.0 for CVE-2026-59951, uv 0.13.4 for
+# PYSEC-2026-4321) need no override: crewai 1.15.54 declares mcp>=1.30,<2 and
+# crewai-cli uv>=0.13.4 itself.
+override-dependencies = ["matplotlib; sys_platform == 'never'"]
 
 [build-system]
 requires = ["hatchling"]

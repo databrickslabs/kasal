@@ -2,6 +2,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ...base.models import KPI, KPIDefinition, QueryFilter
+from .filter_literals import dax_string, sql_string
 
 
 class FilterResolver:
@@ -44,15 +45,15 @@ class FilterResolver:
             if var_name in variables:
                 value = variables[var_name]
                 if isinstance(value, str):
-                    # Check if the value is already quoted in the original filter
+                    # A quote inside the value is doubled, so it cannot end the
+                    # literal (the filter's own quotes, when it already has them).
                     if f"'$var_{var_name}'" in filter_text:
-                        return value  # Don't add extra quotes
-                    else:
-                        return f"'{value}'"
+                        return sql_string(value)[1:-1]
+                    return sql_string(value)
                 elif isinstance(value, list):
                     # Format as IN clause
                     formatted_values = [
-                        f"'{v}'" if isinstance(v, str) else str(v) for v in value
+                        sql_string(v) if isinstance(v, str) else str(v) for v in value
                     ]
                     return f"({', '.join(formatted_values)})"
                 else:
@@ -124,27 +125,22 @@ class FilterResolver:
         """Format a single filter condition for DAX."""
         # Clean field name - remove bic_ prefix and handle special characters
         clean_field = field.replace("bic_", "").replace("_", " ").title()
+        # DAX doubles a quote in a table name and a ] in a column name.
+        ref = (
+            "'" + clean_field.replace("'", "''") + "'[" + field.replace("]", "]]") + "]"
+        )
 
         if operator.upper() == "IN":
             if isinstance(value, list):
                 formatted_values = [
-                    f'"{v}"' if isinstance(v, str) else str(v) for v in value
+                    dax_string(v) if isinstance(v, str) else str(v) for v in value
                 ]
-                return f"'{clean_field}'[{field}] IN {{{', '.join(formatted_values)}}}"
+                return f"{ref} IN {{{', '.join(formatted_values)}}}"
             else:
-                return f"'{clean_field}'[{field}] IN {value}"
-        elif operator == "=":
-            if isinstance(value, str):
-                return f"'{clean_field}'[{field}] = \"{value}\""
-            else:
-                return f"'{clean_field}'[{field}] = {value}"
-        elif operator == "!=":
-            if isinstance(value, str):
-                return f"'{clean_field}'[{field}] <> \"{value}\""
-            else:
-                return f"'{clean_field}'[{field}] <> {value}"
-        elif operator in [">", "<", ">=", "<="]:
-            return f"'{clean_field}'[{field}] {operator} {value}"
+                return f"{ref} IN {value}"
+        elif operator in ("=", "!="):
+            dax_operator = "=" if operator == "=" else "<>"
+            text = dax_string(value) if isinstance(value, str) else value
+            return f"{ref} {dax_operator} {text}"
         else:
-            # Default case
-            return f"'{clean_field}'[{field}] {operator} {value}"
+            return f"{ref} {operator} {value}"
