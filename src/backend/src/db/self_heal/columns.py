@@ -19,11 +19,11 @@ logger = logging.getLogger(__name__)
 #: (column, DDL after the name on SQLite, DDL after the name on PostgreSQL).
 #: The DDL is the type plus any DEFAULT — nullable and default-free unless it
 #: says otherwise, so every ALTER is safe on a populated table.
-ColumnSpec = tuple[str, str, str]
+ColumnDDL = tuple[str, str, str]
 
 
 async def ensure_columns(
-    conn: AsyncConnection, table: str, columns: list[ColumnSpec]
+    conn: AsyncConnection, table: str, columns: list[ColumnDDL]
 ) -> None:
     """Add whichever of ``columns`` ``table`` is missing. A no-op on a table that
     does not exist yet — ``create_all`` or the table step owns creation.

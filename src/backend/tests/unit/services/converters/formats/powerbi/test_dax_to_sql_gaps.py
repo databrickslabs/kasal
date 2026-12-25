@@ -110,16 +110,19 @@ class TestToolOutputShowsGaps:
         from src.services.tools.measure_conversion_pipeline_tool import (
             MeasureConversionPipelineTool,
         )
+        from src.services.tools.measure_conversion_utils import ConversionSummary
 
         definition = _definition()
         output = ConversionPipeline()._format_transpiled_sql(definition, {})
         text = MeasureConversionPipelineTool()._format_output(
-            output=output,
-            inbound_connector="powerbi",
-            outbound_format="sql",
-            measure_count=2,
-            source_id="model",
-            gaps=translation_gaps(definition),
+            output,
+            ConversionSummary(
+                inbound_connector="powerbi",
+                outbound_format="sql",
+                measure_count=2,
+                source_id="model",
+                gaps=translation_gaps(definition),
+            ),
         )
         assert "Partial conversion" in text
         assert "1 of 2 measures" in text

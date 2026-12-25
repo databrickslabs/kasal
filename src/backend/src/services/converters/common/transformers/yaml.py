@@ -16,10 +16,11 @@ class YAMLKPIParser:
         if not path.exists():
             raise FileNotFoundError(f"YAML file not found: {file_path}")
 
-        with open(path, "r", encoding="utf-8") as file:
-            data = yaml.safe_load(file)
+        return self.parse_content(path.read_text(encoding="utf-8"))
 
-        return self._parse_yaml_data(data)
+    def parse_content(self, content: str) -> KPIDefinition:
+        """Parse KPI definitions from YAML text, without touching the disk."""
+        return self._parse_yaml_data(yaml.safe_load(content))
 
     def parse_directory(self, directory_path: Union[str, Path]) -> List[KPIDefinition]:
         """Parse all YAML files in a directory."""

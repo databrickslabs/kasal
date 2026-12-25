@@ -2,7 +2,7 @@
 
 from typing import Any, Sequence
 
-from src.services.decisions.policies import select
+from src.services.decisions.policies import select_candidate
 
 
 async def routing_candidates(
@@ -11,7 +11,7 @@ async def routing_candidates(
     turns: Sequence[Any],
     group_id: str | None = None,
 ) -> list[Any]:
-    choice = await select(
+    choice = await select_candidate(
         "workflow_dispatch",
         {
             "message": message,
@@ -32,7 +32,7 @@ async def follow_up_target(
     message: str, turns: Sequence[Any], group_id: str | None = None
 ) -> list[int] | None:
     answers = [t for t in turns if t.role == "assistant"]
-    choice = await select(
+    choice = await select_candidate(
         "follow_up_target",
         {
             "message": message,

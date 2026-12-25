@@ -153,12 +153,10 @@ describe('ChatWorkspace — /refine', () => {
     expect(h.createExecution).toHaveBeenCalled();
     // The editor agent is pinned to the selected model (avoids the gpt-4o default
     // that fails with no OpenAI key); the crew-level model arg is set too.
-    const [agents, tasks, model, , inputs] = mockedBuildGenerated.mock.calls.at(-1) as [
+    const [agents, tasks, { model, inputs }] = mockedBuildGenerated.mock.calls.at(-1) as [
       Array<{ llm?: string; memory?: boolean; allow_delegation?: boolean }>,
       Array<{ description: string }>,
-      string | undefined,
-      unknown,
-      Record<string, string> | undefined,
+      { model?: string; inputs?: Record<string, string> },
     ];
     expect(model).toBe('m1');
     expect(agents[0].llm).toBe('m1');

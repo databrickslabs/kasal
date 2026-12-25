@@ -36,7 +36,7 @@ function answer(extra: Partial<DispatchResult> = {}): DispatchResult {
 describe('useDispatcher and Auto', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
     useSessionStore.setState({ addMessageToTargetSession: vi.fn(() => 'trace-id') } as never);
   });
 

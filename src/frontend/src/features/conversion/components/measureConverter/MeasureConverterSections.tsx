@@ -66,15 +66,6 @@ const YamlSourceFields: React.FC<ConfigFieldsProps> = ({ config, update }) => (
         helperText="Paste YAML KPI definition content here"
       />
     </Grid>
-    <Grid item xs={12}>
-      <TextField
-        fullWidth
-        label="YAML File Path (Alternative)"
-        value={config.yaml_file_path || ''}
-        onChange={(e) => update({ yaml_file_path: e.target.value })}
-        helperText="Or provide path to YAML file"
-      />
-    </Grid>
   </Grid>
 );
 

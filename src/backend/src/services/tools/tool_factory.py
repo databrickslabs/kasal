@@ -671,19 +671,13 @@ class ToolFactory:
                                         resolved_value = resolved_value.replace(
                                             f"{{{placeholder}}}", replacement
                                         )
-                                        # Log resolution (mask sensitive values)
-                                        if (
-                                            "secret" in key.lower()
-                                            or "password" in key.lower()
-                                            or "token" in key.lower()
-                                        ):
-                                            logger.info(
-                                                f"[ToolFactory RESOLVE] {key}: {{{placeholder}}} → [REDACTED]"
-                                            )
-                                        else:
-                                            logger.info(
-                                                f"[ToolFactory RESOLVE] {key}: {{{placeholder}}} → {replacement}"
-                                            )
+                                        # The names only: a key-name check missed
+                                        # credentials such as api_key.
+                                        logger.info(
+                                            "[ToolFactory RESOLVE] %s: {%s}",
+                                            key,
+                                            placeholder,
+                                        )
                                         resolved_count += 1
                                 tool_config[key] = resolved_value
 

@@ -356,7 +356,7 @@ describe('Flow Builder conversation', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Message Kasal' }), { target: { value: 'Research and write' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await waitFor(() => expect(generated).toHaveBeenCalledWith(draft));
-    expect(FlowService.generateFlow).toHaveBeenCalledWith('Research and write', 'test-model', ['saved-a'], expect.any(AbortSignal), expect.any(Function), expect.any(String), [], []);
+    expect(FlowService.generateFlow).toHaveBeenCalledWith({ prompt: 'Research and write', model: 'test-model', currentCrewIds: ['saved-a'], signal: expect.any(AbortSignal), onStarted: expect.any(Function), sessionId: expect.any(String), mcpServers: [], tools: [] });
   });
 
   it('cancels generation when switching canvases and never applies the late result', async () => {
@@ -368,7 +368,7 @@ describe('Flow Builder conversation', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Message Kasal' }), { target: { value: 'Build a flow' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
     await waitFor(() => expect(finish).toBeDefined());
-    const signal = vi.mocked(FlowService.generateFlow).mock.lastCall?.[3];
+    const signal = vi.mocked(FlowService.generateFlow).mock.lastCall?.[0].signal;
     rerender(<WorkflowChat builderMode="flow" chatSessionId="second" onFlowGenerated={generated} />);
     expect(signal?.aborted).toBe(true);
     finish({ name: 'Late', nodes: [{ id: 'late' }], edges: [], message: 'Late', missing_capabilities: [] } as never);

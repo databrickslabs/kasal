@@ -53,6 +53,7 @@ import { useChatRunStream } from './useChatRunStream';
 import { useExecutionStore } from '../store/executionStore';
 import { useSessionStore } from '../../../app/sessions/sessionStore';
 import type { ChatMessage } from '../types/chat';
+import { addMessageToSession } from '../persistence/sessionApi';
 
 const settle = async () => {
   for (let i = 0; i < 10; i += 1) await act(async () => { await Promise.resolve(); });
@@ -193,5 +194,50 @@ describe('returning to a run that finished while nobody watched', () => {
 
     expect(net.getExecution).not.toHaveBeenCalled();
     expect(failures()).toHaveLength(1);
+  });
+});
+
+describe('poller events route by the job owner, not the live slot', () => {
+  const polledTool = (jobId: string) => ({
+    job_id: jobId,
+    event_type: 'search_run',
+    output: { tool_name: 'Search', input: { q: 'kasal' }, content: 'Three hits' },
+  });
+  const persistedTo = (sid: string) =>
+    vi.mocked(addMessageToSession).mock.calls
+      .filter(([target]) => target === sid)
+      .map(([, message]) => message as ChatMessage);
+
+  it("delivers a backgrounded run's trace and answer to its own session", async () => {
+    const { result } = mountOn('s-bg');
+    act(() => result.current.handleStartExecutionStream('job-bg', 's-bg'));
+    // The user moves on and starts another run, which takes the live slot.
+    act(() => useSessionStore.setState({ currentSessionId: 's-fg', messages: [] }));
+    act(() => result.current.handleStartExecutionStream('job-fg', 's-fg'));
+    await settle();
+    expect(useExecutionStore.getState().activeExecution?.jobId).toBe('job-fg');
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('traceUpdate', { detail: { jobId: 'job-bg', trace: polledTool('job-bg') } }));
+      window.dispatchEvent(new CustomEvent('jobCompleted', { detail: { jobId: 'job-bg', result: 'Background answer' } }));
+    });
+    await settle();
+
+    expect(persistedTo('s-bg').some((m) => m.resultType === 'trace')).toBe(true);
+    expect(persistedTo('s-bg').some((m) => m.content === 'Background answer')).toBe(true);
+    // Nothing of the backgrounded run lands in the session on screen.
+    expect(useSessionStore.getState().messages).toHaveLength(0);
+    expect(useExecutionStore.getState().activeExecution?.jobId).toBe('job-fg');
+  });
+
+  it('drops a polled completion for a job this workspace never tracked', async () => {
+    mountOn('s-untracked');
+    act(() => {
+      window.dispatchEvent(new CustomEvent('jobCompleted', { detail: { jobId: 'job-unknown', result: 'Stray' } }));
+    });
+    await settle();
+
+    expect(answersFor('job-unknown')).toHaveLength(0);
+    expect(persistedTo('s-untracked')).toHaveLength(0);
   });
 });

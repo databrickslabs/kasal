@@ -61,7 +61,6 @@ interface MeasureConversionConfig {
 
   // ===== YAML CONFIG (shown if inbound_connector === 'yaml') =====
   yaml_content?: string;
-  yaml_file_path?: string;
 
   // ===== OUTBOUND SELECTION =====
   outbound_format: 'dax' | 'sql' | 'uc_metrics' | 'yaml';
@@ -186,14 +185,6 @@ const MeasureConversionPipelineConfig: React.FC = () => {
             multiline
             rows={10}
             helperText="Paste YAML KPI definition content here"
-          />
-          <TextField
-            fullWidth
-            label="YAML File Path (Alternative)"
-            value={config.yaml_file_path || ''}
-            onChange={(e) => setConfig({...config, yaml_file_path: e.target.value})}
-            margin="normal"
-            helperText="Or provide path to YAML file"
           />
         </>
       )}
@@ -417,7 +408,7 @@ const toolConfig = {
 ### 2. Validation
 - Validate required fields based on selections:
   - Power BI: semantic_model_id, group_id, access_token required
-  - YAML: Either yaml_content OR yaml_file_path required
+  - YAML: yaml_content required (there is no file-path input; a server path would let the agent read any file the app can)
 - Show validation errors inline
 - Disable submit until all required fields are filled
 
@@ -483,7 +474,7 @@ The following legacy tools are still supported but deprecated:
 **Issue**: "Error: Missing required parameters"
 - **Solution**: Check that all required fields for selected inbound connector are filled
 - Power BI requires: semantic_model_id, group_id, access_token
-- YAML requires: yaml_content OR yaml_file_path
+- YAML requires: yaml_content
 
 **Issue**: "Error: Invalid outbound_format"
 - **Solution**: Ensure outbound_format is one of: dax, sql, uc_metrics, yaml

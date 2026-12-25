@@ -63,12 +63,15 @@ function useNodeGenerationHandlers(options: CrewGenerationOptions) {
   const { setMessages, onNodesGenerated, layoutManagerRef, inputRef } = options;
   const { setNodes, setEdges } = useWorkflowStore(useShallow(s => ({ setNodes: s.setNodes, setEdges: s.setEdges })));
   const generationModel = options.planRequest?.model || options.selectedModel;
+  const placement = { setNodes, onNodesGenerated, layoutManagerRef, inputRef };
   return {
     setNodes, setEdges, generationModel,
-    handleAgentGenerated: createAgentGenerationHandler(setNodes, setMessages, generationModel, onNodesGenerated, layoutManagerRef, inputRef),
-    handleTaskGenerated: createTaskGenerationHandler(setNodes, setEdges, setMessages, onNodesGenerated, layoutManagerRef, inputRef),
-    handleCrewGenerated: createCrewGenerationHandler(setNodes, setEdges, options.setLastExecutionJobId, options.setExecutingJobId,
-      generationModel, onNodesGenerated, layoutManagerRef, inputRef),
+    handleAgentGenerated: createAgentGenerationHandler({ ...placement, setMessages, selectedModel: generationModel }),
+    handleTaskGenerated: createTaskGenerationHandler({ ...placement, setEdges, setMessages }),
+    handleCrewGenerated: createCrewGenerationHandler({
+      ...placement, setEdges, selectedModel: generationModel,
+      setLastExecutionJobId: options.setLastExecutionJobId, setExecutingJobId: options.setExecutingJobId,
+    }),
   };
 }
 

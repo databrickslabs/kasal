@@ -51,10 +51,10 @@ describe('validateConversionConfig', () => {
     expect(validateConversionConfig({ ...oauthConfig, powerbi_access_token: 'p' }, NO_OAUTH)).toBeUndefined();
   });
 
-  it('requires YAML content or a file path', () => {
+  it('requires YAML content', () => {
     const yaml = { ...DEFAULT_MEASURE_CONVERSION_CONFIG, inbound_connector: 'yaml' as const };
-    expect(validateConversionConfig(yaml, NO_OAUTH)).toBe('YAML requires either content or file path');
-    expect(validateConversionConfig({ ...yaml, yaml_file_path: '/p' }, NO_OAUTH)).toBeUndefined();
+    expect(validateConversionConfig(yaml, NO_OAUTH)).toBe('YAML requires content');
+    expect(validateConversionConfig({ ...yaml, yaml_content: 'kpis: []' }, NO_OAUTH)).toBeUndefined();
   });
 });
 

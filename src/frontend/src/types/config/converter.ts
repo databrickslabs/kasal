@@ -261,7 +261,6 @@ export interface MeasureConversionConfig {
 
   // YAML Config
   yaml_content?: string;
-  yaml_file_path?: string;
 
   // Outbound Selection
   outbound_format: OutboundFormat;

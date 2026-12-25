@@ -4,16 +4,50 @@ Universal converter: Any source (Power BI, Tableau, YAML) → Any target (DAX, S
 """
 
 import logging
-from typing import Any, Dict, List, Literal, Optional, Type
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Tuple,
+    Type,
+)
 
 from pydantic import BaseModel, Field, PrivateAttr
 
 from src.services.converters.base.connectors import ConnectorType
 
 # Import converters
-from src.services.converters.pipeline import ConversionPipeline, OutboundFormat
-from src.services.tools.base import BaseTool, merge_tool_args
+from src.services.converters.pipeline import ConversionPipeline
+from src.services.tools.base import BaseTool, ToolArgs, merge_tool_args
+from src.services.tools.measure_conversion_utils import (
+    OUTBOUND_FORMATS,
+    ConversionSummary,
+    conversion_header,
+    describe_auth_method,
+    format_dax_measures,
+    is_placeholder,
+    outbound_params,
+    powerbi_auth_config,
+    powerbi_extract_params,
+    powerbi_inbound_params,
+    redact_credentials,
+    resolve_placeholders,
+    selection_error,
+    set_credentials,
+    untranslated_sql,
+)
 from src.utils.sensitive_data_utils import mask_sensitive_fields
+
+if TYPE_CHECKING:
+    from src.services.converters.base.models import KPIDefinition
+    from src.services.converters.formats.sql.models import (
+        SQLQuery,
+        SQLTranslationResult,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +109,6 @@ class MeasureConversionPipelineSchema(BaseModel):
     yaml_content: Optional[str] = Field(
         None,
         description="[YAML] YAML content as string (required if inbound_connector='yaml')",
-    )
-    yaml_file_path: Optional[str] = Field(
-        None, description="[YAML] Path to YAML file (alternative to yaml_content)"
     )
 
     # ===== OUTBOUND FORMAT SELECTION =====
@@ -225,7 +256,6 @@ class MeasureConversionPipelineTool(BaseTool):
             "powerbi_filter_pattern": kwargs.get("powerbi_filter_pattern"),
             # YAML params
             "yaml_content": kwargs.get("yaml_content"),
-            "yaml_file_path": kwargs.get("yaml_file_path"),
             # Outbound format
             "outbound_format": kwargs.get("outbound_format"),
             # SQL params
@@ -263,53 +293,16 @@ class MeasureConversionPipelineTool(BaseTool):
         self._pipeline = ConversionPipeline()
 
         logger.info(
-            f"[MeasureConversionPipelineTool.__init__] Instance {instance_id} initialized with config: {mask_sensitive_fields(default_config)}"
+            "[MeasureConversionPipelineTool.__init__] Instance %s initialized with config: %s",
+            instance_id,
+            mask_sensitive_fields(redact_credentials(default_config)),
         )
 
-    def _resolve_parameter(self, value: Any, execution_inputs: Dict[str, Any]) -> Any:
-        """
-        Resolve parameter placeholders in configuration values.
-
-        Supports dynamic parameter injection for external app integration:
-        - Static value: "powerbi" → returns "powerbi"
-        - Placeholder: "{dataset_id}" → resolves from execution_inputs["dataset_id"]
-        - Nested: "{source}_config" → resolves {source} from inputs
-
-        Args:
-            value: Configuration value (may contain {placeholders})
-            execution_inputs: Dictionary of execution input values
-
-        Returns:
-            Resolved value with placeholders replaced
-        """
-        if not isinstance(value, str):
-            return value
-
-        # Check if value contains placeholders in format {param_name}
-        import re
-
-        placeholders = re.findall(r"\{(\w+)\}", value)
-
-        if not placeholders:
-            return value  # No placeholders, return as-is
-
-        # Resolve each placeholder
-        resolved_value = value
-        for placeholder in placeholders:
-            if placeholder in execution_inputs:
-                replacement = str(execution_inputs[placeholder])
-                resolved_value = resolved_value.replace(
-                    f"{{{placeholder}}}", replacement
-                )
-                logger.info(
-                    f"[PARAM RESOLUTION] Resolved {{{placeholder}}} → {replacement}"
-                )
-            else:
-                logger.warning(
-                    f"[PARAM RESOLUTION] Placeholder {{{placeholder}}} not found in execution_inputs"
-                )
-
-        return resolved_value
+    def _resolve_parameter(
+        self, value: object, execution_inputs: Mapping[str, object]
+    ) -> object:
+        """``value`` with its ``{name}`` placeholders filled in."""
+        return resolve_placeholders(value, execution_inputs)
 
     def _run(self, **kwargs: Any) -> str:
         """
@@ -334,639 +327,440 @@ class MeasureConversionPipelineTool(BaseTool):
             logger.info("=" * 80)
 
             instance_id = getattr(self, "_instance_id", "UNKNOWN")
-            logger.info(f"[TOOL CALL] Instance {instance_id} - _run() called")
+            logger.info("[TOOL CALL] Instance %s - _run() called", instance_id)
             logger.info(
-                f"[TOOL CALL] Instance {instance_id} - Received kwargs: {list(kwargs.keys())}"
+                "[TOOL CALL] Instance %s - Received kwargs: %s",
+                instance_id,
+                list(kwargs.keys()),
             )
 
             # Extract execution_inputs if provided (for dynamic parameter resolution)
             execution_inputs = kwargs.pop("execution_inputs", {})
-            logger.info(
-                f"[TOOL CALL] Instance {instance_id} - Execution inputs: {list(execution_inputs.keys())}"
-            )
+            merged_kwargs = self._merge_arguments(kwargs, execution_inputs, instance_id)
 
-            logger.info(
-                f"[TOOL CALL] Instance {instance_id} - _default_config inbound_connector: {self._default_config.get('inbound_connector', 'NOT SET')}"
-            )
-            logger.info(
-                f"[TOOL CALL] Instance {instance_id} - _default_config powerbi_semantic_model_id: {self._default_config.get('powerbi_semantic_model_id', 'NOT SET')}"
-            )
-            logger.info(
-                f"[TOOL CALL] Instance {instance_id} - _default_config outbound_format: {self._default_config.get('outbound_format', 'NOT SET')}"
-            )
-
-            # Merge agent-provided kwargs with pre-configured defaults
-            # Filter out None values AND placeholder-like strings that agents often generate
-            def is_placeholder(value: Any) -> bool:
-                """Check if a value looks like an agent-generated placeholder."""
-                if not isinstance(value, str):
-                    return False
-                placeholder_patterns = [
-                    "your_",
-                    "your-",
-                    "<your",
-                    "[your",
-                    "placeholder",
-                    "example_",
-                    "example-",
-                    "xxx",
-                    "yyy",
-                    "zzz",
-                    "insert_",
-                    "enter_",
-                    "put_",
-                    "replace_",
-                    "fill_in",
-                ]
-                value_lower = value.lower()
-                return any(pattern in value_lower for pattern in placeholder_patterns)
-
-            filtered_kwargs = {
-                k: v
-                for k, v in kwargs.items()
-                if v is not None and not is_placeholder(v)
-            }
-            logger.info(
-                f"[TOOL CALL] Instance {instance_id} - Filtered kwargs (removed None/placeholders): {list(filtered_kwargs.keys())}"
-            )
-
-            # DEBUG: Log actual values for auth fields from agent
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_semantic_model_id value: {kwargs.get('powerbi_semantic_model_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_group_id value: {kwargs.get('powerbi_group_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_tenant_id value: {kwargs.get('powerbi_tenant_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_client_id value: {kwargs.get('powerbi_client_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_client_secret set: {bool(kwargs.get('powerbi_client_secret'))}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_username value: {kwargs.get('powerbi_username')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG AGENT - powerbi_auth_method value: {kwargs.get('powerbi_auth_method')}"
-            )
-
-            # One precedence rule (merge_tool_args): argument > configuration >
-            # schema default. Credentials, the auth method, the source model and
-            # the configured connector/format stay as configured.
-            merged_kwargs = merge_tool_args(
-                filtered_kwargs,
-                self._default_config,
-                schema=self.args_schema,
-                locked=_LOCKED_KEYS,
-            )
-
-            # DEBUG: Log merged auth values
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_semantic_model_id: {merged_kwargs.get('powerbi_semantic_model_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_group_id: {merged_kwargs.get('powerbi_group_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_tenant_id: {merged_kwargs.get('powerbi_tenant_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_client_id: {merged_kwargs.get('powerbi_client_id')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_client_secret set: {bool(merged_kwargs.get('powerbi_client_secret'))}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_username: {merged_kwargs.get('powerbi_username')}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_password set: {bool(merged_kwargs.get('powerbi_password'))}"
-            )
-            logger.info(
-                f"[MeasureConversionPipelineTool] DEBUG MERGED - powerbi_auth_method: {merged_kwargs.get('powerbi_auth_method')}"
-            )
-
-            # DYNAMIC PARAMETER RESOLUTION: Resolve placeholders from execution inputs
-            if execution_inputs:
-                logger.info(
-                    "[PARAM RESOLUTION] Resolving parameters with execution_inputs"
-                )
-                resolved_kwargs = {}
-                for key, value in merged_kwargs.items():
-                    resolved_kwargs[key] = self._resolve_parameter(
-                        value, execution_inputs
-                    )
-                merged_kwargs = resolved_kwargs
-            else:
-                logger.info(
-                    "[PARAM RESOLUTION] No execution_inputs provided, using static configuration"
-                )
-
-            # Extract common parameters from merged config
             # A key configured as None is "not configured": use the default.
             inbound_connector = merged_kwargs.get("inbound_connector") or "powerbi"
             outbound_format = merged_kwargs.get("outbound_format") or "dax"
-            definition_name = merged_kwargs.get("definition_name")
-
             logger.info(
-                f"[TOOL CALL] Instance {instance_id} - Executing conversion: inbound={inbound_connector}, outbound={outbound_format}"
+                "[TOOL CALL] Instance %s - Executing conversion: inbound=%s, outbound=%s",
+                instance_id,
+                inbound_connector,
+                outbound_format,
             )
-
-            # Validate inbound connector
-            if inbound_connector not in ["powerbi", "yaml"]:
-                return f"Error: Unsupported inbound_connector '{inbound_connector}'. Must be: powerbi, yaml"
-
-            # Validate outbound format
-            if outbound_format not in ["dax", "sql", "uc_metrics"]:
-                return f"Error: Unsupported outbound_format '{outbound_format}'. Must be: dax, sql, uc_metrics"
-
+            error = selection_error(inbound_connector, outbound_format)
+            if error:
+                return error
             logger.info(
-                f"Executing conversion: {inbound_connector} → {outbound_format}"
+                "Executing conversion: %s → %s", inbound_connector, outbound_format
             )
 
-            # ===== INBOUND: Build connector parameters =====
-            inbound_params = {}
-            extract_params = {}
-
-            if inbound_connector == "powerbi":
-                # Power BI configuration
-                semantic_model_id = merged_kwargs.get("powerbi_semantic_model_id")
-                group_id = merged_kwargs.get("powerbi_group_id")
-
-                # Validate required parameters
-                if not semantic_model_id or not group_id:
-                    return "Error: Power BI requires powerbi_semantic_model_id and powerbi_group_id"
-
-                # Build auth config for validation
-                auth_config = {
-                    "tenant_id": merged_kwargs.get("powerbi_tenant_id"),
-                    "client_id": merged_kwargs.get("powerbi_client_id"),
-                    "client_secret": merged_kwargs.get("powerbi_client_secret"),
-                    "username": merged_kwargs.get("powerbi_username"),
-                    "password": merged_kwargs.get("powerbi_password"),
-                    "auth_method": merged_kwargs.get("powerbi_auth_method"),
-                    "access_token": merged_kwargs.get("powerbi_access_token"),
-                }
-
-                # DEBUG: Log the actual credential values being used BEFORE validation
-                logger.info("[TOOL DEBUG] PowerBI credentials being used:")
-                logger.info(
-                    f"[TOOL DEBUG]   tenant_id: '{auth_config.get('tenant_id')}'"
-                )
-                logger.info(
-                    f"[TOOL DEBUG]   client_id: '{auth_config.get('client_id')}'"
-                )
-                logger.info(
-                    f"[TOOL DEBUG]   client_secret set: {bool(auth_config.get('client_secret'))}"
-                )
-                logger.info(
-                    f"[TOOL DEBUG]   password set: {bool(auth_config.get('password'))}"
-                )
-                logger.info(
-                    f"[TOOL DEBUG]   auth_method (explicit): '{auth_config.get('auth_method')}'"
-                )
-                logger.info(
-                    f"[TOOL DEBUG]   access_token length: {len(auth_config.get('access_token') or '')}"
-                )
-                logger.info(f"[TOOL DEBUG]   semantic_model_id: '{semantic_model_id}'")
-                logger.info(f"[TOOL DEBUG]   group_id: '{group_id}'")
-
-                # Determine what auth method will be used
-                explicit_auth_method = auth_config.get("auth_method")
-                if explicit_auth_method:
-                    logger.info(
-                        f"[TOOL DEBUG] ✓ EXPLICIT AUTH METHOD (from UI): {explicit_auth_method}"
-                    )
-                    logger.info(
-                        f"[TOOL DEBUG] Authentication will be DETERMINISTIC - only {explicit_auth_method} will be attempted"
-                    )
-                else:
-                    # Auto-detect based on available credentials
-                    detected_method = "unknown"
-                    if auth_config.get("access_token"):
-                        detected_method = "user_oauth (access_token provided)"
-                    elif auth_config.get("username") and auth_config.get("password"):
-                        detected_method = "service_account (username + password)"
-                    elif auth_config.get("client_secret"):
-                        detected_method = "service_principal (client_secret)"
-                    logger.info(
-                        f"[TOOL DEBUG] ⚠️  AUTO-DETECTED AUTH METHOD: {detected_method}"
-                    )
-                    logger.info(
-                        "[TOOL DEBUG] Authentication is PROBABILISTIC - will try available credentials"
-                    )
-
-                # Validate authentication using shared utility
-                from src.services.tools.powerbi_auth_utils import validate_auth_config
-
-                is_valid, error_msg = validate_auth_config(auth_config)
-                if not is_valid:
-                    return f"Error: {error_msg}"
-
-                inbound_params = {
-                    "semantic_model_id": semantic_model_id,
-                    "group_id": group_id,
-                    "info_table_name": merged_kwargs.get(
-                        "powerbi_info_table_name", "Info Measures"
-                    ),
-                }
-
-                # Add authentication parameters based on what's available
-                if auth_config.get("access_token"):
-                    inbound_params["access_token"] = auth_config["access_token"]
-                else:
-                    # Pass all auth params - the connector will use what it needs
-                    if auth_config.get("tenant_id"):
-                        inbound_params["tenant_id"] = auth_config["tenant_id"]
-                    if auth_config.get("client_id"):
-                        inbound_params["client_id"] = auth_config["client_id"]
-                    if auth_config.get("client_secret"):
-                        inbound_params["client_secret"] = auth_config["client_secret"]
-                    if auth_config.get("username"):
-                        inbound_params["username"] = auth_config["username"]
-                    if auth_config.get("password"):
-                        inbound_params["password"] = auth_config["password"]
-                    if auth_config.get("auth_method"):
-                        inbound_params["auth_method"] = auth_config["auth_method"]
-
-                extract_params = {
-                    "include_hidden": merged_kwargs.get("powerbi_include_hidden", False)
-                }
-                if merged_kwargs.get("powerbi_filter_pattern"):
-                    extract_params["filter_pattern"] = merged_kwargs[
-                        "powerbi_filter_pattern"
-                    ]
-
-                connector_type = ConnectorType.POWERBI
-                if not definition_name:
-                    definition_name = f"powerbi_{semantic_model_id}"
-
-            elif inbound_connector == "yaml":
-                # YAML configuration
-                yaml_content = merged_kwargs.get("yaml_content")
-                yaml_file_path = merged_kwargs.get("yaml_file_path")
-
-                if not yaml_content and not yaml_file_path:
-                    return "Error: YAML requires either yaml_content or yaml_file_path"
-
-                # For YAML, we'll need to handle it differently
-                # since it doesn't use the connector pattern
-                return self._handle_yaml_conversion(
-                    yaml_content=yaml_content,
-                    yaml_file_path=yaml_file_path,
-                    outbound_format=outbound_format,
-                    definition_name=definition_name,
-                    kwargs=merged_kwargs,
-                )
-
-            # ===== OUTBOUND: Build format parameters =====
-            outbound_params = {}
-            format_map = {
-                "dax": OutboundFormat.DAX,
-                "sql": OutboundFormat.SQL,
-                "uc_metrics": OutboundFormat.UC_METRICS,
-            }
-            outbound_format_enum = format_map[outbound_format]
-
-            if outbound_format == "sql":
-                outbound_params = {
-                    "dialect": merged_kwargs.get("sql_dialect", "databricks"),
-                    "include_comments": merged_kwargs.get("sql_include_comments", True),
-                    "process_structures": merged_kwargs.get(
-                        "sql_process_structures", True
-                    ),
-                }
-            elif outbound_format == "uc_metrics":
-                outbound_params = {
-                    "catalog": merged_kwargs.get("uc_catalog", "main"),
-                    "schema": merged_kwargs.get("uc_schema", "default"),
-                    "process_structures": merged_kwargs.get(
-                        "uc_process_structures", True
-                    ),
-                }
-            elif outbound_format == "dax":
-                outbound_params = {
-                    "process_structures": merged_kwargs.get(
-                        "dax_process_structures", True
-                    )
-                }
-
-            # ===== EXECUTE PIPELINE =====
-            result = self._pipeline.execute(
-                inbound_type=connector_type,
-                inbound_params=inbound_params,
-                outbound_format=outbound_format_enum,
-                outbound_params=outbound_params,
-                extract_params=extract_params,
-                definition_name=definition_name,
-            )
-
-            if not result["success"]:
-                return f"Error: Conversion failed - {', '.join(result['errors'])}"
-
-            # ===== FORMAT OUTPUT =====
-            return self._format_output(
-                output=result["output"],
-                inbound_connector=inbound_connector,
-                outbound_format=outbound_format,
-                measure_count=result["measure_count"],
-                source_id=inbound_params.get("semantic_model_id", "source"),
-                gaps=result.get("gaps") or [],
-            )
+            if inbound_connector == "yaml":
+                return self._convert_yaml_source(merged_kwargs, outbound_format)
+            return self._convert_powerbi_source(merged_kwargs, outbound_format)
 
         except Exception as e:
-            logger.error(f"Measure Conversion Pipeline error: {str(e)}", exc_info=True)
+            logger.error("Measure Conversion Pipeline error: %s", e, exc_info=True)
             return f"Error: {str(e)}"
+
+    def _merge_arguments(
+        self,
+        kwargs: Mapping[str, object],
+        execution_inputs: Mapping[str, object],
+        instance_id: str,
+    ) -> ToolArgs:
+        """This call's effective arguments, placeholders filled in.
+
+        One precedence rule (``merge_tool_args``): argument > configuration >
+        schema default. Credentials, the auth method, the source model and the
+        configured connector/format stay as configured. ``None`` and the
+        placeholder strings agents make up (``is_placeholder``) are dropped first.
+        """
+        logger.info(
+            "[TOOL CALL] Instance %s - Execution inputs: %s",
+            instance_id,
+            list(execution_inputs.keys()),
+        )
+        logger.info(
+            "[TOOL CALL] Instance %s - _default_config inbound_connector: %s, "
+            "powerbi_semantic_model_id: %s, outbound_format: %s",
+            instance_id,
+            self._default_config.get("inbound_connector", "NOT SET"),
+            self._default_config.get("powerbi_semantic_model_id", "NOT SET"),
+            self._default_config.get("outbound_format", "NOT SET"),
+        )
+
+        filtered_kwargs = {
+            k: v for k, v in kwargs.items() if v is not None and not is_placeholder(v)
+        }
+        logger.info(
+            "[TOOL CALL] Instance %s - Filtered kwargs (removed None/placeholders): %s",
+            instance_id,
+            list(filtered_kwargs.keys()),
+        )
+        _log_source_arguments("AGENT", kwargs)
+
+        merged_kwargs = merge_tool_args(
+            filtered_kwargs,
+            self._default_config,
+            schema=self.args_schema,
+            locked=_LOCKED_KEYS,
+        )
+        _log_source_arguments("MERGED", merged_kwargs)
+
+        # DYNAMIC PARAMETER RESOLUTION: Resolve placeholders from execution inputs
+        if not execution_inputs:
+            logger.info(
+                "[PARAM RESOLUTION] No execution_inputs provided, using static configuration"
+            )
+            return merged_kwargs
+        logger.info("[PARAM RESOLUTION] Resolving parameters with execution_inputs")
+        return {
+            key: self._resolve_parameter(value, execution_inputs)
+            for key, value in merged_kwargs.items()
+        }
+
+    def _convert_powerbi_source(
+        self, merged_kwargs: ToolArgs, outbound_format: str
+    ) -> str:
+        """Extract the measures of a Power BI semantic model and convert them."""
+        semantic_model_id = merged_kwargs.get("powerbi_semantic_model_id")
+        group_id = merged_kwargs.get("powerbi_group_id")
+        if not semantic_model_id or not group_id:
+            return "Error: Power BI requires powerbi_semantic_model_id and powerbi_group_id"
+
+        auth_config = powerbi_auth_config(merged_kwargs)
+        _log_powerbi_auth(auth_config, semantic_model_id, group_id)
+
+        # Validate authentication using shared utility
+        from src.services.tools.powerbi_auth_utils import validate_auth_config
+
+        is_valid, error_msg = validate_auth_config(auth_config)
+        if not is_valid:
+            return f"Error: {error_msg}"
+
+        inbound_params = powerbi_inbound_params(
+            semantic_model_id, group_id, merged_kwargs, auth_config
+        )
+        result = self._pipeline.execute(
+            inbound_type=ConnectorType.POWERBI,
+            inbound_params=inbound_params,
+            outbound_format=OUTBOUND_FORMATS[outbound_format],
+            outbound_params=outbound_params(outbound_format, merged_kwargs),
+            extract_params=powerbi_extract_params(merged_kwargs),
+            definition_name=merged_kwargs.get("definition_name")
+            or f"powerbi_{semantic_model_id}",
+        )
+        if not result["success"]:
+            return f"Error: Conversion failed - {', '.join(result['errors'])}"
+
+        summary = ConversionSummary(
+            inbound_connector="powerbi",
+            outbound_format=outbound_format,
+            measure_count=result["measure_count"],
+            source_id=str(semantic_model_id),
+            gaps=result.get("gaps") or [],
+        )
+        return self._format_output(result["output"], summary)
+
+    def _convert_yaml_source(
+        self, merged_kwargs: ToolArgs, outbound_format: str
+    ) -> str:
+        """Convert the measures of a YAML definition given as content.
+
+        YAML does not use the connector pattern, so it bypasses the pipeline.
+        There is no file-path input: a path chosen by the agent would let it
+        read any file on the server.
+        """
+        yaml_content = merged_kwargs.get("yaml_content")
+        if not yaml_content:
+            return "Error: YAML requires yaml_content"
+        return self._handle_yaml_conversion(
+            yaml_content=yaml_content,
+            outbound_format=outbound_format,
+            definition_name=merged_kwargs.get("definition_name"),
+            kwargs=merged_kwargs,
+        )
 
     def _handle_yaml_conversion(
         self,
-        yaml_content: Optional[str],
-        yaml_file_path: Optional[str],
+        yaml_content: str,
         outbound_format: str,
         definition_name: Optional[str],
-        kwargs: Dict[str, Any],
+        kwargs: ToolArgs,
     ) -> str:
         """Handle YAML to outbound format conversion."""
-        print(
-            f"[YAML DEBUG] _handle_yaml_conversion called: outbound_format={outbound_format}"
+        logger.debug(
+            "[YAML DEBUG] _handle_yaml_conversion called: outbound_format=%s",
+            outbound_format,
         )
-        print(
-            f"[YAML DEBUG] yaml_content length={len(yaml_content) if yaml_content else 0}, yaml_file_path={yaml_file_path}"
-        )
-
+        logger.debug("[YAML DEBUG] yaml_content length=%s", len(yaml_content))
         try:
-            from src.services.converters.common.transformers.yaml import YAMLKPIParser
-            from src.services.converters.formats.powerbi import DAXGenerator
-            from src.services.converters.formats.sql import SQLDialect, SQLGenerator
-            from src.services.converters.formats.uc_metrics import UCMetricsGenerator
-
-            print("[YAML DEBUG] Imports successful, creating parser")
-
-            # Parse YAML
-            parser = YAMLKPIParser()
-            if yaml_file_path:
-                print(f"[YAML DEBUG] Parsing YAML from file: {yaml_file_path}")
-                definition = parser.parse_file(yaml_file_path)
-            else:
-                print("[YAML DEBUG] Parsing YAML from content")
-                import tempfile
-
-                with tempfile.NamedTemporaryFile(
-                    mode="w", suffix=".yaml", delete=False
-                ) as f:
-                    f.write(yaml_content or "")
-                    temp_path = f.name
-                print(f"[YAML DEBUG] Wrote YAML to temp file: {temp_path}")
-                definition = parser.parse_file(temp_path)
-                import os
-
-                os.unlink(temp_path)
-
+            definition = _parse_yaml_definition(yaml_content)
             measure_count = len(definition.kpis)
-            print(f"[YAML DEBUG] Parsed {measure_count} KPIs from YAML")
-            print(f"[YAML DEBUG] Converting to format: {outbound_format}")
-
-            # Convert to target format
+            logger.debug(
+                "[YAML DEBUG] Parsed %s KPIs from YAML, converting to format: %s",
+                measure_count,
+                outbound_format,
+            )
             if outbound_format == "dax":
-                generator = DAXGenerator()
-                measures = []
-                for kpi in definition.kpis:
-                    dax_measure = generator.generate_dax_measure(definition, kpi)
-                    measures.append(
-                        {
-                            "name": dax_measure.name,
-                            "expression": dax_measure.dax_formula,
-                            "description": dax_measure.description,
-                        }
-                    )
-                output: Any = measures
-
+                output: object = _yaml_to_dax(definition)
             elif outbound_format == "sql":
-                # Use the same pattern as DAX - process each KPI individually
-                from src.services.converters.formats.sql import SQLTranslationOptions
-
-                dialect = kwargs.get("sql_dialect", "databricks")
-                sql_dialect = SQLDialect[dialect.upper()]
-                sql_generator = SQLGenerator(dialect=sql_dialect)
-
-                print(
-                    f"[SQL DEBUG] Starting SQL generation for {len(definition.kpis)} KPIs with dialect {dialect}"
+                output = _yaml_to_sql(
+                    definition, kwargs.get("sql_dialect", "databricks")
                 )
-                logger.info(
-                    f"Starting SQL generation for {len(definition.kpis)} KPIs with dialect {dialect}"
-                )
+            else:
+                output = _yaml_to_uc_metrics(definition, definition_name, kwargs)
 
-                try:
-                    # Create options with separate_measures=True to generate individual queries
-                    options = SQLTranslationOptions(
-                        target_dialect=sql_dialect, separate_measures=True
-                    )
-
-                    result = sql_generator.generate_sql_from_kbi_definition(
-                        definition, options
-                    )
-                    print(
-                        f"[SQL DEBUG] SQL generation completed: measures_count={result.measures_count}, queries_count={result.queries_count}"
-                    )
-                    print(
-                        f"[SQL DEBUG] Result has sql_queries={hasattr(result, 'sql_queries')}, type={type(result.sql_queries) if hasattr(result, 'sql_queries') else 'N/A'}"
-                    )
-
-                    logger.info(
-                        f"SQL generation completed: measures_count={result.measures_count if hasattr(result, 'measures_count') else 'N/A'}, queries_count={result.queries_count if hasattr(result, 'queries_count') else 'N/A'}"
-                    )
-
-                    # Return all SQL queries
-                    output = result.sql_queries if result.sql_queries else []
-
-                    print(
-                        f"[SQL DEBUG] output is list={isinstance(output, list)}, length={len(output) if output else 0}"
-                    )
-                    if output:
-                        print(f"[SQL DEBUG] First query type={type(output[0])}")
-                        print(
-                            f"[SQL DEBUG] First query has to_sql method={hasattr(output[0], 'to_sql')}"
-                        )
-
-                    if not output:
-                        print(
-                            f"[SQL DEBUG] NO OUTPUT! Result object: measures_count={result.measures_count}, queries_count={result.queries_count}"
-                        )
-                        print(f"[SQL DEBUG] sql_queries value: {result.sql_queries}")
-                        print(
-                            f"[SQL DEBUG] sql_measures count: {len(result.sql_measures) if hasattr(result, 'sql_measures') else 'N/A'}"
-                        )
-                        logger.warning(
-                            f"SQL generator returned no queries! Result: {result}"
-                        )
-                        logger.warning(
-                            f"Definition had {len(definition.kpis)} KPIs: {[kpi.technical_name for kpi in definition.kpis]}"
-                        )
-
-                    logger.info(
-                        f"SQL conversion: result type={type(result)}, sql_queries type={type(result.sql_queries) if hasattr(result, 'sql_queries') else 'N/A'}, count={len(output) if output else 0}"
-                    )
-                except Exception as e:
-                    print(f"[SQL DEBUG] EXCEPTION during SQL generation: {e}")
-                    logger.error(f"Exception during SQL generation: {e}", exc_info=True)
-                    import traceback
-
-                    traceback.print_exc()
-                    output = []
-
-            elif outbound_format == "uc_metrics":
-                uc_generator = UCMetricsGenerator()
-                metadata = {
-                    "name": definition_name or "yaml_measures",
-                    "catalog": kwargs.get("uc_catalog", "main"),
-                    "schema": kwargs.get("uc_schema", "default"),
-                }
-                uc_metrics = uc_generator.generate_consolidated_uc_metrics(
-                    definition.kpis, metadata
-                )
-                output = uc_generator.format_consolidated_uc_metrics_yaml(uc_metrics)
-
-            return self._format_output(
-                output=output,
+            summary = ConversionSummary(
                 inbound_connector="yaml",
                 outbound_format=outbound_format,
                 measure_count=measure_count,
                 source_id="yaml_file",
             )
+            return self._format_output(output, summary)
 
         except Exception as e:
-            logger.error(f"YAML conversion error: {str(e)}", exc_info=True)
+            logger.error("YAML conversion error: %s", e, exc_info=True)
             return f"Error: YAML conversion failed - {str(e)}"
 
-    def _format_output(
-        self,
-        output: Any,
-        inbound_connector: str,
-        outbound_format: str,
-        measure_count: int,
-        source_id: str,
-        gaps: Optional[List[Dict[str, str]]] = None,
-    ) -> str:
-        """Format output based on target format.
-
-        ``gaps``: measures that got no SQL. They are listed in the header so a
-        partial conversion never reads as a complete one.
-        """
-        source_name = {
-            "powerbi": "Power BI",
-            "yaml": "YAML",
-            "tableau": "Tableau",
-            "excel": "Excel",
-        }.get(inbound_connector, inbound_connector)
-
-        format_name = {
-            "dax": "DAX",
-            "sql": "SQL",
-            "uc_metrics": "UC Metrics",
-            "yaml": "YAML",
-        }.get(outbound_format, outbound_format)
-
-        header = f"# {source_name} Measures → {format_name}\n\n"
-        if gaps:
-            header += (
-                f"**Partial conversion:** {measure_count - len(gaps)} of "
-                f"{measure_count} measures from {source_name} source '{source_id}' "
-                f"were translated. {len(gaps)} gap(s) have no SQL and need a "
-                "manual translation:\n"
-            )
-            header += "".join(f"- {g['name']}: {g['reason']}\n" for g in gaps)
-            header += "\n"
-        else:
-            header += f"Converted {measure_count} measures from {source_name} source '{source_id}'\n\n"
-
+    def _format_output(self, output: Any, summary: ConversionSummary) -> str:
+        """The header, then the measures in the target format."""
+        header = conversion_header(summary)
+        outbound_format = summary.outbound_format
         if outbound_format == "dax":
-            formatted = header
-            for measure in output:
-                formatted += f"## {measure['name']}\n\n"
-                formatted += (
-                    f"```dax\n{measure['name']} = \n{measure['expression']}\n```\n\n"
-                )
-                if measure.get("description"):
-                    formatted += f"*{measure['description']}*\n\n"
-            return formatted
-
-        elif outbound_format == "sql":
-            # FIXED: Format each SQL measure separately like DAX
-            logger.info(
-                f"Formatting SQL output: output type={type(output)}, is list={isinstance(output, list)}, length={len(output) if hasattr(output, '__len__') else 'N/A'}"
-            )
-            formatted = header
-
-            if not output:
-                logger.warning("SQL output is empty!")
-                return formatted + "\n*No SQL queries generated*\n"
-
-            # Ensure output is a list (pipeline might return a single string)
-            if isinstance(output, str):
-                output = [output]
-
-            for i, sql_query in enumerate(output):
-                logger.info(
-                    f"Processing SQL query {i+1}: type={type(sql_query)}, has original_kbi={hasattr(sql_query, 'original_kbi')}"
-                )
-
-                # Handle string, dict, and SQLQuery object types
-                if isinstance(sql_query, str):
-                    # SQL query is already a string (from pipeline)
-                    measure_name = f"SQL Measure {i+1}"
-                    sql_text = sql_query
-                elif isinstance(sql_query, dict) or (
-                    hasattr(sql_query, "get") and not hasattr(sql_query, "to_sql")
-                ):
-                    # Dictionary with transpiled SQL (from PowerBI → SQL transpilation path)
-                    # Check for dict type OR dict-like behavior (has 'get' but not 'to_sql')
-                    measure_name = sql_query.get("name", f"SQL Measure {i+1}")
-                    sql_text = sql_query.get("sql") or ""
-                    if not sql_text or not sql_query.get("is_transpilable", True):
-                        reason = sql_query.get("gap_reason") or "no SQL produced"
-                        sql_text = f"-- GAP: not translated ({reason}). No SQL emitted."
-                elif hasattr(sql_query, "to_sql"):
-                    # SQLQuery object with metadata (from direct generator)
-                    # Get measure name from the original KBI
-                    if hasattr(sql_query, "original_kbi") and sql_query.original_kbi:
-                        measure_name = (
-                            sql_query.original_kbi.technical_name
-                            or sql_query.original_kbi.description
-                            or "SQL Measure"
-                        )
-                    else:
-                        measure_name = "SQL Measure"
-
-                    try:
-                        sql_text = sql_query.to_sql()
-                    except Exception as e:
-                        logger.error(f"Error calling to_sql() on query {i+1}: {e}")
-                        sql_text = f"Error formatting SQL: {e}"
-                else:
-                    # Fallback: try to convert to string
-                    logger.warning(
-                        f"Unknown SQL query type {type(sql_query)} for query {i+1}, converting to string"
-                    )
-                    measure_name = f"SQL Measure {i+1}"
-                    sql_text = str(sql_query)
-
-                formatted += f"## {measure_name}\n\n"
-                formatted += f"```sql\n{sql_text}\n```\n\n"
-                logger.info(
-                    f"Successfully formatted SQL query {i+1}, length={len(sql_text)}"
-                )
-
-                # Add description if available (only for SQLQuery objects)
-                if hasattr(sql_query, "description") and sql_query.description:
-                    formatted += f"*{sql_query.description}*\n\n"
-
-            logger.info(f"Final formatted SQL output length: {len(formatted)}")
-            return formatted
-
-        elif outbound_format in ["uc_metrics", "yaml"]:
+            return header + format_dax_measures(output)
+        if outbound_format == "sql":
+            return _format_sql_output(header, output)
+        if outbound_format in ["uc_metrics", "yaml"]:
             return header + f"```yaml\n{output}\n```"
-
         return str(output)
+
+
+def _log_source_arguments(stage: str, values: Mapping[str, object]) -> None:
+    """Log the Power BI source a call targets and which credentials it carries
+    (by name, never by value)."""
+    logger.info(
+        "[MeasureConversionPipelineTool] DEBUG %s - powerbi_semantic_model_id: %s, "
+        "powerbi_group_id: %s, powerbi_auth_method: %s, credentials set: %s",
+        stage,
+        values.get("powerbi_semantic_model_id"),
+        values.get("powerbi_group_id"),
+        values.get("powerbi_auth_method"),
+        set_credentials(values),
+    )
+
+
+def _log_powerbi_auth(
+    auth_config: Mapping[str, object], semantic_model_id: object, group_id: object
+) -> None:
+    """Log the credentials a Power BI extraction will use (by name) and how the
+    connector will pick between them."""
+    access_token = auth_config.get("access_token")
+    logger.info(
+        "[TOOL DEBUG] PowerBI credentials being used: %s; access_token length: %s; "
+        "semantic_model_id: '%s'; group_id: '%s'",
+        sorted(k for k, v in auth_config.items() if v and k != "auth_method"),
+        len(access_token) if isinstance(access_token, str) else 0,
+        semantic_model_id,
+        group_id,
+    )
+    explicit_auth_method = auth_config.get("auth_method")
+    if explicit_auth_method:
+        logger.info(
+            "[TOOL DEBUG] ✓ EXPLICIT AUTH METHOD (from UI): %s", explicit_auth_method
+        )
+        logger.info(
+            "[TOOL DEBUG] Authentication will be DETERMINISTIC - only %s will be attempted",
+            explicit_auth_method,
+        )
+        return
+    detected_method = describe_auth_method(auth_config)
+    logger.info("[TOOL DEBUG] ⚠️  AUTO-DETECTED AUTH METHOD: %s", detected_method)
+    logger.info(
+        "[TOOL DEBUG] Authentication is PROBABILISTIC - will try available credentials"
+    )
+
+
+def _parse_yaml_definition(yaml_content: str) -> "KPIDefinition":
+    """The KPI definition in YAML content, parsed in memory."""
+    from src.services.converters.common.transformers.yaml import YAMLKPIParser
+
+    return YAMLKPIParser().parse_content(yaml_content)
+
+
+def _yaml_to_dax(definition: "KPIDefinition") -> List[Dict[str, object]]:
+    """Each KPI as a DAX measure: name, formula and description."""
+    from src.services.converters.formats.powerbi import DAXGenerator
+
+    generator = DAXGenerator()
+    measures: List[Dict[str, object]] = []
+    for kpi in definition.kpis:
+        dax_measure = generator.generate_dax_measure(definition, kpi)
+        measures.append(
+            {
+                "name": dax_measure.name,
+                "expression": dax_measure.dax_formula,
+                "description": dax_measure.description,
+            }
+        )
+    return measures
+
+
+def _yaml_to_sql(definition: "KPIDefinition", dialect: str) -> List["SQLQuery"]:
+    """One SQL query per KPI in ``dialect``; none if generation fails."""
+    from src.services.converters.formats.sql import (
+        SQLDialect,
+        SQLGenerator,
+        SQLTranslationOptions,
+    )
+
+    sql_dialect = SQLDialect[dialect.upper()]
+    sql_generator = SQLGenerator(dialect=sql_dialect)
+    logger.info(
+        "Starting SQL generation for %s KPIs with dialect %s",
+        len(definition.kpis),
+        dialect,
+    )
+    try:
+        # separate_measures=True generates one query per measure
+        options = SQLTranslationOptions(
+            target_dialect=sql_dialect, separate_measures=True
+        )
+        result = sql_generator.generate_sql_from_kbi_definition(definition, options)
+        return _generated_sql_queries(result, definition)
+    except Exception as e:
+        logger.error("Exception during SQL generation: %s", e, exc_info=True)
+        return []
+
+
+def _generated_sql_queries(
+    result: "SQLTranslationResult", definition: "KPIDefinition"
+) -> List["SQLQuery"]:
+    """The queries of a SQL translation, logging when there are none."""
+    logger.info(
+        "SQL generation completed: measures_count=%s, queries_count=%s",
+        result.measures_count,
+        result.queries_count,
+    )
+    output = result.sql_queries if result.sql_queries else []
+    if output:
+        logger.debug(
+            "[SQL DEBUG] %s queries, first query type=%s, has to_sql=%s",
+            len(output),
+            type(output[0]),
+            hasattr(output[0], "to_sql"),
+        )
+    else:
+        logger.warning("SQL generator returned no queries! Result: %s", result)
+        logger.warning(
+            "Definition had %s KPIs: %s",
+            len(definition.kpis),
+            [kpi.technical_name for kpi in definition.kpis],
+        )
+    logger.info(
+        "SQL conversion: result type=%s, sql_queries type=%s, count=%s",
+        type(result),
+        type(result.sql_queries),
+        len(output),
+    )
+    return output
+
+
+def _yaml_to_uc_metrics(
+    definition: "KPIDefinition",
+    definition_name: Optional[str],
+    kwargs: Mapping[str, object],
+) -> str:
+    """The KPIs as one UC metric view, in YAML."""
+    from src.services.converters.formats.uc_metrics import UCMetricsGenerator
+
+    uc_generator = UCMetricsGenerator()
+    metadata = {
+        "name": definition_name or "yaml_measures",
+        "catalog": kwargs.get("uc_catalog", "main"),
+        "schema": kwargs.get("uc_schema", "default"),
+    }
+    uc_metrics = uc_generator.generate_consolidated_uc_metrics(
+        definition.kpis, metadata
+    )
+    return uc_generator.format_consolidated_uc_metrics_yaml(uc_metrics)
+
+
+def _format_sql_output(header: str, output: Any) -> str:
+    """Each SQL measure as a heading, its query and its description.
+
+    The pipeline may hand over a single string, transpiled dictionaries or the
+    generator's query objects.
+    """
+    logger.info(
+        "Formatting SQL output: output type=%s, is list=%s, length=%s",
+        type(output),
+        isinstance(output, list),
+        len(output) if hasattr(output, "__len__") else "N/A",
+    )
+    if not output:
+        logger.warning("SQL output is empty!")
+        return header + "\n*No SQL queries generated*\n"
+
+    queries = [output] if isinstance(output, str) else output
+    formatted = header
+    for i, sql_query in enumerate(queries):
+        logger.info(
+            "Processing SQL query %s: type=%s, has original_kbi=%s",
+            i + 1,
+            type(sql_query),
+            hasattr(sql_query, "original_kbi"),
+        )
+        measure_name, sql_text = _sql_measure(sql_query, i)
+        formatted += f"## {measure_name}\n\n"
+        formatted += f"```sql\n{sql_text}\n```\n\n"
+        logger.info(
+            "Successfully formatted SQL query %s, length=%s", i + 1, len(sql_text)
+        )
+        # Add description if available (only for SQLQuery objects)
+        description = getattr(sql_query, "description", None)
+        if description:
+            formatted += f"*{description}*\n\n"
+
+    logger.info("Final formatted SQL output length: %s", len(formatted))
+    return formatted
+
+
+def _sql_measure(sql_query: object, index: int) -> Tuple[object, str]:
+    """A SQL measure's heading and query text, whatever its shape."""
+    if isinstance(sql_query, str):
+        # SQL query is already a string (from pipeline)
+        return f"SQL Measure {index + 1}", sql_query
+    if isinstance(sql_query, dict) or (
+        hasattr(sql_query, "get") and not hasattr(sql_query, "to_sql")
+    ):
+        # Transpiled SQL from the Power BI → SQL path (a dict, or dict-like:
+        # has 'get' but not 'to_sql')
+        measure_name = sql_query.get("name", f"SQL Measure {index + 1}")
+        sql_text = sql_query.get("sql") or ""
+        if not sql_text or not sql_query.get("is_transpilable", True):
+            sql_text = untranslated_sql(sql_query.get("gap_reason"))
+        return measure_name, sql_text
+    if hasattr(sql_query, "to_sql"):
+        # SQLQuery object with metadata (from direct generator)
+        measure_name = _generated_query_name(sql_query)
+        try:
+            sql_text = sql_query.to_sql()
+        except Exception as e:
+            logger.error("Error calling to_sql() on query %s: %s", index + 1, e)
+            sql_text = f"Error formatting SQL: {e}"
+        return measure_name, sql_text
+    logger.warning(
+        "Unknown SQL query type %s for query %s, converting to string",
+        type(sql_query),
+        index + 1,
+    )
+    return f"SQL Measure {index + 1}", str(sql_query)
+
+
+def _generated_query_name(sql_query: object) -> object:
+    """A generated query's measure name, from the KBI it was generated from."""
+    original_kbi = getattr(sql_query, "original_kbi", None)
+    if not original_kbi:
+        return "SQL Measure"
+    return original_kbi.technical_name or original_kbi.description or "SQL Measure"

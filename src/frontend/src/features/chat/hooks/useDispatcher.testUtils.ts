@@ -79,7 +79,7 @@ export function resetDispatcherTestState() {
   // Reset the shared store's answer mode so each test starts at the 'chat'
   // default (tests that need crew augmentation opt into research explicitly).
   // Silence console noise from the hook.
-  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(console, 'info').mockImplementation(() => undefined);
 }
 
 /** Sends one message whose dispatch resolves to `intent`; returns the options. */

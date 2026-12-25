@@ -18,7 +18,7 @@ import { FlowService } from './FlowService';
 import { apiClient } from '../../shared/api/client';
 
 vi.mock('../../shared/api/client', () => ({
-  apiClient: { post: vi.fn(), put: vi.fn() },
+  apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn() },
 }));
 
 const CONFIG = {
@@ -113,5 +113,45 @@ describe('updateFlow keeps the whole config', () => {
     expect(sent.name).toBe('Swiss News');
     expect(sent.type).toBe('default');
     expect(Array.isArray(sent.listeners)).toBe(true);
+  });
+});
+
+describe('updateFlow without a flowConfig', () => {
+  // Regression: with no flowConfig the update sent `flow_config: {}`, and the
+  // backend writes flow_config whenever it is present, so routers, outcomes and
+  // the state declaration were all wiped. Omitting the key leaves them stored.
+  it('leaves the stored flow_config alone', async () => {
+    const canvasOnly = { name: payload.name, crew_id: payload.crew_id, nodes: [], edges: [] };
+    await FlowService.updateFlow('f1', canvasOnly as never);
+
+    const body = (apiClient.put as ReturnType<typeof vi.fn>).mock.calls[0][1] as Record<string, unknown>;
+    expect(body).not.toHaveProperty('flow_config');
+    expect(body).toMatchObject({ name: 'Swiss News', nodes: [], edges: [] });
+    expect(apiClient.get).not.toHaveBeenCalled();
+  });
+
+  it('merges a config over the stored one, so keys from elsewhere survive', async () => {
+    (apiClient.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { id: 'f1', flow_config: { outcomes: { c1: 'News' }, routers: [{ name: 'old' }] } },
+    });
+    await FlowService.updateFlow('f1', payload as never);
+
+    const sent = sentConfig(apiClient.put as ReturnType<typeof vi.fn>);
+    expect(sent.outcomes).toEqual({ c1: 'News' });
+    expect(sent.routers).toEqual(CONFIG.routers);
+  });
+});
+
+describe('generateFlow', () => {
+  it('maps the request onto the generate body', async () => {
+    (apiClient.post as ReturnType<typeof vi.fn>).mockResolvedValue({ data: { name: 'Draft' } });
+    const draft = await FlowService.generateFlow({ prompt: 'p', model: 'm', currentCrewIds: ['c1'], sessionId: 's' });
+
+    expect(draft).toEqual({ name: 'Draft' });
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/flows/generate',
+      { prompt: 'p', model: 'm', current_crew_ids: ['c1'], session_id: 's', mcp_servers: [], tools: [] },
+      { timeout: 180000, signal: undefined },
+    );
   });
 });

@@ -1,3 +1,4 @@
+import logging
 from typing import List, Optional
 
 from sqlalchemy import delete, select
@@ -11,6 +12,8 @@ from src.repositories.base_repository import BaseRepository
 # tests/unit/architecture/test_sessions_go_through_the_router.py covers
 # repositories/ with no allowlist. See src/repositories/CLAUDE.md.
 
+logger = logging.getLogger(__name__)
+
 #: Root columns that mirror a key of the same name in ``config``.
 _CONFIG_MIRRORED_FIELDS = (
     "output_pydantic",
@@ -19,6 +22,48 @@ _CONFIG_MIRRORED_FIELDS = (
     "callback",
     "guardrail",
 )
+
+
+def _mirror_config_into_root(obj_in: dict, config: dict, *, replace: bool) -> None:
+    """Copy the mirrored keys of ``config`` onto the root columns of ``obj_in``.
+
+    ``replace=False`` (a create) copies only the keys the config sets to a truthy
+    value. ``replace=True`` (an update that SENT a config) makes every mirrored
+    column follow the config, None included, because the sent config replaces
+    the stored one. ``llm_guardrail`` follows whenever the config names it —
+    None included, which is how it is cleared.
+    """
+    for field in _CONFIG_MIRRORED_FIELDS:
+        if replace:
+            obj_in[field] = config.get(field) or None
+        elif field in config and config[field]:
+            obj_in[field] = config[field]
+    if "llm_guardrail" in config:
+        obj_in["llm_guardrail"] = config["llm_guardrail"]
+
+
+def _mirror_root_into_config(obj_in: dict) -> None:
+    """Copy the root fields ``obj_in`` sets into ``obj_in["config"]``.
+
+    A mirrored column travels when truthy, ``llm_guardrail`` whenever it is
+    present (None clears it) and ``markdown`` whenever it is not None (False is
+    a value).
+    """
+    config = obj_in["config"]
+    for field in _CONFIG_MIRRORED_FIELDS:
+        if field in obj_in and obj_in[field]:
+            config[field] = obj_in[field]
+    if "llm_guardrail" in obj_in:
+        config["llm_guardrail"] = obj_in["llm_guardrail"]
+    if "markdown" in obj_in and obj_in["markdown"] is not None:
+        config["markdown"] = obj_in["markdown"]
+
+
+def _mirror_config_markdown_into_root(obj_in: dict) -> None:
+    """A config that names ``markdown`` (not None) sets the root column too."""
+    config = obj_in.get("config")
+    if config is not None and config.get("markdown") is not None:
+        obj_in["markdown"] = config["markdown"]
 
 
 class TaskRepository(BaseRepository[Task, str]):
@@ -58,6 +103,10 @@ class TaskRepository(BaseRepository[Task, str]):
         """
         Create a new task.
 
+        ``config`` and the root columns that mirror it are synchronised both
+        ways before the row is built. ``agent_id`` None is kept as None: an
+        empty string would violate the PostgreSQL foreign key.
+
         Args:
             obj_in: Dictionary of values to create model with
 
@@ -65,91 +114,12 @@ class TaskRepository(BaseRepository[Task, str]):
             The created task
         """
         try:
-            # Do not convert None to empty string for agent_id
-            # as it would violate PostgreSQL foreign key constraints
-
-            # Ensure synchronization between config and dedicated fields
-            if "config" in obj_in and obj_in["config"] is not None:
-                # If output_pydantic is in config, sync to root
-                if (
-                    "output_pydantic" in obj_in["config"]
-                    and obj_in["config"]["output_pydantic"]
-                ):
-                    obj_in["output_pydantic"] = obj_in["config"]["output_pydantic"]
-
-                # If output_json is in config, sync to root
-                if (
-                    "output_json" in obj_in["config"]
-                    and obj_in["config"]["output_json"]
-                ):
-                    obj_in["output_json"] = obj_in["config"]["output_json"]
-
-                # If output_file is in config, sync to root
-                if (
-                    "output_file" in obj_in["config"]
-                    and obj_in["config"]["output_file"]
-                ):
-                    obj_in["output_file"] = obj_in["config"]["output_file"]
-
-                # If callback is in config, sync to root
-                if "callback" in obj_in["config"] and obj_in["config"]["callback"]:
-                    obj_in["callback"] = obj_in["config"]["callback"]
-
-                # If guardrail is in config, sync to root
-                if "guardrail" in obj_in["config"] and obj_in["config"]["guardrail"]:
-                    obj_in["guardrail"] = obj_in["config"]["guardrail"]
-
-                # If llm_guardrail is in config, sync to root (including null to clear it)
-                if "llm_guardrail" in obj_in["config"]:
-                    obj_in["llm_guardrail"] = obj_in["config"]["llm_guardrail"]
-
-            # Vice versa: if fields are at root level, ensure they're in config too
-            if "config" not in obj_in:
-                obj_in["config"] = {}
-
-            if "output_pydantic" in obj_in and obj_in["output_pydantic"]:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["output_pydantic"] = obj_in["output_pydantic"]
-
-            if "output_json" in obj_in and obj_in["output_json"]:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["output_json"] = obj_in["output_json"]
-
-            if "output_file" in obj_in and obj_in["output_file"]:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["output_file"] = obj_in["output_file"]
-
-            if "callback" in obj_in and obj_in["callback"]:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["callback"] = obj_in["callback"]
-
-            if "guardrail" in obj_in and obj_in["guardrail"]:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["guardrail"] = obj_in["guardrail"]
-
-            # Sync llm_guardrail from root to config (including null to clear it)
-            if "llm_guardrail" in obj_in:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["llm_guardrail"] = obj_in["llm_guardrail"]
-
-            if "markdown" in obj_in and obj_in["markdown"] is not None:
-                if "config" not in obj_in:
-                    obj_in["config"] = {}
-                obj_in["config"]["markdown"] = obj_in["markdown"]
-
-            # Also sync markdown from config to root if present
-            if "config" in obj_in and obj_in["config"] is not None:
-                if (
-                    "markdown" in obj_in["config"]
-                    and obj_in["config"]["markdown"] is not None
-                ):
-                    obj_in["markdown"] = obj_in["config"]["markdown"]
+            config = obj_in.get("config")
+            if config is not None:
+                _mirror_config_into_root(obj_in, config, replace=False)
+            obj_in.setdefault("config", {})
+            _mirror_root_into_config(obj_in)
+            _mirror_config_markdown_into_root(obj_in)
 
             db_obj = self.model(**obj_in)
             self.session.add(db_obj)
@@ -182,25 +152,17 @@ class TaskRepository(BaseRepository[Task, str]):
             The updated task if found, else None
         """
         try:
-            # Do not convert None to empty string for agent_id
-            # as it would violate PostgreSQL foreign key constraints
             if obj_in.get("agent_id") == "":
                 obj_in.pop("agent_id")
 
-            config_sent = obj_in.get("config") is not None
-
-            # Ensure synchronization between config and dedicated fields
-            if config_sent:
+            sent_config = obj_in.get("config")
+            config_sent = sent_config is not None
+            if sent_config is not None:
                 # A sent config replaces the stored one, so the root columns
                 # that mirror it follow it — None included. Rebuilt crews
                 # (MCP/A2A, triggers, resume) project these columns, and a
                 # stale one would bring a cleared schema or guardrail back.
-                for field in _CONFIG_MIRRORED_FIELDS:
-                    obj_in[field] = obj_in["config"].get(field) or None
-
-                # If llm_guardrail is in config, sync to root (including null to clear it)
-                if "llm_guardrail" in obj_in["config"]:
-                    obj_in["llm_guardrail"] = obj_in["config"]["llm_guardrail"]
+                _mirror_config_into_root(obj_in, sent_config, replace=True)
 
             db_obj = await self.get(id)
             if db_obj is None:
@@ -210,52 +172,21 @@ class TaskRepository(BaseRepository[Task, str]):
             # mutated in place is a change SQLAlchemy never writes.
             if not config_sent:
                 obj_in["config"] = dict(db_obj.config or {})
-
-            # Vice versa: if fields are at root level, ensure they're in config too
-            if "output_pydantic" in obj_in and obj_in["output_pydantic"]:
-                obj_in["config"]["output_pydantic"] = obj_in["output_pydantic"]
-
-            if "output_json" in obj_in and obj_in["output_json"]:
-                obj_in["config"]["output_json"] = obj_in["output_json"]
-
-            if "output_file" in obj_in and obj_in["output_file"]:
-                obj_in["config"]["output_file"] = obj_in["output_file"]
-
-            if "callback" in obj_in and obj_in["callback"]:
-                obj_in["config"]["callback"] = obj_in["callback"]
-
-            if "guardrail" in obj_in and obj_in["guardrail"]:
-                obj_in["config"]["guardrail"] = obj_in["guardrail"]
-
-            # Sync llm_guardrail from root to config (including null to clear it)
-            if "llm_guardrail" in obj_in:
-                obj_in["config"]["llm_guardrail"] = obj_in["llm_guardrail"]
-
-            if "markdown" in obj_in and obj_in["markdown"] is not None:
-                obj_in["config"]["markdown"] = obj_in["markdown"]
-
-            # Also sync markdown from a SENT config to root. A kept config is
-            # not a request to rewrite the root column.
+            _mirror_root_into_config(obj_in)
+            # Markdown follows a SENT config to the root. A kept config is not
+            # a request to rewrite the root column.
             if config_sent:
-                if (
-                    "markdown" in obj_in["config"]
-                    and obj_in["config"]["markdown"] is not None
-                ):
-                    obj_in["markdown"] = obj_in["config"]["markdown"]
+                _mirror_config_markdown_into_root(obj_in)
 
-            if db_obj:
-                # Debug logging for tool_configs
-                if "tool_configs" in obj_in:
-                    import logging
-
-                    logger = logging.getLogger(__name__)
-                    logger.info(
-                        f"Updating task {id} with tool_configs: {sorted(obj_in.get('tool_configs') or {})}"
-                    )
-
-                for key, value in obj_in.items():
-                    setattr(db_obj, key, value)
-                await self.session.flush()
+            if "tool_configs" in obj_in:
+                logger.info(
+                    "Updating task %s with tool_configs: %s",
+                    id,
+                    sorted(obj_in.get("tool_configs") or {}),
+                )
+            for key, value in obj_in.items():
+                setattr(db_obj, key, value)
+            await self.session.flush()
             return db_obj
         except Exception:
             await self.session.rollback()

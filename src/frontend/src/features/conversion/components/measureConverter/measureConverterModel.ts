@@ -80,8 +80,8 @@ export function validateConversionConfig(
   if (config.inbound_connector === 'powerbi') {
     return powerBIError(config, oauth);
   }
-  if (config.inbound_connector === 'yaml' && !config.yaml_content && !config.yaml_file_path) {
-    return 'YAML requires either content or file path';
+  if (config.inbound_connector === 'yaml' && !config.yaml_content) {
+    return 'YAML requires content';
   }
   return undefined;
 }

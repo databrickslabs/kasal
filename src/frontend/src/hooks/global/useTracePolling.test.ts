@@ -579,3 +579,94 @@ describe('useTracePolling - lean status probes', () => {
     expect(last).toMatchObject({ job_id: JOB, status: 'completed', result: { text: 'the deliverable' } });
   });
 });
+
+describe('useTracePolling - trace events carry the polled job (consumers route by owner)', () => {
+  const traceEvents = () => {
+    const seen: Array<{ jobId: string; trace: { id: number } }> = [];
+    const listener = (event: Event) => seen.push((event as CustomEvent).detail);
+    window.addEventListener('traceUpdate', listener);
+    return { seen, stop: () => window.removeEventListener('traceUpdate', listener) };
+  };
+
+  /** A run that is live on the first tick and completed afterwards. */
+  const finishingRun = () => {
+    const run = { finished: false };
+    const tracePage = (limit?: number) => {
+      if (limit === 500) return [{ id: 9 }]; // the final read
+      return run.finished ? [] : [{ id: 3 }, { id: 4 }];
+    };
+    apiGet.mockImplementation((url: string, cfg?: { params?: { limit?: number } }) => {
+      if (url === `/executions/${JOB}`) {
+        return Promise.resolve({ data: { status: run.finished ? 'completed' : 'running' } });
+      }
+      if (url !== `/traces/job/${JOB}`) return Promise.resolve({ data: {} });
+      return Promise.resolve({ data: { traces: tracePage(cfg?.params?.limit) } });
+    });
+    return run;
+  };
+
+  it('dispatches every live and final-fetch trace with the job id it was polled for', async () => {
+    const run = finishingRun();
+    runStatusState.addTraces.mockClear();
+    const events = traceEvents();
+
+    renderHook(() => useTracePolling());
+    window.dispatchEvent(new CustomEvent('jobCreated', { detail: { jobId: JOB } }));
+    await vi.advanceTimersByTimeAsync(0);
+    run.finished = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    events.stop();
+
+    expect(events.seen.map((d) => d.trace.id)).toEqual([3, 4, 9]);
+    expect(events.seen.every((d) => d.jobId === JOB)).toBe(true);
+    // One batched store write per read; the final read resumes from the cursor,
+    // so no earlier step is re-shipped (the activity list never shrinks or repeats).
+    expect(runStatusState.addTraces.mock.calls).toEqual([[JOB, [{ id: 3 }, { id: 4 }]], [JOB, [{ id: 9 }]]]);
+    const finalRead = apiGet.mock.calls.find(([url, cfg]) => url === `/traces/job/${JOB}` && cfg?.params?.limit === 500);
+    expect(finalRead?.[1].params).toEqual({ limit: 500, since_id: 4 });
+    expect(runStatusState.handleSSEUpdate.mock.calls.at(-1)?.[0]).toMatchObject({ job_id: JOB, status: 'completed' });
+  });
+
+  it('a new jobCreated hands the poller to the new job; the old job gets no further events', async () => {
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/executions/')) return Promise.resolve({ data: { status: 'running' } });
+      if (url === `/traces/job/${JOB}`) return Promise.resolve({ data: { traces: [{ id: 1 }] } });
+      if (url === '/traces/job/job-b') return Promise.resolve({ data: { traces: [{ id: 2 }] } });
+      return Promise.resolve({ data: {} });
+    });
+    const events = traceEvents();
+
+    renderHook(() => useTracePolling());
+    window.dispatchEvent(new CustomEvent('jobCreated', { detail: { jobId: JOB } }));
+    await vi.advanceTimersByTimeAsync(0);
+    window.dispatchEvent(new CustomEvent('jobCreated', { detail: { jobId: 'job-b' } }));
+    await vi.advanceTimersByTimeAsync(2000);
+    events.stop();
+
+    const afterSwitch = events.seen.slice(1);
+    expect(events.seen[0]).toEqual({ jobId: JOB, trace: { id: 1 } });
+    expect(afterSwitch.length).toBeGreaterThan(0);
+    expect(afterSwitch.every((d) => d.jobId === 'job-b' && d.trace.id === 2)).toBe(true);
+  });
+});
+
+describe('useTracePolling - flow runs', () => {
+  it('reads crew-node-states for the flow job and skips the per-tick task-states read', async () => {
+    flowState.currentJobId = JOB;
+    apiGet.mockImplementation((url: string) => {
+      if (url === `/executions/${JOB}`) return Promise.resolve({ data: { status: 'running' } });
+      if (url === `/traces/job/${JOB}/crew-node-states`) {
+        return Promise.resolve({ data: { Research: { status: 'running', task_count: 2 } } });
+      }
+      return Promise.resolve({ data: { traces: [] } });
+    });
+
+    renderHook(() => useTracePolling());
+    window.dispatchEvent(new CustomEvent('jobCreated', { detail: { jobId: JOB } }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const urls = apiGet.mock.calls.map(([url]) => url);
+    expect(urls).toContain(`/traces/job/${JOB}/crew-node-states`);
+    expect(urls).not.toContain(`/traces/job/${JOB}/task-states`);
+  });
+});

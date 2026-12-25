@@ -6,11 +6,35 @@ import aiohttp
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from src.services.tools.base import BaseTool
+from src.services.tools.genie_tool_utils import (
+    FAILED_STATUSES,
+    AnswerContext,
+    GenieConversationRef,
+    GenieConversationStart,
+    GenieMessage,
+    GenieQueryResult,
+    conversation_id_of,
+    failure_answer,
+    format_genie_answer,
+    genie_room_url,
+    has_meaningful_text,
+    has_query_rows,
+    message_id_of,
+    query_statements,
+    status_text,
+)
 from src.utils.sensitive_data_utils import mask_sensitive_headers
 from src.utils.telemetry import KasalProduct, get_user_agent_header
 
 # Configure logger
 logger = logging.getLogger(__name__)
+
+
+#: Fields of a dict-shaped question (LLM tool-call formats), in order of preference.
+_QUESTION_KEYS = ("description", "text", "query", "question")
+
+#: ``tool_config`` keys that carry the space id, in order of preference.
+_SPACE_ID_KEYS = ("spaceId", "space", "space_id")
 
 
 class GenieInput(BaseModel):
@@ -29,21 +53,29 @@ class GenieInput(BaseModel):
         if isinstance(value, str):
             return value
 
-        # If it's a dict with a description or text field, use that
+        # A dict: its first question-like field, else the whole dict as text.
         if isinstance(value, dict):
-            if "description" in value:
-                return value["description"]
-            elif "text" in value:
-                return value["text"]
-            elif "query" in value:
-                return value["query"]
-            elif "question" in value:
-                return value["question"]
-            # If we can't find a suitable field, convert the whole dict to string
-            return str(value)
+            key = next((k for k in _QUESTION_KEYS if k in value), None)
+            return value[key] if key is not None else str(value)
 
         # If it's any other type, convert to string
         return str(value)
+
+
+_NO_SPACE_ID_ANSWER = """ERROR: Genie space ID is not configured!
+
+Please configure the Genie space ID in the agent/task tool configuration when setting up the workflow.
+To find your Genie space ID, go to your Databricks workspace and navigate to the Genie space.
+"""
+
+_EMPTY_QUESTION_ANSWER = """To use the GenieTool, provide a specific, focused business question.
+Prefer aggregated queries over raw data dumps:
+- "What are the top 10 customers by revenue?"
+- "What is the total spend by campaign type for Q4 2023?"
+- "What products have the highest profit margin?"
+- "Show the average conversion rate by month"
+
+Avoid broad questions like "show me all data" — use filters and aggregations to get actionable insights."""
 
 
 def _http_error_answer(status: int, space_id: Optional[str]) -> str:
@@ -134,27 +166,7 @@ class GenieTool(BaseTool):
 
         # Configure polling parameters from tool_config
         if tool_config:
-            self._base_polling_delay = tool_config.get("polling_delay", 5)
-            self._max_polling_delay = tool_config.get("max_polling_delay", 30)
-            self._polling_timeout_minutes = tool_config.get("timeout_minutes", 10)
-            self._enable_exponential_backoff = tool_config.get(
-                "exponential_backoff", True
-            )
-            self._backoff_after_seconds = tool_config.get("backoff_after_seconds", 120)
-            # Calculate max retries based on timeout and base delay
-            self._max_retries = (
-                self._polling_timeout_minutes * 60
-            ) // self._base_polling_delay
-            logger.info(
-                f"Polling config: delay={self._base_polling_delay}s, timeout={self._polling_timeout_minutes}min, max_retries={self._max_retries}"
-            )
-
-            # Configure call limiter
-            self._max_calls = tool_config.get("max_calls", 5)
-            self._max_result_rows = tool_config.get("max_result_rows", 200)
-            logger.info(
-                f"Call limiter config: max_calls={self._max_calls}, max_result_rows={self._max_result_rows}"
-            )
+            self._apply_polling_config(tool_config)
 
         # Set tool ID if provided
         if tool_id is not None:
@@ -179,20 +191,7 @@ class GenieTool(BaseTool):
 
         # Extract space_id from tool_config (ONLY config, never environment)
         if tool_config:
-            if "spaceId" in tool_config:
-                # Handle if spaceId is a list
-                if isinstance(tool_config["spaceId"], list) and tool_config["spaceId"]:
-                    self._space_id = tool_config["spaceId"][0]
-                    logger.info(f"Using spaceId from config (list): {self._space_id}")
-                else:
-                    self._space_id = tool_config["spaceId"]
-                    logger.info(f"Using spaceId from config: {self._space_id}")
-            elif "space" in tool_config:
-                self._space_id = tool_config["space"]
-                logger.info(f"Using space from config: {self._space_id}")
-            elif "space_id" in tool_config:
-                self._space_id = tool_config["space_id"]
-                logger.info(f"Using space_id from config: {self._space_id}")
+            self._apply_space_id(tool_config)
 
         # Validate space_id is configured
         if not self._space_id:
@@ -208,6 +207,41 @@ class GenieTool(BaseTool):
         logger.info(
             "Host and authentication will be obtained from databricks_auth module at runtime"
         )
+
+    def _apply_polling_config(self, tool_config: dict) -> None:
+        """Polling cadence and the per-instance call/row limits from tool_config."""
+        self._base_polling_delay = tool_config.get("polling_delay", 5)
+        self._max_polling_delay = tool_config.get("max_polling_delay", 30)
+        self._polling_timeout_minutes = tool_config.get("timeout_minutes", 10)
+        self._enable_exponential_backoff = tool_config.get("exponential_backoff", True)
+        self._backoff_after_seconds = tool_config.get("backoff_after_seconds", 120)
+        # Calculate max retries based on timeout and base delay
+        self._max_retries = (
+            self._polling_timeout_minutes * 60
+        ) // self._base_polling_delay
+        logger.info(
+            f"Polling config: delay={self._base_polling_delay}s, timeout={self._polling_timeout_minutes}min, max_retries={self._max_retries}"
+        )
+
+        # Configure call limiter
+        self._max_calls = tool_config.get("max_calls", 5)
+        self._max_result_rows = tool_config.get("max_result_rows", 200)
+        logger.info(
+            f"Call limiter config: max_calls={self._max_calls}, max_result_rows={self._max_result_rows}"
+        )
+
+    def _apply_space_id(self, tool_config: dict) -> None:
+        """The space id from the first space key present (a list: its first id)."""
+        key = next((k for k in _SPACE_ID_KEYS if k in tool_config), None)
+        if key is None:
+            return
+        value = tool_config[key]
+        if key == "spaceId" and isinstance(value, list) and value:
+            self._space_id = value[0]
+            logger.info(f"Using spaceId from config (list): {self._space_id}")
+            return
+        self._space_id = value
+        logger.info(f"Using {key} from config: {self._space_id}")
 
     def set_user_token(self, user_token: str) -> None:
         """Set user access token for OBO authentication."""
@@ -231,7 +265,7 @@ class GenieTool(BaseTool):
 
         except Exception as e:
             logger.error(f"Failed to get workspace URL from databricks_auth: {e}")
-            raise ValueError(f"Could not obtain workspace URL: {e}")
+            raise ValueError(f"Could not obtain workspace URL: {e}") from e
 
     def _make_url(self, workspace_url: str, path: str) -> str:
         """Create a full URL from workspace URL and path."""
@@ -387,7 +421,9 @@ class GenieTool(BaseTool):
             logger.error(f"Error testing token permissions: {e}")
             return False
 
-    async def _start_or_continue_conversation(self, question: str) -> dict:
+    async def _start_or_continue_conversation(
+        self, question: str
+    ) -> GenieConversationRef:
         """Start a new conversation or continue existing one with a question."""
         try:
             # Get workspace URL from centralized auth
@@ -409,99 +445,91 @@ class GenieTool(BaseTool):
             if not headers:
                 raise Exception("No authentication headers available")
 
-            # Probe the token once per tool (diagnostic only: the run continues).
-            if not self._permissions_checked:
-                self._permissions_checked = True
-                try:
-                    if not await self._test_token_permissions(headers, workspace_url):
-                        logger.warning("Genie permission probe failed; continuing")
-                except Exception as perm_error:
-                    logger.warning(f"Permission validation failed: {perm_error}")
+            await self._probe_permissions_once(headers, workspace_url)
 
             if self._current_conversation_id:
-                # Continue existing conversation
-                url = self._make_url(
-                    workspace_url,
-                    f"/api/2.0/genie/spaces/{space_id}/conversations/{self._current_conversation_id}/messages",
+                return await self._continue_conversation(
+                    workspace_url, space_id, headers, question
                 )
-                payload = {"content": question}
-
-                logger.info(f"Continuing conversation at URL: {url}")
-                logger.info(f"Payload: {payload}")
-
-                async with aiohttp.ClientSession() as session:
-                    async with session.post(
-                        url, json=payload, headers=headers
-                    ) as response:
-                        response.raise_for_status()
-                        data = await response.json()
-
-                # Extract message ID - handle different response formats
-                message_id = None
-                if "message_id" in data:
-                    message_id = data["message_id"]
-                elif "id" in data:
-                    message_id = data["id"]
-                elif "message" in data and "id" in data["message"]:
-                    message_id = data["message"]["id"]
-
-                return {
-                    "conversation_id": self._current_conversation_id,
-                    "message_id": message_id,
-                }
-            else:
-                # Start new conversation
-                url = self._make_url(
-                    workspace_url,
-                    f"/api/2.0/genie/spaces/{space_id}/start-conversation",
-                )
-                payload = {"content": question}
-
-                logger.info(f"Starting new conversation with URL: {url}")
-                logger.info(f"Payload: {payload}")
-                logger.info(f"Headers: {mask_sensitive_headers(headers)}")
-
-                async with aiohttp.ClientSession() as session:
-                    async with session.post(
-                        url, json=payload, headers=headers
-                    ) as response:
-                        try:
-                            response.raise_for_status()
-                        except aiohttp.ClientResponseError as e:
-                            logger.error(f"HTTP Error: {str(e)}")
-                            logger.error(f"Response status: {response.status}")
-                            error_text = await response.text()
-                            logger.error(f"Response body: {error_text}")
-                            raise
-
-                        data = await response.json()
-
-                # Handle different response formats
-                conversation_id = None
-                message_id = None
-
-                # Try to extract conversation_id
-                if "conversation_id" in data:
-                    conversation_id = data["conversation_id"]
-                elif "conversation" in data and "id" in data["conversation"]:
-                    conversation_id = data["conversation"]["id"]
-
-                # Try to extract message_id
-                if "message_id" in data:
-                    message_id = data["message_id"]
-                elif "id" in data:
-                    message_id = data["id"]
-                elif "message" in data and "id" in data["message"]:
-                    message_id = data["message"]["id"]
-
-                self._current_conversation_id = conversation_id
-
-                return {"conversation_id": conversation_id, "message_id": message_id}
+            return await self._start_conversation(
+                workspace_url, space_id, headers, question
+            )
         except Exception as e:
             logger.error(f"Error in _start_or_continue_conversation: {str(e)}")
             raise
 
-    async def _get_message_status(self, conversation_id: str, message_id: str) -> dict:
+    async def _probe_permissions_once(self, headers: dict, workspace_url: str) -> None:
+        """Probe the token once per tool (diagnostic only: the run continues)."""
+        if self._permissions_checked:
+            return
+        self._permissions_checked = True
+        try:
+            if not await self._test_token_permissions(headers, workspace_url):
+                logger.warning("Genie permission probe failed; continuing")
+        except Exception as perm_error:
+            logger.warning(f"Permission validation failed: {perm_error}")
+
+    async def _continue_conversation(
+        self, workspace_url: str, space_id: str, headers: dict, question: str
+    ) -> GenieConversationRef:
+        """Ask the question as the next message of the current conversation."""
+        url = self._make_url(
+            workspace_url,
+            f"/api/2.0/genie/spaces/{space_id}/conversations/{self._current_conversation_id}/messages",
+        )
+        payload = {"content": question}
+
+        logger.info(f"Continuing conversation at URL: {url}")
+        logger.info(f"Payload: {payload}")
+
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=payload, headers=headers) as response:
+                response.raise_for_status()
+                data: GenieConversationStart = await response.json()
+
+        return {
+            "conversation_id": self._current_conversation_id,
+            "message_id": message_id_of(data),
+        }
+
+    async def _start_conversation(
+        self, workspace_url: str, space_id: str, headers: dict, question: str
+    ) -> GenieConversationRef:
+        """Open a new conversation with the question; it becomes the current one."""
+        url = self._make_url(
+            workspace_url,
+            f"/api/2.0/genie/spaces/{space_id}/start-conversation",
+        )
+        payload = {"content": question}
+
+        logger.info(f"Starting new conversation with URL: {url}")
+        logger.info(f"Payload: {payload}")
+        logger.info(f"Headers: {mask_sensitive_headers(headers)}")
+
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=payload, headers=headers) as response:
+                try:
+                    response.raise_for_status()
+                except aiohttp.ClientResponseError as e:
+                    logger.error(f"HTTP Error: {str(e)}")
+                    logger.error(f"Response status: {response.status}")
+                    error_text = await response.text()
+                    logger.error(f"Response body: {error_text}")
+                    raise
+
+                data: GenieConversationStart = await response.json()
+
+        # Handle different response formats
+        conversation_id = conversation_id_of(data)
+        message_id = message_id_of(data)
+
+        self._current_conversation_id = conversation_id
+
+        return {"conversation_id": conversation_id, "message_id": message_id}
+
+    async def _get_message_status(
+        self, conversation_id: str, message_id: str
+    ) -> GenieMessage:
         """Get the status and content of a message."""
         # Get workspace URL from centralized auth
         workspace_url = await self._get_workspace_url()
@@ -523,10 +551,12 @@ class GenieTool(BaseTool):
         async with aiohttp.ClientSession() as session:
             async with session.get(url, headers=headers) as response:
                 response.raise_for_status()
-                body: dict = await response.json()
+                body: GenieMessage = await response.json()
                 return body
 
-    async def _get_query_result(self, conversation_id: str, message_id: str) -> dict:
+    async def _get_query_result(
+        self, conversation_id: str, message_id: str
+    ) -> GenieQueryResult:
         """Get the SQL query results for a message (without attachment_id - gets first/only result)."""
         # Get workspace URL from centralized auth
         workspace_url = await self._get_workspace_url()
@@ -548,8 +578,8 @@ class GenieTool(BaseTool):
         async with aiohttp.ClientSession() as session:
             async with session.get(url, headers=headers) as response:
                 response.raise_for_status()
-                body: dict = await response.json()
-                return body
+                result: GenieQueryResult = await response.json()
+                return result
 
     def _run(self, question: str) -> str:
         """
@@ -575,8 +605,8 @@ class GenieTool(BaseTool):
 
     def _extract_response(
         self,
-        message_status: dict,
-        result_data: Optional[dict] = None,
+        message_status: GenieMessage,
+        result_data: Optional[GenieQueryResult] = None,
         question: Optional[str] = None,
         generated_sql: Optional[str] = None,
         conversation_url: Optional[str] = None,
@@ -584,142 +614,44 @@ class GenieTool(BaseTool):
         """Build a labeled answer surfacing the full Genie chain: the NL QUESTION,
         a plain-English description of the query, the generated SQL, the NL ANSWER,
         the result table WITH column headers, suggested follow-ups, and a link to
-        open the space in Databricks. Pulls every useful field the Genie API
-        returns (not just the final data) so the trace shows the whole story."""
-        response_parts = []
-
-        # Pull extras from the query/suggested-questions attachments.
-        description = None
-        suggested_questions: list = []
-        meta_row_count = None
-        meta_truncated = None
-        for attachment in message_status.get("attachments") or []:
-            q = attachment.get("query")
-            if isinstance(q, dict):
-                if not description and q.get("description"):
-                    description = q.get("description")
-                qrm = q.get("query_result_metadata")
-                if isinstance(qrm, dict):
-                    if qrm.get("row_count") is not None:
-                        meta_row_count = qrm.get("row_count")
-                    if qrm.get("is_truncated") is not None:
-                        meta_truncated = qrm.get("is_truncated")
-            sq = attachment.get("suggested_questions")
-            if isinstance(sq, dict) and isinstance(sq.get("questions"), list):
-                suggested_questions.extend([str(x) for x in sq["questions"] if x])
-
-        # 1) The NL question that was asked
-        if question and str(question).strip():
-            response_parts.append(f"Question:\n{str(question).strip()}")
-
-        # 2) Plain-English description of what the query does
-        if description and str(description).strip():
-            response_parts.append(f"\nWhat the query does:\n{str(description).strip()}")
-
-        # 3) The SQL Genie generated/ran
-        if generated_sql and generated_sql.strip():
-            response_parts.append(f"\nSQL Query:\n{generated_sql.strip()}")
-
-        # 4) The natural-language answer
-        text_response = ""
-        for attachment in message_status.get("attachments") or []:
-            text_att = attachment.get("text")
-            if isinstance(text_att, dict) and text_att.get("content"):
-                text_response = text_att["content"]
-                break
-        if not text_response:
-            for field in ["content", "response", "answer", "text"]:
-                if message_status.get(field):
-                    text_response = message_status[field]
-                    break
-        has_answer = bool(
-            text_response.strip()
-            and text_response.strip() != message_status.get("content", "").strip()
-        )
-        if has_answer:
-            response_parts.append(f"\nAnswer:\n{text_response}")
-
-        # 5) Result table — WITH column headers + types from the manifest schema
-        if result_data and "statement_response" in result_data:
-            stmt = result_data["statement_response"]
-            result = stmt.get("result", {}) or {}
-            manifest = stmt.get("manifest", {}) or {}
-            columns = (manifest.get("schema", {}) or {}).get("columns", []) or []
-            header_cells = [
-                str(c.get("name") or f"col{i}") for i, c in enumerate(columns)
-            ]
-
-            if "data_typed_array" in result and result["data_typed_array"]:
-                data_array = result["data_typed_array"]
-                returned_rows = len(data_array)
-                # Prefer Genie's authoritative count/truncation flag over the
-                # length of the (already-capped) returned array.
-                total_rows = (
-                    meta_row_count if meta_row_count is not None else returned_rows
-                )
-                truncated = (
-                    bool(meta_truncated) or returned_rows > self._max_result_rows
-                )
-                if returned_rows > self._max_result_rows:
-                    data_array = data_array[: self._max_result_rows]
-
-                if not has_answer:
-                    response_parts.append(f"\nQuery returned {total_rows} rows.")
-                response_parts.append("\nQuery Results:")
-
-                # Emit a MARKDOWN table — readable for the agent AND parsed by the
-                # chat UI into real visual components (a styled table + a bar chart).
-                ncols = len(header_cells) or max(
-                    (len(r.get("values", []) or []) for r in data_array), default=0
-                )
-                if not header_cells:
-                    header_cells = [f"col{i}" for i in range(ncols)]
-
-                def _md(value: object) -> str:
-                    return (
-                        str(value if value is not None else "")
-                        .replace("|", "\\|")
-                        .replace("\n", " ")
-                    )
-
-                response_parts.append(
-                    "| " + " | ".join(_md(h) for h in header_cells) + " |"
-                )
-                response_parts.append("| " + " | ".join(["---"] * ncols) + " |")
-                for row in data_array:
-                    values = row.get("values", []) or []
-                    cells = [
-                        _md(values[i].get("str", "")) if i < len(values) else ""
-                        for i in range(ncols)
-                    ]
-                    response_parts.append("| " + " | ".join(cells) + " |")
-
-                if truncated:
-                    response_parts.append(
-                        f"Showing first {self._max_result_rows} of {total_rows} rows. "
-                        "Consider rephrasing your question to use aggregations "
-                        "(GROUP BY, SUM, COUNT, AVG, TOP N) to get a complete, summarized answer."
-                    )
-
-        # 6) Genie's suggested follow-up questions
-        if suggested_questions:
-            response_parts.append("\nSuggested follow-up questions:")
-            for sq in suggested_questions[:5]:
-                response_parts.append(f"- {sq}")
-
-        # 7) Deep link to open/validate the space in Databricks Genie
-        if conversation_url:
-            response_parts.append(f"\nOpen in Genie: {conversation_url}")
-
-        return (
-            "\n".join(response_parts) if response_parts else "No response content found"
+        open the space in Databricks (see ``genie_tool_utils.answer``)."""
+        return format_genie_answer(
+            message_status,
+            result_data,
+            AnswerContext(
+                question=question,
+                generated_sql=generated_sql,
+                conversation_url=conversation_url,
+                max_result_rows=self._max_result_rows,
+            ),
         )
 
     async def _run_async(self, question: str) -> str:
         """
         Async implementation of the Genie API query execution.
         """
-        # Enforce call limit to prevent unbounded loops
+        refusal = self._refusal(question)
+        if refusal is not None:
+            return refusal
+
+        # Authentication is handled by centralized databricks_auth module:
+        # _get_auth_headers() resolves it per request.
+        try:
+            return await self._ask(question)
+        except aiohttp.ClientConnectionError:
+            return "Error connecting to Databricks Genie API. Please check your network connection and authentication configuration."
+        except aiohttp.ClientResponseError as e:
+            return _http_error_answer(e.status, self._space_id)
+        except Exception as e:
+            error_msg = f"Error executing Genie request: {str(e)}"
+            logger.error(error_msg)
+            return f"Error using Genie: {str(e)}. Please verify your Databricks configuration."
+
+    def _refusal(self, question: str) -> Optional[str]:
+        """Why this call is not sent to Genie at all, or None to go ahead.
+
+        Counts the call first: the call limit prevents unbounded loops.
+        """
         self._call_count += 1
         if self._call_count > self._max_calls:
             logger.warning(
@@ -733,196 +665,125 @@ class GenieTool(BaseTool):
 
         # Check if space_id is properly configured
         if not self._space_id:
-            return """ERROR: Genie space ID is not configured!
-
-Please configure the Genie space ID in the agent/task tool configuration when setting up the workflow.
-To find your Genie space ID, go to your Databricks workspace and navigate to the Genie space.
-"""
+            return _NO_SPACE_ID_ANSWER
 
         # Handle empty inputs or 'None' as an input
         if not question or question.lower() == "none":
-            return """To use the GenieTool, provide a specific, focused business question.
-Prefer aggregated queries over raw data dumps:
-- "What are the top 10 customers by revenue?"
-- "What is the total spend by campaign type for Q4 2023?"
-- "What products have the highest profit margin?"
-- "Show the average conversion rate by month"
+            return _EMPTY_QUESTION_ANSWER
+        return None
 
-Avoid broad questions like "show me all data" — use filters and aggregations to get actionable insights."""
+    async def _ask(self, question: str) -> str:
+        """Send the question to Genie and wait for its answer."""
+        conv_data = await self._start_or_continue_conversation(question)
+        conversation_id = conv_data["conversation_id"]
+        message_id = conv_data["message_id"]
 
+        if not conversation_id or not message_id:
+            return "Error: Failed to get conversation or message ID from Genie API."
+
+        logger.info(
+            f"Using conversation {conversation_id[:8]} with message {message_id[:8]}"
+        )
+        return await self._poll_for_answer(question, conversation_id, message_id)
+
+    async def _poll_for_answer(
+        self, question: str, conversation_id: str, message_id: str
+    ) -> str:
+        """Poll the message until it completes with content, fails, or times out."""
+        attempt = 0
+        backoff_threshold = self._backoff_after_seconds // self._base_polling_delay
+
+        while attempt < self._max_retries:
+            status_data = await self._get_message_status(conversation_id, message_id)
+            status = status_data.get("status")
+            logger.info(
+                f"Attempt {attempt + 1}/{self._max_retries}: {status_text(status)}"
+            )
+
+            if status in FAILED_STATUSES:
+                error_msg = failure_answer(status, status_data)
+                logger.error(error_msg)
+                return error_msg
+
+            if status == "COMPLETED":
+                answer = await self._completed_answer(
+                    question, conversation_id, message_id, status_data
+                )
+                if answer is not None:
+                    return answer
+
+            await asyncio.sleep(self._poll_delay(attempt, backoff_threshold))
+            attempt += 1
+
+        total_timeout = self._polling_timeout_minutes
+        return f"Query timed out after {total_timeout} minutes. Please try a simpler question or check your Databricks Genie configuration."
+
+    def _poll_delay(self, attempt: int, backoff_threshold: int) -> int:
+        """The wait before the next poll: exponential backoff once polling has
+        gone on longer than ``backoff_after_seconds`` (default: 2 minutes)."""
+        if not (self._enable_exponential_backoff and attempt >= backoff_threshold):
+            return self._base_polling_delay
+        backoff_multiplier: int = 2 ** ((attempt - backoff_threshold) // 5)
+        delay = min(
+            self._base_polling_delay * backoff_multiplier,
+            self._max_polling_delay,
+        )
+        logger.info(
+            f"Applying exponential backoff: {delay}s (base: {self._base_polling_delay}s)"
+        )
+        return delay
+
+    async def _completed_answer(
+        self,
+        question: str,
+        conversation_id: str,
+        message_id: str,
+        status_data: GenieMessage,
+    ) -> Optional[str]:
+        """The answer for a COMPLETED message, or None while it holds neither
+        text nor rows (polling then continues)."""
+        result_data: Optional[GenieQueryResult]
         try:
-            # Authentication is handled by centralized databricks_auth module
-            # No need to check here - _get_auth_headers() will handle it
-
-            # Start or continue conversation
-            try:
-                conv_data = await self._start_or_continue_conversation(question)
-                conversation_id = conv_data["conversation_id"]
-                message_id = conv_data["message_id"]
-
-                if not conversation_id or not message_id:
-                    return "Error: Failed to get conversation or message ID from Genie API."
-
-                logger.info(
-                    f"Using conversation {conversation_id[:8]} with message {message_id[:8]}"
-                )
-
-                # Status messages for better error reporting
-                status_messages = {
-                    "FAILED": "Genie query failed. This may be due to invalid syntax, permission issues, or data access problems.",
-                    "CANCELLED": "Query was cancelled by the system or user.",
-                    "QUERY_RESULT_EXPIRED": "Query results have expired. Please retry your question.",
-                    "EXECUTING_QUERY": "Executing SQL query...",
-                    "COMPILING_QUERY": "Compiling SQL query...",
-                    "IN_PROGRESS": "Processing your question...",
-                }
-
-                # Poll for completion with exponential backoff
-                attempt = 0
-                backoff_threshold = (
-                    self._backoff_after_seconds // self._base_polling_delay
-                )
-
-                while attempt < self._max_retries:
-                    status_data = await self._get_message_status(
-                        conversation_id, message_id
-                    )
-                    status: Any = status_data.get("status")
-
-                    # Log current status
-                    status_msg = status_messages.get(status, f"Status: {status}")
-                    logger.info(
-                        f"Attempt {attempt + 1}/{self._max_retries}: {status_msg}"
-                    )
-
-                    if status in ["FAILED", "CANCELLED", "QUERY_RESULT_EXPIRED"]:
-                        error_msg = status_messages.get(
-                            status, f"Query {status.lower()}"
-                        )
-                        # Surface Genie's ACTUAL error (MessageError.error) instead of
-                        # only the generic status message — tells the agent/user WHY.
-                        err = status_data.get("error")
-                        if isinstance(err, dict) and err.get("error"):
-                            error_msg = f"{error_msg}\nGenie error: {err['error']}"
-                        logger.error(error_msg)
-                        return error_msg
-
-                    if status == "COMPLETED":
-                        try:
-                            result_data = await self._get_query_result(
-                                conversation_id, message_id
-                            )
-                        except Exception as e:
-                            logger.warning(f"Failed to get query result: {e}")
-                            result_data = None
-
-                        # Check if we have meaningful data in either the response or query results
-                        has_meaningful_response = False
-                        generated_sql = None
-
-                        if "attachments" in status_data:
-                            for attachment in status_data["attachments"]:
-                                # Extract text response
-                                if "text" in attachment and attachment["text"].get(
-                                    "content"
-                                ):
-                                    content = attachment["text"]["content"]
-                                    if (
-                                        content.strip()
-                                        and content.strip() != question.strip()
-                                    ):
-                                        has_meaningful_response = True
-
-                                # Extract the SQL Genie generated. The field name
-                                # varies across Genie API versions ('statement' or
-                                # 'query'), so accept either.
-                                if "query" in attachment and isinstance(
-                                    attachment["query"], dict
-                                ):
-                                    generated_sql = attachment["query"].get(
-                                        "statement"
-                                    ) or attachment["query"].get("query")
-                                    if generated_sql:
-                                        logger.info(f"Generated SQL: {generated_sql}")
-
-                        has_query_results = (
-                            result_data is not None
-                            and "statement_response" in result_data
-                            and "result" in result_data["statement_response"]
-                            and "data_typed_array"
-                            in result_data["statement_response"]["result"]
-                            and len(
-                                result_data["statement_response"]["result"][
-                                    "data_typed_array"
-                                ]
-                            )
-                            > 0
-                        )
-
-                        if has_meaningful_response or has_query_results:
-                            # Deep link to the Genie space so the result can be opened
-                            # and validated in the Databricks UI.
-                            conversation_url = None
-                            try:
-                                host = await self._get_workspace_url()
-                                if host and self._space_id:
-                                    base = (
-                                        host
-                                        if str(host).startswith("http")
-                                        else f"https://{host}"
-                                    )
-                                    conversation_url = (
-                                        f"{base}/genie/rooms/{self._space_id}"
-                                    )
-                            except Exception:
-                                conversation_url = None
-                            # Surface the full chain in the tool output (and trace):
-                            # question → SQL → answer → results (with headers) → follow-ups.
-                            response = self._extract_response(
-                                status_data,
-                                result_data,
-                                question=question,
-                                generated_sql=generated_sql,
-                                conversation_url=conversation_url,
-                            )
-                            # Warn the agent on the final allowed call
-                            if self._call_count == self._max_calls:
-                                response += (
-                                    f"\n\n[NOTICE: This was your last allowed Genie query ({self._call_count}/{self._max_calls}). "
-                                    "You must now synthesize all collected data into your final answer.]"
-                                )
-                            return response
-
-                    # Calculate delay with exponential backoff after threshold
-                    if (
-                        self._enable_exponential_backoff
-                        and attempt >= backoff_threshold
-                    ):
-                        # Exponential backoff after configured threshold (default: 2 minutes)
-                        backoff_multiplier = 2 ** ((attempt - backoff_threshold) // 5)
-                        delay = min(
-                            self._base_polling_delay * backoff_multiplier,
-                            self._max_polling_delay,
-                        )
-                        logger.info(
-                            f"Applying exponential backoff: {delay}s (base: {self._base_polling_delay}s)"
-                        )
-                    else:
-                        delay = self._base_polling_delay
-
-                    await asyncio.sleep(delay)
-                    attempt += 1
-
-                total_timeout = self._polling_timeout_minutes
-                return f"Query timed out after {total_timeout} minutes. Please try a simpler question or check your Databricks Genie configuration."
-
-            except aiohttp.ClientConnectionError:
-                return "Error connecting to Databricks Genie API. Please check your network connection and authentication configuration."
-
-            except aiohttp.ClientResponseError as e:
-                return _http_error_answer(e.status, self._space_id)
-
+            result_data = await self._get_query_result(conversation_id, message_id)
         except Exception as e:
-            error_msg = f"Error executing Genie request: {str(e)}"
-            logger.error(error_msg)
-            return f"Error using Genie: {str(e)}. Please verify your Databricks configuration."
+            logger.warning(f"Failed to get query result: {e}")
+            result_data = None
+
+        statements = query_statements(status_data)
+        for sql in statements:
+            if sql:
+                logger.info(f"Generated SQL: {sql}")
+        generated_sql = statements[-1] if statements else None
+
+        if not (
+            has_meaningful_text(status_data, question) or has_query_rows(result_data)
+        ):
+            return None
+
+        # Surface the full chain in the tool output (and trace):
+        # question → SQL → answer → results (with headers) → follow-ups.
+        response = self._extract_response(
+            status_data,
+            result_data,
+            question=question,
+            generated_sql=generated_sql,
+            conversation_url=await self._conversation_url(),
+        )
+        # Warn the agent on the final allowed call
+        if self._call_count == self._max_calls:
+            response += (
+                f"\n\n[NOTICE: This was your last allowed Genie query ({self._call_count}/{self._max_calls}). "
+                "You must now synthesize all collected data into your final answer.]"
+            )
+        return response
+
+    async def _conversation_url(self) -> Optional[str]:
+        """Deep link to the Genie space so the result can be opened and
+        validated in the Databricks UI; None when the host is unavailable."""
+        try:
+            host = await self._get_workspace_url()
+            if host and self._space_id:
+                return genie_room_url(host, self._space_id)
+        except Exception:
+            return None
+        return None

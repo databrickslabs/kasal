@@ -5,6 +5,7 @@ Tests YAML KPI definition parsing.
 """
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -159,6 +160,23 @@ class TestYAMLKPIParser:
         definition = parser.parse_file(str(temp_yaml_file))
 
         assert isinstance(definition, KPIDefinition)
+
+    # ========== parse_content Tests ==========
+
+    def test_parse_content_matches_parse_file(
+        self, parser, simple_yaml_data, temp_yaml_file
+    ):
+        """YAML text parses to the same definition as the same YAML in a file."""
+        from_text = parser.parse_content(yaml.dump(simple_yaml_data))
+
+        assert from_text == parser.parse_file(temp_yaml_file)
+
+    def test_parse_content_does_not_touch_the_disk(self, parser, simple_yaml_data):
+        """Parsing text opens no file, so nothing is left behind on failure."""
+        with patch("builtins.open") as opened:
+            parser.parse_content(yaml.dump(simple_yaml_data))
+
+        opened.assert_not_called()
 
     # ========== parse_directory Tests ==========
 

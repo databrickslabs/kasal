@@ -21,6 +21,24 @@ interface FlowTurnOptions {
   setGenerationTraceId: (jobId: string | null) => void;
 }
 
+/** The assistant reply for a drafted flow: its name, the model's note, and any gaps. */
+function flowDraftReply(draft: FlowDraft): ChatMessage {
+  const hasNodes = draft.nodes.length > 0;
+  const missing = draft.missing_capabilities?.length ? `\n\nNeeded: ${draft.missing_capabilities.join('; ')}` : '';
+  return {
+    id: `flow-response-${Date.now()}`, type: 'assistant', timestamp: new Date(),
+    metadata: hasNodes ? { catalogKind: 'flow', catalogName: draft.name } : undefined,
+    content: `${hasNodes ? `**${draft.name}**\n\n` : ''}${draft.message}${missing}${hasNodes ? '\n\nYour flow is on the canvas. Review the connections, then use Play to run it.' : ''}`,
+  };
+}
+
+/** What to tell the user when generation failed: the server's detail, else the error. */
+function flowErrorText(error: unknown): string {
+  const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
+  if (typeof detail === 'string') return detail;
+  return error instanceof Error ? error.message : 'Could not build the flow. Please try again.';
+}
+
 export async function generateFlowTurn({ sessionId, inputValue, selectedModel, selectedMcpServers = [], selectedTools = [], nodes, flowRequest, setMessages, setInputValue, setIsLoading, saveMessageToBackend, onFlowGenerated, beginGenerationTrace, setGenerationTraceId }: FlowTurnOptions) {
   const controller = new AbortController();
   flowRequest.current = controller;
@@ -31,20 +49,15 @@ export async function generateFlowTurn({ sessionId, inputValue, selectedModel, s
   useUILayoutStore.getState().setFlowPanelTab('responses');
   try {
     await saveMessageToBackend(userMessage);
-    const draft = await FlowService.generateFlow(userMessage.content, selectedModel, nodes.map(node => node.data?.crewId).filter(Boolean), controller.signal, beginGenerationTrace, sessionId, selectedMcpServers, selectedTools);
+    const draft = await FlowService.generateFlow({ prompt: userMessage.content, model: selectedModel, currentCrewIds: nodes.map(node => node.data?.crewId).filter(Boolean), signal: controller.signal, onStarted: beginGenerationTrace, sessionId, mcpServers: selectedMcpServers, tools: selectedTools });
     if (controller.signal.aborted) return;
     if (draft.nodes.length) onFlowGenerated?.(draft);
-    const response: ChatMessage = {
-      id: `flow-response-${Date.now()}`, type: 'assistant', timestamp: new Date(),
-      metadata: draft.nodes.length ? { catalogKind: 'flow', catalogName: draft.name } : undefined,
-      content: `${draft.nodes.length ? `**${draft.name}**\n\n` : ''}${draft.message}${draft.missing_capabilities?.length ? `\n\nNeeded: ${draft.missing_capabilities.join('; ')}` : ''}${draft.nodes.length ? '\n\nYour flow is on the canvas. Review the connections, then use Play to run it.' : ''}`,
-    };
+    const response = flowDraftReply(draft);
     setMessages(prev => [...prev.filter(message => message.id !== progressId), response]);
     await saveMessageToBackend(response);
   } catch (error) {
     if (!controller.signal.aborted) {
-      const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail;
-      const response: ChatMessage = { id: `flow-error-${Date.now()}`, type: 'assistant', timestamp: new Date(), content: typeof detail === 'string' ? detail : error instanceof Error ? error.message : 'Could not build the flow. Please try again.' };
+      const response: ChatMessage = { id: `flow-error-${Date.now()}`, type: 'assistant', timestamp: new Date(), content: flowErrorText(error) };
       setMessages(prev => [...prev.filter(message => message.id !== progressId), response]);
       await saveMessageToBackend(response);
     }

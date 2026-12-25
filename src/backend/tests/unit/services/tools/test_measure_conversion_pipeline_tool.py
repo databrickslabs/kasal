@@ -12,6 +12,7 @@ from src.services.tools.measure_conversion_pipeline_tool import (
     MeasureConversionPipelineSchema,
     MeasureConversionPipelineTool,
 )
+from src.services.tools.measure_conversion_utils import ConversionSummary
 
 
 class TestMeasureConversionPipelineSchema:
@@ -42,7 +43,7 @@ class TestMeasureConversionPipelineSchema:
 
         assert schema.inbound_connector == "yaml"
         assert schema.yaml_content == "version: 0.1\nkpis: []"
-        assert schema.yaml_file_path is None
+        assert "yaml_file_path" not in MeasureConversionPipelineSchema.model_fields
 
     def test_schema_initialization_all_powerbi_parameters(self):
         """Test schema with all Power BI parameters"""
@@ -223,8 +224,8 @@ class TestMeasureConversionPipelineTool:
         assert "Error" in result
         assert "Authentication required" in result
 
-    def test_run_yaml_missing_content_and_file(self, tool):
-        """Test _run fails with missing YAML content or file path"""
+    def test_run_yaml_missing_content(self, tool):
+        """Test _run fails with missing YAML content"""
         self._set_default_config(
             tool,
             inbound_connector="yaml",
@@ -233,7 +234,7 @@ class TestMeasureConversionPipelineTool:
         result = tool._run()
 
         assert "Error" in result
-        assert "requires either yaml_content or yaml_file_path" in result
+        assert result == "Error: YAML requires yaml_content"
 
     # ========== Run Method Tests - Power BI Success Paths ==========
 
@@ -353,7 +354,7 @@ class TestMeasureConversionPipelineTool:
         mock_kpi = Mock()
         mock_kpi.technical_name = "total_sales"
         mock_definition.kpis = [mock_kpi]
-        mock_parser.parse_file.return_value = mock_definition
+        mock_parser.parse_content.return_value = mock_definition
 
         # Mock DAX generator
         mock_generator = Mock()
@@ -392,7 +393,7 @@ class TestMeasureConversionPipelineTool:
         mock_definition = Mock()
         mock_kpi = Mock()
         mock_definition.kpis = [mock_kpi]
-        mock_parser.parse_file.return_value = mock_definition
+        mock_parser.parse_content.return_value = mock_definition
 
         # Mock SQL generator
         mock_generator = Mock()
@@ -436,7 +437,7 @@ class TestMeasureConversionPipelineTool:
 
         mock_definition = Mock()
         mock_definition.kpis = [Mock()]
-        mock_parser.parse_file.return_value = mock_definition
+        mock_parser.parse_content.return_value = mock_definition
 
         # Mock UC Metrics generator
         mock_generator = Mock()
@@ -604,7 +605,7 @@ class TestMeasureConversionPipelineTool:
         """Test _run handles YAML conversion exceptions"""
         mock_parser = Mock()
         mock_yaml_parser_class.return_value = mock_parser
-        mock_parser.parse_file.side_effect = Exception("YAML parse error")
+        mock_parser.parse_content.side_effect = Exception("YAML parse error")
 
         self._set_default_config(
             tool,
@@ -640,11 +641,13 @@ class TestMeasureConversionPipelineTool:
         ]
 
         result = tool._format_output(
-            output=output,
-            inbound_connector="powerbi",
-            outbound_format="dax",
-            measure_count=1,
-            source_id="model123",
+            output,
+            ConversionSummary(
+                inbound_connector="powerbi",
+                outbound_format="dax",
+                measure_count=1,
+                source_id="model123",
+            ),
         )
 
         assert "Power BI Measures" in result
@@ -662,11 +665,13 @@ class TestMeasureConversionPipelineTool:
         mock_query.description = None
 
         result = tool._format_output(
-            output=[mock_query],
-            inbound_connector="yaml",
-            outbound_format="sql",
-            measure_count=1,
-            source_id="yaml_file",
+            [mock_query],
+            ConversionSummary(
+                inbound_connector="yaml",
+                outbound_format="sql",
+                measure_count=1,
+                source_id="yaml_file",
+            ),
         )
 
         assert "YAML Measures" in result
@@ -676,11 +681,13 @@ class TestMeasureConversionPipelineTool:
     def test_format_output_sql_string(self, tool):
         """Test _format_output for SQL format with string"""
         result = tool._format_output(
-            output="SELECT * FROM table",
-            inbound_connector="powerbi",
-            outbound_format="sql",
-            measure_count=1,
-            source_id="model123",
+            "SELECT * FROM table",
+            ConversionSummary(
+                inbound_connector="powerbi",
+                outbound_format="sql",
+                measure_count=1,
+                source_id="model123",
+            ),
         )
 
         assert "Power BI Measures" in result
@@ -698,11 +705,13 @@ class TestMeasureConversionPipelineTool:
         ]
 
         result = tool._format_output(
-            output=output,
-            inbound_connector="powerbi",
-            outbound_format="sql",
-            measure_count=1,
-            source_id="model123",
+            output,
+            ConversionSummary(
+                inbound_connector="powerbi",
+                outbound_format="sql",
+                measure_count=1,
+                source_id="model123",
+            ),
         )
 
         assert "total_sales" in result
@@ -711,11 +720,13 @@ class TestMeasureConversionPipelineTool:
     def test_format_output_sql_empty(self, tool):
         """Test _format_output for SQL format with empty output"""
         result = tool._format_output(
-            output=[],
-            inbound_connector="yaml",
-            outbound_format="sql",
-            measure_count=0,
-            source_id="yaml_file",
+            [],
+            ConversionSummary(
+                inbound_connector="yaml",
+                outbound_format="sql",
+                measure_count=0,
+                source_id="yaml_file",
+            ),
         )
 
         assert "No SQL queries generated" in result
@@ -723,11 +734,13 @@ class TestMeasureConversionPipelineTool:
     def test_format_output_uc_metrics(self, tool):
         """Test _format_output for UC Metrics format"""
         result = tool._format_output(
-            output="version: 0.1\nmeasures:\n  - name: total",
-            inbound_connector="powerbi",
-            outbound_format="uc_metrics",
-            measure_count=1,
-            source_id="model123",
+            "version: 0.1\nmeasures:\n  - name: total",
+            ConversionSummary(
+                inbound_connector="powerbi",
+                outbound_format="uc_metrics",
+                measure_count=1,
+                source_id="model123",
+            ),
         )
 
         assert "Power BI Measures" in result
@@ -737,11 +750,13 @@ class TestMeasureConversionPipelineTool:
     def test_format_output_yaml(self, tool):
         """Test _format_output for YAML format"""
         result = tool._format_output(
-            output="kpis:\n  - technical_name: total",
-            inbound_connector="powerbi",
-            outbound_format="yaml",
-            measure_count=1,
-            source_id="model123",
+            "kpis:\n  - technical_name: total",
+            ConversionSummary(
+                inbound_connector="powerbi",
+                outbound_format="yaml",
+                measure_count=1,
+                source_id="model123",
+            ),
         )
 
         assert "Power BI Measures" in result

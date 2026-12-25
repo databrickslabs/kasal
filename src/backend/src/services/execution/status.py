@@ -8,6 +8,8 @@ This service manages execution status operations:
 
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,8 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.process_role import in_run_subprocess
 from src.core.sse_manager import SSEEvent, sse_manager
 from src.db.loop_operations import execute_db_operation_smart
-from src.models.execution_status import ExecutionStatus
+from src.models.execution_history import ExecutionHistory
 from src.repositories.execution_repository import ExecutionRepository
+from src.services.execution.status_announce import COMPLETION_STAMPED, StatusChange
 
 if TYPE_CHECKING:
     from src.utils.user_context import GroupContext
@@ -60,6 +63,210 @@ PRESERVED_STATUSES = frozenset(
 )
 
 
+async def _commit_if_updated(
+    session: AsyncSession,
+    updated_execution: Optional[ExecutionHistory],
+    done: str,
+    failed: str,
+) -> bool:
+    """Flush and commit a row update; roll back when it matched nothing."""
+    if updated_execution:
+        await session.flush()
+        await session.commit()
+        logger.info(done)
+        return True
+    logger.error(failed)
+    await session.rollback()
+    return False
+
+
+def _canonical_ui_document(stored_result: object, job_id: str) -> object:
+    """The result with an A2UI "UI document" normalized, else unchanged.
+
+    Predefined-UI runs end with an A2UI document that weaker models wrap in
+    prose, a ```json fence or double-encoding, or emit with broken brackets.
+    Normalized ONCE here, the chokepoint every channel's result-write passes,
+    so clients never salvage it per render. A non-A2UI result, or any error,
+    leaves the result as it was.
+    """
+    try:
+        from src.services.export.ui_document import normalize_ui_document
+
+        canonical = normalize_ui_document(stored_result)
+    except Exception as norm_err:  # never affect persistence
+        logger.warning(
+            f"[ExecutionStatusService] UI-document normalization "
+            f"skipped for job_id {job_id}: {norm_err}"
+        )
+        return stored_result
+    return stored_result if canonical is None else canonical
+
+
+@dataclass(frozen=True)
+class _StatusWrite(StatusChange):
+    """One requested status write: the change, and the guards on writing it.
+
+    ``apply`` is the whole write as named steps: find the row, honour the
+    guards, write and commit, then announce (SSE or the subprocess event pipe),
+    notify external subscribers, and emit the completion event.
+    """
+
+    only_if_changed: bool
+    preserve_terminal: bool
+
+    def superseded_at(self, prior_status: str) -> bool:
+        """A finalization that must not replace the settled status stored."""
+        return (
+            self.preserve_terminal
+            and prior_status != self.status.upper()
+            and prior_status in PRESERVED_STATUSES
+        )
+
+    def is_noop_for(self, record: ExecutionHistory) -> bool:
+        """An idempotent write whose status the row already has."""
+        return bool(
+            self.only_if_changed
+            and self.result is None
+            and record.status
+            and record.status.upper() == self.status.upper()
+        )
+
+    async def apply(self, session: AsyncSession) -> bool:
+        repo = ExecutionRepository(session)
+
+        logger.debug(
+            f"[ExecutionStatusService] Finding execution by job_id: {self.job_id} to update status."
+        )
+        execution_record = await repo.get_execution_by_job_id(job_id=self.job_id)
+        if not execution_record:
+            logger.error(
+                f"[ExecutionStatusService] Execution record not found for job_id: {self.job_id}. Cannot update status."
+            )
+            return False
+
+        record_id = execution_record.id
+        # Capture the status BEFORE the update so emit-on-completion fires
+        # only on the TRANSITION into COMPLETED. A run's terminal status is
+        # written more than once (the subprocess, then a parent-side
+        # reconciliation), and emitting on each write duplicates the
+        # downstream trigger — the "pending twice" symptom.
+        prior_status = (getattr(execution_record, "status", None) or "").upper()
+        if self.superseded_at(prior_status):
+            # Nothing was written. Reporting False keeps callers from
+            # logging a success they did not achieve; finalization reads
+            # the stored status to tell "superseded" from "failed".
+            logger.info(
+                "Execution %s already settled or paused at %s; ignoring finalization to %s",
+                self.job_id,
+                prior_status,
+                self.status,
+            )
+            return False
+        logger.debug(
+            f"[ExecutionStatusService] Found record_id: {record_id} for job_id: {self.job_id}. Preparing update data."
+        )
+
+        if self.is_noop_for(execution_record):
+            logger.debug(
+                f"[ExecutionStatusService] Status for job_id {self.job_id} already {self.status}; skipping no-op update."
+            )
+            return True
+
+        updated_execution = await repo.update_execution(
+            execution_id=record_id, data=self._update_data()
+        )
+        if not updated_execution:
+            logger.error(
+                f"[ExecutionStatusService] Failed to update execution for job_id: {self.job_id} (record_id: {record_id}). Update method returned None."
+            )
+            # Rollback might be appropriate here if update returned None unexpectedly
+            await session.rollback()
+            return False
+
+        await self._commit(session, record_id)
+        await self._announce(execution_record, updated_execution)
+        self.notify_external()
+        await self.emit_on_transition(prior_status, updated_execution)
+        return True
+
+    def _update_data(self) -> dict[str, object]:
+        update_data: dict[str, object] = {
+            "status": self.status,
+            # The message column is "error": a COMPLETED run has none (m3).
+            "error": None if self.status.upper() == "COMPLETED" else self.message,
+        }
+        if self.result is not None:
+            update_data["result"] = self._stored_result()
+
+        if self.status in COMPLETION_STAMPED:
+            # Always set completed_at to current UTC time for terminal statuses
+            # Must use utcnow() to match created_at which also uses utcnow()
+            update_data["completed_at"] = datetime.utcnow()
+            logger.info(
+                f"[ExecutionStatusService] Setting completed_at for terminal status {self.status} on job {self.job_id}"
+            )
+
+        logger.info(
+            f"[ExecutionStatusService] Update data keys: {', '.join(update_data.keys())}"
+        )
+        return update_data
+
+    def _stored_result(self) -> object:
+        """The result as the JSON column stores it: a dict or list as is, else
+        its string form, with an A2UI document normalized."""
+        logger.info(
+            f"[ExecutionStatusService] Processing result of type {type(self.result)} for job_id: {self.job_id}"
+        )
+        try:
+            stored_result: object = (
+                self.result
+                if isinstance(self.result, (dict, list))
+                else str(self.result)
+            )
+            stored_result = _canonical_ui_document(stored_result, self.job_id)
+            logger.info(
+                f"[ExecutionStatusService] Successfully processed result for job_id: {self.job_id}"
+            )
+            return stored_result
+        except Exception as json_err:
+            logger.error(
+                f"[ExecutionStatusService] Error processing result for job_id: {self.job_id}: {str(json_err)}"
+            )
+            # Still add the result as a string if JSON serialization fails
+            return str(self.result)
+
+    async def _commit(self, session: AsyncSession, record_id: int) -> None:
+        """Flush and commit explicitly, to catch potential DB errors early."""
+        logger.debug(
+            f"[ExecutionStatusService] Flushing session after updating record_id: {record_id} for job_id: {self.job_id}"
+        )
+        await session.flush()  # Send the UPDATE to the DB
+        logger.debug(
+            f"[ExecutionStatusService] Committing transaction after flushing update for record_id: {record_id}"
+        )
+        await session.commit()  # Attempt to COMMIT the transaction
+        logger.info(
+            f"[ExecutionStatusService] Successfully committed status update for job_id: {self.job_id} (record_id: {record_id}) to {self.status}."
+        )
+
+    async def _announce(
+        self, execution_record: ExecutionHistory, updated_execution: ExecutionHistory
+    ) -> None:
+        """Announce the new status for real-time updates. Never fails the write."""
+        is_subprocess = in_run_subprocess()
+        try:
+            event_data = self.event_data(updated_execution)
+            if is_subprocess:
+                self.relay_to_parent(event_data, execution_record.id)
+            else:
+                await self.broadcast(event_data, execution_record)
+        except Exception as sse_error:
+            # Don't fail the update if the announcement fails
+            logger.warning(
+                f"[ExecutionStatusService] Failed to broadcast SSE event: {sse_error}"
+            )
+
+
 class ExecutionStatusService:
     """
     Service for managing execution status operations.
@@ -99,322 +306,21 @@ class ExecutionStatusService:
             logger.error(f"[ExecutionStatusService] Invalid job_id: {job_id}")
             return False
 
+        write = _StatusWrite(
+            job_id=job_id,
+            status=status,
+            message=message,
+            result=result,
+            only_if_changed=only_if_changed,
+            preserve_terminal=preserve_terminal,
+        )
         try:
-            # Define the database operation
-            async def _update_operation(session: AsyncSession) -> bool:
-                repo = ExecutionRepository(session)
-
-                # Find the execution record by job_id (string UUID)
-                logger.debug(
-                    f"[ExecutionStatusService] Finding execution by job_id: {job_id} to update status."
-                )
-                execution_record = await repo.get_execution_by_job_id(job_id=job_id)
-
-                if not execution_record:
-                    logger.error(
-                        f"[ExecutionStatusService] Execution record not found for job_id: {job_id}. Cannot update status."
-                    )
-                    return False
-
-                # Get the integer primary key (id) from the record
-                record_id = execution_record.id
-                # Capture the status BEFORE the update so emit-on-completion fires
-                # only on the TRANSITION into COMPLETED. A run's terminal status is
-                # written more than once (the subprocess, then a parent-side
-                # reconciliation), and emitting on each write duplicates the
-                # downstream trigger — the "pending twice" symptom.
-                prior_status = (getattr(execution_record, "status", None) or "").upper()
-                if (
-                    preserve_terminal
-                    and prior_status != status.upper()
-                    and prior_status in PRESERVED_STATUSES
-                ):
-                    # Nothing was written. Reporting False keeps callers from
-                    # logging a success they did not achieve; finalization reads
-                    # the stored status to tell "superseded" from "failed".
-                    logger.info(
-                        "Execution %s already settled or paused at %s; ignoring finalization to %s",
-                        job_id,
-                        prior_status,
-                        status,
-                    )
-                    return False
-                logger.debug(
-                    f"[ExecutionStatusService] Found record_id: {record_id} for job_id: {job_id}. Preparing update data."
-                )
-
-                if (
-                    only_if_changed
-                    and result is None
-                    and execution_record.status
-                    and execution_record.status.upper() == status.upper()
-                ):
-                    logger.debug(
-                        f"[ExecutionStatusService] Status for job_id {job_id} already {status}; skipping no-op update."
-                    )
-                    return True
-
-                # Prepare complete update data with all fields
-                update_data: Dict[str, Any] = {
-                    "status": status,
-                    # The message column is "error": a COMPLETED run has none (m3).
-                    "error": None if status.upper() == "COMPLETED" else message,
-                }
-
-                # Add result if provided - properly handle JSON serialization
-                if result is not None:
-                    logger.info(
-                        f"[ExecutionStatusService] Processing result of type {type(result)} for job_id: {job_id}"
-                    )
-
-                    # The result field is defined as JSON in the model
-                    try:
-                        # Check if we need to serialize to JSON
-                        if isinstance(result, (dict, list)):
-                            # For dict or list, store as is (SQLAlchemy handles JSON conversion)
-                            stored_result: Any = result
-                        else:
-                            # For other types, convert to string representation
-                            stored_result = str(result)
-
-                        # Predefined-UI runs end with an A2UI "UI document" as their
-                        # final output, but weaker models wrap it in a prose preamble /
-                        # a ```json fence / double-encoding, or emit mismatched or
-                        # truncated brackets. Normalize it ONCE here — the single
-                        # chokepoint every execution channel funnels result-writes
-                        # through — so the persisted result is clean, canonical A2UI
-                        # JSON instead of being salvaged per-render on every client.
-                        # Content-gated: a non-A2UI result returns None and is stored
-                        # verbatim, and any error leaves the result untouched.
-                        try:
-                            from src.services.export.ui_document import (
-                                normalize_ui_document,
-                            )
-
-                            canonical = normalize_ui_document(stored_result)
-                            if canonical is not None:
-                                stored_result = canonical
-                        except Exception as norm_err:  # never affect persistence
-                            logger.warning(
-                                f"[ExecutionStatusService] UI-document normalization "
-                                f"skipped for job_id {job_id}: {norm_err}"
-                            )
-
-                        update_data["result"] = stored_result
-                        logger.info(
-                            f"[ExecutionStatusService] Successfully processed result for job_id: {job_id}"
-                        )
-                    except Exception as json_err:
-                        logger.error(
-                            f"[ExecutionStatusService] Error processing result for job_id: {job_id}: {str(json_err)}"
-                        )
-                        # Still add the result as a string if JSON serialization fails
-                        update_data["result"] = str(result)
-
-                # Set completed_at if status is a terminal status
-                if status in [
-                    ExecutionStatus.COMPLETED.value,
-                    ExecutionStatus.FAILED.value,
-                    ExecutionStatus.CANCELLED.value,
-                ]:
-                    from datetime import datetime
-
-                    # Always set completed_at to current UTC time for terminal statuses
-                    # Must use utcnow() to match created_at which also uses utcnow()
-                    update_data["completed_at"] = datetime.utcnow()
-                    logger.info(
-                        f"[ExecutionStatusService] Setting completed_at for terminal status {status} on job {job_id}"
-                    )
-
-                logger.info(
-                    f"[ExecutionStatusService] Update data keys: {', '.join(update_data.keys())}"
-                )
-
-                # Call the repository update method using the integer record_id
-                updated_execution = await repo.update_execution(
-                    execution_id=record_id, data=update_data  # Use the integer ID here
-                )
-
-                # Explicitly flush and commit the session to catch potential DB errors early
-                if updated_execution:
-                    logger.debug(
-                        f"[ExecutionStatusService] Flushing session after updating record_id: {record_id} for job_id: {job_id}"
-                    )
-                    await session.flush()  # Send the UPDATE to the DB
-                    logger.debug(
-                        f"[ExecutionStatusService] Committing transaction after flushing update for record_id: {record_id}"
-                    )
-                    await session.commit()  # Attempt to COMMIT the transaction
-                    logger.info(
-                        f"[ExecutionStatusService] Successfully committed status update for job_id: {job_id} (record_id: {record_id}) to {status}."
-                    )
-
-                    # Announce the new status for real-time updates.
-
-                    is_subprocess = in_run_subprocess()
-                    try:
-                        from datetime import datetime as dt
-
-                        event_data = {
-                            "job_id": job_id,
-                            "status": status,
-                            "message": message,
-                            "updated_at": dt.now().isoformat(),  # Use current timestamp since model has no updated_at
-                            "group_id": updated_execution.group_id,  # Include group_id for filtering
-                        }
-                        if status in [
-                            ExecutionStatus.COMPLETED.value,
-                            ExecutionStatus.FAILED.value,
-                            ExecutionStatus.CANCELLED.value,
-                        ]:
-                            event_data["completed_at"] = (
-                                updated_execution.completed_at.isoformat()
-                                if updated_execution.completed_at
-                                else None
-                            )
-
-                        if is_subprocess:
-                            # The subprocess has its own SSE manager with no clients
-                            # attached, so broadcasting here reaches nobody. Relay the
-                            # frame to the parent instead — the SAME transport
-                            # hitl_request already uses — and let it broadcast.
-                            #
-                            # Without this, a status change made inside the crew
-                            # subprocess never reached the UI. The visible case: a
-                            # tool-approval gate sets WAITING_FOR_APPROVAL (announced
-                            # via the hitl_request frame), the human approves, and the
-                            # gate flips the run back to RUNNING — but that transition
-                            # was announced to nobody, so the badge sat on "Awaiting
-                            # Approval" forever even though the run had continued.
-                            # Surfaces only where the client is not separately polling
-                            # this job (a run it did not launch itself, e.g. a crew
-                            # started by prompt optimization); a canvas run masked it
-                            # because its own status poll refreshed the badge anyway.
-                            #
-                            # `result` is deliberately NOT forwarded: terminal payloads
-                            # can be large and the pipe drops frames when full. Clients
-                            # fetch the result over REST once the status is terminal.
-                            try:
-                                from src.services.execution import event_pipe
-
-                                writer = event_pipe._active_writer
-                                if writer is not None:
-                                    writer._put(
-                                        {
-                                            "kind": "execution_update",
-                                            "_event_id": f"{job_id}_{status}_{record_id}",
-                                            **event_data,
-                                        }
-                                    )
-                                    logger.debug(
-                                        f"[ExecutionStatusService] Relayed status {status} for job_id: {job_id} over the event pipe"
-                                    )
-                                else:
-                                    logger.debug(
-                                        f"[ExecutionStatusService] No event-pipe writer in subprocess; "
-                                        f"status {status} for job_id {job_id} not announced live"
-                                    )
-                            except Exception as pipe_err:  # noqa: BLE001
-                                logger.warning(
-                                    f"[ExecutionStatusService] Failed to relay status over the event pipe: {pipe_err}"
-                                )
-                        else:
-                            if result is not None:
-                                event_data["result"] = result
-                            event = SSEEvent(
-                                data=event_data,
-                                event="execution_update",
-                                id=f"{job_id}_{status}_{record_id}",
-                            )
-                            await sse_manager.broadcast_to_job(
-                                job_id,
-                                event,
-                                group_id=getattr(execution_record, "group_id", None),
-                            )
-                            logger.debug(
-                                f"[ExecutionStatusService] Broadcasted SSE event for job_id: {job_id}"
-                            )
-                    except Exception as sse_error:
-                        # Don't fail the update if the announcement fails
-                        logger.warning(
-                            f"[ExecutionStatusService] Failed to broadcast SSE event: {sse_error}"
-                        )
-
-                    # Tell external subscribers, the same way and in the same
-                    # place the SSE announcement above tells the browser. Goes
-                    # through the EIL rather than a protocol adapter, so this
-                    # layer never learns that A2A or webhooks exist — and it is
-                    # scheduled, not awaited: an unreachable webhook retried
-                    # three times must not sit in the way of a crew's progress.
-                    try:
-                        from src.services.external.notify import notify_state_change
-
-                        notify_state_change(job_id, status, result)
-                    except Exception as notify_error:  # noqa: BLE001
-                        logger.debug(
-                            f"[ExecutionStatusService] external notify skipped: {notify_error}"
-                        )
-
-                    # Event choreography: a run reaching a terminal lifecycle state
-                    # may emit a standard event ("completed"/"failed") that triggers
-                    # other crews/flows. Fire only on the TRANSITION into that state.
-                    # Awaited (so it is reliable even in the crew subprocess, which
-                    # exits soon after) but strictly non-fatal — a queue write must
-                    # never fail the run's status update. See
-                    # services/triggers/emit_service.py.
-                    _emit_type = {
-                        ExecutionStatus.COMPLETED.value: "completed",
-                        ExecutionStatus.FAILED.value: "failed",
-                    }.get(status)
-                    if _emit_type and prior_status != status.upper():
-                        try:
-                            from src.services.triggers import emit_for_completed_run
-
-                            # The chain envelope rides in the run's stored inputs
-                            # (the trigger consumer stamps correlation_id and
-                            # trigger_hops there): threading it through is what
-                            # lets emit cap runaway chains and keep one
-                            # correlation id across hand-offs.
-                            _run_inputs = getattr(updated_execution, "inputs", None)
-                            if not isinstance(_run_inputs, dict):
-                                _run_inputs = {}
-                            try:
-                                _hops = int(_run_inputs.get("trigger_hops") or 0)
-                            except (TypeError, ValueError):
-                                _hops = 0
-
-                            await emit_for_completed_run(
-                                execution_type=updated_execution.execution_type,
-                                flow_id=updated_execution.flow_id,
-                                crew_id=updated_execution.crew_id,
-                                group_id=updated_execution.group_id,
-                                job_id=job_id,
-                                result=result,
-                                event_type=_emit_type,
-                                correlation_id=_run_inputs.get("correlation_id"),
-                                hops=_hops,
-                            )
-                        except Exception as emit_err:  # noqa: BLE001
-                            logger.warning(
-                                f"[ExecutionStatusService] emit-on-completion "
-                                f"skipped for job_id {job_id}: {emit_err}"
-                            )
-
-                    return True
-                else:
-                    logger.error(
-                        f"[ExecutionStatusService] Failed to update execution for job_id: {job_id} (record_id: {record_id}). Update method returned None."
-                    )
-                    # Rollback might be appropriate here if update returned None unexpectedly
-                    await session.rollback()
-                    return False
-
             # Execute the operation with a provided session if available; otherwise fall back.
             # Use execute_db_operation_smart so that when Lakebase is active the
             # execution_history record (which lives in Lakebase) can be found.
             if session is not None:
-                return await _update_operation(session)
-            return await execute_db_operation_smart(_update_operation)
+                return await write.apply(session)
+            return await execute_db_operation_smart(write.apply)
 
         except Exception as e:
             logger.error(
@@ -467,41 +373,27 @@ class ExecutionStatusService:
                     )
                     return False
 
-                # Get the integer primary key (id) from the record
                 record_id = execution_record.id
                 logger.debug(
                     f"[ExecutionStatusService] Found record_id: {record_id} for job_id: {job_id}. Updating MLflow trace ID."
                 )
 
-                # Prepare update data
                 update_data = {"mlflow_trace_id": trace_id}
-
                 if experiment_name:
                     update_data["mlflow_experiment_name"] = experiment_name
 
                 logger.info(
                     f"[ExecutionStatusService] Updating MLflow trace ID {trace_id} for job_id: {job_id}"
                 )
-
-                # Call the repository update method
                 updated_execution = await repo.update_execution(
                     execution_id=record_id, data=update_data
                 )
-
-                # Flush and commit
-                if updated_execution:
-                    await session.flush()
-                    await session.commit()
-                    logger.info(
-                        f"[ExecutionStatusService] Successfully updated MLflow trace ID for job_id: {job_id}"
-                    )
-                    return True
-                else:
-                    logger.error(
-                        f"[ExecutionStatusService] Failed to update MLflow trace ID for job_id: {job_id}"
-                    )
-                    await session.rollback()
-                    return False
+                return await _commit_if_updated(
+                    session,
+                    updated_execution,
+                    done=f"[ExecutionStatusService] Successfully updated MLflow trace ID for job_id: {job_id}",
+                    failed=f"[ExecutionStatusService] Failed to update MLflow trace ID for job_id: {job_id}",
+                )
 
             # Execute the operation with a provided session if available; otherwise fall back
             if session is not None:
@@ -556,20 +448,12 @@ class ExecutionStatusService:
                 updated_execution = await repo.update_execution(
                     execution_id=execution_record.id, data={"run_name": run_name}
                 )
-
-                if updated_execution:
-                    await session.flush()
-                    await session.commit()
-                    logger.info(
-                        f"[ExecutionStatusService] Updated run name for job_id {job_id} to '{run_name}'"
-                    )
-                    return True
-                else:
-                    logger.error(
-                        f"[ExecutionStatusService] Failed to update run name for job_id: {job_id}"
-                    )
-                    await session.rollback()
-                    return False
+                return await _commit_if_updated(
+                    session,
+                    updated_execution,
+                    done=f"[ExecutionStatusService] Updated run name for job_id {job_id} to '{run_name}'",
+                    failed=f"[ExecutionStatusService] Failed to update run name for job_id: {job_id}",
+                )
 
             if session is not None:
                 return await _update_name_operation(session)
@@ -740,95 +624,76 @@ class ExecutionStatusService:
                 logger.info(
                     f"[ExecutionStatusService] Adding group context to execution: group_id={group_context.primary_group_id}, groups={group_context.group_ids}, email={group_context.group_email}"
                 )
+            group_ids = group_context.group_ids if group_context else None
 
-            # Prefer using a provided session (router-injected). Fallback to internal factory for backward compatibility.
+            # Prefer using a provided session (router-injected).
             if session is not None:
-                repo = ExecutionRepository(session)
-
-                # Check if record already exists (with group filtering if available)
-                group_ids = group_context.group_ids if group_context else None
-                existing = await repo.get_execution_by_job_id(
-                    job_id=job_id, group_ids=group_ids
+                return await ExecutionStatusService._insert_once(
+                    session,
+                    ExecutionRepository(session),
+                    job_id,
+                    execution_data,
+                    group_ids,
                 )
-                if existing:
-                    logger.info(
-                        f"[ExecutionStatusService] Execution record with job_id: {job_id} already exists, skipping creation"
-                    )
-                    return True
-
-                # Create execution record
-                logger.debug(
-                    f"[ExecutionStatusService] Creating execution record with job_id: {job_id}"
+            # No caller-supplied session: write the parent row on a PRIVATE
+            # connection (get_isolated_db_session = a dedicated NullPool engine
+            # on SQLite). The helper used here before rode the shared
+            # StaticPool connection, so a concurrent run's commit/rollback — or
+            # the request session being closed when the response returned, while
+            # this still ran in a background task ("sqlite3.ProgrammingError:
+            # Cannot operate on a closed database") — could silently discard the
+            # INSERT. The crew subprocess then kept writing execution_logs on its
+            # own connection, leaving an orphaned run (logs, no executionhistory
+            # row) that every status poll 404s on forever. A private connection
+            # commits this row independently and durably.
+            async with get_isolated_db_session() as private_session:
+                return await ExecutionStatusService._insert_once(
+                    private_session,
+                    ExecutionRepository(private_session),
+                    job_id,
+                    execution_data,
+                    group_ids,
                 )
-                await ExecutionStatusService._fill_harness(session, execution_data)
-                await repo.create_execution(data=execution_data)
-
-                # Explicitly commit transaction
-                await session.commit()
-
-                logger.info(
-                    f"[ExecutionStatusService] Successfully created execution record with job_id: {job_id}"
-                )
-
-                # Broadcast SSE event so frontend shows the new job immediately
-                await ExecutionStatusService._broadcast_execution_created(
-                    execution_data
-                )
-
-                return True
-            else:
-                # No caller-supplied session: write the parent row on a PRIVATE
-                # connection (get_isolated_db_session = a dedicated NullPool engine
-                # on SQLite). The helper used here before rode the shared
-                # StaticPool connection, so a concurrent run's commit/rollback — or
-                # the request session being closed when the response returned, while
-                # this still ran in a background task ("sqlite3.ProgrammingError:
-                # Cannot operate on a closed database") — could silently discard the
-                # INSERT. The crew subprocess then kept writing execution_logs on its
-                # own connection, leaving an orphaned run (logs, no executionhistory
-                # row) that every status poll 404s on forever. A private connection
-                # commits this row independently and durably.
-                async with get_isolated_db_session() as session:
-                    # Create repository instance
-                    repo = ExecutionRepository(session)
-
-                    # Check if record already exists (with group filtering if available)
-                    group_ids = group_context.group_ids if group_context else None
-                    existing = await repo.get_execution_by_job_id(
-                        job_id=job_id, group_ids=group_ids
-                    )
-                    if existing:
-                        logger.info(
-                            f"[ExecutionStatusService] Execution record with job_id: {job_id} already exists, skipping creation"
-                        )
-                        return True
-
-                    # Create execution record
-                    logger.debug(
-                        f"[ExecutionStatusService] Creating execution record with job_id: {job_id}"
-                    )
-                    await ExecutionStatusService._fill_harness(session, execution_data)
-                    await repo.create_execution(data=execution_data)
-
-                    # Explicitly commit transaction
-                    await session.commit()
-
-                    logger.info(
-                        f"[ExecutionStatusService] Successfully created execution record with job_id: {job_id}"
-                    )
-
-                    # Broadcast SSE event so frontend shows the new job immediately
-                    await ExecutionStatusService._broadcast_execution_created(
-                        execution_data
-                    )
-
-                    return True
         except Exception as e:
             logger.error(
                 f"[ExecutionStatusService] Error creating execution record: {e}",
                 exc_info=True,
             )
             return False
+
+    @staticmethod
+    async def _insert_once(
+        session: AsyncSession,
+        repo: ExecutionRepository,
+        job_id: str,
+        execution_data: dict[str, object],
+        group_ids: Optional[list[str]],
+    ) -> bool:
+        """Insert the run's row unless it exists, commit, and announce it."""
+        # Check if record already exists (with group filtering if available)
+        existing = await repo.get_execution_by_job_id(
+            job_id=job_id, group_ids=group_ids
+        )
+        if existing:
+            logger.info(
+                f"[ExecutionStatusService] Execution record with job_id: {job_id} already exists, skipping creation"
+            )
+            return True
+
+        logger.debug(
+            f"[ExecutionStatusService] Creating execution record with job_id: {job_id}"
+        )
+        await ExecutionStatusService._fill_harness(session, execution_data)
+        await repo.create_execution(data=execution_data)
+        # Explicitly commit transaction
+        await session.commit()
+        logger.info(
+            f"[ExecutionStatusService] Successfully created execution record with job_id: {job_id}"
+        )
+
+        # Broadcast SSE event so frontend shows the new job immediately
+        await ExecutionStatusService._broadcast_execution_created(execution_data)
+        return True
 
     @staticmethod
     async def broadcast_execution_created(execution_data: Dict[str, Any]) -> None:

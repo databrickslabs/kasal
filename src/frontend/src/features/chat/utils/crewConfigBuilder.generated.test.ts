@@ -23,8 +23,7 @@ describe('buildCrewConfigFromGenerated — agents', () => {
         },
       ],
       [],
-      'model-x',
-      { GenieTool: { spaceId: '123' } }, // toolConfigs - only GenieTool applies
+      { model: 'model-x', toolConfigs: { GenieTool: { spaceId: '123' } } }, // only GenieTool applies
     );
 
     const agent = config.agents_yaml.agent_a1;
@@ -54,10 +53,10 @@ describe('buildCrewConfigFromGenerated — tool_configs by tool name', () => {
     const config = buildCrewConfigFromGenerated(
       [{ id: 'a1', tools: ['5'] }],
       [{ id: 't1', tools: ['5'], agent_id: 'a1' }],
-      undefined,
-      { GenieTool: { spaceId: 'space-1' } },
-      undefined,
-      { '5': 'GenieTool' }, // toolNameMap: id → name
+      {
+        toolConfigs: { GenieTool: { spaceId: 'space-1' } },
+        toolNameMap: { '5': 'GenieTool' }, // id → name
+      },
     );
     expect(config.agents_yaml.agent_a1.tool_configs).toEqual({ GenieTool: { spaceId: 'space-1' } });
     expect(config.tasks_yaml.task_t1.tool_configs).toEqual({ GenieTool: { spaceId: 'space-1' } });
@@ -70,8 +69,7 @@ describe('buildCrewConfigFromGenerated — tool_configs by tool name', () => {
         { id: 'a3', tools: 'not-array' },
       ],
       [],
-      undefined,
-      { SomeOtherTool: { x: 1 } },
+      { toolConfigs: { SomeOtherTool: { x: 1 } } },
     );
 
     expect(config.agents_yaml.agent_a2).not.toHaveProperty('tool_configs');
@@ -96,14 +94,12 @@ describe('buildCrewConfigFromGenerated — MCP servers', () => {
         { id: 't1', tools: ['31'], agent_id: 'a1' },
         { id: 't2', agent_id: 'a2' }, // and one without tools
       ],
-      undefined,
-      { GenieTool: { spaceId: 's' } },
-      undefined,
-      {},
-      null,
-      true,
-      true,
-      ['Databricks Genie: Sales', 'My MCP'],
+      {
+        toolConfigs: { GenieTool: { spaceId: 's' } },
+        toolNameMap: {},
+        sessionId: null,
+        mcpServers: ['Databricks Genie: Sales', 'My MCP'],
+      },
     );
 
     expect(config.agents_yaml.agent_a1.tool_configs).toEqual({
@@ -138,16 +134,12 @@ describe('buildCrewConfigFromGenerated — Agent Bricks tool', () => {
     const config = buildCrewConfigFromGenerated(
       [{ id: 'a1', role: 'R1', tools: ['5'] }],
       [{ id: 't1', tools: ['31'], agent_id: 'a1' }],
-      undefined,
-      undefined,
-      undefined,
-      { '71': 'AgentBricksTool', '5': 'SomeTool' }, // toolNameMap: id -> name
-      null,
-      true,
-      true,
-      [],              // no MCP
-      undefined,       // userRequest
-      ['mas-81a3c6bb-endpoint'], // agentBricksEndpoints
+      {
+        toolNameMap: { '71': 'AgentBricksTool', '5': 'SomeTool' }, // id -> name
+        sessionId: null,
+        mcpServers: [],
+        agentBricksEndpoints: ['mas-81a3c6bb-endpoint'],
+      },
     );
 
     // AgentBricksTool (id 71) added to the agent's tools, configured for the endpoint.
@@ -164,8 +156,7 @@ describe('buildCrewConfigFromGenerated — Agent Bricks tool', () => {
     const config = buildCrewConfigFromGenerated(
       [{ id: 'a1', role: 'R1', tools: ['5'] }],
       [{ id: 't1', agent_id: 'a1' }],
-      undefined, undefined, undefined, { '71': 'AgentBricksTool' }, null, true, true,
-      [], undefined, [], // no endpoints
+      { toolNameMap: { '71': 'AgentBricksTool' }, mcpServers: [], agentBricksEndpoints: [] }, // no endpoints
     );
     expect(config.agents_yaml.agent_a1.tools).not.toContain('71');
     expect(config.agents_yaml.agent_a1).not.toHaveProperty('tool_configs');
@@ -178,9 +169,10 @@ describe('buildCrewConfigFromGenerated — Agent Bricks tool', () => {
     const config = buildCrewConfigFromGenerated(
       [{ id: 'a1', role: 'R1', tools: ['5', '71'] }],
       [{ id: 't1', agent_id: 'a1', tools: ['AgentBricksTool'] }],
-      undefined, undefined, undefined, { '71': 'AgentBricksTool', '5': 'SomeTool' },
-      null, true, true,
-      [], undefined, [], // no endpoints picked
+      {
+        toolNameMap: { '71': 'AgentBricksTool', '5': 'SomeTool' },
+        agentBricksEndpoints: [], // no endpoints picked
+      },
     );
     expect(config.agents_yaml.agent_a1.tools).toEqual(['5']);
     expect(config.tasks_yaml.task_t1.tools).toEqual([]);
@@ -195,15 +187,7 @@ describe('buildCrewConfigFromGenerated — task grounding', () => {
         { id: 't1', description: 'Generic mission', agent_id: 'a1' },
         { id: 't2', agent_id: 'a1' }, // no description
       ],
-      undefined,
-      undefined,
-      undefined,
-      {},
-      null,
-      true,
-      true,
-      [],
-      'what are my top customers?',
+      { mcpServers: [], userRequest: 'what are my top customers?' },
     );
     expect(config.tasks_yaml.task_t1.description).toBe(
       'Generic mission\n\nUSER REQUEST — this run exists to answer it:\nwhat are my top customers?',
@@ -217,15 +201,7 @@ describe('buildCrewConfigFromGenerated — task grounding', () => {
     const config = buildCrewConfigFromGenerated(
       [{ id: 'a1' }],
       [{ id: 't1', description: 'Generic mission', agent_id: 'a1' }],
-      undefined,
-      undefined,
-      undefined,
-      {},
-      null,
-      true,
-      true,
-      ['Databricks Genie: Sales'],
-      'top customers?',
+      { mcpServers: ['Databricks Genie: Sales'], userRequest: 'top customers?' },
     );
     expect(config.tasks_yaml.task_t1.description).toBe(
       'Generic mission\n\n' +
@@ -240,16 +216,12 @@ describe('buildCrewConfigFromGenerated — Agent Bricks grounding', () => {
     const withEndpoint = buildCrewConfigFromGenerated(
       [{ id: 'a1' }],
       [{ id: 't1', description: 'Generic mission', agent_id: 'a1' }],
-      undefined,
-      undefined,
-      undefined,
-      { '71': 'AgentBricksTool' },
-      null,
-      true,
-      true,
-      [], // no MCP
-      'top customers?',
-      ['mas-81a3c6bb-endpoint'], // agentBricksEndpoints
+      {
+        toolNameMap: { '71': 'AgentBricksTool' },
+        mcpServers: [], // no MCP
+        userRequest: 'top customers?',
+        agentBricksEndpoints: ['mas-81a3c6bb-endpoint'],
+      },
     );
     const groundedDesc = withEndpoint.tasks_yaml.task_t1.description as string;
     expect(groundedDesc).toContain('An Agent Bricks agent is assigned');
@@ -259,16 +231,11 @@ describe('buildCrewConfigFromGenerated — Agent Bricks grounding', () => {
     const noEndpoint = buildCrewConfigFromGenerated(
       [{ id: 'a1' }],
       [{ id: 't1', description: 'Generic mission', agent_id: 'a1' }],
-      undefined,
-      undefined,
-      undefined,
-      { '71': 'AgentBricksTool' },
-      null,
-      true,
-      true,
-      [],
-      'top customers?',
-      [], // no endpoints
+      {
+        toolNameMap: { '71': 'AgentBricksTool' },
+        userRequest: 'top customers?',
+        agentBricksEndpoints: [], // no endpoints
+      },
     );
     expect(noEndpoint.tasks_yaml.task_t1.description as string)
       .not.toContain('An Agent Bricks agent is assigned');
@@ -291,8 +258,7 @@ describe('buildCrewConfigFromGenerated — tasks', () => {
           output_file: 'custom.md',
         },
       ],
-      undefined,
-      { GenieTool: { spaceId: 'x' } },
+      { toolConfigs: { GenieTool: { spaceId: 'x' } } },
     );
 
     const task = config.tasks_yaml.task_t1;
@@ -345,8 +311,7 @@ describe('buildCrewConfigFromGenerated — task defaults', () => {
     const config = buildCrewConfigFromGenerated(
       [],
       [{ id: 'tF', tools: ['Unmatched'] }],
-      undefined,
-      { Other: { a: 1 } },
+      { toolConfigs: { Other: { a: 1 } } },
     );
     expect(config.tasks_yaml.task_tF).not.toHaveProperty('tool_configs');
 
@@ -364,8 +329,9 @@ describe('buildCrewConfigFromGenerated — task defaults', () => {
 
 describe('buildCrewConfigFromGenerated — model and inputs', () => {
   it('passes model and inputs through, with crew execution defaults', () => {
-    const config = buildCrewConfigFromGenerated([], [], 'model-z', undefined, {
-      topic: 'AI',
+    const config = buildCrewConfigFromGenerated([], [], {
+      model: 'model-z',
+      inputs: { topic: 'AI' },
     });
     expect(config.model).toBe('model-z');
     expect(config.inputs).toEqual({ topic: 'AI' });
@@ -382,11 +348,15 @@ describe('buildCrewConfigFromGenerated — model and inputs', () => {
 describe('buildCrewConfigFromGenerated — memory', () => {
   it('sets memory_workspace_scope from workspaceMemory and leaves agent memory alone when memory is enabled', () => {
     const agents = [{ id: 'a1', role: 'R', goal: 'G', backstory: 'B', tools: [] }];
-    const ws = buildCrewConfigFromGenerated(agents, [], 'm', undefined, undefined, {}, 's1', true, true);
+    const ws = buildCrewConfigFromGenerated(agents, [], {
+      model: 'm', toolNameMap: {}, sessionId: 's1', workspaceMemory: true, memoryEnabled: true,
+    });
     expect(ws.memory_workspace_scope).toBe(true);
     expect(ws.agents_yaml.agent_a1).not.toHaveProperty('memory');
 
-    const session = buildCrewConfigFromGenerated(agents, [], 'm', undefined, undefined, {}, 's1', false, true);
+    const session = buildCrewConfigFromGenerated(agents, [], {
+      model: 'm', toolNameMap: {}, sessionId: 's1', workspaceMemory: false, memoryEnabled: true,
+    });
     expect(session.memory_workspace_scope).toBe(false);
     expect(session.agents_yaml.agent_a1).not.toHaveProperty('memory');
   });
@@ -396,8 +366,75 @@ describe('buildCrewConfigFromGenerated — memory', () => {
       { id: 'a1', role: 'R1', goal: 'G1', backstory: 'B1', tools: [] },
       { id: 'a2', role: 'R2', goal: 'G2', backstory: 'B2', tools: [], memory: true },
     ];
-    const config = buildCrewConfigFromGenerated(agents, [], 'm', undefined, undefined, {}, 's1', true, false);
+    const config = buildCrewConfigFromGenerated(agents, [], {
+      model: 'm', toolNameMap: {}, sessionId: 's1', workspaceMemory: true, memoryEnabled: false,
+    });
     expect(config.agents_yaml.agent_a1.memory).toBe(false);
     expect(config.agents_yaml.agent_a2.memory).toBe(false);
+  });
+});
+
+describe('buildCrewConfigFromGenerated — run options', () => {
+  it('passes reasoning, chat mode and the session id through', () => {
+    const config = buildCrewConfigFromGenerated([], [], {
+      reasoning: true,
+      chatModeType: 'chat',
+      sessionId: 'session-9',
+    });
+    expect(config.reasoning).toBe(true);
+    expect(config.chat_mode_type).toBe('chat');
+    expect(config.session_id).toBe('session-9');
+    expect(config.memory_workspace_scope).toBe(true);
+  });
+
+  it('drops a null session id and leaves chat mode unset by default', () => {
+    const config = buildCrewConfigFromGenerated([], [], { sessionId: null });
+    expect(config.session_id).toBeUndefined();
+    expect(config.chat_mode_type).toBeUndefined();
+  });
+});
+
+describe('buildCrewConfigFromGenerated — agent lookup', () => {
+  // Regression: the agent id → key lookup was a plain object, so a task naming
+  // an inherited Object property ("constructor", "toString") as its agent got
+  // that property — a function — as its agent instead of null.
+  it('gives a task naming an inherited Object property as its agent no agent', () => {
+    const config = buildCrewConfigFromGenerated(
+      [{ id: 'a1' }],
+      [{ id: 't1', agent_id: 'constructor' }, { id: 't2', agent: 'toString' }],
+    );
+    expect(config.tasks_yaml.task_t1.agent).toBeNull();
+    expect(config.tasks_yaml.task_t2.agent).toBeNull();
+  });
+
+  it('still resolves an agent whose id is "__proto__"', () => {
+    const config = buildCrewConfigFromGenerated(
+      [{ id: '__proto__' }],
+      [{ id: 't1', agent_id: '__proto__' }],
+    );
+    expect(config.tasks_yaml.task_t1.agent).toBe('agent___proto__');
+  });
+});
+
+describe('buildCrewConfigFromGenerated — guardrails', () => {
+  it('carries the generator-written llm_guardrail onto the task, and adds none otherwise', () => {
+    const guardrail = { instructions: 'matches expected_output' };
+    const config = buildCrewConfigFromGenerated([], [
+      { id: 't1', llm_guardrail: guardrail },
+      { id: 't2' },
+    ]);
+    expect(config.tasks_yaml.task_t1.llm_guardrail).toBe(guardrail);
+    expect(config.tasks_yaml.task_t2).not.toHaveProperty('llm_guardrail');
+  });
+});
+
+describe('buildCrewConfigFromGenerated — Agent Bricks tool already listed', () => {
+  it('does not list the tool twice when the generator already equipped it', () => {
+    const config = buildCrewConfigFromGenerated(
+      [{ id: 'a1', tools: ['71'] }],
+      [],
+      { agentBricksEndpoints: ['ep'] },
+    );
+    expect(config.agents_yaml.agent_a1.tools).toEqual(['71']);
   });
 });

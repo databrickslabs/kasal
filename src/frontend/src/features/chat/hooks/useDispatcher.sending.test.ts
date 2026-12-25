@@ -48,7 +48,7 @@ function holdDispatch(): () => Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(console, 'info').mockImplementation(() => undefined);
   useSessionStore.setState({ messages: [] });
 });
 

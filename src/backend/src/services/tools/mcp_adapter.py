@@ -12,10 +12,11 @@ import threading
 import time
 import traceback
 from collections import deque
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from src.core.exceptions import MCPConnectionError
+from src.services.tools.mcp_adapter_utils import coerce_to_schema
 from src.utils.telemetry import KasalProduct, get_user_agent
 
 # Cap concurrent in-flight calls PER SERVER across all tools and threads.
@@ -31,6 +32,18 @@ _SERVER_CALL_GATES_LOCK = threading.Lock()
 # HTTP statuses worth retrying with backoff: rate limiting + transient
 # upstream failures.
 _RETRYABLE_HTTP_STATUSES = {429, 502, 503, 504}
+
+#: Auth types whose rejected credential is retried as the app's service principal.
+_DATABRICKS_AUTH_TYPES = ("databricks_obo", "databricks_spn")
+
+
+def _client_headers(authorization: str) -> Dict[str, str]:
+    """The headers every MCP request sends: the credential, and the User-Agent
+    that identifies Kasal's MCP client in Databricks telemetry."""
+    return {
+        "Authorization": authorization,
+        "User-Agent": get_user_agent(KasalProduct.MCP),
+    }
 
 
 def _server_call_gate(server_url: str) -> threading.BoundedSemaphore:
@@ -216,106 +229,149 @@ class MCPAdapter:
     async def _discover_tools_with_mcp_client(
         self, headers: Dict[str, str]
     ) -> List[Dict[str, Any]]:
-        """Discover tools using the MCP client with streamable HTTP → SSE fallback."""
-        clean_headers = {"Authorization": headers["Authorization"]}
-        last_error: Optional[Exception] = None
+        """Discover tools using the MCP client with streamable HTTP → SSE fallback.
 
+        Order: the caller's credential over streamable HTTP, then SSE; when the
+        server rejects a Databricks credential (401/403), the app's service
+        principal over both transports. Whatever fails last is recorded as
+        ``initialization_error`` and no tools are returned.
+        """
+        authorization = headers["Authorization"]
         # Log auth type for debugging (no token content)
-        auth_value = headers.get("Authorization", "")
-        if auth_value.startswith("Bearer "):
+        if authorization.startswith("Bearer "):
             logger.info(
-                f"MCP discovery using Bearer token (length={len(auth_value) - 7})"
+                f"MCP discovery using Bearer token (length={len(authorization) - 7})"
             )
         else:
             logger.warning("MCP discovery using non-Bearer auth type")
 
-        # Add User-Agent header to identify Kasal MCP client for Databricks telemetry tracking
-        clean_headers = {
-            "Authorization": headers["Authorization"],
-            "User-Agent": get_user_agent(KasalProduct.MCP),
-        }
+        tools, last_error = await self._discover_over_transports(
+            _client_headers(authorization)
+        )
+        if tools is not None:
+            return tools
 
-        # Try streamable HTTP first
-        try:
-            tools = await self._discover_via_streamable_http(clean_headers)
+        if last_error is not None and self._spn_fallback_applies(last_error):
+            tools, last_error = await self._discover_with_spn_fallback(last_error)
             if tools:
-                self._transport = "streamable_http"
                 return tools
-        except Exception as e:
-            # A protocol-level McpError means the server RECEIVED and answered
-            # our MCP request — the transport works. Falling back to SSE can
-            # only fail with a less useful transport error that masks the real
-            # one (e.g. UNAUTHENTICATED: "login to the connection first" was
-            # hidden behind "Expected text/event-stream, got application/json").
-            mcp_error = _extract_mcp_error(e)
-            if mcp_error is not None:
-                return self._fail_discovery_with(mcp_error, e)
-            last_error = e
-            _log_exception_group(e, "Streamable HTTP discovery failed")
-            logger.info("Falling back to SSE transport for tool discovery")
 
-        # Fallback: try SSE transport
-        try:
-            tools = await self._discover_via_sse(clean_headers)
+        return self._fail_all_transports(last_error)
+
+    async def _discover_over_transports(
+        self, clean_headers: Dict[str, str]
+    ) -> Tuple[Optional[List[Dict[str, object]]], Optional[Exception]]:
+        """Try streamable HTTP, then SSE, with the caller's credential.
+
+        Returns ``(tools, None)`` once discovery is settled — tools found, or
+        the server answered with an McpError — and ``(None, last_error)`` when
+        neither transport produced tools.
+        """
+        last_error: Optional[Exception] = None
+        attempts = (
+            (
+                "streamable_http",
+                self._discover_via_streamable_http,
+                "Streamable HTTP discovery failed",
+            ),
+            ("sse", self._discover_via_sse, "SSE discovery also failed"),
+        )
+        for transport, discover, failure_context in attempts:
+            try:
+                tools = await discover(clean_headers)
+            except Exception as e:
+                # A protocol-level McpError means the server RECEIVED and answered
+                # our MCP request — the transport works. Falling back to SSE can
+                # only fail with a less useful transport error that masks the real
+                # one (e.g. UNAUTHENTICATED: "login to the connection first" was
+                # hidden behind "Expected text/event-stream, got application/json").
+                mcp_error = _extract_mcp_error(e)
+                if mcp_error is not None:
+                    return self._fail_discovery_with(mcp_error, e), None
+                last_error = e
+                _log_exception_group(e, failure_context)
+                if transport == "streamable_http":
+                    logger.info("Falling back to SSE transport for tool discovery")
+                continue
             if tools:
-                self._transport = "sse"
-                return tools
-        except Exception as e:
-            mcp_error = _extract_mcp_error(e)
-            if mcp_error is not None:
-                return self._fail_discovery_with(mcp_error, e)
-            last_error = e
-            _log_exception_group(e, "SSE discovery also failed")
+                self._transport = transport
+                return tools, None
+        return None, last_error
 
-        # If auth error (401/403) and using Databricks auth, retry with SPN fallback
-        # This handles both databricks_obo (legacy) and databricks_spn (unified auth chain
-        # where OBO was tried first but rejected by the MCP server)
-        if (
-            last_error
-            and _is_http_auth_error(last_error)
-            and self.server_params.get("auth_type")
-            in ("databricks_obo", "databricks_spn")
-        ):
-            logger.warning(
-                "OBO authentication rejected by MCP server (403/401). Attempting SPN fallback..."
+    def _spn_fallback_applies(self, error: Exception) -> bool:
+        """Whether to retry discovery as the app's service principal.
+
+        Only for a 401/403 on Databricks auth: this covers both databricks_obo
+        (legacy) and databricks_spn (unified auth chain, where OBO was tried
+        first but rejected by the MCP server).
+        """
+        return (
+            _is_http_auth_error(error)
+            and self.server_params.get("auth_type") in _DATABRICKS_AUTH_TYPES
+        )
+
+    async def _discover_with_spn_fallback(
+        self, last_error: Exception
+    ) -> Tuple[List[Dict[str, object]], Exception]:
+        """Discovery retried with the service principal's credential.
+
+        Returns the tools (empty when the fallback found none) and the error to
+        report: an SSE failure replaces ``last_error``; a streamable HTTP
+        failure is only logged, as before.
+        """
+        logger.warning(
+            "OBO authentication rejected by MCP server (403/401). Attempting SPN fallback..."
+        )
+        spn_headers = await self._get_spn_fallback_headers()
+        if not spn_headers:
+            logger.warning("No SPN credentials available for fallback")
+            return [], last_error
+
+        spn_auth = {"Authorization": spn_headers["Authorization"]}
+        if spn_auth["Authorization"].startswith("Bearer "):
+            logger.info(
+                f"MCP SPN fallback using Bearer token (length={len(spn_auth['Authorization']) - 7})"
             )
-            spn_headers = await self._get_spn_fallback_headers()
-            if spn_headers:
-                spn_clean = {"Authorization": spn_headers["Authorization"]}
-                auth_value = spn_clean.get("Authorization", "")
-                if auth_value.startswith("Bearer "):
-                    logger.info(
-                        f"MCP SPN fallback using Bearer token (length={len(auth_value) - 7})"
-                    )
+        discovery_headers = _client_headers(spn_auth["Authorization"])
 
-                try:
-                    tools = await self._discover_via_streamable_http(spn_clean)
-                    if tools:
-                        self._transport = "streamable_http"
-                        self._spn_fallback_headers = spn_clean
-                        logger.info(
-                            f"SPN fallback succeeded via streamable HTTP: {len(tools)} tools. Headers saved for tool execution."
-                        )
-                        return tools
-                except Exception as e:
-                    _log_exception_group(e, "SPN fallback streamable HTTP failed")
+        try:
+            tools = await self._discover_via_streamable_http(discovery_headers)
+            if tools:
+                return (
+                    self._adopt_spn_fallback("streamable_http", spn_auth, tools),
+                    last_error,
+                )
+        except Exception as e:
+            _log_exception_group(e, "SPN fallback streamable HTTP failed")
 
-                try:
-                    tools = await self._discover_via_sse(spn_clean)
-                    if tools:
-                        self._transport = "sse"
-                        self._spn_fallback_headers = spn_clean
-                        logger.info(
-                            f"SPN fallback succeeded via SSE: {len(tools)} tools. Headers saved for tool execution."
-                        )
-                        return tools
-                except Exception as e:
-                    last_error = e
-                    _log_exception_group(e, "SPN fallback SSE also failed")
-            else:
-                logger.warning("No SPN credentials available for fallback")
+        try:
+            tools = await self._discover_via_sse(discovery_headers)
+            if tools:
+                return self._adopt_spn_fallback("sse", spn_auth, tools), last_error
+        except Exception as e:
+            last_error = e
+            _log_exception_group(e, "SPN fallback SSE also failed")
+        return [], last_error
 
-        # All transports failed — capture error details for UI
+    def _adopt_spn_fallback(
+        self,
+        transport: str,
+        spn_auth: Dict[str, str],
+        tools: List[Dict[str, object]],
+    ) -> List[Dict[str, object]]:
+        """Keep the transport and the SPN credential that worked, for tool calls."""
+        self._transport = transport
+        self._spn_fallback_headers = spn_auth
+        label = "streamable HTTP" if transport == "streamable_http" else "SSE"
+        logger.info(
+            f"SPN fallback succeeded via {label}: {len(tools)} tools. Headers saved for tool execution."
+        )
+        return tools
+
+    def _fail_all_transports(
+        self, last_error: Optional[Exception]
+    ) -> List[Dict[str, object]]:
+        """Record why every transport failed (shown in the UI) and return no tools."""
         summary = _extract_error_summary(last_error) if last_error else "unknown error"
         self.initialization_error = MCPConnectionError(
             server_name=self.server_url,
@@ -426,7 +482,9 @@ class MCPAdapter:
             parameters: Raw parameters from CrewAI (often strings)
 
         Returns:
-            Parameters with correct types for MCP server
+            Parameters with correct types for MCP server (the rules are in
+            ``mcp_adapter_utils.parameters``); the originals when the tool has
+            no schema or the schema cannot be read.
         """
         try:
             # Get the schema for this tool
@@ -447,92 +505,7 @@ class MCPAdapter:
             logger.info(f"  Input parameters: {parameters}")
             logger.info(f"  Expected schema properties: {list(properties.keys())}")
 
-            converted = {}
-
-            for param_name, param_value in parameters.items():
-                # Skip None, null, empty strings
-                if param_value is None or param_value == "" or param_value == "null":
-                    logger.debug(f"Skipping null/empty parameter: {param_name}")
-                    continue
-
-                # Get the property schema
-                prop_schema = properties.get(param_name, {})
-                param_type = prop_schema.get("type")
-
-                try:
-                    # Convert based on type
-                    if param_type == "number":
-                        # Convert to float
-                        if isinstance(param_value, str):
-                            converted[param_name] = float(param_value)
-                        else:
-                            converted[param_name] = float(param_value)
-                    elif param_type == "integer":
-                        # Convert to int
-                        if isinstance(param_value, str):
-                            converted[param_name] = int(param_value)
-                        else:
-                            converted[param_name] = int(param_value)
-                    elif param_type == "boolean":
-                        # Convert to bool
-                        if isinstance(param_value, str):
-                            converted[param_name] = param_value.lower() in (
-                                "true",
-                                "1",
-                                "yes",
-                            )
-                        else:
-                            converted[param_name] = bool(param_value)
-                    elif param_type == "array":
-                        # Keep arrays as-is, or parse JSON if string
-                        if isinstance(param_value, str):
-                            import json
-
-                            try:
-                                converted[param_name] = json.loads(param_value)
-                            except json.JSONDecodeError as e:
-                                logger.warning(
-                                    f"Failed to parse array parameter {param_name}='{param_value}' as JSON: {e}. Skipping parameter."
-                                )
-                                # Skip parameter - don't send invalid data to MCP server
-                                continue
-                        else:
-                            converted[param_name] = param_value
-                    elif param_type == "object":
-                        # Keep objects as-is, or parse JSON if string
-                        if isinstance(param_value, str):
-                            import json
-
-                            try:
-                                converted[param_name] = json.loads(param_value)
-                            except json.JSONDecodeError as e:
-                                logger.warning(
-                                    f"Failed to parse object parameter {param_name}='{param_value}' as JSON: {e}. Skipping parameter."
-                                )
-                                # Skip parameter - don't send invalid data to MCP server
-                                continue
-                        else:
-                            converted[param_name] = param_value
-                    else:
-                        # For string or unknown types, keep as-is
-                        converted[param_name] = param_value
-
-                    # Validate enum if present
-                    if "enum" in prop_schema:
-                        allowed_values = prop_schema["enum"]
-                        if converted[param_name] not in allowed_values:
-                            logger.warning(
-                                f"Parameter {param_name}={converted[param_name]} not in allowed enum values: {allowed_values}"
-                            )
-                            # Remove invalid enum value
-                            del converted[param_name]
-
-                except (ValueError, TypeError) as e:
-                    logger.warning(
-                        f"Failed to convert parameter {param_name}={param_value} to {param_type}: {e}"
-                    )
-                    # Skip parameters that fail conversion
-                    continue
+            converted = coerce_to_schema(properties, parameters)
 
             # Log the conversion results
             skipped_params = (
@@ -565,21 +538,20 @@ class MCPAdapter:
         if not headers:
             raise ValueError("No authentication headers available")
 
-        # Use Authorization and User-Agent headers
-        # User-Agent identifies Kasal MCP client for tracking in Databricks telemetry
-        clean_headers = {
-            "Authorization": headers["Authorization"],
-            "User-Agent": get_user_agent(KasalProduct.MCP),
-        }
+        clean_headers = _client_headers(headers["Authorization"])
 
         # Per-server concurrency gate: parallel tool_calls queue here instead
         # of stampeding the endpoint into rate limiting. Acquired via
         # to_thread so a busy gate never blocks this thread's event loop.
+        # ``max_retries`` counts attempts; a configured 0 still makes one call
+        # (it used to make none and fail with "exceptions must derive from
+        # BaseException").
+        attempts = max(1, self.max_retries)
         gate = _server_call_gate(self.server_url)
         await asyncio.to_thread(gate.acquire)
         try:
-            last_error: Optional[Exception] = None
-            for attempt in range(self.max_retries):
+            for attempt in range(attempts):
+                is_last_attempt = attempt == attempts - 1
                 try:
                     result = await self._execute_with_transport(
                         tool_name, converted_params, clean_headers
@@ -588,43 +560,35 @@ class MCPAdapter:
                     return result
 
                 except (ConnectionError, OSError, asyncio.TimeoutError) as e:
-                    last_error = e
-                    if attempt < self.max_retries - 1:
-                        backoff = 2**attempt
-                        logger.warning(
-                            f"Transient error executing MCP tool {tool_name} "
-                            f"(attempt {attempt + 1}/{self.max_retries}), "
-                            f"retrying in {backoff}s: {e}"
-                        )
-                        await asyncio.sleep(backoff)
-                    else:
+                    if is_last_attempt:
                         logger.error(
-                            f"MCP tool {tool_name} failed after {self.max_retries} attempts: {e}"
+                            f"MCP tool {tool_name} failed after {attempts} attempts: {e}"
                         )
+                        raise
+                    backoff = 2**attempt
+                    logger.warning(
+                        f"Transient error executing MCP tool {tool_name} "
+                        f"(attempt {attempt + 1}/{attempts}), "
+                        f"retrying in {backoff}s: {e}"
+                    )
+                    await asyncio.sleep(backoff)
                 except Exception as e:
                     # Rate limiting (429) and transient upstream errors arrive
                     # as httpx.HTTPStatusError wrapped in anyio ExceptionGroups
                     # — without this they bypassed retry entirely and the agent
                     # saw every call fail.
                     status = _extract_http_status(e)
-                    if (
-                        status in _RETRYABLE_HTTP_STATUSES
-                        and attempt < self.max_retries - 1
-                    ):
-                        last_error = e
-                        # Rate limits need a longer pause than flaky gateways.
-                        backoff = (2**attempt) * (4 if status == 429 else 1)
-                        logger.warning(
-                            f"MCP tool {tool_name} got HTTP {status} "
-                            f"(attempt {attempt + 1}/{self.max_retries}), "
-                            f"retrying in {backoff}s"
-                        )
-                        await asyncio.sleep(backoff)
-                    else:
+                    if status not in _RETRYABLE_HTTP_STATUSES or is_last_attempt:
                         _log_exception_group(e, f"Error executing MCP tool {tool_name}")
                         raise
-
-            raise last_error  # type: ignore[misc]
+                    # Rate limits need a longer pause than flaky gateways.
+                    backoff = (2**attempt) * (4 if status == 429 else 1)
+                    logger.warning(
+                        f"MCP tool {tool_name} got HTTP {status} "
+                        f"(attempt {attempt + 1}/{attempts}), "
+                        f"retrying in {backoff}s"
+                    )
+                    await asyncio.sleep(backoff)
         finally:
             gate.release()
 
@@ -756,8 +720,7 @@ class MCPAdapter:
         """Get authentication headers using our fallback mechanism."""
         if urlparse(self.server_url).scheme.lower() != "https" and (
             self._spn_fallback_headers
-            or self.server_params.get("auth_type")
-            in ("databricks_obo", "databricks_spn")
+            or self.server_params.get("auth_type") in _DATABRICKS_AUTH_TYPES
             or "/api/2.0/mcp/" in self.server_url
         ):
             return None
@@ -839,10 +802,7 @@ class _PollSession:
         headers = await adapter._get_authentication_headers()
         if not headers:
             raise ValueError("No authentication headers available")
-        clean_headers = {
-            "Authorization": headers["Authorization"],
-            "User-Agent": get_user_agent(KasalProduct.MCP),
-        }
+        clean_headers = _client_headers(headers["Authorization"])
 
         stack = AsyncExitStack()
         try:

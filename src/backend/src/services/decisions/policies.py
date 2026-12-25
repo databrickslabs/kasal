@@ -22,7 +22,7 @@ def question(instructions: str, criteria: dict) -> dict:
     }
 
 
-async def select(
+async def select_candidate(
     policy: str,
     request: Any,
     candidates: list[Any],

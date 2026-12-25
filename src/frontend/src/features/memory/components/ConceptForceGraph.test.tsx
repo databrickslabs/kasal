@@ -78,3 +78,38 @@ describe('memory graph viewport', () => {
     expect(fake.methods.zoomToFit).toHaveBeenLastCalledWith(0, 56);
   });
 });
+
+describe('memory graph repaints a settled layout', () => {
+  // force-graph pauses redraws once the simulation settles (autoPauseRedraw),
+  // and a hover or a pin change does not wake it; rebinding the node painter
+  // flags one fresh frame. These pin that the hover dim and the pinned ring
+  // actually reach the canvas after the layout has settled.
+  const repaints = () => fake.methods.nodeCanvasObject?.mock.calls.length ?? 0;
+  const fakeCtx = () => new Proxy({ measureText: () => ({ width: 10 }) } as Record<string, unknown>, {
+    get: (target, key: string) => {
+      if (!(key in target)) target[key] = vi.fn();
+      return target[key];
+    },
+    set: (target, key: string, value) => { target[key] = value; return true; },
+  }) as unknown as CanvasRenderingContext2D & Record<string, ReturnType<typeof vi.fn>>;
+  const latestPainter = () =>
+    fake.methods.nodeCanvasObject.mock.calls.at(-1)![0] as (n: object, ctx: CanvasRenderingContext2D, s: number) => void;
+
+  it('repaints when a node is hovered', () => {
+    render(<ConceptForceGraph {...props} />);
+    const before = repaints();
+    act(() => fake.methods.onNodeHover.mock.calls.at(-1)![0]({ id: 'one' }));
+    expect(repaints()).toBeGreaterThan(before);
+  });
+
+  it('repaints with the new pins when the active set changes from outside the graph', () => {
+    const view = render(<ConceptForceGraph {...props} />);
+    const before = repaints();
+    view.rerender(<ConceptForceGraph {...props} activeIds={new Set(['one'])} />);
+    expect(repaints()).toBeGreaterThan(before);
+
+    const ctx = fakeCtx();
+    latestPainter()({ id: 'one', label: 'One', count: 3, avgImportance: 0.8, lines: ['One'], radius: 20, x: 0, y: 0 }, ctx, 1);
+    expect(ctx.setLineDash).toHaveBeenCalledWith([4, 3]); // the dashed pinned ring
+  });
+});

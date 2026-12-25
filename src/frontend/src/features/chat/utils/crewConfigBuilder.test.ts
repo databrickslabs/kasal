@@ -562,3 +562,40 @@ describe('a crew that holds a conversation is shown the conversation', () => {
     expect(first.description).not.toContain('continues a conversation');
   });
 });
+
+describe('buildCrewConfig — node lookup for edges', () => {
+  it('wires an edge to the FIRST node with a given id', () => {
+    const config = buildCrewConfig({
+      nodes: [
+        { id: 'a1', type: 'agentNode', data: {} },
+        { id: 'a1', type: 'note', data: {} },
+        { id: 't1', type: 'taskNode', data: {} },
+      ],
+      edges: [{ id: 'e1', source: 'a1', target: 't1' }],
+    });
+    expect(config.tasks_yaml.task_t1.agent).toBe('agent_a1');
+  });
+
+  it('ignores an edge into a task from a node that is neither an agent nor a task', () => {
+    const config = buildCrewConfig({
+      nodes: [
+        { id: 'n1', type: 'note', data: {} },
+        { id: 't1', type: 'taskNode', data: {} },
+      ],
+      edges: [{ id: 'e1', source: 'n1', target: 't1' }],
+    });
+    expect(config.tasks_yaml.task_t1.agent).toBeNull();
+    expect(config.tasks_yaml.task_t1.context).toEqual([]);
+  });
+});
+
+describe('buildCrewConfig — Agent Bricks tool already listed', () => {
+  it('does not list AgentBricksTool twice, and still configures the endpoint', () => {
+    const config = buildCrewConfig(
+      { nodes: [{ id: 'a1', type: 'agentNode', data: { tools: ['71'] } }], edges: [] },
+      undefined, undefined, true, ['ep'],
+    );
+    expect(config.agents_yaml.agent_a1.tools).toEqual(['71']);
+    expect(config.agents_yaml.agent_a1.tool_configs).toEqual({ AgentBricksTool: { endpointName: ['ep'] } });
+  });
+});

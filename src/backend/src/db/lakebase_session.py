@@ -19,9 +19,10 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Optional, cast
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterable, Optional, cast
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.service.postgres import Endpoint
 from databricks.sdk.useragent import with_product
 from sqlalchemy import event
 from sqlalchemy.exc import IllegalStateChangeError
@@ -35,6 +36,12 @@ from sqlalchemy.ext.asyncio import (
 from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
 from src.core.logger import LoggerManager
 from src.db.installation_schema import act_as, installation_search_path
+from src.db.lakebase_errors import (
+    _is_disposed_connection_error,
+    _is_not_found,
+    _is_request_outcome,
+    _looks_like_auth_error,
+)
 from src.utils.databricks_app import database_role
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
 
@@ -42,45 +49,8 @@ logger_manager = LoggerManager.get_instance()
 logger = logging.getLogger(__name__)
 
 
-#: Ways a driver reports "the connection you are committing on is already gone".
-#: Enabling/migrating Lakebase calls ``dispose_engines()`` to switch backends,
-#: which closes connections underneath any CONCURRENT request still holding a
-#: session — so its commit fails on something there is nothing left to commit.
-#:
-#: Matching only "no active connection" (SQLAlchemy's wording) missed asyncpg's,
-#: and a polling client got a raw 500 during every backend switch:
-#:
-#:     InterfaceError: cannot call Transaction.commit():
-#:                     the underlying connection is closed
-_DISPOSED_CONNECTION_PHRASES = (
-    "no active connection",
-    "the underlying connection is closed",
-    "connection is closed",
-    "connection was closed",
-    "connection already closed",
-)
-
-
-def _is_disposed_connection_error(exc: Exception) -> bool:
-    """Whether ``exc`` is the engine-disposed teardown race, not a real failure.
-
-    Deliberately phrase-based: the drivers do not share an exception type for
-    this, and asyncpg's ``InterfaceError`` also covers genuine protocol misuse
-    that must NOT be swallowed. Used by ``db.loop_operations`` (dispose-and-retry)
-    and the flow runner's soft-complete path.
-    """
-    message = str(exc).lower()
-    return any(phrase in message for phrase in _DISPOSED_CONNECTION_PHRASES)
-
-
 # Token refresh interval: 50 minutes (tokens expire at 60 min, 10 min safety margin)
 TOKEN_REFRESH_INTERVAL_SECONDS = 50 * 60
-
-
-def _is_not_found(err: Exception) -> bool:
-    """True when an SDK/connection error means the instance/project does not exist."""
-    text = str(err).lower()
-    return "not found" in text or "not_found" in text
 
 
 def _unavailable_message(instance_name: str, w: Any, orig: Exception) -> str:
@@ -102,6 +72,40 @@ def _unavailable_message(instance_name: str, w: Any, orig: Exception) -> str:
         f"instance; provision it, correct the instance name, or disable the Lakebase "
         f"backend. Underlying error: {orig}"
     )
+
+
+def _first_endpoint_host(endpoints: Iterable[Endpoint]) -> Optional[str]:
+    """The read-write host of the first autoscaling endpoint that reports one."""
+    for ep in endpoints:
+        hosts = ep.status.hosts if ep.status else None
+        if hosts and hosts.host:
+            return hosts.host
+    return None
+
+
+async def _close_quietly(session: AsyncSession) -> None:
+    """Close ``session`` without ever raising from teardown.
+
+    A session cancelled mid-operation (an aborted request) cannot run the normal
+    close state machine, so it is invalidated and its connection discarded
+    instead of returned dirty. The client is already gone either way.
+    """
+    try:
+        await session.close()
+    except IllegalStateChangeError:
+        try:
+            await session.invalidate()
+            logger.debug(
+                "[LAKEBASE SESSION] Session cancelled mid-operation; connection invalidated"
+            )
+        except Exception:
+            logger.debug(
+                "[LAKEBASE SESSION] Session cancelled mid-operation; abandoned to GC"
+            )
+    except Exception as close_err:
+        # Connection may already be closed / broken (e.g. asyncpg
+        # InterfaceError during concurrent cleanup).
+        logger.debug(f"[LAKEBASE SESSION] Session close skipped: {close_err}")
 
 
 # Cached SPN credentials, captured the first time all three env vars are present.
@@ -217,9 +221,6 @@ class LakebaseSessionFactory:
                 logger.info(
                     "[LAKEBASE SESSION] SPN WorkspaceClient created successfully"
                 )
-                logger.info(
-                    "[LAKEBASE SESSION] SPN WorkspaceClient created successfully"
-                )
                 return self._workspace_client
 
             # Priority 2: PAT — pass user_token=None to skip OBO entirely
@@ -312,7 +313,7 @@ class LakebaseSessionFactory:
             from src.db.app_resource import resource_token
 
             token = await resource_token(w, installed)
-            self._token_holder.update(token=token, refreshed_at=time.time())
+            self._store_token(token)
             return token
 
         # Try provisioned instance first
@@ -322,8 +323,7 @@ class LakebaseSessionFactory:
             )
             # SDK types token Optional; a credential without one is not valid.
             db_token = cast(str, cred.token)
-            self._token_holder["token"] = db_token
-            self._token_holder["refreshed_at"] = time.time()
+            self._store_token(db_token)
             logger.info(
                 f"Refreshed Lakebase token for instance {self.instance_name} (length: {len(db_token)})"
             )
@@ -336,31 +336,66 @@ class LakebaseSessionFactory:
             )
 
         # Fall back to autoscaling project
-        try:
-            endpoints = list(
-                w.postgres.list_endpoints(
-                    parent=f"projects/{self.instance_name}/branches/production"
-                )
-            )
-        except Exception as autoscale_err:
-            # Neither API knows this instance — surface a legible error.
-            if _is_not_found(autoscale_err):
-                raise LakebaseInstanceUnavailableError(
-                    _unavailable_message(self.instance_name, w, autoscale_err)
-                ) from autoscale_err
-            raise
+        endpoints = self._list_autoscale_endpoints(w)
         if not endpoints:
             raise ValueError(f"No endpoints found for project {self.instance_name}")
         pg_cred = w.postgres.generate_database_credential(
             endpoint=cast(str, endpoints[0].name)  # SDK: Optional, always set on list
         )
         pg_token = cast(str, pg_cred.token)  # SDK types token Optional
-        self._token_holder["token"] = pg_token
-        self._token_holder["refreshed_at"] = time.time()
+        self._store_token(pg_token)
         logger.info(
             f"Refreshed Lakebase token for project {self.instance_name} (length: {len(pg_token)})"
         )
         return pg_token
+
+    def _store_token(self, token: str) -> None:
+        """Put a fresh credential in the holder ``do_connect`` reads from."""
+        self._token_holder.update(token=token, refreshed_at=time.time())
+
+    def _list_autoscale_endpoints(self, w: WorkspaceClient) -> list[Endpoint]:
+        """The autoscaling project's endpoints.
+
+        Raises LakebaseInstanceUnavailableError when the project is not found
+        either: called only after the provisioned Database Instance API missed,
+        so neither API knows this instance and a legible error beats the raw SDK
+        NotFound buried in the memory drain.
+        """
+        try:
+            return list(
+                w.postgres.list_endpoints(
+                    parent=f"projects/{self.instance_name}/branches/production"
+                )
+            )
+        except Exception as autoscale_err:
+            if _is_not_found(autoscale_err):
+                raise LakebaseInstanceUnavailableError(
+                    _unavailable_message(self.instance_name, w, autoscale_err)
+                ) from autoscale_err
+            raise
+
+    def _provisioned_dns(self, w: WorkspaceClient) -> Optional[str]:
+        """The provisioned instance's read-write DNS; raises if it is not ready."""
+        instance = w.database.get_database_instance(name=self.instance_name)
+        state_str = str(instance.state).upper()
+        if "AVAILABLE" not in state_str and "READY" not in state_str:
+            raise ValueError(
+                f"Lakebase instance {self.instance_name} is not ready (state: {instance.state})"
+            )
+        return instance.read_write_dns
+
+    def _resolve_dns(self, w: WorkspaceClient) -> Optional[str]:
+        """The host to connect to: the provisioned instance, else the project."""
+        try:
+            return self._provisioned_dns(w)
+        except Exception as e:
+            if not _is_not_found(e):
+                raise
+        # Provisioned instance not found — try the autoscaling project API.
+        logger.info(
+            f"Instance {self.instance_name} not in DatabaseAPI, trying PostgresAPI"
+        )
+        return _first_endpoint_host(self._list_autoscale_endpoints(w))
 
     async def _schedule_token_refresh(self) -> None:
         """Background task that refreshes the token every 50 minutes."""
@@ -400,47 +435,14 @@ class LakebaseSessionFactory:
         try:
             w = await self._get_workspace_client()
 
-            # Try provisioned instance first, fall back to autoscaling project
-            dns = None
-            try:
-                instance = w.database.get_database_instance(name=self.instance_name)
-                state_str = str(instance.state).upper()
-                if "AVAILABLE" not in state_str and "READY" not in state_str:
-                    raise ValueError(
-                        f"Lakebase instance {self.instance_name} is not ready (state: {instance.state})"
-                    )
-                dns = instance.read_write_dns
-            except Exception as e:
-                if not _is_not_found(e):
-                    raise
-                # Provisioned instance not found — try the autoscaling project API.
-                logger.info(
-                    f"Instance {self.instance_name} not in DatabaseAPI, trying PostgresAPI"
+            # Try provisioned instance first, fall back to autoscaling project.
+            # A provisioned instance with no DNS fails here too, rather than
+            # building a URL whose host is the string "None".
+            dns = self._resolve_dns(w)
+            if not dns:
+                raise ValueError(
+                    f"No endpoint found for Lakebase instance/project {self.instance_name}"
                 )
-                try:
-                    endpoints = list(
-                        w.postgres.list_endpoints(
-                            parent=f"projects/{self.instance_name}/branches/production"
-                        )
-                    )
-                except Exception as autoscale_err:
-                    # Neither API knows this instance — surface a legible error
-                    # instead of the raw SDK NotFound buried in the memory drain.
-                    if _is_not_found(autoscale_err):
-                        raise LakebaseInstanceUnavailableError(
-                            _unavailable_message(self.instance_name, w, autoscale_err)
-                        ) from autoscale_err
-                    raise
-                for ep in endpoints:
-                    if hasattr(ep, "status") and ep.status:
-                        hosts = getattr(ep.status, "hosts", None)
-                        if hosts and hasattr(hosts, "host") and hosts.host:
-                            dns = hosts.host
-                            break
-                if not dns:
-                    raise ValueError(
-                        f"No endpoint found for Lakebase instance/project {self.instance_name}"
-                    )
 
             username = await self._get_username()
 
@@ -583,7 +585,39 @@ class LakebaseSessionFactory:
         Yields:
             AsyncSession connected to Lakebase
         """
-        # Recreate engine if not exists, or if event loop changed (crew thread)
+        await self._ensure_engine()
+
+        # Manual session lifecycle (not `async with self._session_factory()`):
+        # the sessionmaker's __aexit__ close() is NOT cancellation-safe — a
+        # request aborted mid-query (client disconnect) cancels the awaited DB
+        # call and leaves the session's state machine mid-operation, so close()
+        # raises IllegalStateChangeError ("_connection_for_bind() is already in
+        # progress") out of the context manager, crashing the whole request
+        # teardown. Managing the close ourselves lets us degrade gracefully.
+        # create_engine() above always sets it (or raises).
+        if self._session_factory is None:
+            raise RuntimeError("Lakebase engine was created without a session factory")
+        session = self._session_factory()
+        try:
+            try:
+                yield session
+            except GeneratorExit:
+                # Client disconnected — nothing to do beyond the close below.
+                pass
+            except KasalError:
+                # Domain HTTP errors (404/409/...) raised by request handlers are
+                # normal outcomes passing through the session teardown, not DB
+                # failures — the global exception handler already logs them.
+                raise
+            except Exception as e:
+                await self._on_session_error(e)
+                raise
+        finally:
+            await _close_quietly(session)
+
+    async def _ensure_engine(self) -> None:
+        """Build the engine when missing or on a new event loop (crew thread);
+        otherwise top up a credential that aged past the refresh window."""
         if (
             not self._engine
             or not self._session_factory
@@ -610,83 +644,27 @@ class LakebaseSessionFactory:
                     f"[LAKEBASE SESSION] Lazy token refresh failed (will retry next op): {e}"
                 )
 
-        # Manual session lifecycle (not `async with self._session_factory()`):
-        # the sessionmaker's __aexit__ close() is NOT cancellation-safe — a
-        # request aborted mid-query (client disconnect) cancels the awaited DB
-        # call and leaves the session's state machine mid-operation, so close()
-        # raises IllegalStateChangeError ("_connection_for_bind() is already in
-        # progress") out of the context manager, crashing the whole request
-        # teardown. Managing the close ourselves lets us degrade gracefully.
-        # create_engine() above always sets it (or raises).
-        if self._session_factory is None:
-            raise RuntimeError("Lakebase engine was created without a session factory")
-        session = self._session_factory()
-        try:
-            try:
-                yield session
-            except GeneratorExit:
-                # Client disconnected — nothing to do beyond the close below.
-                pass
-            except KasalError:
-                # Domain HTTP errors (404/409/...) raised by request handlers are
-                # normal outcomes passing through the session teardown, not DB
-                # failures — the global exception handler already logs them.
-                raise
-            except Exception as e:
-                # A request-shape problem (an empty body → 422, other 4xx) is a
-                # normal request outcome, not a DB/session failure. Recognise these
-                # by class name so this low-level module need not import FastAPI /
-                # pydantic, and re-raise WITHOUT the session-error log — the global
-                # exception handler renders them. This is what turned an empty
-                # chat-message body into a noisy "Error in Lakebase session:
-                # 1 validation error" ERROR line.
-                if any(
-                    klass.__name__
-                    in ("RequestValidationError", "ValidationError", "HTTPException")
-                    for klass in type(e).__mro__
-                ):
-                    raise
-                # Check if this is a token/auth error that might be fixable by refreshing
-                err_str = str(e).lower()
-                if (
-                    "token" in err_str
-                    or "authentication" in err_str
-                    or "password" in err_str
-                ):
-                    logger.info(
-                        "Token may have expired, refreshing and recreating engine..."
-                    )
-                    await self.create_engine()
-                    # Re-raise so the caller can retry with a fresh session
-                    raise
-                # A connection the server closed is handled by the caller (flow
-                # soft-complete, dispose-and-retry): a warning, not an ERROR line.
-                if _is_disposed_connection_error(e):
-                    logger.warning("Error in Lakebase session: %s", e)
-                else:
-                    logger.error("Error in Lakebase session: %s", e)
-                raise
-        finally:
-            try:
-                await session.close()
-            except IllegalStateChangeError:
-                # Session was cancelled mid-operation (aborted request). The
-                # normal close state machine can't run; invalidate so the
-                # connection is discarded instead of returned dirty. Never
-                # raise from teardown — the client is already gone.
-                try:
-                    await session.invalidate()
-                    logger.debug(
-                        "[LAKEBASE SESSION] Session cancelled mid-operation; connection invalidated"
-                    )
-                except Exception:
-                    logger.debug(
-                        "[LAKEBASE SESSION] Session cancelled mid-operation; abandoned to GC"
-                    )
-            except Exception as close_err:
-                # Connection may already be closed / broken (e.g. asyncpg
-                # InterfaceError during concurrent cleanup).
-                logger.debug(f"[LAKEBASE SESSION] Session close skipped: {close_err}")
+    async def _on_session_error(self, e: Exception) -> None:
+        """React to an error raised inside a session; the caller re-raises it.
+
+        A request-shape problem (an empty body → 422, other 4xx) passes WITHOUT
+        the session-error log — the global exception handler renders it. That is
+        what turned an empty chat-message body into a noisy "Error in Lakebase
+        session: 1 validation error" ERROR line. A token/auth error recreates the
+        engine so the caller can retry with a fresh session.
+        """
+        if _is_request_outcome(e):
+            return
+        if _looks_like_auth_error(e):
+            logger.info("Token may have expired, refreshing and recreating engine...")
+            await self.create_engine()
+            return
+        # A connection the server closed is handled by the caller (flow
+        # soft-complete, dispose-and-retry): a warning, not an ERROR line.
+        if _is_disposed_connection_error(e):
+            logger.warning("Error in Lakebase session: %s", e)
+        else:
+            logger.error("Error in Lakebase session: %s", e)
 
     async def dispose(self) -> None:
         """Dispose of the engine, cancel refresh task, and clean up resources."""
@@ -808,65 +786,15 @@ async def get_lakebase_session(
     Yields:
         AsyncSession connected to Lakebase
     """
-    global _lakebase_factory
-
-    from src.utils.databricks_app import LakebaseAppResource
-
-    installed = LakebaseAppResource.from_env()
-    if installed:
-        instance_name = installed.endpoint or installed.host
-
-    else:
-        # The configured name, else the Apps binding; never an invented one.
-        from src.db.lakebase_instance import resolve_lakebase_instance_name
-
-        instance_name = resolve_lakebase_instance_name(instance_name)
+    instance_name = _session_instance_name(instance_name)
 
     # Crew threads: use thread-local factory to avoid event loop conflicts
     if _is_crew_thread():
-        factory = getattr(_thread_local, "factory", None)
-        if not factory or factory.instance_name != instance_name:
-            factory = LakebaseSessionFactory(
-                instance_name, user_email=user_email, group_id=group_id
-            )
-            _thread_local.factory = factory
-            logger.info(
-                f"[LAKEBASE SESSION] Created thread-local factory for crew thread (instance: {instance_name}, group_id={group_id})"
-            )
+        factory = _thread_local_factory_for(instance_name, user_email, group_id)
+    else:
+        factory = await _global_factory_for(instance_name, user_email, group_id)
 
-        async with factory.get_session() as session:
-            try:
-                yield session
-                await session.commit()
-            except GeneratorExit:
-                pass
-            except Exception:
-                # Never swallow a failed transaction as a connection teardown race.
-                try:
-                    await session.rollback()
-                except Exception:
-                    logger.exception(
-                        "Rollback failed after Lakebase transaction failure"
-                    )
-                raise
-            finally:
-                with contextlib.suppress(Exception):
-                    await session.close()
-        return
-
-    # Main event loop: use global factory
-    if not _lakebase_factory or _lakebase_factory.instance_name != instance_name:
-        _lakebase_factory = LakebaseSessionFactory(
-            instance_name, user_email=user_email, group_id=group_id
-        )
-
-    if user_email and _lakebase_factory.user_email != user_email:
-        _lakebase_factory.user_email = user_email
-        # Force engine recreation with new email
-        await _lakebase_factory.create_engine()
-
-    # Get session and manage its lifecycle using async context manager
-    async with _lakebase_factory.get_session() as session:
+    async with factory.get_session() as session:
         try:
             yield session
             await session.commit()
@@ -876,10 +804,7 @@ async def get_lakebase_session(
             pass
         except Exception:
             # Never swallow a failed transaction as a connection teardown race.
-            try:
-                await session.rollback()
-            except Exception:
-                logger.exception("Rollback failed after Lakebase transaction failure")
+            await _rollback_logged(session)
             raise
         finally:
             # Connection may already be closed or in a broken state (e.g. asyncpg
@@ -887,3 +812,60 @@ async def get_lakebase_session(
             # mask the original error.
             with contextlib.suppress(Exception):
                 await session.close()
+
+
+def _session_instance_name(instance_name: Optional[str]) -> str:
+    """The Apps resource's endpoint (or host) when bound, else the configured
+    name, else the Apps binding; never an invented one."""
+    from src.utils.databricks_app import LakebaseAppResource
+
+    installed = LakebaseAppResource.from_env()
+    if installed:
+        return installed.endpoint or installed.host
+
+    from src.db.lakebase_instance import resolve_lakebase_instance_name
+
+    return resolve_lakebase_instance_name(instance_name)
+
+
+def _thread_local_factory_for(
+    instance_name: str, user_email: Optional[str], group_id: Optional[str]
+) -> LakebaseSessionFactory:
+    """This crew thread's factory, rebuilt when the instance changed."""
+    factory: Optional[LakebaseSessionFactory] = getattr(_thread_local, "factory", None)
+    if not factory or factory.instance_name != instance_name:
+        factory = LakebaseSessionFactory(
+            instance_name, user_email=user_email, group_id=group_id
+        )
+        _thread_local.factory = factory
+        logger.info(
+            f"[LAKEBASE SESSION] Created thread-local factory for crew thread (instance: {instance_name}, group_id={group_id})"
+        )
+    return factory
+
+
+async def _global_factory_for(
+    instance_name: str, user_email: Optional[str], group_id: Optional[str]
+) -> LakebaseSessionFactory:
+    """The main event loop's shared factory, rebuilt when the instance changed
+    and its engine recreated when a different user email arrives."""
+    global _lakebase_factory
+    if not _lakebase_factory or _lakebase_factory.instance_name != instance_name:
+        _lakebase_factory = LakebaseSessionFactory(
+            instance_name, user_email=user_email, group_id=group_id
+        )
+
+    if user_email and _lakebase_factory.user_email != user_email:
+        _lakebase_factory.user_email = user_email
+        # Force engine recreation with new email
+        await _lakebase_factory.create_engine()
+    return _lakebase_factory
+
+
+async def _rollback_logged(session: AsyncSession) -> None:
+    """Roll back a failed transaction; a failing rollback is logged, not raised,
+    so the caller re-raises the ORIGINAL error."""
+    try:
+        await session.rollback()
+    except Exception:
+        logger.exception("Rollback failed after Lakebase transaction failure")

@@ -13,7 +13,8 @@ MCP servers are only loaded when explicitly configured on agents or tasks.
 No global/automatic loading occurs.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional
 from urllib.parse import urlparse
 
 from src.core.exceptions import MCPConnectionError
@@ -26,7 +27,10 @@ from src.services.tools.mcp_handler import (
 )
 
 if TYPE_CHECKING:
+    from src.schemas.mcp import MCPServerResponse
     from src.services.mcp.mcp_client.service import MCPService
+    from src.services.tools.base import BaseTool
+    from src.services.tools.mcp_adapter import MCPAdapter
 
 # Get logger from the centralized logging system
 # Use flow logger if running in flow subprocess mode, otherwise use crew logger
@@ -40,6 +44,26 @@ else:
 #: Paths of Databricks-hosted MCP servers: managed MCP, and Unity Gateway MCP
 #: services. The workspace host check still applies to both.
 _DATABRICKS_MCP_PATHS = ("/api/2.0/mcp/", "/ai-gateway/mcp-services/")
+_DATABRICKS_AUTH_TYPES = ("databricks_spn", "databricks_obo")
+
+
+@dataclass(frozen=True)
+class _ServerAuth:
+    """What decides how Kasal authenticates to one MCP server."""
+
+    server_name: str
+    server_url: str
+    auth_type: str
+    api_key: Optional[str]
+    user_token: Optional[str]
+    group_id: Optional[str]
+
+    @property
+    def wants_databricks_auth(self) -> bool:
+        """Databricks-hosted MCP URLs always need Databricks auth (OBO → SPN →
+        PAT), whatever ``auth_type`` says."""
+        is_databricks_mcp = any(p in self.server_url for p in _DATABRICKS_MCP_PATHS)
+        return is_databricks_mcp or self.auth_type in _DATABRICKS_AUTH_TYPES
 
 
 def _follow_config_for(server: Dict[str, Any]) -> Optional[Any]:
@@ -144,20 +168,9 @@ class MCPIntegration:
                 enabled_response = await mcp_service.get_enabled_servers(
                     [group_id] if group_id else []
                 )
-                for server in enabled_response.servers:
-                    payload = server.model_dump()
-                    name = payload.get("name")
-                    if name is None:
-                        continue
-                    if name not in by_name:
-                        by_name[name] = payload
-                    else:
-                        # Prefer group-scoped over base
-                        existing = by_name[name]
-                        if (existing.get("group_id") is None) and (
-                            payload.get("group_id") == group_id
-                        ):
-                            by_name[name] = payload
+                MCPIntegration._merge_servers_by_name(
+                    by_name, enabled_response.servers, group_id
+                )
                 logger.info(
                     f"Added {len(enabled_response.servers)} enabled MCP servers"
                 )
@@ -169,19 +182,9 @@ class MCPIntegration:
                         explicit_servers, group_id
                     )
                 )
-                for server in explicit_server_configs:
-                    payload = server.model_dump()
-                    name = payload.get("name")
-                    if name is None:
-                        continue
-                    if name not in by_name:
-                        by_name[name] = payload
-                    else:
-                        existing = by_name[name]
-                        if (existing.get("group_id") is None) and (
-                            payload.get("group_id") == group_id
-                        ):
-                            by_name[name] = payload
+                MCPIntegration._merge_servers_by_name(
+                    by_name, explicit_server_configs, group_id
+                )
                 logger.info(
                     f"Added {len(explicit_server_configs)} explicit MCP servers"
                 )
@@ -195,6 +198,24 @@ class MCPIntegration:
         except Exception as e:
             logger.error(f"Error resolving effective MCP servers: {str(e)}")
             return []
+
+    @staticmethod
+    def _merge_servers_by_name(
+        by_name: Dict[str, Dict[str, object]],
+        servers: Iterable["MCPServerResponse"],
+        group_id: Optional[str],
+    ) -> None:
+        """Add ``servers`` to ``by_name`` by name; a group-scoped copy replaces a base one."""
+        for server in servers:
+            payload = server.model_dump()
+            name = payload.get("name")
+            if name is None:
+                continue
+            existing = by_name.get(name)
+            if existing is None or (
+                existing.get("group_id") is None and payload.get("group_id") == group_id
+            ):
+                by_name[name] = payload
 
     @staticmethod
     async def collect_agent_mcp_requirements(
@@ -217,22 +238,18 @@ class MCPIntegration:
                 task_mcp_servers = MCPIntegration._extract_mcp_servers_from_config(
                     task_config.get("tool_configs", {})
                 )
-
-                if task_mcp_servers:
-                    agent_ref = task_config.get("agent")
-                    if agent_ref:
-                        # Find the actual agent ID for this reference
-                        agent_id = MCPIntegration._resolve_agent_reference(
-                            agent_ref, config
-                        )
-                        if agent_id:
-                            if agent_id not in agent_requirements:
-                                agent_requirements[agent_id] = []
-
-                            # Add task MCP servers to agent requirements (deduplicated)
-                            for server in task_mcp_servers:
-                                if server not in agent_requirements[agent_id]:
-                                    agent_requirements[agent_id].append(server)
+                agent_ref = task_config.get("agent") if task_mcp_servers else None
+                if not agent_ref:
+                    continue
+                # Find the actual agent ID for this reference
+                agent_id = MCPIntegration._resolve_agent_reference(agent_ref, config)
+                if not agent_id:
+                    continue
+                # Add task MCP servers to agent requirements (deduplicated)
+                required = agent_requirements.setdefault(agent_id, [])
+                for server in task_mcp_servers:
+                    if server not in required:
+                        required.append(server)
 
             logger.info(
                 f"Collected MCP requirements for {len(agent_requirements)} agents"
@@ -252,7 +269,7 @@ class MCPIntegration:
         agent_key: str,
         mcp_service: "MCPService",
         config: Optional[Dict[str, Any]] = None,
-    ) -> List[Any]:
+    ) -> List["BaseTool"]:
         """
         Create MCP tools for a specific agent based on their configuration.
 
@@ -264,65 +281,9 @@ class MCPIntegration:
         Returns:
             List of CrewAI-compatible MCP tools
         """
-        try:
-            # Extract MCP server names from agent configuration
-            explicit_servers = MCPIntegration._extract_mcp_servers_from_config(
-                agent_config.get("tool_configs", {})
-            )
-
-            logger.info(
-                f"Creating MCP tools for agent {agent_key} with explicit servers: {explicit_servers}"
-            )
-
-            if not explicit_servers:
-                logger.info(
-                    f"No MCP servers configured for agent {agent_key}, skipping MCP tool creation"
-                )
-                return []
-
-            # Resolve effective servers (only explicitly configured ones)
-            effective_servers = await MCPIntegration.resolve_effective_mcp_servers(
-                explicit_servers,
-                mcp_service,
-                include_global=False,
-                group_id=(config.get("group_id") if isinstance(config, dict) else None),
-            )
-
-            if not effective_servers:
-                logger.info(f"No effective MCP servers for agent {agent_key}")
-                return []
-
-            # Extract user_token from config for OBO authentication
-            user_token = config.get("user_token") if isinstance(config, dict) else None
-
-            # Create tools for each effective server
-            mcp_tools = []
-            for server in effective_servers:
-                try:
-                    group_id = (
-                        config.get("group_id") if isinstance(config, dict) else None
-                    )
-                    server_tools = await MCPIntegration._create_tools_for_server(
-                        server,
-                        agent_key,
-                        mcp_service,
-                        user_token=user_token,
-                        group_id=group_id,
-                    )
-                    mcp_tools.extend(server_tools)
-
-                except Exception as e:
-                    logger.error(
-                        f"Error creating tools for server {server.get('name', 'unknown')}: {str(e)}"
-                    )
-                    continue
-
-            logger.info(f"Created {len(mcp_tools)} MCP tools for agent {agent_key}")
-            return mcp_tools
-
-        except Exception as e:
-            logger.error(f"Error creating MCP tools for agent {agent_key}: {str(e)}")
-            return []
+        return await MCPIntegration._create_mcp_tools_for_owner(
+            agent_config, f"agent {agent_key}", agent_key, mcp_service, config
+        )
 
     @staticmethod
     async def create_mcp_tools_for_task(
@@ -330,7 +291,7 @@ class MCPIntegration:
         task_key: str,
         mcp_service: "MCPService",
         config: Optional[Dict[str, Any]] = None,
-    ) -> List[Any]:
+    ) -> List["BaseTool"]:
         """
         Create MCP tools for a specific task based on their configuration.
 
@@ -342,47 +303,58 @@ class MCPIntegration:
         Returns:
             List of CrewAI-compatible MCP tools
         """
+        return await MCPIntegration._create_mcp_tools_for_owner(
+            task_config, f"task {task_key}", f"task_{task_key}", mcp_service, config
+        )
+
+    @staticmethod
+    async def _create_mcp_tools_for_owner(
+        owner_config: Dict[str, Any],
+        owner: str,
+        context_key: str,
+        mcp_service: "MCPService",
+        config: Optional[Dict[str, Any]],
+    ) -> List["BaseTool"]:
+        """The MCP tools for the servers one agent or task (``owner``) selected."""
         try:
-            # Extract MCP server names from task configuration
+            # Extract MCP server names from the agent/task configuration
             explicit_servers = MCPIntegration._extract_mcp_servers_from_config(
-                task_config.get("tool_configs", {})
+                owner_config.get("tool_configs", {})
             )
 
             logger.info(
-                f"Creating MCP tools for task {task_key} with explicit servers: {explicit_servers}"
+                f"Creating MCP tools for {owner} with explicit servers: {explicit_servers}"
             )
 
             if not explicit_servers:
                 logger.info(
-                    f"No MCP servers configured for task {task_key}, skipping MCP tool creation"
+                    f"No MCP servers configured for {owner}, skipping MCP tool creation"
                 )
                 return []
 
+            group_id = config.get("group_id") if isinstance(config, dict) else None
             # Resolve effective servers (only explicitly configured ones)
             effective_servers = await MCPIntegration.resolve_effective_mcp_servers(
                 explicit_servers,
                 mcp_service,
                 include_global=False,
-                group_id=(config.get("group_id") if isinstance(config, dict) else None),
+                group_id=group_id,
             )
 
             if not effective_servers:
-                logger.info(f"No effective MCP servers for task {task_key}")
+                logger.info(f"No effective MCP servers for {owner}")
                 return []
 
             # Extract user_token from config for OBO authentication
             user_token = config.get("user_token") if isinstance(config, dict) else None
 
             # Create tools for each effective server
-            mcp_tools = []
+            mcp_tools: List["BaseTool"] = []
             for server in effective_servers:
                 try:
-                    group_id = (
-                        config.get("group_id") if isinstance(config, dict) else None
-                    )
                     server_tools = await MCPIntegration._create_tools_for_server(
                         server,
-                        f"task_{task_key}",
+                        context_key,
                         mcp_service,
                         user_token=user_token,
                         group_id=group_id,
@@ -395,11 +367,11 @@ class MCPIntegration:
                     )
                     continue
 
-            logger.info(f"Created {len(mcp_tools)} MCP tools for task {task_key}")
+            logger.info(f"Created {len(mcp_tools)} MCP tools for {owner}")
             return mcp_tools
 
         except Exception as e:
-            logger.error(f"Error creating MCP tools for task {task_key}: {str(e)}")
+            logger.error(f"Error creating MCP tools for {owner}: {str(e)}")
             return []
 
     @staticmethod
@@ -471,7 +443,7 @@ class MCPIntegration:
         mcp_service: Optional["MCPService"],  # unused here; callers may pass None
         user_token: Optional[str] = None,
         group_id: Optional[str] = None,
-    ) -> List[Any]:
+    ) -> List["BaseTool"]:
         """
         Create tools for a specific MCP server.
 
@@ -485,7 +457,6 @@ class MCPIntegration:
         Returns:
             List of CrewAI-compatible tools
         """
-        tools = []
         server_name = server.get("name", "unknown")
 
         try:
@@ -494,6 +465,7 @@ class MCPIntegration:
             )
 
             # Create server connection parameters
+            headers: Dict[str, str] = {}
             server_params = {
                 "url": server.get("server_url"),
                 "timeout_seconds": server.get("timeout_seconds", 30),
@@ -506,81 +478,22 @@ class MCPIntegration:
                 "auth_type": server.get("auth_type", "api_key"),
                 "user_token": user_token,
                 "group_id": group_id,
-                "headers": {},
+                "headers": headers,
             }
 
-            # Detect Databricks-hosted MCP URLs (see _DATABRICKS_MCP_PATHS)
-            # These always require Databricks auth, regardless of auth_type setting
-            server_url = server.get("server_url", "")
-            is_databricks_mcp = any(p in server_url for p in _DATABRICKS_MCP_PATHS)
-
             # Add authentication headers
-            auth_type = server.get("auth_type", "api_key")
-
-            if is_databricks_mcp or auth_type in ("databricks_spn", "databricks_obo"):
-                # Databricks MCP proxy endpoints require Databricks auth (OBO → SPN → PAT)
-                from src.core.exceptions import ForbiddenError
-                from src.services.tools.databricks_tool_utils import (
-                    assert_mcp_server_host,
-                )
-                from src.utils.databricks_auth import get_auth_context
-
-                # Reject insecure legacy configurations before resolving credentials.
-                if urlparse(server_url).scheme.lower() != "https":
-                    detail = (
-                        f"MCP server '{server_name}': automatic Databricks "
-                        "authentication requires a valid HTTPS URL."
-                    )
-                    logger.error(detail)
-                    MCPIntegration.add_warning(detail)
-                    return []
-
-                auth_context = await get_auth_context(
-                    user_token=user_token, group_id=group_id
-                )
-                if auth_context and auth_context.token:
-                    # SECURITY (SSRF): the URL is tenant-configured, so a Databricks
-                    # credential goes only to its own workspace or that workspace's
-                    # Apps, never any *.databricks(apps).com host (audit V3-2).
-                    try:
-                        assert_mcp_server_host(auth_context, server_url)
-                    except ForbiddenError:
-                        mcp_err = MCPConnectionError(
-                            server_name=server_name,
-                            server_url=server_url,
-                            detail=(
-                                f"MCP server '{server_name}': refusing to send Databricks "
-                                f"credentials to '{server_url}': only this workspace's host "
-                                f"or its Databricks Apps may receive them. Use api_key "
-                                f"authentication for any other MCP server."
-                            ),
-                        )
-                        logger.error(mcp_err.detail)  # noqa: TRY400 — refusal
-                        MCPIntegration.add_warning(mcp_err.detail)
-                        return []
-                    server_params["headers"][
-                        "Authorization"
-                    ] = f"Bearer {auth_context.token}"
-                    # Override auth_type so the adapter knows SPN fallback is available
-                    server_params["auth_type"] = "databricks_spn"
-                    logger.info(
-                        f"MCP server '{server_name}': Using {auth_context.auth_method} authentication (databricks MCP)"
-                    )
-                else:
-                    mcp_err = MCPConnectionError(
-                        server_name=server_name,
-                        server_url=server_url,
-                        detail=f"MCP server '{server_name}': No authentication available (tried OBO, SPN, PAT). On deployed apps, check DATABRICKS_CLIENT_ID/SECRET env vars.",
-                    )
-                    logger.error(mcp_err.detail)
-                    MCPIntegration.add_warning(mcp_err.detail)
-                    return []
-            elif auth_type == "api_key" and server.get("api_key"):
-                # Non-Databricks MCP servers with their own API key
-                server_params["headers"][
-                    "Authorization"
-                ] = f"Bearer {server['api_key']}"
-                logger.info(f"MCP server '{server_name}': Using api_key authentication")
+            auth = _ServerAuth(
+                server_name=server_name,
+                server_url=server.get("server_url", ""),
+                auth_type=server.get("auth_type", "api_key"),
+                api_key=server.get("api_key"),
+                user_token=user_token,
+                group_id=group_id,
+            )
+            if not await MCPIntegration._apply_server_auth(
+                server_params, headers, auth
+            ):
+                return []
 
             # Get or create MCP adapter
             from src.services.tools.mcp_handler import get_or_create_mcp_adapter
@@ -595,52 +508,8 @@ class MCPIntegration:
                 )
                 return []
 
-            # Check for initialization errors on the adapter (MCPConnectionError)
-            if (
-                hasattr(mcp_adapter, "initialization_error")
-                and mcp_adapter.initialization_error
-            ):
-                err = mcp_adapter.initialization_error
-                detail = (
-                    err.detail
-                    if isinstance(err, MCPConnectionError)
-                    else f"MCP server '{server_name}': {format_mcp_exception(err)}"
-                )
-                MCPIntegration.add_warning(detail)
-
-            # Get tools from the adapter
-            server_tools = mcp_adapter.tools
-            logger.info(
-                f"Got {len(server_tools)} tools from MCP server '{server_name}'"
-            )
-
-            # Create CrewAI tools from MCP tool dictionaries
-            for tool in server_tools:
-                try:
-                    wrapped_tool = create_kasal_tool_from_mcp(tool)
-
-                    # Add server name prefix to tool name for identification
-                    tool_name = (
-                        tool.get("name", "unknown")
-                        if isinstance(tool, dict)
-                        else getattr(tool, "name", "unknown")
-                    )
-                    if not tool_name.startswith(f"{server_name}_"):
-                        tool_name = f"{server_name}_{tool_name}"
-                        if hasattr(wrapped_tool, "name"):
-                            wrapped_tool.name = tool_name
-
-                    tools.append(wrapped_tool)
-                    logger.debug(
-                        f"Created tool '{tool_name}' from server '{server_name}'"
-                    )
-
-                except Exception as e:
-                    logger.error(
-                        f"Error wrapping tool from server '{server_name}': {str(e)}"
-                    )
-                    continue
-
+            MCPIntegration._report_initialization_error(mcp_adapter, server_name)
+            tools = MCPIntegration._wrap_server_tools(mcp_adapter, server_name)
             logger.info(
                 f"Successfully created {len(tools)} tools for server '{server_name}'"
             )
@@ -663,6 +532,135 @@ class MCPIntegration:
             logger.error(f"Traceback: {traceback.format_exc()}")
             MCPIntegration.add_warning(mcp_err.detail)
             return []
+
+    @staticmethod
+    async def _apply_server_auth(
+        server_params: Dict[str, object],
+        headers: Dict[str, str],
+        auth: _ServerAuth,
+    ) -> bool:
+        """Put the server's credential into ``headers``; False = do not connect."""
+        if auth.wants_databricks_auth:
+            return await MCPIntegration._apply_databricks_auth(
+                server_params, headers, auth
+            )
+        if auth.auth_type == "api_key" and auth.api_key:
+            # Non-Databricks MCP servers with their own API key
+            headers["Authorization"] = f"Bearer {auth.api_key}"
+            logger.info(
+                f"MCP server '{auth.server_name}': Using api_key authentication"
+            )
+        return True
+
+    @staticmethod
+    async def _apply_databricks_auth(
+        server_params: Dict[str, object],
+        headers: Dict[str, str],
+        auth: _ServerAuth,
+    ) -> bool:
+        """Databricks MCP proxy endpoints require Databricks auth (OBO → SPN → PAT)."""
+        from src.core.exceptions import ForbiddenError
+        from src.services.tools.databricks_tool_utils import assert_mcp_server_host
+        from src.utils.databricks_auth import get_auth_context
+
+        server_name, server_url = auth.server_name, auth.server_url
+        # Reject insecure legacy configurations before resolving credentials.
+        if urlparse(server_url).scheme.lower() != "https":
+            detail = (
+                f"MCP server '{server_name}': automatic Databricks "
+                "authentication requires a valid HTTPS URL."
+            )
+            logger.error(detail)
+            MCPIntegration.add_warning(detail)
+            return False
+
+        auth_context = await get_auth_context(
+            user_token=auth.user_token, group_id=auth.group_id
+        )
+        if not (auth_context and auth_context.token):
+            mcp_err = MCPConnectionError(
+                server_name=server_name,
+                server_url=server_url,
+                detail=f"MCP server '{server_name}': No authentication available (tried OBO, SPN, PAT). On deployed apps, check DATABRICKS_CLIENT_ID/SECRET env vars.",
+            )
+            logger.error(mcp_err.detail)
+            MCPIntegration.add_warning(mcp_err.detail)
+            return False
+
+        # SECURITY (SSRF): the URL is tenant-configured, so a Databricks
+        # credential goes only to its own workspace or that workspace's
+        # Apps, never any *.databricks(apps).com host (audit V3-2).
+        try:
+            assert_mcp_server_host(auth_context, server_url)
+        except ForbiddenError:
+            mcp_err = MCPConnectionError(
+                server_name=server_name,
+                server_url=server_url,
+                detail=(
+                    f"MCP server '{server_name}': refusing to send Databricks "
+                    f"credentials to '{server_url}': only this workspace's host "
+                    f"or its Databricks Apps may receive them. Use api_key "
+                    f"authentication for any other MCP server."
+                ),
+            )
+            logger.error(mcp_err.detail)  # noqa: TRY400 — refusal
+            MCPIntegration.add_warning(mcp_err.detail)
+            return False
+        headers["Authorization"] = f"Bearer {auth_context.token}"
+        # Override auth_type so the adapter knows SPN fallback is available
+        server_params["auth_type"] = "databricks_spn"
+        logger.info(
+            f"MCP server '{server_name}': Using {auth_context.auth_method} authentication (databricks MCP)"
+        )
+        return True
+
+    @staticmethod
+    def _report_initialization_error(
+        mcp_adapter: "MCPAdapter", server_name: str
+    ) -> None:
+        """Surface a failed discovery (MCPConnectionError) as a run warning."""
+        err = getattr(mcp_adapter, "initialization_error", None)
+        if not err:
+            return
+        MCPIntegration.add_warning(
+            err.detail
+            if isinstance(err, MCPConnectionError)
+            else f"MCP server '{server_name}': {format_mcp_exception(err)}"
+        )
+
+    @staticmethod
+    def _wrap_server_tools(
+        mcp_adapter: "MCPAdapter", server_name: str
+    ) -> List["BaseTool"]:
+        """Kasal tools for the adapter's MCP tools, named ``<server>_<tool>``."""
+        server_tools = mcp_adapter.tools
+        logger.info(f"Got {len(server_tools)} tools from MCP server '{server_name}'")
+
+        tools = []
+        for tool in server_tools:
+            try:
+                wrapped_tool = create_kasal_tool_from_mcp(tool)
+
+                # Add server name prefix to tool name for identification
+                tool_name = (
+                    tool.get("name", "unknown")
+                    if isinstance(tool, dict)
+                    else getattr(tool, "name", "unknown")
+                )
+                if not tool_name.startswith(f"{server_name}_"):
+                    tool_name = f"{server_name}_{tool_name}"
+                    if hasattr(wrapped_tool, "name"):
+                        wrapped_tool.name = tool_name
+
+                tools.append(wrapped_tool)
+                logger.debug(f"Created tool '{tool_name}' from server '{server_name}'")
+
+            except Exception as e:
+                logger.error(
+                    f"Error wrapping tool from server '{server_name}': {str(e)}"
+                )
+                continue
+        return tools
 
     @staticmethod
     async def get_mcp_settings(mcp_service: "MCPService") -> Dict[str, bool]:

@@ -193,6 +193,25 @@ class TestPlaceholderResolution:
             # execution_inputs must be gone
             assert "execution_inputs" not in call_kwargs
 
+    def test_resolved_values_are_never_logged(self, caplog):
+        """An execution input can be a credential. Resolution used to log the
+        value unless the config key said secret, password or token, so an
+        ``api_key`` reached the logs in clear text."""
+        factory = ToolFactory({"inputs": {"inputs": {"my_key": "sk-live-123"}}})
+        tool_info = self._make_tool_info(
+            title="ScrapeWebsiteTool", config={"api_key": "{my_key}"}
+        )
+        mock_tool_class = Mock()
+        factory._tool_implementations["ScrapeWebsiteTool"] = mock_tool_class
+
+        with caplog.at_level("DEBUG", logger="src.services.tools.tool_factory"):
+            with patch.object(factory, "get_tool_info", return_value=tool_info):
+                factory.create_tool("ScrapeWebsiteTool")
+
+        assert mock_tool_class.call_args.kwargs["api_key"] == "sk-live-123"
+        assert "{my_key}" in caplog.text
+        assert "sk-live-123" not in caplog.text
+
     def test_multiple_placeholders_resolved(self):
         """Test that multiple placeholders in the same value are resolved."""
         factory = ToolFactory(

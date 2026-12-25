@@ -1,18 +1,45 @@
 """
 Repository for interacting with Databricks Unity Catalog Volumes using WorkspaceClient.
+
+The class lives here because callers and tests import it from this path and
+patch ``get_workspace_client`` / ``get_workspace_client_with_fallback`` in this
+module. The pure pieces it delegates to -- volume paths, and turning an SDK
+error or listing entry into a result dict -- are in the ``databricks_volume``
+package.
+
+Every operation has the same shape: a blocking SDK call run on this
+repository's executor, first with the OBO client and once more with PAT/SPN when
+the OBO token lacks a scope (``_run_with_scope_fallback``). Upload and download
+then fall back to the Files REST API when the SDK cannot be used. The broad
+``except`` blocks stay in this module on purpose: each one is where a failed SDK
+call is turned into a result for the caller.
 """
 
 import asyncio
 import contextlib
+import enum
 import io
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 from src.core.logger import LoggerManager
+from src.repositories.databricks_volume.location import VolumeLocation
+from src.repositories.databricks_volume.sdk_results import (
+    VolumeResult,
+    create_volume_failure,
+    delete_failure,
+    directory_entry,
+    download_failure,
+    list_failure,
+    mkdir_failure,
+    upload_failure,
+)
 from src.utils.databricks_auth import (
     get_workspace_client,
     get_workspace_client_with_fallback,
-    is_scope_error,
 )
 from src.utils.sensitive_data_utils import mask_sensitive_headers
 from src.utils.telemetry import KasalProduct, get_user_agent_header
@@ -21,6 +48,265 @@ if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
 
 logger = LoggerManager.get_instance().system
+
+#: A blocking SDK call: given a client and the OBO retry token (None once on
+#: PAT/SPN), the operation's result. Run on the repository's executor.
+VolumeOp = Callable[["WorkspaceClient", Optional[str]], VolumeResult]
+
+
+@dataclass(frozen=True)
+class _Operation:
+    """How an operation names itself: its log tag and its auth operation name."""
+
+    tag: str
+    name: str
+
+
+_CREATE_VOLUME = _Operation("VOLUME", "volume_create")
+_UPLOAD = _Operation("UPLOAD", "volume_upload")
+_DOWNLOAD = _Operation("DOWNLOAD", "volume_download")
+_LIST = _Operation("LIST", "volume_list")
+_MKDIR = _Operation("MKDIR", "volume_mkdir")
+_DELETE = _Operation("DELETE", "volume_delete")
+
+
+# --- the blocking SDK calls (run on the executor) ------------------------------
+
+
+def _volume_exists(client: "WorkspaceClient", full_name: str) -> bool:
+    """Whether the volume can be read; a failed read means "go and create it"."""
+    try:
+        volume = client.volumes.read(full_name)
+    except Exception as e:
+        logger.debug(f"[VOLUME] Volume check returned: {e}")
+        return False
+    return bool(volume)
+
+
+def _create_managed_volume(client: "WorkspaceClient", location: VolumeLocation) -> None:
+    from databricks.sdk.service.catalog import VolumeType
+
+    full_name = location.full_name
+    logger.info("[VOLUME] Creating volume %s", full_name)
+    try:
+        client.volumes.create(
+            catalog_name=location.catalog,
+            schema_name=location.schema,
+            name=location.volume_name,
+            volume_type=VolumeType.MANAGED,
+            comment="Created by Kasal for database backups",
+        )
+    except Exception as create_error:
+        logger.error(f"[VOLUME] Failed to create volume: {str(create_error)}")
+        raise
+    logger.info("[VOLUME] Successfully created volume %s", full_name)
+
+
+def _create_volume_sync(
+    location: VolumeLocation, client: "WorkspaceClient", retry_token: Optional[str]
+) -> VolumeResult:
+    full_name = location.full_name
+    if _volume_exists(client, full_name):
+        logger.info("[VOLUME] Volume %s already exists", full_name)
+        return {"success": True, "exists": True, "message": "Volume already exists"}
+    try:
+        _create_managed_volume(client, location)
+    except Exception as e:
+        return create_volume_failure(e, retry_token, location)
+    return {
+        "success": True,
+        "created": True,
+        "message": f"Volume {full_name} created successfully",
+    }
+
+
+def _upload_sync(
+    volume_path: str,
+    file_name: str,
+    file_content: bytes,
+    client: "WorkspaceClient",
+    retry_token: Optional[str],
+) -> VolumeResult:
+    try:
+        logger.info("Uploading file %s: size=%s bytes", file_name, len(file_content))
+        # The Files API takes a file-like object, not bytes.
+        content_stream = (
+            io.BytesIO(file_content)
+            if isinstance(file_content, bytes)
+            else file_content
+        )
+        client.files.upload(
+            file_path=volume_path, contents=content_stream, overwrite=True
+        )
+    except Exception as e:
+        return upload_failure(e, retry_token)
+    logger.info("Successfully uploaded file to %s", volume_path)
+    return {"success": True, "path": volume_path, "size": len(file_content)}
+
+
+def _download_sync(
+    volume_path: str, client: "WorkspaceClient", retry_token: Optional[str]
+) -> VolumeResult:
+    try:
+        resp = client.files.download(volume_path)
+        content = _to_bytes(resp)
+    except Exception as e:
+        return download_failure(e, retry_token, volume_path)
+    if content is None:
+        unexpected = RuntimeError(
+            "Unexpected download response type; no bytes available "
+            f"(type={type(resp).__name__})"
+        )
+        return download_failure(unexpected, retry_token, volume_path)
+    size = len(content)
+    logger.info(
+        "Successfully downloaded file from %s, size: %s bytes", volume_path, size
+    )
+    return {"success": True, "path": volume_path, "content": content, "size": size}
+
+
+def _list_sync(
+    full_path: str, client: "WorkspaceClient", retry_token: Optional[str]
+) -> VolumeResult:
+    try:
+        files = [
+            directory_entry(item)
+            for item in client.files.list_directory_contents(full_path)
+        ]
+    except Exception as e:
+        return list_failure(e, retry_token, full_path)
+    logger.info("Successfully listed %s items in %s", len(files), full_path)
+    return {"success": True, "path": full_path, "files": files}
+
+
+def _mkdir_sync(
+    full_path: str, client: "WorkspaceClient", retry_token: Optional[str]
+) -> VolumeResult:
+    try:
+        client.files.create_directory(full_path)
+    except Exception as e:
+        return mkdir_failure(e, retry_token, full_path)
+    logger.info("Successfully created directory: %s", full_path)
+    return {"success": True, "path": full_path}
+
+
+def _delete_sync(
+    volume_path: str, client: "WorkspaceClient", retry_token: Optional[str]
+) -> VolumeResult:
+    try:
+        client.files.delete(volume_path)
+    except Exception as e:
+        return delete_failure(e, retry_token, volume_path)
+    logger.info("Successfully deleted file: %s", volume_path)
+    return {"success": True, "path": volume_path}
+
+
+# --- normalising a download response to bytes ----------------------------------
+
+
+class _Skip(enum.Enum):
+    """A ``_to_bytes`` strategy's answer for "not my shape, try the next one"."""
+
+    NEXT = enum.auto()
+
+
+_BytesOutcome = Union[bytes, None, _Skip]
+
+
+def _to_bytes(obj: object) -> Optional[bytes]:
+    """The bytes behind whatever ``files.download`` returned, or None.
+
+    The SDK may hand back raw bytes, a DownloadResponse (``.contents``), a
+    file-like or streaming object, or an iterable of chunks. The first strategy
+    that recognises the shape answers, even when its answer is None.
+    """
+    if obj is None:
+        return None
+    if isinstance(obj, (bytes, bytearray)):
+        return bytes(obj)
+    for strategy in _BYTES_STRATEGIES:
+        outcome = strategy(obj)
+        if outcome is not _Skip.NEXT:
+            return outcome
+    return None
+
+
+def _from_contents(obj: object) -> _BytesOutcome:
+    """The common DownloadResponse: the payload is behind ``.contents``."""
+    if not hasattr(obj, "contents"):
+        return _Skip.NEXT
+    return _to_bytes(obj.contents)
+
+
+def _from_read(obj: object) -> _BytesOutcome:
+    """A file-like object; a read that fails leaves the next strategy to try."""
+    if hasattr(obj, "read"):
+        with contextlib.suppress(Exception):
+            return _to_bytes(obj.read())
+    return _Skip.NEXT
+
+
+def _from_iter_bytes(obj: object) -> _BytesOutcome:
+    """A streaming response."""
+    if hasattr(obj, "iter_bytes"):
+        with contextlib.suppress(Exception):
+            return b"".join(obj.iter_bytes())
+    return _Skip.NEXT
+
+
+def _chunk_bytes(chunk: object) -> Optional[bytes]:
+    if isinstance(chunk, (bytes, bytearray)):
+        return bytes(chunk)
+    if hasattr(chunk, "read"):
+        return _to_bytes(chunk) or None
+    return None
+
+
+def _from_chunks(obj: object) -> _BytesOutcome:
+    """A generic iterable of chunks; one that yields no bytes is not a match."""
+    if not isinstance(obj, Iterable):
+        return _Skip.NEXT
+    try:
+        chunks = [chunk for chunk in map(_chunk_bytes, obj) if chunk is not None]
+    except TypeError:
+        return _Skip.NEXT
+    return b"".join(chunks) if chunks else _Skip.NEXT
+
+
+def _from_data(obj: object) -> _BytesOutcome:
+    """The last resort: a ``.data`` attribute holding bytes."""
+    possible = getattr(obj, "data", None)
+    return bytes(possible) if isinstance(possible, (bytes, bytearray)) else None
+
+
+_BYTES_STRATEGIES: tuple[Callable[[object], _BytesOutcome], ...] = (
+    _from_contents,
+    _from_read,
+    _from_iter_bytes,
+    _from_chunks,
+    _from_data,
+)
+
+
+def _upload_may_proceed(volume_result: Mapping[str, object]) -> bool:
+    """Whether an upload goes ahead after the volume check.
+
+    A check that failed on permissions or scopes does not stop it: the volume
+    may well exist, we just may not read or create it. Any other failure (a
+    missing catalog or schema) does.
+    """
+    if volume_result["success"]:
+        return True
+    error_msg = str(volume_result.get("error", ""))
+    lowered = error_msg.lower()
+    if not any(word in lowered for word in ("scope", "permission", "forbidden")):
+        return False
+    logger.warning(
+        "[UPLOAD] Cannot verify volume exists due to permissions, "
+        "attempting upload anyway: %s",
+        error_msg,
+    )
+    return True
 
 
 class DatabricksVolumeRepository:
@@ -115,6 +401,51 @@ class DatabricksVolumeRepository:
             logger.error(f"Error ensuring WorkspaceClient: {e}")
             return False
 
+    async def _call_sdk(
+        self, op: VolumeOp, client: "WorkspaceClient", retry_token: Optional[str]
+    ) -> VolumeResult:
+        """Run one blocking SDK call on this repository's executor."""
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            self._executor, partial(op, client, retry_token)
+        )
+
+    async def _run_with_scope_fallback(
+        self, operation: _Operation, op: VolumeOp, user_token: Optional[str]
+    ) -> VolumeResult:
+        """Run ``op`` with the OBO client, and once more with PAT/SPN if OBO lacks scopes.
+
+        The retry passes ``user_token=None`` (skip OBO) and no retry token, so it
+        is never retried again.
+        """
+        client, retry_token = await self._get_client_with_group_context(
+            user_token=user_token, operation_name=operation.name
+        )
+        if not client:
+            return {"success": False, "error": "Failed to create Databricks client"}
+
+        result = await self._call_sdk(op, client, retry_token)
+        if not (result.get("_scope_error") and retry_token is not None):
+            return result
+
+        logger.warning(
+            "[%s] OBO token lacks required scopes: %s",
+            operation.tag,
+            result.get("error"),
+        )
+        logger.info(
+            "[%s] Retrying with PAT/SPN authentication (skipping OBO)", operation.tag
+        )
+        client_pat, _ = await self._get_client_with_group_context(
+            user_token=None, operation_name=f"{operation.name}_retry"
+        )
+        if not client_pat:
+            return {
+                "success": False,
+                "error": "Failed to create Databricks client with PAT fallback",
+            }
+        return await self._call_sdk(op, client_pat, None)
+
     async def create_volume_if_not_exists(
         self, catalog: str, schema: str, volume_name: str
     ) -> Dict[str, Any]:
@@ -130,130 +461,13 @@ class DatabricksVolumeRepository:
         Returns:
             Creation result
         """
-
-        # Helper to perform the actual volume creation
-        async def _try_create_with_client(
-            client: "WorkspaceClient", retry_token: Optional[str]
-        ) -> Dict[str, Any]:
-            def _create_volume() -> Dict[str, Any]:
-                try:
-                    full_name = f"{catalog}.{schema}.{volume_name}"
-
-                    # Check if volume exists
-                    try:
-                        volume = client.volumes.read(full_name)
-                        if volume:
-                            logger.info(f"[VOLUME] Volume {full_name} already exists")
-                            return {
-                                "success": True,
-                                "exists": True,
-                                "message": "Volume already exists",
-                            }
-                    except Exception as e:
-                        logger.debug(f"[VOLUME] Volume check returned: {e}")
-
-                    # Create the volume
-                    from databricks.sdk.service.catalog import VolumeType
-
-                    logger.info(f"[VOLUME] Creating volume {full_name}")
-
-                    try:
-                        volume = client.volumes.create(
-                            catalog_name=catalog,
-                            schema_name=schema,
-                            name=volume_name,
-                            volume_type=VolumeType.MANAGED,
-                            comment="Created by Kasal for database backups",
-                        )
-                        logger.info(f"[VOLUME] Successfully created volume {full_name}")
-                    except Exception as create_error:
-                        logger.error(
-                            f"[VOLUME] Failed to create volume: {str(create_error)}"
-                        )
-                        raise
-
-                    return {
-                        "success": True,
-                        "created": True,
-                        "message": f"Volume {full_name} created successfully",
-                    }
-
-                except Exception as e:
-                    error_msg = str(e)
-
-                    # Check if this is a scope error and we can retry
-                    # Local check for "invalid scope" (Databricks Apps OBO token error)
-                    is_invalid_scope = "invalid scope" in error_msg.lower()
-                    if retry_token is not None and (
-                        is_scope_error(e) or is_invalid_scope
-                    ):
-                        # Return special marker to trigger retry
-                        return {"_scope_error": True, "error": error_msg}
-
-                    # Check if error is because catalog or schema doesn't exist
-                    if "does not exist" in error_msg.lower():
-                        if (
-                            f"catalog '{catalog}'" in error_msg.lower()
-                            or f"catalog `{catalog}`" in error_msg.lower()
-                        ):
-                            return {
-                                "success": False,
-                                "error": f"Catalog '{catalog}' does not exist. Please create it first in Databricks.",
-                            }
-                        elif (
-                            f"schema '{schema}'" in error_msg.lower()
-                            or f"schema `{catalog}`.`{schema}`" in error_msg.lower()
-                        ):
-                            return {
-                                "success": False,
-                                "error": f"Schema '{catalog}.{schema}' does not exist. Please create it first in Databricks.",
-                            }
-
-                    logger.error(f"[VOLUME] Failed to create volume: {error_msg}")
-                    return {
-                        "success": False,
-                        "error": f"Failed to create volume: {error_msg}",
-                    }
-
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(self._executor, _create_volume)
-
+        location = VolumeLocation(catalog, schema, volume_name)
         try:
-            # First attempt: Try with OBO if available
-            client, retry_token = await self._get_client_with_group_context(
-                user_token=self._user_token, operation_name="volume_create"
+            return await self._run_with_scope_fallback(
+                _CREATE_VOLUME,
+                partial(_create_volume_sync, location),
+                self._user_token,
             )
-
-            if not client:
-                return {"success": False, "error": "Failed to create Databricks client"}
-
-            result = await _try_create_with_client(client, retry_token)
-
-            # Check if we got a scope error and should retry with PAT
-            if result.get("_scope_error") and retry_token is not None:
-                logger.warning(
-                    f"[VOLUME] OBO token lacks required scopes: {result.get('error')}"
-                )
-                logger.info(
-                    "[VOLUME] Retrying with PAT/SPN authentication (skipping OBO)"
-                )
-
-                # Retry with PAT by passing user_token=None
-                client_pat, _ = await self._get_client_with_group_context(
-                    user_token=None, operation_name="volume_create_retry"
-                )
-
-                if not client_pat:
-                    return {
-                        "success": False,
-                        "error": "Failed to create Databricks client with PAT fallback",
-                    }
-
-                # Retry with PAT (no retry_token this time)
-                result = await _try_create_with_client(client_pat, None)
-
-            return result
-
         except Exception as e:
             logger.error(f"[VOLUME] Error creating volume: {e}")
             return {"success": False, "error": str(e)}
@@ -465,76 +679,6 @@ class DatabricksVolumeRepository:
         Returns:
             Upload result
         """
-
-        # Helper to perform the actual file upload
-        async def _try_upload_with_client(
-            client: Optional["WorkspaceClient"],
-            retry_token: Optional[str],
-            use_rest_api: bool = False,
-        ) -> Dict[str, Any]:
-            # Construct the volume path
-            volume_path = f"/Volumes/{catalog}/{schema}/{volume_name}/{file_name}"
-
-            # If use_rest_api flag is set, use REST API instead of SDK
-            if use_rest_api:
-                return await self._upload_via_rest_api(volume_path, file_content)
-            if client is None:  # only the REST path is ever called without one
-                return {"success": False, "error": "No Databricks client available"}
-
-            def _upload_file() -> Dict[str, Any]:
-                try:
-                    logger.info(
-                        f"Uploading file {file_name}: size={len(file_content)} bytes"
-                    )
-
-                    # Use the Files API through the SDK
-                    # Wrap bytes in BytesIO to create a file-like object
-                    content_stream = (
-                        io.BytesIO(file_content)
-                        if isinstance(file_content, bytes)
-                        else file_content
-                    )
-                    client.files.upload(
-                        file_path=volume_path, contents=content_stream, overwrite=True
-                    )
-
-                    logger.info(f"Successfully uploaded file to {volume_path}")
-                    return {
-                        "success": True,
-                        "path": volume_path,
-                        "size": len(file_content),
-                    }
-
-                except Exception as e:
-                    error_msg = str(e)
-
-                    # Check if this is a scope error and we can retry
-                    # Local check for "invalid scope" (Databricks Apps OBO token error)
-                    is_invalid_scope = "invalid scope" in error_msg.lower()
-                    if retry_token is not None and (
-                        is_scope_error(e) or is_invalid_scope
-                    ):
-                        # Return special marker to trigger retry
-                        return {"_scope_error": True, "error": error_msg}
-
-                    # Check if this is a network zone error in Databricks Apps
-                    if "network zone" in error_msg.lower() and retry_token is None:
-                        # We're using PAT in Databricks Apps - signal to use REST API
-                        return {"_use_rest_api": True, "error": error_msg}
-
-                    # Check if this is a SDK API version mismatch (databricks-sdk 0.71.0+)
-                    if "unexpected keyword argument 'content'" in error_msg.lower():
-                        logger.warning(
-                            "SDK API mismatch detected - falling back to REST API"
-                        )
-                        return {"_use_rest_api": True, "error": error_msg}
-
-                    logger.error(f"Failed to upload file: {e}")
-                    return {"success": False, "error": f"Upload failed: {error_msg}"}
-
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(self._executor, _upload_file)
-
         try:
             # Use provided user_token if available, otherwise fall back to instance token
             effective_token = user_token if user_token is not None else self._user_token
@@ -544,66 +688,25 @@ class DatabricksVolumeRepository:
             volume_result = await self.create_volume_if_not_exists(
                 catalog, schema, volume_name
             )
-            if not volume_result["success"]:
-                error_msg = volume_result.get("error", "")
-                # If it's a permission/scope error, log warning and continue (volume might exist)
-                if (
-                    "scope" in error_msg.lower()
-                    or "permission" in error_msg.lower()
-                    or "forbidden" in error_msg.lower()
-                ):
-                    logger.warning(
-                        f"[UPLOAD] Cannot verify volume exists due to permissions, attempting upload anyway: {error_msg}"
-                    )
-                else:
-                    # Other errors (catalog/schema doesn't exist, etc.) should fail
-                    return volume_result
+            if not _upload_may_proceed(volume_result):
+                return volume_result
 
-            # First attempt: Try with OBO if available
-            client, retry_token = await self._get_client_with_group_context(
-                user_token=effective_token, operation_name="volume_upload"
+            volume_path = VolumeLocation(catalog, schema, volume_name).file_path(
+                file_name
             )
-
-            if not client:
-                return {"success": False, "error": "Failed to create Databricks client"}
-
-            result = await _try_upload_with_client(client, retry_token)
-
-            # Check if we got a scope error and should retry with PAT
-            if result.get("_scope_error") and retry_token is not None:
-                logger.warning(
-                    f"[UPLOAD] OBO token lacks required scopes: {result.get('error')}"
-                )
-                logger.info(
-                    "[UPLOAD] Retrying with PAT/SPN authentication (skipping OBO)"
-                )
-
-                # Retry with PAT by passing user_token=None
-                client_pat, _ = await self._get_client_with_group_context(
-                    user_token=None, operation_name="volume_upload_retry"
-                )
-
-                if not client_pat:
-                    return {
-                        "success": False,
-                        "error": "Failed to create Databricks client with PAT fallback",
-                    }
-
-                # Retry with PAT (no retry_token this time)
-                result = await _try_upload_with_client(client_pat, None)
-
-            # Check if we got a network zone error and should use REST API
+            result = await self._run_with_scope_fallback(
+                _UPLOAD,
+                partial(_upload_sync, volume_path, file_name, file_content),
+                effective_token,
+            )
             if result.get("_use_rest_api"):
                 logger.warning(
-                    f"[UPLOAD] Network zone error with SDK: {result.get('error')}"
+                    "[UPLOAD] Network zone error with SDK: %s", result.get("error")
                 )
                 logger.info(
                     "[UPLOAD] Falling back to REST API for Databricks Apps compatibility"
                 )
-
-                # Try upload using REST API instead
-                result = await _try_upload_with_client(None, None, use_rest_api=True)
-
+                result = await self._upload_via_rest_api(volume_path, file_content)
             return result
 
         except Exception as e:
@@ -626,152 +729,19 @@ class DatabricksVolumeRepository:
         Returns:
             Download result with file content
         """
-
-        # Helper to perform the actual file download
-        async def _try_download_with_client(
-            client: "WorkspaceClient", retry_token: Optional[str]
-        ) -> Dict[str, Any]:
-            def _download_file() -> Dict[str, Any]:
-                try:
-                    # Construct the volume path
-                    volume_path = (
-                        f"/Volumes/{catalog}/{schema}/{volume_name}/{file_name}"
-                    )
-
-                    # Use the Files API through the SDK. SDK may return a DownloadResponse with .contents,
-                    # a streaming response, raw bytes, or a file-like object. Normalize to bytes.
-                    resp = client.files.download(volume_path)
-
-                    def _to_bytes(obj: Any) -> Optional[bytes]:
-                        if obj is None:
-                            return None
-                        if isinstance(obj, (bytes, bytearray)):
-                            return bytes(obj)
-                        # Common DownloadResponse path
-                        if hasattr(obj, "contents"):
-                            return _to_bytes(getattr(obj, "contents"))
-                        # File-like
-                        if hasattr(obj, "read"):
-                            with contextlib.suppress(Exception):
-                                return _to_bytes(obj.read())
-                        # Streaming API
-                        if hasattr(obj, "iter_bytes"):
-                            with contextlib.suppress(Exception):
-                                return b"".join(obj.iter_bytes())
-                        # Generic iterable of chunks
-                        try:
-                            it = iter(obj)
-                            chunks = []
-                            for chunk in it:
-                                if isinstance(chunk, (bytes, bytearray)):
-                                    chunks.append(bytes(chunk))
-                                elif hasattr(chunk, "read"):
-                                    b = _to_bytes(chunk)
-                                    if b:
-                                        chunks.append(b)
-                            if chunks:
-                                return b"".join(chunks)
-                        except TypeError:
-                            pass
-                        # Fallback attribute
-                        possible = getattr(obj, "data", None)
-                        if isinstance(possible, (bytes, bytearray)):
-                            return bytes(possible)
-                        return None
-
-                    content = _to_bytes(resp)
-                    if content is None:
-                        raise RuntimeError(
-                            f"Unexpected download response type; no bytes available (type={type(resp).__name__})"
-                        )
-
-                    size = len(content)
-                    logger.info(
-                        f"Successfully downloaded file from {volume_path}, size: {size} bytes"
-                    )
-                    return {
-                        "success": True,
-                        "path": volume_path,
-                        "content": content,
-                        "size": size,
-                    }
-
-                except Exception as e:
-                    error_msg = str(e)
-
-                    # Check if this is a scope error and we can retry
-                    # Local check for "invalid scope" (Databricks Apps OBO token error)
-                    is_invalid_scope = "invalid scope" in error_msg.lower()
-                    if retry_token is not None and (
-                        is_scope_error(e) or is_invalid_scope
-                    ):
-                        # Return special marker to trigger retry
-                        return {"_scope_error": True, "error": error_msg}
-
-                    # Check if this is a network zone error in Databricks Apps
-                    if "network zone" in error_msg.lower() and retry_token is None:
-                        # We're using PAT in Databricks Apps - signal to use REST API
-                        return {"_use_rest_api": True, "error": error_msg}
-
-                    if "not found" in error_msg.lower() or "404" in error_msg:
-                        return {
-                            "success": False,
-                            "error": f"File not found: /Volumes/{catalog}/{schema}/{volume_name}/{file_name}",
-                        }
-
-                    logger.error(f"Failed to download file: {e}")
-                    return {"success": False, "error": f"Download failed: {error_msg}"}
-
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(self._executor, _download_file)
-
+        volume_path = VolumeLocation(catalog, schema, volume_name).file_path(file_name)
         try:
-            # First attempt: Try with OBO if available
-            client, retry_token = await self._get_client_with_group_context(
-                user_token=self._user_token, operation_name="volume_download"
+            result = await self._run_with_scope_fallback(
+                _DOWNLOAD, partial(_download_sync, volume_path), self._user_token
             )
-
-            if not client:
-                return {"success": False, "error": "Failed to create Databricks client"}
-
-            result = await _try_download_with_client(client, retry_token)
-
-            # Check if we got a scope error and should retry with PAT
-            if result.get("_scope_error") and retry_token is not None:
-                logger.warning(
-                    f"[DOWNLOAD] OBO token lacks required scopes: {result.get('error')}"
-                )
-                logger.info(
-                    "[DOWNLOAD] Retrying with PAT/SPN authentication (skipping OBO)"
-                )
-
-                # Retry with PAT by passing user_token=None
-                client_pat, _ = await self._get_client_with_group_context(
-                    user_token=None, operation_name="volume_download_retry"
-                )
-
-                if not client_pat:
-                    return {
-                        "success": False,
-                        "error": "Failed to create Databricks client with PAT fallback",
-                    }
-
-                # Retry with PAT (no retry_token this time)
-                result = await _try_download_with_client(client_pat, None)
-
-            # Check if we got a network zone error and should use REST API
             if result.get("_use_rest_api"):
                 logger.warning(
-                    f"[DOWNLOAD] Network zone error with SDK: {result.get('error')}"
+                    "[DOWNLOAD] Network zone error with SDK: %s", result.get("error")
                 )
                 logger.info(
                     "[DOWNLOAD] Falling back to REST API for Databricks Apps compatibility"
                 )
-
-                # Try download using REST API instead
-                volume_path = f"/Volumes/{catalog}/{schema}/{volume_name}/{file_name}"
                 result = await self._download_via_rest_api(volume_path)
-
             return result
 
         except Exception as e:
@@ -794,112 +764,11 @@ class DatabricksVolumeRepository:
         Returns:
             List of files and directories
         """
-
-        # Helper to perform the actual list operation
-        async def _try_list_with_client(
-            client: "WorkspaceClient", retry_token: Optional[str]
-        ) -> Dict[str, Any]:
-            def _list_files() -> Dict[str, Any]:
-                try:
-                    # Construct the volume path
-                    base_path = f"/Volumes/{catalog}/{schema}/{volume_name}"
-                    full_path = f"{base_path}/{path}" if path else base_path
-
-                    # Use the Files API through the SDK
-                    file_list = list(client.files.list_directory_contents(full_path))
-
-                    files = []
-                    for item in file_list:
-                        file_info = {
-                            "path": item.path,
-                            "name": (
-                                item.name
-                                if hasattr(item, "name")
-                                else (item.path or "").split("/")[-1]
-                            ),
-                            "is_directory": (
-                                item.is_directory
-                                if hasattr(item, "is_directory")
-                                else False
-                            ),
-                            "file_size": (
-                                item.file_size if hasattr(item, "file_size") else None
-                            ),
-                            "modification_time": (
-                                item.modification_time
-                                if hasattr(item, "modification_time")
-                                else None
-                            ),
-                        }
-                        files.append(file_info)
-
-                    logger.info(
-                        f"Successfully listed {len(files)} items in {full_path}"
-                    )
-                    return {"success": True, "path": full_path, "files": files}
-
-                except Exception as e:
-                    error_msg = str(e)
-
-                    # Check if this is a scope error and we can retry
-                    # Local check for "invalid scope" (Databricks Apps OBO token error)
-                    is_invalid_scope = "invalid scope" in error_msg.lower()
-                    if retry_token is not None and (
-                        is_scope_error(e) or is_invalid_scope
-                    ):
-                        # Return special marker to trigger retry
-                        return {"_scope_error": True, "error": error_msg}
-
-                    if "not found" in error_msg.lower() or "404" in error_msg:
-                        base_path = f"/Volumes/{catalog}/{schema}/{volume_name}"
-                        full_path = f"{base_path}/{path}" if path else base_path
-                        return {
-                            "success": False,
-                            "error": f"Volume or path not found: {full_path}",
-                        }
-
-                    logger.error(f"Failed to list volume contents: {e}")
-                    return {"success": False, "error": f"List failed: {error_msg}"}
-
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(self._executor, _list_files)
-
+        full_path = VolumeLocation(catalog, schema, volume_name).subpath(path)
         try:
-            # First attempt: Try with OBO if available
-            client, retry_token = await self._get_client_with_group_context(
-                user_token=self._user_token, operation_name="volume_list"
+            return await self._run_with_scope_fallback(
+                _LIST, partial(_list_sync, full_path), self._user_token
             )
-
-            if not client:
-                return {"success": False, "error": "Failed to create Databricks client"}
-
-            result = await _try_list_with_client(client, retry_token)
-
-            # Check if we got a scope error and should retry with PAT
-            if result.get("_scope_error") and retry_token is not None:
-                logger.warning(
-                    f"[LIST] OBO token lacks required scopes: {result.get('error')}"
-                )
-                logger.info(
-                    "[LIST] Retrying with PAT/SPN authentication (skipping OBO)"
-                )
-
-                # Retry with PAT by passing user_token=None
-                client_pat, _ = await self._get_client_with_group_context(
-                    user_token=None, operation_name="volume_list_retry"
-                )
-
-                if not client_pat:
-                    return {
-                        "success": False,
-                        "error": "Failed to create Databricks client with PAT fallback",
-                    }
-
-                # Retry with PAT (no retry_token this time)
-                result = await _try_list_with_client(client_pat, None)
-
-            return result
-
         except Exception as e:
             logger.error(f"Error listing volume contents: {e}")
             return {"success": False, "error": str(e)}
@@ -920,92 +789,11 @@ class DatabricksVolumeRepository:
         Returns:
             Creation result
         """
-
-        # Helper to perform the actual directory creation
-        async def _try_create_with_client(
-            client: "WorkspaceClient", retry_token: Optional[str]
-        ) -> Dict[str, Any]:
-            def _create_directory() -> Dict[str, Any]:
-                try:
-                    # Construct the volume path
-                    base_path = f"/Volumes/{catalog}/{schema}/{volume_name}"
-                    full_path = (
-                        f"{base_path}/{directory_path}" if directory_path else base_path
-                    )
-
-                    # Use the Files API through the SDK to create directory
-                    client.files.create_directory(full_path)
-
-                    logger.info(f"Successfully created directory: {full_path}")
-                    return {"success": True, "path": full_path}
-
-                except Exception as e:
-                    error_msg = str(e)
-
-                    # Check if this is a scope error and we can retry
-                    # Local check for "invalid scope" (Databricks Apps OBO token error)
-                    is_invalid_scope = "invalid scope" in error_msg.lower()
-                    if retry_token is not None and (
-                        is_scope_error(e) or is_invalid_scope
-                    ):
-                        # Return special marker to trigger retry
-                        return {"_scope_error": True, "error": error_msg}
-
-                    if "already exists" in error_msg.lower():
-                        base_path = f"/Volumes/{catalog}/{schema}/{volume_name}"
-                        full_path = (
-                            f"{base_path}/{directory_path}"
-                            if directory_path
-                            else base_path
-                        )
-                        logger.info(f"Directory already exists: {full_path}")
-                        return {"success": True, "path": full_path, "exists": True}
-
-                    logger.error(f"Failed to create directory: {e}")
-                    return {
-                        "success": False,
-                        "error": f"Directory creation failed: {error_msg}",
-                    }
-
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(self._executor, _create_directory)
-
+        full_path = VolumeLocation(catalog, schema, volume_name).subpath(directory_path)
         try:
-            # First attempt: Try with OBO if available
-            client, retry_token = await self._get_client_with_group_context(
-                user_token=self._user_token, operation_name="volume_mkdir"
+            return await self._run_with_scope_fallback(
+                _MKDIR, partial(_mkdir_sync, full_path), self._user_token
             )
-
-            if not client:
-                return {"success": False, "error": "Failed to create Databricks client"}
-
-            result = await _try_create_with_client(client, retry_token)
-
-            # Check if we got a scope error and should retry with PAT
-            if result.get("_scope_error") and retry_token is not None:
-                logger.warning(
-                    f"[MKDIR] OBO token lacks required scopes: {result.get('error')}"
-                )
-                logger.info(
-                    "[MKDIR] Retrying with PAT/SPN authentication (skipping OBO)"
-                )
-
-                # Retry with PAT by passing user_token=None
-                client_pat, _ = await self._get_client_with_group_context(
-                    user_token=None, operation_name="volume_mkdir_retry"
-                )
-
-                if not client_pat:
-                    return {
-                        "success": False,
-                        "error": "Failed to create Databricks client with PAT fallback",
-                    }
-
-                # Retry with PAT (no retry_token this time)
-                result = await _try_create_with_client(client_pat, None)
-
-            return result
-
         except Exception as e:
             logger.error(f"Error creating volume directory: {e}")
             return {"success": False, "error": str(e)}
@@ -1026,87 +814,11 @@ class DatabricksVolumeRepository:
         Returns:
             Deletion result
         """
-
-        # Helper to perform the actual file deletion
-        async def _try_delete_with_client(
-            client: "WorkspaceClient", retry_token: Optional[str]
-        ) -> Dict[str, Any]:
-            def _delete_file() -> Dict[str, Any]:
-                try:
-                    # Construct the volume path
-                    volume_path = (
-                        f"/Volumes/{catalog}/{schema}/{volume_name}/{file_name}"
-                    )
-
-                    # Use the Files API through the SDK
-                    client.files.delete(volume_path)
-
-                    logger.info(f"Successfully deleted file: {volume_path}")
-                    return {"success": True, "path": volume_path}
-
-                except Exception as e:
-                    error_msg = str(e)
-
-                    # Check if this is a scope error and we can retry
-                    # Local check for "invalid scope" (Databricks Apps OBO token error)
-                    is_invalid_scope = "invalid scope" in error_msg.lower()
-                    if retry_token is not None and (
-                        is_scope_error(e) or is_invalid_scope
-                    ):
-                        # Return special marker to trigger retry
-                        return {"_scope_error": True, "error": error_msg}
-
-                    if "not found" in error_msg.lower() or "404" in error_msg:
-                        volume_path = (
-                            f"/Volumes/{catalog}/{schema}/{volume_name}/{file_name}"
-                        )
-                        return {
-                            "success": False,
-                            "error": f"File not found: {volume_path}",
-                        }
-
-                    logger.error(f"Failed to delete file: {e}")
-                    return {"success": False, "error": f"Deletion failed: {error_msg}"}
-
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(self._executor, _delete_file)
-
+        volume_path = VolumeLocation(catalog, schema, volume_name).file_path(file_name)
         try:
-            # First attempt: Try with OBO if available
-            client, retry_token = await self._get_client_with_group_context(
-                user_token=self._user_token, operation_name="volume_delete"
+            return await self._run_with_scope_fallback(
+                _DELETE, partial(_delete_sync, volume_path), self._user_token
             )
-
-            if not client:
-                return {"success": False, "error": "Failed to create Databricks client"}
-
-            result = await _try_delete_with_client(client, retry_token)
-
-            # Check if we got a scope error and should retry with PAT
-            if result.get("_scope_error") and retry_token is not None:
-                logger.warning(
-                    f"[DELETE] OBO token lacks required scopes: {result.get('error')}"
-                )
-                logger.info(
-                    "[DELETE] Retrying with PAT/SPN authentication (skipping OBO)"
-                )
-
-                # Retry with PAT by passing user_token=None
-                client_pat, _ = await self._get_client_with_group_context(
-                    user_token=None, operation_name="volume_delete_retry"
-                )
-
-                if not client_pat:
-                    return {
-                        "success": False,
-                        "error": "Failed to create Databricks client with PAT fallback",
-                    }
-
-                # Retry with PAT (no retry_token this time)
-                result = await _try_delete_with_client(client_pat, None)
-
-            return result
-
         except Exception as e:
             logger.error(f"Error deleting file from volume: {e}")
             return {"success": False, "error": str(e)}
