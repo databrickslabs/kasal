@@ -339,11 +339,9 @@ class CrewConfigBuilder:
 
                 if bt == "databricks":
                     dbc: Any = memory_backend_config.get("databricks_config")
-                    if hasattr(dbc, "model_dump") and callable(
-                        getattr(dbc, "model_dump")
-                    ):
+                    if hasattr(dbc, "model_dump") and callable(dbc.model_dump):
                         dbc = dbc.model_dump()
-                    elif hasattr(dbc, "dict") and callable(getattr(dbc, "dict")):
+                    elif hasattr(dbc, "dict") and callable(dbc.dict):
                         dbc = dbc.dict()
                     dbc = dbc or {}
 
@@ -356,11 +354,9 @@ class CrewConfigBuilder:
                     logger.info("=" * 80)
                 elif bt == "lakebase":
                     lbc: Any = memory_backend_config.get("lakebase_config")
-                    if hasattr(lbc, "model_dump") and callable(
-                        getattr(lbc, "model_dump")
-                    ):
+                    if hasattr(lbc, "model_dump") and callable(lbc.model_dump):
                         lbc = lbc.model_dump()
-                    elif hasattr(lbc, "dict") and callable(getattr(lbc, "dict")):
+                    elif hasattr(lbc, "dict") and callable(lbc.dict):
                         lbc = lbc.dict()
                     lbc = lbc or {}
                     logger.info("=" * 80)

@@ -157,7 +157,7 @@ class PowerBIService:
             logger.error(f"Error generating Power BI token: {e}", exc_info=True)
             raise UnauthorizedError(
                 detail=f"Failed to authenticate with Power BI: {str(e)}"
-            )
+            ) from e
 
     async def _generate_token_device_code(self, tenant_id: str, client_id: str) -> str:
         """
@@ -312,7 +312,7 @@ class PowerBIService:
 
         except httpx.RequestError as e:
             logger.error(f"Request error when calling Power BI API: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to execute DAX query: {str(e)}")
+            raise KasalError(detail=f"Failed to execute DAX query: {str(e)}") from e
 
     def _postprocess_data(self, results: List) -> List[Dict]:
         """

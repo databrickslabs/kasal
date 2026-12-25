@@ -295,7 +295,9 @@ def held_from_llm(rows: Iterable[Mapping[str, object]]) -> frozenset[str]:
             continue
         text = str(entry.get("dax_expression") or "")
         fixed = [r for r in reads if r["value"] is not None]
-        unfixed = len(fixed) < len(reads) and _numeric(str(record.get("original_dax") or ""))
+        unfixed = len(fixed) < len(reads) and _numeric(
+            str(record.get("original_dax") or "")
+        )
         decided = is_parameter_arithmetic(text) or (
             bool(fixed) and constant_value(text) is not None
         )

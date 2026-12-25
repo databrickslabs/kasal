@@ -20,6 +20,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping
+from functools import partial
 
 import yaml
 
@@ -63,6 +64,13 @@ def _refs(
     return bool(
         re.search(prefix + rf"`?{re.escape(column)}`?\b", str(expr or ""), re.I)
     )
+
+
+def _refs_available(
+    ref: re.Pattern[str], available: set[str], item: dict[str, object]
+) -> bool:
+    """True when every field ``ref`` reads from ``item``'s expression is in ``available``."""
+    return all(f.lower() in available for f in ref.findall(str(item.get("expr") or "")))
 
 
 def _split_dependents(
@@ -151,15 +159,9 @@ class _View:
         removed = 0
         for alias in aliases:
             ref = re.compile(rf"\b{re.escape(alias)}\.`?(\w+)`?")
+            keep = partial(_refs_available, ref, available)
             for key, what in (("dimensions", "dimension"), ("measures", "measure")):
-                removed += self.drop_items(
-                    key,
-                    lambda i: all(
-                        f.lower() in available
-                        for f in ref.findall(str(i.get("expr") or ""))
-                    ),
-                    what,
-                )
+                removed += self.drop_items(key, keep, what)
         return removed or self.drop_column(None, missing)
 
     def _period_to_source(self, alias: str) -> None:

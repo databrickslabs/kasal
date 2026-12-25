@@ -139,7 +139,7 @@ def test_float_noise_on_a_large_value_is_not_a_mismatch_but_a_real_difference_is
 
 
 def test_the_rule_based_division_keeps_a_summed_numerator_together():
-    from src.services.tools.metric_view_utils.measure_arithmetic import _operand
+    from src.services.tools.metric_view_utils.sql_division import operand as _operand
 
     assert (
         _operand("SUM(source.a) + SUM(source.b)") == "(SUM(source.a) + SUM(source.b))"

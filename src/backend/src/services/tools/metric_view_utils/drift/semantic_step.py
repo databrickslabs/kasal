@@ -148,12 +148,21 @@ def _deployed_specs(drift_report: Mapping[str, object]) -> dict[str, dict]:
 
 
 def _review_scope(
-    out: SyncReport, rows: list[dict], draft: list[dict], drift_report: Mapping[str, object], choices: object
+    out: SyncReport,
+    rows: list[dict],
+    draft: list[dict],
+    drift_report: Mapping[str, object],
+    choices: object,
 ) -> None:
     """Bucket the open rows of the signed-off scope (evidence: the deployed views); apply ``choices``
     (``{"L1": "accept", "G2": "drop"}``) and return the updated scope CSV when given."""
     from src.services.powerbi.scope import scope_csv
-    from src.services.powerbi.scope.scope_review import apply, buckets, evidence, summary
+    from src.services.powerbi.scope.scope_review import (
+        apply,
+        buckets,
+        evidence,
+        summary,
+    )
 
     specs = _deployed_specs(drift_report)
     ev = evidence(rows, specs, draft_rows=draft)
@@ -170,7 +179,9 @@ def _review_scope(
     out["scope_review"] = summary(result)
 
 
-def _object_names(snapshot: Mapping[str, object], object_type: str, key: str) -> set[str]:
+def _object_names(
+    snapshot: Mapping[str, object], object_type: str, key: str
+) -> set[str]:
     objects = [obj(o) for o in arr(snapshot, "objects")]
     return {str(o.get(key)) for o in objects if o.get("object_type") == object_type}
 

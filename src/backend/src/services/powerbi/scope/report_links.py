@@ -20,7 +20,9 @@ from typing import TypedDict
 from src.services.powerbi.scope import report_reachability as rr
 from src.services.powerbi.scope.parts import PartTree, arr, text_at
 
-_REPORT_URL = re.compile(r"app\.powerbi\.com/groups/([0-9a-f-]{36})/reports/([0-9a-f-]{36})", re.I)
+_REPORT_URL = re.compile(
+    r"app\.powerbi\.com/groups/([0-9a-f-]{36})/reports/([0-9a-f-]{36})", re.I
+)
 _SCHEMA_URL = "https://developer.microsoft.com/json-schemas"
 
 
@@ -54,7 +56,11 @@ def _urls(node: object, path: str = "") -> Iterator[tuple[str, str]]:
 def url_kind(path: str, action: str | None) -> str:
     """How a URL found at ``path`` of a visual is used."""
     if "/visualLink/" in path and path.endswith("/webUrl/expr/Literal/Value"):
-        return "button WebUrl action" if action == "WebUrl" else f"unused (button action is {action})"
+        return (
+            "button WebUrl action"
+            if action == "WebUrl"
+            else f"unused (button action is {action})"
+        )
     if "/textRuns/" in path or path.endswith("/url"):
         return "text hyperlink"
     return "other"
@@ -65,7 +71,9 @@ def report_links(report: PartTree) -> list[LinkRow]:
     rows: list[LinkRow] = []
     for visual in rr.load_visuals(report):
         links = arr(visual.raw, "visual", "visualContainerObjects", "visualLink")
-        actions = [rr.literal(text_props) for text_props in (_type_prop(e) for e in links)]
+        actions = [
+            rr.literal(text_props) for text_props in (_type_prop(e) for e in links)
+        ]
         page = pages.get(visual.page)
         for path, url in _urls(visual.raw):
             rows.append(
@@ -103,15 +111,15 @@ def _scanned_reports(scan_result: Mapping[str, object] | None) -> list[ReportRef
     found: list[ReportRef] = []
     for workspace in arr(scan_result, "workspaces"):
         ws_id = (text_at(workspace, "id") or "").lower()
-        for rep in arr(workspace, "reports"):
-            found.append(
-                {
-                    "workspace_id": ws_id,
-                    "report_id": (text_at(rep, "id") or "").lower(),
-                    "name": text_at(rep, "name") or "",
-                    "dataset_id": (text_at(rep, "datasetId") or "").lower(),
-                }
-            )
+        found.extend(
+            {
+                "workspace_id": ws_id,
+                "report_id": (text_at(rep, "id") or "").lower(),
+                "name": text_at(rep, "name") or "",
+                "dataset_id": (text_at(rep, "datasetId") or "").lower(),
+            }
+            for rep in arr(workspace, "reports")
+        )
     return found
 
 
@@ -125,10 +133,20 @@ def related_reports(
     scanned = _scanned_reports(scan_result)
     by_id = {r["report_id"]: r for r in scanned}
     siblings = [
-        r for r in scanned if r["dataset_id"] == dataset_id.lower() and r["report_id"] != report_id.lower()
+        r
+        for r in scanned
+        if r["dataset_id"] == dataset_id.lower() and r["report_id"] != report_id.lower()
     ]
     linked: list[ReportRef] = []
     for workspace, rep in linked_report_ids(rows):
         known = by_id.get(rep)
-        linked.append(known or {"workspace_id": workspace, "report_id": rep, "name": "", "dataset_id": ""})
+        linked.append(
+            known
+            or {
+                "workspace_id": workspace,
+                "report_id": rep,
+                "name": "",
+                "dataset_id": "",
+            }
+        )
     return {"siblings": siblings, "linked": linked}

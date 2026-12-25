@@ -199,7 +199,7 @@ class WorkflowRecipeRepository:
                 # different model; comparing them would produce a meaningless
                 # score, so skip rather than silently mis-rank.
                 continue
-            dot = sum(a * b for a, b in zip(q, (float(x) for x in emb)))
+            dot = sum(a * b for a, b in zip(q, (float(x) for x in emb), strict=True))
             norm = math.sqrt(sum(float(x) * float(x) for x in emb)) or 1.0
             scored.append((row, dot / (q_norm * norm)))
 

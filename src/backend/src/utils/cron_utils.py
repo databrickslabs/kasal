@@ -144,7 +144,7 @@ def calculate_next_run(
         return next_run_utc.replace(tzinfo=None)
     except Exception as e:
         logger.error(f"Error in calculate_next_run: {e}")
-        raise ValueError(f"Invalid cron expression: {str(e)}")
+        raise ValueError(f"Invalid cron expression: {str(e)}") from e
 
 
 def calculate_next_run_from_last(

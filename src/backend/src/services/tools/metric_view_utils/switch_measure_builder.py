@@ -57,7 +57,9 @@ def build_switch_measure(
 
     if _fs:  # config identifiers reach the deployed SQL unquoted
         try:
-            join_alias, join_col = _sanitize_alias(join_alias), _sanitize_alias(join_col)
+            join_alias, join_col = _sanitize_alias(join_alias), _sanitize_alias(
+                join_col
+            )
         except ValueError:
             # switch_join_alias / switch_join_col still a TODO (or unsafe): only
             # this measure is lost, never the whole run.

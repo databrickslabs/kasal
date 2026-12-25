@@ -193,9 +193,11 @@ def row_filter_problems(row_filter: RowFilter) -> List[str]:
         )
     if not row_filter.columns and not row_filter.constants:
         problems.append("a row filter needs at least one column or constant argument")
-    for column in row_filter.columns:
-        if not _ROW_FILTER_COLUMN.match(column):
-            problems.append(f"column {column!r} is not a plain identifier")
+    problems.extend(
+        f"column {column!r} is not a plain identifier"
+        for column in row_filter.columns
+        if not _ROW_FILTER_COLUMN.match(column)
+    )
     for index, constant in enumerate(row_filter.constants):
         if isinstance(constant, bool) or isinstance(constant, (int, str)):
             text = constant if isinstance(constant, str) else repr(constant)

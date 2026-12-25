@@ -140,10 +140,12 @@ def http_failure(response: requests.Response) -> dict[str, object]:
 
 def not_checked_views(results: Mapping[str, Mapping[str, object]]) -> list[str]:
     """The view names of the results with at least one measure that was not checked."""
-    names = []
-    for result in results.values():
-        if result.get("status") == NOT_CHECKED or result.get(NOT_CHECKED):
-            names.append(str(result.get("view_name") or ""))
+    names: list[str] = []
+    names.extend(
+        str(result.get("view_name") or "")
+        for result in results.values()
+        if result.get("status") == NOT_CHECKED or result.get(NOT_CHECKED)
+    )
     return sorted(n for n in names if n)
 
 

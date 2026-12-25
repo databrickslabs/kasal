@@ -194,7 +194,7 @@ def main() -> None:
     config_json = json.dumps(config, default=str)
     auto_count = 0
     todo_count = 0
-    for key, val in config.items():
+    for val in config.values():
         val_str = json.dumps(val, default=str)
         if "TODO" in val_str:
             todo_count += 1

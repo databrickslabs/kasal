@@ -54,7 +54,9 @@ def known_source_columns(
     if not _known_source_cols - set(spec.derived_source_columns):
         _known_source_cols = set()
     if _known_source_cols:
-        _known_source_cols.update(spec.derived_source_columns)  # added by a source query
+        _known_source_cols.update(
+            spec.derived_source_columns
+        )  # added by a source query
         # A join's fact key: a dimension that read it may read the dimension's key instead
         # (dimension_tables.read_keys_through_joins), and the fact still has the column.
         for j in spec.joins:

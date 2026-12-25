@@ -298,7 +298,7 @@ class AadService:
 
         except Exception as ex:
             self.logger.error(f"Token acquisition failed: {str(ex)}")
-            raise Exception(f"Error retrieving access token: {str(ex)}")
+            raise Exception(f"Error retrieving access token: {str(ex)}") from ex
 
     def _acquire_token_with_username_password(self) -> str:
         """
@@ -422,7 +422,7 @@ class AadService:
             self.logger.error(f"Service account token acquisition failed: {str(ex)}")
             raise Exception(
                 f"Error retrieving access token with service account: {str(ex)}"
-            )
+            ) from ex
 
     def validate_token(self, token: Optional[str] = None) -> bool:
         """

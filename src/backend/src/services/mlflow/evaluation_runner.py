@@ -342,7 +342,7 @@ class MLflowEvaluationRunner:
             # Jaccard overlap between input and prediction words
             try:
                 overlaps = []
-                for m, p in zip(msgs, preds):
+                for m, p in zip(msgs, preds, strict=False):
                     ms = set(str(m).lower().split())
                     ps = set(str(p).lower().split())
                     inter = len(ms & ps)

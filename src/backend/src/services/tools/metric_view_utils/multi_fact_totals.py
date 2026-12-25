@@ -65,7 +65,7 @@ def rewrite(
                 (r for r in (total_refusal(c, model) for c in own) if r), ""
             )
             continue
-        paired = [(c, t) for c, t in zip(own, found) if t is not None]
+        paired = [(c, t) for c, t in zip(own, found, strict=False) if t is not None]
         for call, total in sorted(
             paired, key=lambda pair: pair[0].start(), reverse=True
         ):

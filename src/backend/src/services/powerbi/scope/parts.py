@@ -101,7 +101,10 @@ class PartTree:
             path
             for path in self.files
             if len(segments := path.split("/")) == len(wanted)
-            and all(fnmatch.fnmatchcase(s, w) for s, w in zip(segments, wanted))
+            and all(
+                fnmatch.fnmatchcase(s, w)
+                for s, w in zip(segments, wanted, strict=False)
+            )
         )
 
     def text(self, path: str) -> str | None:

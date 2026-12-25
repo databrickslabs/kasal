@@ -506,11 +506,14 @@ class DocumentationEmbeddingRepository(BaseRepository[E, int]):
                     emb = _json.loads(emb)
                 except (TypeError, ValueError):
                     continue
-            if not emb:
+            if not emb or len(emb) != len(q):
+                # A dimension mismatch means the row was embedded with a
+                # different model; zip used to truncate to the shorter vector
+                # and score it anyway, mis-ranking the results.
                 continue
             dot = 0.0
             norm_sq = 0.0
-            for d, qv in zip(emb, q):
+            for d, qv in zip(emb, q, strict=True):
                 d = float(d)
                 dot += d * qv
                 norm_sq += d * d

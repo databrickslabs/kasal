@@ -136,8 +136,9 @@ def parse_row_filters(
         except ValueError as exc:
             problems.append(f"{key}: {exc}")
             continue
-        for problem in row_filter_problems(row_filter):
-            problems.append(f"{key}: {problem}")
+        problems.extend(
+            f"{key}: {problem}" for problem in row_filter_problems(row_filter)
+        )
         result[str(key)] = row_filter
     if problems:
         raise ValueError("row_filters: " + "; ".join(problems))

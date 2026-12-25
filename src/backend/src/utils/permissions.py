@@ -41,7 +41,7 @@ def require_roles(
         async def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             # Get group_context from kwargs (injected by FastAPI dependency)
             group_context = None
-            for key, value in kwargs.items():
+            for value in kwargs.values():
                 if isinstance(value, GroupContext):
                     group_context = value
                     break

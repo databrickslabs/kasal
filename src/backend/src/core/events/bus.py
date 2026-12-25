@@ -277,7 +277,7 @@ class EventsBus:
                 for event_type, handlers in self._handlers.items()
                 if isinstance(event, event_type)
             ]
-        for event_type, handlers in dispatch:
+        for _event_type, handlers in dispatch:
             for handler in handlers:
                 try:
                     handler(source, event)

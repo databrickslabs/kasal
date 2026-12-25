@@ -184,7 +184,7 @@ class PowerBIConnector(BaseInboundConnector):
             self._access_token = self._get_access_token()
             self.logger.info("Access token obtained successfully")
         except Exception as e:
-            raise ConnectionError(f"Failed to obtain access token: {str(e)}")
+            raise ConnectionError(f"Failed to obtain access token: {str(e)}") from e
 
         self._connected = True
         self.logger.info("Connected successfully")

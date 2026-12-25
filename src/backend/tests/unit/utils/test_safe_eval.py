@@ -97,3 +97,38 @@ class TestCallGating:
     def test_dunder_name_rejected(self):
         with pytest.raises(UnsafeExpressionError):
             safe_eval("__import__", {"__import__": __import__})
+
+
+class TestAstShapeInvariants:
+    """The comparison and dict walkers pair ``ops``/``comparators`` and
+    ``keys``/``values`` with ``zip(..., strict=True)``. Python's parser always
+    builds them the same length; a hand-built node that does not must fail
+    loudly instead of silently dropping a term."""
+
+    def test_chained_comparison_still_evaluates(self):
+        assert safe_eval("1 < a < 3", {"a": 2}, allowed_call_names=CALLS) is True
+
+    def test_mismatched_compare_node_raises(self):
+        import ast
+
+        from src.utils.safe_eval import _eval_node
+
+        node = ast.Compare(
+            left=ast.Name(id="a", ctx=ast.Load()),
+            ops=[ast.Lt(), ast.Lt()],
+            comparators=[ast.Constant(value=2)],
+        )
+        with pytest.raises(ValueError):
+            _eval_node(node, {"a": 1}, CALLS)
+
+    def test_mismatched_dict_node_raises(self):
+        import ast
+
+        from src.utils.safe_eval import _eval_node
+
+        node = ast.Dict(
+            keys=[ast.Constant(value="k"), ast.Constant(value="j")],
+            values=[ast.Constant(value=1)],
+        )
+        with pytest.raises(ValueError):
+            _eval_node(node, {}, CALLS)

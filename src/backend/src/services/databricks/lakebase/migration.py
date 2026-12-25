@@ -744,7 +744,7 @@ class LakebaseMigrationService(BaseService):
 
         converted_rows = []
         for row in rows:
-            row_dict = dict(zip(columns, row))
+            row_dict = dict(zip(columns, row, strict=True))
             for col in columns:
                 value = row_dict[col]
                 if value is None:

@@ -83,7 +83,7 @@ async def get_a2a_caller(
         )
     except ExternalAuthError as exc:
         logger.warning("[a2a] refused caller: %s", exc.detail)
-        raise A2AAuthRequired(exc.detail)
+        raise A2AAuthRequired(exc.detail) from exc
 
 
 CallerDep = Annotated[ExternalCaller, Depends(get_a2a_caller)]
@@ -137,17 +137,17 @@ async def send_message(
             session=session,
         )
     except a2a_tasks.UnknownSkillError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except a2a_tasks.UnknownTaskError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except ExternalAuthError as exc:
-        raise A2AAuthRequired(exc.detail)
+        raise A2AAuthRequired(exc.detail) from exc
     except ExternalPermissionError as exc:
         from src.core.exceptions import ForbiddenError
 
-        raise ForbiddenError(exc.detail)
+        raise ForbiddenError(exc.detail) from exc
     except ValueError as exc:
-        raise UnprocessableEntityError(str(exc))
+        raise UnprocessableEntityError(str(exc)) from exc
 
 
 #: SSE headers. ``X-Accel-Buffering`` is not decoration — an nginx or Databricks
@@ -182,17 +182,17 @@ async def stream_message(
             session=session,
         )
     except a2a_tasks.UnknownSkillError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except a2a_tasks.UnknownTaskError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except ExternalAuthError as exc:
-        raise A2AAuthRequired(exc.detail)
+        raise A2AAuthRequired(exc.detail) from exc
     except ExternalPermissionError as exc:
         from src.core.exceptions import ForbiddenError
 
-        raise ForbiddenError(exc.detail)
+        raise ForbiddenError(exc.detail) from exc
     except ValueError as exc:
-        raise UnprocessableEntityError(str(exc))
+        raise UnprocessableEntityError(str(exc)) from exc
 
     return StreamingResponse(
         a2a_stream.stream_task(caller, task.id, session=session),
@@ -218,7 +218,7 @@ async def subscribe_to_task(
     try:
         await a2a_tasks.get_task(caller, task_id, session=session)
     except a2a_tasks.UnknownTaskError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
     return StreamingResponse(
         a2a_stream.stream_task(caller, task_id, session=session),
@@ -235,7 +235,7 @@ async def get_task(task_id: str, caller: CallerDep, session: SessionDep) -> Task
     except a2a_tasks.UnknownTaskError as exc:
         # 404 for "does not exist" AND "not yours" — task ids must not become an
         # oracle for other workspaces' activity.
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
 
 @router.post("/a2a/v1/tasks/{task_id}:cancel", response_model=Task)
@@ -244,7 +244,7 @@ async def cancel_task(task_id: str, caller: CallerDep, session: SessionDep) -> T
     try:
         return await a2a_tasks.cancel_task(caller, task_id, session=session)
     except a2a_tasks.UnknownTaskError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
 
 @router.get("/a2a/v1/tasks", response_model=None)
@@ -293,9 +293,9 @@ async def create_push_config(
             session=session,
         )
     except a2a_push.PushConfigNotFound as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except ValueError as exc:
-        raise UnprocessableEntityError(str(exc))
+        raise UnprocessableEntityError(str(exc)) from exc
 
 
 @router.get("/a2a/v1/tasks/{task_id}/pushNotificationConfigs", response_model=None)

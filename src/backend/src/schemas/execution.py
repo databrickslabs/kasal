@@ -229,10 +229,10 @@ class CrewConfig(BaseModel):
             if isinstance(value, str):
                 try:
                     tasks[key] = json.loads(value)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as e:
                     raise ValueError(
                         f"Task configuration for {key} is not a valid JSON string"
-                    )
+                    ) from e
             else:
                 tasks[key] = value
         return tasks
@@ -248,10 +248,10 @@ class CrewConfig(BaseModel):
             if isinstance(value, str):
                 try:
                     agents[key] = json.loads(value)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as e:
                     raise ValueError(
                         f"Agent configuration for {key} is not a valid JSON string"
-                    )
+                    ) from e
             else:
                 agents[key] = value
         return agents

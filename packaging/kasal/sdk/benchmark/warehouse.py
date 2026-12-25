@@ -89,7 +89,7 @@ class WarehouseSql:
             [str(column.name) for column in (schema.columns or [])] if schema else []
         )
         data = getattr(result, "data_array", None) or []
-        return [dict(zip(columns, row)) for row in data]
+        return [dict(zip(columns, row, strict=False)) for row in data]
 
     def _wait(self, response: Any) -> Any:
         started = self._clock()

@@ -22,6 +22,8 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import sessionmaker as sync_sessionmaker
+from sqlalchemy.pool import AsyncAdaptedQueuePool, NullPool, StaticPool
 
 from src.config.settings import settings
 from src.core.logger import LoggerManager
@@ -56,12 +58,6 @@ if SQL_DEBUG:
 
 # Database retry decorator for handling SQLite locks
 
-
-from sqlalchemy.pool import (  # noqa: E402 - import follows module initialization
-    AsyncAdaptedQueuePool,
-    NullPool,
-    StaticPool,
-)
 
 # Determine if we should use NullPool for event loop isolation
 # This is necessary when running in environments with multiple event loops
@@ -479,9 +475,6 @@ def foreign_loop_session_factory() -> Optional[async_sessionmaker[AsyncSession]]
 
 # Sync session factory for non-async contexts (e.g. CrewAI guardrail callbacks).
 # Uses the sync_engine underlying the async engine.
-from sqlalchemy.orm import (  # noqa: E402 - import follows module initialization
-    sessionmaker as sync_sessionmaker,
-)
 
 sync_session_factory = sync_sessionmaker(
     engine.sync_engine,

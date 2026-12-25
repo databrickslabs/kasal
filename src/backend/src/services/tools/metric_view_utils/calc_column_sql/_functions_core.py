@@ -104,12 +104,12 @@ def _switch_arms(
     """
     arms: list[tuple[str, Val]] = []
     if _is_true(subject_node):
-        for test_node, result_node in zip(pairs[::2], pairs[1::2]):
+        for test_node, result_node in zip(pairs[::2], pairs[1::2], strict=False):
             test = as_bool(em.emit(test_node, env), "SWITCH(TRUE(), ...)")
             arms.append((test, em.emit(result_node, env)))
         return arms
     subject = em.emit(subject_node, env)
-    for test_node, result_node in zip(pairs[::2], pairs[1::2]):
+    for test_node, result_node in zip(pairs[::2], pairs[1::2], strict=False):
         test = em.compare("=", subject, em.emit(test_node, env)).sql
         arms.append((test, em.emit(result_node, env)))
     return arms

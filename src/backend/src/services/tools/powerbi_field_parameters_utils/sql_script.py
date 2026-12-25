@@ -106,18 +106,18 @@ def _field_parameter_table(
             "(parameter_name, label, source_table, source_measure, ordinal)"
         )
         sql_lines.append("VALUES")
-        inserts = []
+        inserts: list[str] = []
         for fp in field_parameters:
-            for item in items_of(fp):
-                inserts.append(
-                    values_row(
-                        sql_literal(fp["name"]),
-                        sql_literal(item["label"]),
-                        sql_literal(item["source_table"]),
-                        sql_literal(item["source_measure"]),
-                        str(sql_int(item["ordinal"])),
-                    )
+            inserts.extend(
+                values_row(
+                    sql_literal(fp["name"]),
+                    sql_literal(item["label"]),
+                    sql_literal(item["source_table"]),
+                    sql_literal(item["source_measure"]),
+                    str(sql_int(item["ordinal"])),
                 )
+                for item in items_of(fp)
+            )
         sql_lines.append(",\n".join(inserts) + ";")
         sql_lines.append("")
 

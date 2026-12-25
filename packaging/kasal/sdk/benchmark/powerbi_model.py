@@ -145,7 +145,7 @@ def m_expression(table: ModelTable) -> list[str]:
             raise PowerBiModelError(f"a row of {table.name} has {len(row)} values")
         values = [
             _m_value(value, column_type(column.databricks_type))
-            for value, column in zip(row, table.columns)
+            for value, column in zip(row, table.columns, strict=True)
         ]
         row_lines.append("        {" + ", ".join(values) + "}")
     for index, line in enumerate(row_lines):

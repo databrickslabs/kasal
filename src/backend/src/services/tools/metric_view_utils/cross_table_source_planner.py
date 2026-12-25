@@ -61,8 +61,6 @@ from typing import TYPE_CHECKING
 
 from .data_classes import MetricViewSpec, TableInfo
 from .measure_allocator import (
-    _DIM,
-    _FACT,
     _norm,
     _Owners,
     _real_or_parsed,
@@ -71,6 +69,7 @@ from .measure_allocator import (
     extract_measure_refs,
     extract_qualified_refs,
 )
+from .measure_owners import _DIM, _FACT
 from .source_layer_binding import read_from_source_layer
 
 if TYPE_CHECKING:
@@ -129,13 +128,14 @@ def union_sql(cs: CombinedSource, view_of: Callable[[str], str]) -> str:
     arms: list[str] = []
     for fact in cs.facts:
         select = [
-            f"{own} AS {out}" for own, out in zip(cs.grain_by_fact[fact], cs.grain)
+            f"{own} AS {out}"
+            for own, out in zip(cs.grain_by_fact[fact], cs.grain, strict=False)
         ]
         owned = cs.columns_by_fact[fact]
-        for out in cs.out_names:
-            select.append(
-                f"{owned[out]} AS {out}" if out in owned else f"NULL AS {out}"
-            )
+        select.extend(
+            f"{owned[out]} AS {out}" if out in owned else f"NULL AS {out}"
+            for out in cs.out_names
+        )
         arms.append("SELECT\n  " + ",\n  ".join(select) + f"\nFROM {view_of(fact)}")
     return "\nUNION ALL\n".join(arms)
 

@@ -1,5 +1,4 @@
 {
-  "src/backend/src/core/llm/robust_json.py::robust_json_parser": 298,
   "src/backend/src/seeds/tools.py::get_tool_configs": 282,
   "src/backend/src/services/agent_builder/crew_preparation.py::CrewPreparation._create_crew": 302,
   "src/backend/src/services/agent_builder/crew_preparation.py::CrewPreparation._create_tasks": 404,
@@ -42,12 +41,10 @@
   "src/backend/src/services/flow_builder/process_executor.py::run_flow_in_process.run_async_flow": 522,
   "src/backend/src/services/generation/crew/complete.py::CompleteGenerationMixin._create_crew_complete_impl": 241,
   "src/backend/src/services/generation/crew/complete.py::CompleteGenerationMixin._process_crew_setup": 272,
-  "src/backend/src/services/generation/crews.py::CrewGenerationService.build_crew_config_from_generated": 272,
   "src/backend/src/services/generation/tasks.py::TaskGenerationService._generate_task_impl": 278,
   "src/backend/src/services/knowledge/databricks_service.py::DatabricksKnowledgeService.upload_knowledge_file": 226,
   "src/backend/src/services/knowledge/embedding_service.py::KnowledgeEmbeddingService.embed_file": 214,
   "src/backend/src/services/knowledge/search_service.py::KnowledgeSearchService.search": 269,
-  "src/backend/src/services/llm/embeddings.py::get_embedding": 422,
   "src/backend/src/services/mlflow/mlflow_setup.py::configure_mlflow_in_subprocess": 748,
   "src/backend/src/services/prompt_optimization/template_runner.py::TemplateRunnerMixin._execute_optimization_sync": 258,
   "src/backend/src/services/tools/databricks_jobs_tool.py::DatabricksJobsTool._run": 236,

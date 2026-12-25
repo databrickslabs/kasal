@@ -67,11 +67,11 @@ def attached_file_names(agent_spec: Dict[str, Any]) -> List[str]:
 def attached_images(agent_spec: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The images attached in this turn, as stamped on the agent by the
     generation step (``image_assets``: id, name, width, height)."""
-    out: List[Dict[str, Any]] = []
-    for item in (agent_spec or {}).get("image_assets") or []:
-        if isinstance(item, dict) and item.get("id"):
-            out.append(item)
-    return out
+    return [
+        item
+        for item in (agent_spec or {}).get("image_assets") or []
+        if isinstance(item, dict) and item.get("id")
+    ]
 
 
 def _image_lines(images: List[Dict[str, Any]]) -> str:

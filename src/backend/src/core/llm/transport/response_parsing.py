@@ -90,15 +90,15 @@ def function_calls(response: Any) -> list[dict[str, Any]]:
                     }
                 )
         return calls
-    for item in getattr(response, "output", None) or []:
-        if getattr(item, "type", None) == "function_call":
-            calls.append(
-                {
-                    "id": getattr(item, "call_id", None) or getattr(item, "id", None),
-                    "name": item.name,
-                    "arguments": item.arguments,
-                }
-            )
+    calls.extend(
+        {
+            "id": getattr(item, "call_id", None) or getattr(item, "id", None),
+            "name": item.name,
+            "arguments": item.arguments,
+        }
+        for item in getattr(response, "output", None) or []
+        if getattr(item, "type", None) == "function_call"
+    )
     return calls
 
 

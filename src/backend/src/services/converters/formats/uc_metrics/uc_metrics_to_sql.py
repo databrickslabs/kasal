@@ -88,7 +88,7 @@ class UCMetricsToSqlTranspiler:
             uc_metrics_dict = yaml.safe_load(uc_metrics_yaml)
             return self.transpile(uc_metrics_dict, table_reference)
         except yaml.YAMLError as ex:
-            raise ValueError(f"Invalid YAML format: {ex}")
+            raise ValueError(f"Invalid YAML format: {ex}") from ex
 
     def transpile(
         self, uc_metrics: Dict[str, Any], table_reference: Optional[str] = None

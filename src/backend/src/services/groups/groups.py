@@ -370,10 +370,11 @@ class GroupService:
             raise ValueError(f"User {user_id} not found in group {group_id}")
 
         # Update fields
-        update_data = {}
-        for field, value in updates.items():
-            if hasattr(group_user, field):
-                update_data[field] = value
+        update_data = {
+            field: value
+            for field, value in updates.items()
+            if hasattr(group_user, field)
+        }
 
         update_data["updated_at"] = datetime.utcnow()
         updated = await self.group_user_repo.update(group_user.id, update_data)

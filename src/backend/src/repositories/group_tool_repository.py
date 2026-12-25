@@ -40,7 +40,7 @@ class GroupToolRepository:
     async def list_enabled_for_group(self, group_id: str) -> List[GroupTool]:
         result = await self.session.execute(
             select(GroupTool).where(
-                (GroupTool.group_id == group_id) & (GroupTool.enabled == True)
+                (GroupTool.group_id == group_id) & (GroupTool.enabled.is_(True))
             )
         )
         return list(result.scalars().all())

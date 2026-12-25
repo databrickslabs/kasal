@@ -143,7 +143,11 @@ def condition_sql(node: Node, names: dict[GroupingTest, str]) -> str:
     if isinstance(node, Leaf):
         flag = 0 if node.test.negated else 1
         return f"{names[node.test]} = {flag}"
-    return "(" + f" {node.op} ".join(condition_sql(item, names) for item in node.items) + ")"
+    return (
+        "("
+        + f" {node.op} ".join(condition_sql(item, names) for item in node.items)
+        + ")"
+    )
 
 
 def describe(node: Node) -> str:
@@ -365,7 +369,8 @@ def parameter_difference(shape: GroupingShape, names: dict[GroupingTest, str]) -
     """Stated difference of the parameter route (every branch translated)."""
     passes = "; ".join(
         dict.fromkeys(
-            f"where {test.true_text()}, pass {names[test]} => 1" for test in shape.tests()
+            f"where {test.true_text()}, pass {names[test]} => 1"
+            for test in shape.tests()
         )
     )
     return (

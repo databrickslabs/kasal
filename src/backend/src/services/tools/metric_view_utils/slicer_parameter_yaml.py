@@ -28,7 +28,10 @@ def _sql_default(value: str) -> str:
 
 
 def insert_parameter_block(
-    lines: list[str], at: int, spec: MetricViewSpec, written: Iterable[TranslationResult]
+    lines: list[str],
+    at: int,
+    spec: MetricViewSpec,
+    written: Iterable[TranslationResult],
 ) -> None:
     """Insert, at line ``at``, the parameters block of the view: the parameters that the
     measures in ``written`` (those the emitter kept) read."""

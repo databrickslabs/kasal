@@ -62,7 +62,6 @@ import re
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
-from .metadata_lint_format import check_measure_formats
 from .metadata_lint_fields import (
     SEVERITY_ERROR,
     SEVERITY_WARNING,
@@ -70,6 +69,7 @@ from .metadata_lint_fields import (
     _extract_fields,
     _Field,
 )
+from .metadata_lint_format import check_measure_formats
 
 # ─── Severities ──────────────────────────────────────────────────────────────
 
@@ -502,7 +502,7 @@ def _check_duplicate_dimensions(
         group = _canonical_dim_group(d.name, alias_groups)
         if group is not None:
             group_members.setdefault(group, []).append(d.name)
-    for group, members in group_members.items():
+    for members in group_members.values():
         if len(members) > 1:
             pair_key = frozenset(members)
             if pair_key in reported:
@@ -590,17 +590,17 @@ def _check_synonym_limit(fields: list[_Field]) -> list[LintFinding]:
 def _check_display_name(fields: list[_Field]) -> list[LintFinding]:
     """MV007: every measure/dimension should carry a display_name."""
     findings: list[LintFinding] = []
-    for f in fields:
-        if not f.display_name:
-            findings.append(
-                LintFinding(
-                    RULE_MISSING_DISPLAY_NAME,
-                    SEVERITY_WARNING,
-                    f.name,
-                    f"{f.kind.capitalize()} '{f.name}' has no display_name; "
-                    f"carry the Power BI label as display_name.",
-                )
-            )
+    findings.extend(
+        LintFinding(
+            RULE_MISSING_DISPLAY_NAME,
+            SEVERITY_WARNING,
+            f.name,
+            f"{f.kind.capitalize()} '{f.name}' has no display_name; "
+            f"carry the Power BI label as display_name.",
+        )
+        for f in fields
+        if not f.display_name
+    )
     return findings
 
 
@@ -670,7 +670,7 @@ def lint_metric_view(
         raw_measures = spec_or_dict.get("measures") or []
     else:
         raw_measures = getattr(spec_or_dict, "measures", None) or []
-    for raw, normalized in zip(raw_measures, measures):
+    for raw, normalized in zip(raw_measures, measures, strict=False):
         if normalized.name and _has_percentage_format(raw):
             pct_format_names.add(normalized.name)
 
@@ -685,7 +685,9 @@ def lint_metric_view(
     findings.extend(_check_synonym_limit(all_fields))
     findings.extend(_check_display_name(all_fields))
     findings.extend(_check_description_quality(measures, cfg.min_description_len))
-    findings.extend(check_measure_formats(list(zip(measures, raw_measures))))
+    findings.extend(
+        check_measure_formats(list(zip(measures, raw_measures, strict=False)))
+    )
     return findings
 
 

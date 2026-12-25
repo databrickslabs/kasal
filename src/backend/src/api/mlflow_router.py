@@ -1,3 +1,5 @@
+from typing import Dict, Optional
+
 from fastapi import APIRouter
 
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
@@ -149,9 +151,6 @@ async def trigger_evaluation(
     svc = MLflowService(session, group_id=group_ctx.primary_group_id)
     info = await svc.trigger_evaluation(payload.job_id, group_context=group_ctx)
     return MLflowEvaluateResponse(**info)
-
-
-from typing import Dict, Optional  # noqa: E402 - import follows module initialization
 
 
 @router.get("/experiment-info", response_model=Dict)

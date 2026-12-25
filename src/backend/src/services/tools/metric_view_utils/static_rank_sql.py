@@ -170,5 +170,8 @@ def compose_source(body: str, relations: list[RankRelation]) -> str:
             f"ON {member_ref} = {rank_alias}.{_MEMBER}"
         )
     return (
-        "SELECT " + ", ".join(select) + f"\nFROM (\n{body}\n) {_SOURCE}\n" + "\n".join(joins)
+        "SELECT "
+        + ", ".join(select)
+        + f"\nFROM (\n{body}\n) {_SOURCE}\n"
+        + "\n".join(joins)
     )

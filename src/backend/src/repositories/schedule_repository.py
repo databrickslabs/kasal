@@ -102,7 +102,7 @@ class ScheduleRepository:
             List of due Schedule objects
         """
         query = select(Schedule).where(
-            Schedule.is_active == True, Schedule.next_run_at <= current_time
+            Schedule.is_active.is_(True), Schedule.next_run_at <= current_time
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())

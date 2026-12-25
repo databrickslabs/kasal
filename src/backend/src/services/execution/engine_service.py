@@ -1,5 +1,3 @@
-from src.utils.model_config import DEFAULT_ENGINE_MODEL
-
 """CrewAI Engine Service for AI agent orchestration.
 
 This module provides the core engine service for CrewAI-based agent execution,
@@ -32,60 +30,61 @@ Example:
     ... )
 """
 
-import asyncio  # noqa: E402 - import follows module initialization
-import os  # noqa: E402 - import follows module initialization
-from datetime import datetime  # noqa: E402 - import follows module initialization
-from typing import (  # noqa: E402 - import follows module initialization
+import asyncio
+import os
+from datetime import datetime
+from typing import (
     Any,
     Dict,
     Optional,
 )
 
-from sqlalchemy.ext.asyncio import (  # noqa: E402 - import follows module initialization
+from sqlalchemy.ext.asyncio import (
     AsyncSession,
 )
 
 # Import logger manager
-from src.core.logger import (  # noqa: E402 - import follows module initialization
+from src.core.logger import (
     LoggerManager,
 )
-from src.models.execution_status import (  # noqa: E402 - import follows module initialization
+from src.models.execution_status import (
     ExecutionStatus,
 )
-from src.services.agent_builder.execution_runner import (  # noqa: E402 - import follows module initialization
+from src.services.agent_builder.execution_runner import (
     run_crew_in_process,
     update_execution_status_with_retry,
 )
-from src.services.execution.base import (  # noqa: E402 - import follows module initialization
+from src.services.execution.base import (
     BaseEngineService,
 )
-from src.services.execution.config.auto_model import (  # noqa: E402 - import follows module initialization
+from src.services.execution.config.auto_model import (
     stamp_decision,
 )
-from src.services.execution.config_adapter import (  # noqa: E402 - import follows module initialization
+from src.services.execution.config_adapter import (
     normalize_config,
     normalize_flow_config,
 )
-from src.services.execution.harness_choice import (  # noqa: E402 - import follows module initialization
+from src.services.execution.harness_choice import (
     HarnessName,
     dispatch_session,
     harness_for_execution,
     stamp_on_config,
     subprocess_env,
 )
-from src.services.execution.harnesses import (  # noqa: E402 - import follows module initialization
+from src.services.execution.harnesses import (
     active_harness,
     bind,
 )
 
 # Import helper modules
-from src.services.execution.logs.writer_task import (  # noqa: E402 - import follows module initialization
+from src.services.execution.logs.writer_task import (
     LogWriterTask,
 )
-from src.services.flow_builder.flow_execution_runner import (  # noqa: E402 - import follows module initialization
+from src.services.flow_builder.flow_execution_runner import (
     run_flow_in_process,
 )
-from src.utils.user_context import (  # noqa: E402 - import follows module initialization
+from src.utils.model_config import DEFAULT_ENGINE_MODEL
+from src.utils.user_context import (
     GroupContext,
 )
 

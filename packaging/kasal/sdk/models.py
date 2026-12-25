@@ -158,7 +158,9 @@ def _from_csv(path: Path) -> tuple[ModelSpec, ...]:
             raise SettingsError(
                 f"{path}: line {number} has more values than the header has columns"
             )
-        cells = {column: cell.strip() for column, cell in zip(header, row)}
+        cells = {
+            column: cell.strip() for column, cell in zip(header, row, strict=False)
+        }
         entry: dict[str, Any] = {
             key: cells[key] for key in (_NAME_COLUMN, *MODEL_IDS) if cells.get(key)
         }

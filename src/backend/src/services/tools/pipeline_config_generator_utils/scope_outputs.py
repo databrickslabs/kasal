@@ -53,7 +53,9 @@ def _dax_table(name: str) -> str:
     return "'" + name.replace("'", "''") + "'"
 
 
-def tracked_rows(tables: list[str], dax_fn: DaxFn, warnings: list[str]) -> dict[str, list[Mapping[str, object]]]:
+def tracked_rows(
+    tables: list[str], dax_fn: DaxFn, warnings: list[str]
+) -> dict[str, list[Mapping[str, object]]]:
     """table -> rows of ``EVALUATE TOPN(n, '<table>')``; a failing table is a warning, not an error."""
     found: dict[str, list[Mapping[str, object]]] = {}
     for table in tables:
@@ -75,7 +77,11 @@ def tracked_rows(tables: list[str], dax_fn: DaxFn, warnings: list[str]) -> dict[
 def _result_rows(body: object) -> list[Mapping[str, object]] | None:
     results = arr(body, "results")
     tables = arr(results[0], "tables") if results else []
-    if not tables or not isinstance(tables[0], dict) or not isinstance(tables[0].get("rows"), list):
+    if (
+        not tables
+        or not isinstance(tables[0], dict)
+        or not isinstance(tables[0].get("rows"), list)
+    ):
         return None
     return [r for r in arr(tables[0], "rows") if isinstance(r, dict)]
 
@@ -94,7 +100,10 @@ def report_scope(
     if not tmdl_parts or not report_def:
         return {}
     try:
-        from src.services.powerbi.scope import build_report_scope, relationships_from_rows
+        from src.services.powerbi.scope import (
+            build_report_scope,
+            relationships_from_rows,
+        )
 
         rels = relationships_from_rows(relationships) if relationships else None
         scope = build_report_scope(
@@ -106,7 +115,9 @@ def report_scope(
             report_id=report_id,
         )
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        logger.warning("[PipelineConfigGen] Report scope failed: %s", exc, exc_info=True)
+        logger.warning(
+            "[PipelineConfigGen] Report scope failed: %s", exc, exc_info=True
+        )
         return {}
     page_filters = scope.get("measure_page_filters")
     if page_filters:
@@ -131,7 +142,11 @@ def semantic_snapshot(
         from src.services.powerbi.scope.semantic_sync import build_snapshot
 
         rels = relationships_from_rows(relationships) if relationships else None
-        return build_snapshot(tmdl_parts, report_def, relationships=rels, tracked=tracked)
+        return build_snapshot(
+            tmdl_parts, report_def, relationships=rels, tracked=tracked
+        )
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
-        logger.warning("[PipelineConfigGen] Semantic snapshot failed: %s", exc, exc_info=True)
+        logger.warning(
+            "[PipelineConfigGen] Semantic snapshot failed: %s", exc, exc_info=True
+        )
         return {}

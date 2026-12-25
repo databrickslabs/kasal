@@ -93,7 +93,7 @@ def _accepted(cls: Any) -> frozenset:
     """The constructor keys this CrewAI class actually declares."""
     fields = getattr(cls, "model_fields", {}) or {}
     accepted = set(fields)
-    for name, field in fields.items():
+    for field in fields.values():
         alias = getattr(field, "alias", None)
         if alias:
             accepted.add(alias)

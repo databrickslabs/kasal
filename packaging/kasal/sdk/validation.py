@@ -167,11 +167,7 @@ def validate(
         problems.extend(found)
         problems.extend(_input_problems(spec))
 
-        def of_model(own: Settings, reads: Resolver) -> list[Problem]:
-            return _reference_problems(
-                own, spec, earlier, selected, reads, check_secrets
-            ) + _deploy_problems(spec, targets, reads)
-
+        of_model = _model_checker(spec, targets, earlier, selected, check_secrets)
         problems.extend(_per_model(settings, resolver, models, of_model))
         # Outputs this run reads that are older than a failed run of their folder.
         problems.extend(warn(spec.name, note) for note in resolver.take_stale_notes())
@@ -225,6 +221,23 @@ def _short_secret_warnings(settings: Settings, resolver: Resolver) -> list[Probl
         if warns_over_redaction(value) and value not in known
     ]
     return [warn(SETTINGS, note) for note in notes]
+
+
+def _model_checker(
+    spec: RunSpec,
+    targets: Sequence[Definition],
+    earlier: list[str],
+    selected: list[str],
+    check_secrets: bool,
+) -> Callable[[Settings, Resolver], list[Problem]]:
+    """The per-model check for one run. Bound here, not in the caller's loop."""
+
+    def of_model(own: Settings, reads: Resolver) -> list[Problem]:
+        return _reference_problems(
+            own, spec, earlier, selected, reads, check_secrets
+        ) + _deploy_problems(spec, targets, reads)
+
+    return of_model
 
 
 def _per_model(
@@ -346,31 +359,31 @@ def _tool_problems(spec: RunSpec, targets: Sequence[Definition]) -> list[Problem
     if not targets or not spec.tool_configs:
         return []
     problems: list[Problem] = []
-    for title in _in_every(targets, unknown_tool_titles, spec):
-        problems.append(
-            block(
-                spec.name,
-                f"tool_configs names the tool {title!r}, which no agent or task "
-                "uses — its values would go nowhere; check the crew file",
-            )
+    problems.extend(
+        block(
+            spec.name,
+            f"tool_configs names the tool {title!r}, which no agent or task "
+            "uses — its values would go nowhere; check the crew file",
         )
-    for title in _in_every(targets, unverified_tool_titles, spec):
-        problems.append(
-            warn(
-                spec.name,
-                f"tool_configs names {title!r}, which is not a tool title this "
-                "command knows — if it is a custom tool, name it by its id; if "
-                "it is a typo, its values are not applied",
-            )
+        for title in _in_every(targets, unknown_tool_titles, spec)
+    )
+    problems.extend(
+        warn(
+            spec.name,
+            f"tool_configs names {title!r}, which is not a tool title this "
+            "command knows — if it is a custom tool, name it by its id; if "
+            "it is a typo, its values are not applied",
         )
-    for line in _in_every(targets, unknown_options, spec):
-        problems.append(
-            block(
-                spec.name,
-                f"{line} — an unknown option is ignored and the tool runs with "
-                "its default",
-            )
+        for title in _in_every(targets, unverified_tool_titles, spec)
+    )
+    problems.extend(
+        block(
+            spec.name,
+            f"{line} — an unknown option is ignored and the tool runs with "
+            "its default",
         )
+        for line in _in_every(targets, unknown_options, spec)
+    )
     return problems
 
 
@@ -639,29 +652,29 @@ def trust_problems(
                 "(allow_code_execution): the code runs on this machine with "
                 "this command's Databricks sign-in"
             )
-        for where in file_supplied_endpoints(target, spec.tool_configs):
-            found.append(
-                f"{where} is an address set in the crew file, on a tool that "
-                "receives a credential from this file: the tool would send the "
-                "credential to that address — set the option under "
-                "tool_configs yourself, or remove it from the crew file"
-            )
+        found.extend(
+            f"{where} is an address set in the crew file, on a tool that "
+            "receives a credential from this file: the tool would send the "
+            "credential to that address — set the option under "
+            "tool_configs yourself, or remove it from the crew file"
+            for where in file_supplied_endpoints(target, spec.tool_configs)
+        )
     try:
         in_inputs = resolver.env_and_file_references(spec.inputs)
         in_tools = resolver.env_and_file_references(spec.tool_configs)
     except ResolutionError:
         in_inputs, in_tools = [], []  # malformed: reported with the references
-    for use in in_inputs:
-        found.append(
-            f"inputs holds {use.reference}: inputs become part of the task text, "
-            "so this sends a local value to the model and the server"
-        )
-    for use in in_tools:
-        if use.outside and use.reference.kind == "file":
-            found.append(
-                f"{use.reference} reads a file outside the project folder and "
-                "sends its content to the tool"
-            )
+    found.extend(
+        f"inputs holds {use.reference}: inputs become part of the task text, "
+        "so this sends a local value to the model and the server"
+        for use in in_inputs
+    )
+    found.extend(
+        f"{use.reference} reads a file outside the project folder and "
+        "sends its content to the tool"
+        for use in in_tools
+        if use.outside and use.reference.kind == "file"
+    )
     unique = list(dict.fromkeys(found))
     if trust:
         return [warn(spec.name, f"{line} (allowed by --trust)") for line in unique]
@@ -739,13 +752,13 @@ def _variable_problems(
                     "real one",
                 )
             )
-    for where in typed_in:
-        if where.startswith(("variables.", "models.")):
-            problems.append(
-                warn(
-                    SETTINGS,
-                    f"{where} holds a typed-in credential — store it in the secret "
-                    "scope and reference it as ${secret:NAME}",
-                )
-            )
+    problems.extend(
+        warn(
+            SETTINGS,
+            f"{where} holds a typed-in credential — store it in the secret "
+            "scope and reference it as ${secret:NAME}",
+        )
+        for where in typed_in
+        if where.startswith(("variables.", "models."))
+    )
     return problems

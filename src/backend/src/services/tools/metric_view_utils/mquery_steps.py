@@ -296,7 +296,7 @@ def _pairs(arg: str) -> list[tuple[str, str]] | None:
     names = _names(arg)
     if len(names) % 2:
         return None
-    return list(zip(names[0::2], names[1::2]))
+    return list(zip(names[0::2], names[1::2], strict=False))
 
 
 def build_select_clause(steps: list[MStep]) -> str | None:

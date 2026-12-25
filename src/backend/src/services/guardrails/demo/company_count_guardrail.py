@@ -281,7 +281,7 @@ class CompanyCountGuardrail(BaseGuardrail):
         # Look for company names following a UID pattern
         uid_pattern = r"(CHE-\d{3}\.\d{3}\.\d{3}|CHE\d{9})[:\s]*([A-Z][^\n\.,]{2,})"
         uid_matches = re.findall(uid_pattern, text)
-        for uid, name in uid_matches:
+        for _uid, name in uid_matches:
             company = name.strip()
             if company and len(company) > 3:
                 companies.add(company)

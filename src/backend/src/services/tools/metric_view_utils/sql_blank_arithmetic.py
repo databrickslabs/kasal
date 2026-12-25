@@ -147,7 +147,8 @@ def _is_quotient(term: str) -> bool:
 
 def _chain(text: str, quotients: bool = False) -> str | None:
     """``text`` as a DAX-style sum when it is nothing but ``term (+|-) term ...``; else None.
-    With ``quotients``, a quotient of aggregates is a term too (blank when DAX's DIVIDE is)."""
+    With ``quotients``, a quotient of aggregates is a term too (blank when DAX's DIVIDE is).
+    """
     pieces = _split(text, "+-")
     if pieces is None or len(pieces) < 2:
         return None
@@ -156,13 +157,15 @@ def _chain(text: str, quotients: bool = False) -> str | None:
     if first[:1] in ("+", "-"):
         sign, first = first[0] if first[0] == "-" else "", first[1:]
     terms = [first] + [piece.strip() for _, piece in pieces[1:]]
-    aggregates = [t for t in terms if _is_aggregate(t) or (quotients and _is_quotient(t))]
+    aggregates = [
+        t for t in terms if _is_aggregate(t) or (quotients and _is_quotient(t))
+    ]
     numbers = [t for t in terms if _NUMBER.fullmatch(t)]
     if not aggregates or len(aggregates) + len(numbers) != len(terms):
         return None
     shown = [t if _NUMBER.fullmatch(t) else f"COALESCE({t}, 0)" for t in terms]
     total = sign + shown[0]
-    for (operator, _), term in zip(pieces[1:], shown[1:]):
+    for (operator, _), term in zip(pieces[1:], shown[1:], strict=False):
         total += f" {operator} {term}"
     if numbers:
         return f"({total})"  # a number is never blank, so neither is the sum
@@ -202,8 +205,11 @@ def _inside(text: str, quotients: bool = False) -> str:
                 break
             arguments = _split(text[i + 1 : close], ",") or []
             rewritten = ",".join(
-                piece if (new := _chain(piece, quotients)) is None
-                else piece[: len(piece) - len(piece.lstrip())] + new
+                (
+                    piece
+                    if (new := _chain(piece, quotients)) is None
+                    else piece[: len(piece) - len(piece.lstrip())] + new
+                )
                 for piece in (_inside(argument, quotients) for _, argument in arguments)
             )
             out.append(text[last : i + 1] + rewritten)
@@ -219,7 +225,8 @@ def blank_as_zero_sums(sql: str, *, quotients: bool = False) -> str:
 
     ``quotients`` also takes a quotient of aggregates as a term (``1 - a / NULLIF(b, 0)`` is 1
     where ``a`` is blank, as ``1 - DIVIDE(a, b)`` is in DAX). Off by default: the calendar rows
-    (``calendar_rows.py``) turn it on for their views, where such a group is one with no rows."""
+    (``calendar_rows.py``) turn it on for their views, where such a group is one with no rows.
+    """
     if not sql or ("+" not in sql and "-" not in sql):
         return sql
     whole = _whole(sql, quotients)

@@ -97,14 +97,14 @@ def _extract_switch_branches(dax: str) -> list[dict]:
         r'(\w+)\s*=\s*"([^"]+)"\s*,\s*([^,]+?)(?=,\s*\w+\s*=\s*"|$)',
         re.DOTALL,
     )
-    for bm in branch_re.finditer(body):
-        branches.append(
-            {
-                "variable": bm.group(1),
-                "case_value": bm.group(2),
-                "dax_snippet": bm.group(3).strip().rstrip(",").strip()[:200],
-            }
-        )
+    branches.extend(
+        {
+            "variable": bm.group(1),
+            "case_value": bm.group(2),
+            "dax_snippet": bm.group(3).strip().rstrip(",").strip()[:200],
+        }
+        for bm in branch_re.finditer(body)
+    )
     return branches
 
 

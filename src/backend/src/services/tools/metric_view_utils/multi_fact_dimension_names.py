@@ -42,7 +42,7 @@ _FROM = re.compile(r"""\bfrom\s+[`"]?([^\s"`,)]+)""", re.IGNORECASE)
 
 
 def _leaf(name: str) -> str:
-    return name.rsplit(".", 1)[-1].strip("`\"").lower()
+    return name.rsplit(".", 1)[-1].strip('`"').lower()
 
 
 def _physical(m_expr: str) -> str | None:

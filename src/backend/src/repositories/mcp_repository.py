@@ -57,7 +57,7 @@ class MCPServerRepository(BaseRepository[MCPServer]):
             List of enabled MCP servers
         """
         query = select(self.model).where(
-            (self.model.enabled == True) & self._base_or_in(group_ids)
+            (self.model.enabled.is_(True)) & self._base_or_in(group_ids)
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
@@ -71,8 +71,8 @@ class MCPServerRepository(BaseRepository[MCPServer]):
             List of globally enabled MCP servers
         """
         query = select(self.model).where(
-            (self.model.enabled == True)
-            & (self.model.global_enabled == True)
+            (self.model.enabled.is_(True))
+            & (self.model.global_enabled.is_(True))
             & self._base_or_in(group_ids)
         )
         result = await self.session.execute(query)
@@ -92,7 +92,7 @@ class MCPServerRepository(BaseRepository[MCPServer]):
             return []
 
         query = select(self.model).where(
-            (self.model.name.in_(names)) & (self.model.enabled == True)
+            (self.model.name.in_(names)) & (self.model.enabled.is_(True))
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
@@ -167,7 +167,7 @@ class MCPServerRepository(BaseRepository[MCPServer]):
         """
         if not group_id:
             query = select(self.model).where(
-                (self.model.group_id.is_(None)) & (self.model.enabled == True)
+                (self.model.group_id.is_(None)) & (self.model.enabled.is_(True))
             )
             result = await self.session.execute(query)
             return list(result.scalars().all())
@@ -178,7 +178,7 @@ class MCPServerRepository(BaseRepository[MCPServer]):
         # Names whose GLOBAL base row is disabled — a system admin disabling a
         # global server cascades to workspaces, so hide the workspace override too.
         disabled_base_names = select(self.model.name).where(
-            (self.model.group_id.is_(None)) & (self.model.enabled == False)
+            (self.model.group_id.is_(None)) & (self.model.enabled.is_(False))
         )
         query = select(self.model).where(
             (
@@ -187,7 +187,7 @@ class MCPServerRepository(BaseRepository[MCPServer]):
             )
             | (
                 (self.model.group_id.is_(None))
-                & (self.model.enabled == True)
+                & (self.model.enabled.is_(True))
                 & (~self.model.name.in_(group_override_names))
             )
         )
@@ -218,18 +218,18 @@ class MCPServerRepository(BaseRepository[MCPServer]):
         if not group_id:
             query = select(self.model).where(
                 (self.model.name.in_(names))
-                & (self.model.enabled == True)
+                & (self.model.enabled.is_(True))
                 & (self.model.group_id.is_(None))
             )
         else:
             # Names whose GLOBAL base row is disabled — excluded so a global
             # disable cascades to workspaces regardless of their own override.
             disabled_base_names = select(self.model.name).where(
-                (self.model.group_id.is_(None)) & (self.model.enabled == False)
+                (self.model.group_id.is_(None)) & (self.model.enabled.is_(False))
             )
             query = select(self.model).where(
                 (self.model.name.in_(names))
-                & (self.model.enabled == True)
+                & (self.model.enabled.is_(True))
                 & (self.model.group_id == group_id)
                 & (~self.model.name.in_(disabled_base_names))
             )

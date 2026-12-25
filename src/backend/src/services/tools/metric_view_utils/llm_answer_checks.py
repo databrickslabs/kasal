@@ -38,20 +38,83 @@ _NUMBER_ONLY = re.compile(r"[\s\d.()+\-*/]+")
 # Syntax of a select list. A column may be called ``date`` or ``year``, so the list is short.
 _LIST_WORDS = frozenset(
     {
-        "as", "distinct", "case", "when", "then", "else", "end", "and", "or", "not", "is",
-        "null", "in", "over", "partition", "by", "order", "between", "like", "true", "false",
+        "as",
+        "distinct",
+        "case",
+        "when",
+        "then",
+        "else",
+        "end",
+        "and",
+        "or",
+        "not",
+        "is",
+        "null",
+        "in",
+        "over",
+        "partition",
+        "by",
+        "order",
+        "between",
+        "like",
+        "true",
+        "false",
     }
 )
 # Words Spark SQL reads without parentheses or as syntax, beyond ``source_columns._SQL_WORDS``.
 _EXTRA_WORDS = frozenset(
     {
-        "current_date", "current_timestamp", "current_user", "current_timezone", "both",
-        "leading", "trailing", "days", "weeks", "months", "quarters", "years", "hours",
-        "minutes", "seconds", "microsecond", "millisecond", "dayofweek", "dayofyear",
-        "doy", "dow", "ignore", "respect", "within", "group", "long", "short", "byte",
-        "date_format", "struct", "array", "map", "to", "lateral", "using", "with", "on",
-        "having", "limit", "select", "union", "intersect", "except", "rlike", "regexp",
-        "similar", "unknown", "symmetric", "x", "e", "pi",
+        "current_date",
+        "current_timestamp",
+        "current_user",
+        "current_timezone",
+        "both",
+        "leading",
+        "trailing",
+        "days",
+        "weeks",
+        "months",
+        "quarters",
+        "years",
+        "hours",
+        "minutes",
+        "seconds",
+        "microsecond",
+        "millisecond",
+        "dayofweek",
+        "dayofyear",
+        "doy",
+        "dow",
+        "ignore",
+        "respect",
+        "within",
+        "group",
+        "long",
+        "short",
+        "byte",
+        "date_format",
+        "struct",
+        "array",
+        "map",
+        "to",
+        "lateral",
+        "using",
+        "with",
+        "on",
+        "having",
+        "limit",
+        "select",
+        "union",
+        "intersect",
+        "except",
+        "rlike",
+        "regexp",
+        "similar",
+        "unknown",
+        "symmetric",
+        "x",
+        "e",
+        "pi",
     }
 )
 
@@ -90,7 +153,9 @@ def select_columns(sql: str | None) -> list[str] | None:
     if end is None:
         return None
     body = text[head.end() : head.end() + end]
-    if re.search(r"(?<![(\w])\s*\*\s*(?:,|$|EXCEPT\b)|\.\*", body.strip(), re.IGNORECASE):
+    if re.search(
+        r"(?<![(\w])\s*\*\s*(?:,|$|EXCEPT\b)|\.\*", body.strip(), re.IGNORECASE
+    ):
         return None
     if body.strip().startswith("*") or re.search(r"\bSELECT\b", body, re.IGNORECASE):
         return None  # every column, or a query inside the list: not read here
@@ -126,7 +191,9 @@ def table_columns(
     for column in info.aggregate_columns or []:
         names += [str(column.get(k)) for k in ("name", "source_col") if column.get(k)]
     names += [str(c) for c in info.group_by_columns or []]
-    names += [str(c.get("name")) for c in info.calculated_columns or [] if c.get("name")]
+    names += [
+        str(c.get("name")) for c in info.calculated_columns or [] if c.get("name")
+    ]
     names += [str(c) for c in info.calc_view_columns or []]
     return list(dict.fromkeys(names))
 
@@ -365,7 +432,9 @@ def other_fact_violation(
         return None
     named = _letters(statement)
     for table in sorted(known.other_facts):
-        reads = re.search(rf"(?<![\w'])'?{re.escape(table)}'?\s*(\[|[,)])", dax, re.IGNORECASE)
+        reads = re.search(
+            rf"(?<![\w'])'?{re.escape(table)}'?\s*(\[|[,)])", dax, re.IGNORECASE
+        )
         if reads and _letters(table) not in named:
             return (
                 f"the DAX reads {table}, another fact: the view has none of its rows, and the "

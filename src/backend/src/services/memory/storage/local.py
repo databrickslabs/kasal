@@ -417,12 +417,12 @@ class LocalStorageBackend:
         with self._lock:
             cursor = self._conn.execute(sql, params)
             columns = [col[0] for col in cursor.description]
-            return [dict(zip(columns, row)) for row in cursor.fetchall()]
+            return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
     @staticmethod
     def _as_dict_rows(cursor: sqlite3.Cursor) -> list:
         columns = [col[0] for col in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+        return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
     @staticmethod
     def _row_to_record(row: dict) -> MemoryRecord:

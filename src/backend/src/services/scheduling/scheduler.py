@@ -107,10 +107,10 @@ class SchedulerService(SchedulerJobsMixin):
             return ScheduleResponse.model_validate(schedule)
         except ValueError as e:
             logger.error(f"Invalid cron expression: {str(e)}")
-            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}")
+            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}") from e
         except Exception as e:
             logger.error(f"Failed to create schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to create schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to create schedule: {str(e)}") from e
 
     async def create_schedule_from_execution(
         self,
@@ -199,12 +199,12 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except ValueError as e:
             logger.error(f"Invalid cron expression: {str(e)}")
-            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}")
+            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}") from e
         except Exception as e:
             logger.error(f"Failed to create schedule from execution: {str(e)}")
             raise KasalError(
                 detail=f"Failed to create schedule from execution: {str(e)}"
-            )
+            ) from e
 
     async def get_all_schedules(
         self, group_context: Optional[GroupContext] = None
@@ -303,10 +303,10 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except ValueError as e:
             logger.error(f"Invalid cron expression: {str(e)}")
-            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}")
+            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}") from e
         except Exception as e:
             logger.error(f"Failed to update schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to update schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to update schedule: {str(e)}") from e
 
     async def update_schedule_with_group_check(
         self,
@@ -350,10 +350,10 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except ValueError as e:
             logger.error(f"Invalid cron expression: {str(e)}")
-            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}")
+            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}") from e
         except Exception as e:
             logger.error(f"Failed to update schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to update schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to update schedule: {str(e)}") from e
 
     async def delete_schedule(self, schedule_id: int) -> Dict[str, str]:
         """
@@ -379,7 +379,7 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except Exception as e:
             logger.error(f"Failed to delete schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to delete schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to delete schedule: {str(e)}") from e
 
     async def delete_schedule_with_group_check(
         self, schedule_id: int, group_context: Optional[GroupContext] = None
@@ -417,7 +417,7 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except Exception as e:
             logger.error(f"Failed to delete schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to delete schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to delete schedule: {str(e)}") from e
 
     async def toggle_schedule(self, schedule_id: int) -> ToggleResponse:
         """
@@ -443,7 +443,7 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except Exception as e:
             logger.error(f"Failed to toggle schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to toggle schedule: {str(e)}") from e
 
     async def toggle_schedule_with_group_check(
         self, schedule_id: int, group_context: Optional[GroupContext] = None
@@ -481,7 +481,7 @@ class SchedulerService(SchedulerJobsMixin):
             raise
         except Exception as e:
             logger.error(f"Failed to toggle schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle schedule: {str(e)}")
+            raise KasalError(detail=f"Failed to toggle schedule: {str(e)}") from e
 
     async def run_schedule_job(
         self, schedule_id: int, config: CrewConfig, execution_time: datetime

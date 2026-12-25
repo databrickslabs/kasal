@@ -112,10 +112,10 @@ def build_ucmv_query(
         if _quote_ident(column) not in group_cols:
             group_cols.append(_quote_ident(column))
 
-    for m in measures:
-        select_cols.append(
-            f"MEASURE({_quote_ident(m.ucmv_measure)}) AS {_quote_ident(m.ucmv_measure)}"
-        )
+    select_cols.extend(
+        f"MEASURE({_quote_ident(m.ucmv_measure)}) AS {_quote_ident(m.ucmv_measure)}"
+        for m in measures
+    )
 
     # The year filter is OPTIONAL. With no reference_years the comparison spans
     # all years (no year predicate) — reconciliation can run without the operator

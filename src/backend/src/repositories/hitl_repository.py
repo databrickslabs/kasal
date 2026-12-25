@@ -393,7 +393,7 @@ class HITLWebhookRepository:
 
         filters = [HITLWebhook.group_id == group_id]
         if enabled_only:
-            filters.append(HITLWebhook.enabled == True)
+            filters.append(HITLWebhook.enabled.is_(True))
 
         stmt = select(HITLWebhook).where(*filters).order_by(HITLWebhook.name)
         result = await self.session.execute(stmt)

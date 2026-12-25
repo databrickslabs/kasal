@@ -212,22 +212,22 @@ from databricks.sdk import WorkspaceClient
 from databricks.sdk.config import Config
 
 # Re-exported: callers and tests reach it as src.utils.databricks_auth.*
-from src.utils.auth_caches import (  # noqa: F401 - re-exported for callers
-    _OBO_VALIDATION_CACHE,
-    _OBO_VALIDATION_CACHE_MAX,
-    _OBO_VALIDATION_TTL_SECONDS,
-    _PAT_TOKEN_CACHE,
-    _PAT_TOKEN_TTL_SECONDS,
+from src.utils.auth_caches import _OBO_VALIDATION_CACHE as _OBO_VALIDATION_CACHE
+from src.utils.auth_caches import _OBO_VALIDATION_CACHE_MAX as _OBO_VALIDATION_CACHE_MAX
+from src.utils.auth_caches import (
+    _OBO_VALIDATION_TTL_SECONDS as _OBO_VALIDATION_TTL_SECONDS,
+)
+from src.utils.auth_caches import _PAT_TOKEN_CACHE as _PAT_TOKEN_CACHE
+from src.utils.auth_caches import _PAT_TOKEN_TTL_SECONDS as _PAT_TOKEN_TTL_SECONDS
+from src.utils.auth_caches import (
     _obo_cache_get,
     _obo_cache_put,
     _pat_cache_get,
     _pat_cache_put,
-    invalidate_pat_cache,
 )
+from src.utils.auth_caches import invalidate_pat_cache as invalidate_pat_cache
 from src.utils.auth_context import AuthContext, Renewer
-from src.utils.auth_resolution import (  # noqa: F401 - read by db.session and db.database_router
-    _RESOLVING_AUTH,
-)
+from src.utils.auth_resolution import _RESOLVING_AUTH as _RESOLVING_AUTH
 from src.utils.auth_store import AuthStoreNotRegistered, auth_store
 from src.utils.credential_renewal import service_principal_renewer
 from src.utils.databricks_mcp_cli import get_mcp_access_token
@@ -1247,10 +1247,10 @@ async def get_current_databricks_user(
                     logger.info(f"Identified Databricks user: {current_user.user_name}")
                     return current_user.user_name, None
                 # For service principals, use application_id
-                elif hasattr(current_user, "applicationId") and getattr(
-                    current_user, "applicationId"
+                elif hasattr(current_user, "applicationId") and (
+                    current_user.applicationId
                 ):
-                    app_id = getattr(current_user, "applicationId")
+                    app_id = current_user.applicationId
                     logger.info(f"Identified Databricks service principal: {app_id}")
                     return app_id, None
                 # For display name fallback

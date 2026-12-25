@@ -29,11 +29,18 @@ from src.services.tools.ucmv_workbench_utils.state import CLASSIFICATIONS, Workb
 
 logger = logging.getLogger(__name__)
 
-_RECON_KEYS = ("pct_aligned", "classification", "cells_total", "periods_failing", "dims_failing")
+_RECON_KEYS = (
+    "pct_aligned",
+    "classification",
+    "cells_total",
+    "periods_failing",
+    "dims_failing",
+)
 
 
 def _map(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
+
 
 def _check_answer(key: str, out: dict[str, object]) -> dict[str, object]:
     """The deployer's check of one view: its status and the measures that do not run.
@@ -52,7 +59,8 @@ def _check_answer(key: str, out: dict[str, object]) -> dict[str, object]:
         "check": out.get("summary"),
         "status": report.get("status") or out.get("error"),
         "failing_measures": {
-            m: str(_map(per[m]).get("error") or "")[:300] for m in sorted(by_status.get("fail", []))
+            m: str(_map(per[m]).get("error") or "")[:300]
+            for m in sorted(by_status.get("fail", []))
         },
         "not_checked_measures": sorted(by_status.get("not_checked", [])),
         "slow_measures": sorted(by_status.get("slow", [])),
@@ -61,14 +69,36 @@ def _check_answer(key: str, out: dict[str, object]) -> dict[str, object]:
 
 
 _ACTIONS = (
-    "overview", "gaps", "show", "set_measure", "remove_measure", "deploy", "check",
-    "reconcile", "classify", "report", "export",
+    "overview",
+    "gaps",
+    "show",
+    "set_measure",
+    "remove_measure",
+    "deploy",
+    "check",
+    "reconcile",
+    "classify",
+    "report",
+    "export",
 )
 _CONFIG_KEYS = (
-    "ucmv_output", "catalog", "schema_name", "warehouse_id", "databricks_host",
-    "workspace_id", "dataset_id", "tenant_id", "client_id", "client_secret",
-    "username", "password", "auth_method", "access_token",
-    "reference_years", "statistics_only", "confidential_values",
+    "ucmv_output",
+    "catalog",
+    "schema_name",
+    "warehouse_id",
+    "databricks_host",
+    "workspace_id",
+    "dataset_id",
+    "tenant_id",
+    "client_id",
+    "client_secret",
+    "username",
+    "password",
+    "auth_method",
+    "access_token",
+    "reference_years",
+    "statistics_only",
+    "confidential_values",
 )
 _PBI_KEYS = {
     "workspace_id": "pbi_workspace_id",
@@ -89,20 +119,38 @@ class UCMVWorkbenchSchema(BaseModel):
     """What the agent passes. Everything else comes from the task form."""
 
     action: str = Field(..., description=" | ".join(_ACTIONS))
-    view: Optional[str] = Field(None, description="View key (from overview), for all actions but overview/report/export")
-    measure: Optional[str] = Field(None, description="Metric view measure name (identifier)")
-    expr: Optional[str] = Field(None, description="set_measure: the measure's SQL expression over `source` / joins")
-    pbi_measure: Optional[str] = Field(None, description="set_measure: the Power BI measure it reproduces (for reconciliation)")
+    view: Optional[str] = Field(
+        None,
+        description="View key (from overview), for all actions but overview/report/export",
+    )
+    measure: Optional[str] = Field(
+        None, description="Metric view measure name (identifier)"
+    )
+    expr: Optional[str] = Field(
+        None,
+        description="set_measure: the measure's SQL expression over `source` / joins",
+    )
+    pbi_measure: Optional[str] = Field(
+        None,
+        description="set_measure: the Power BI measure it reproduces (for reconciliation)",
+    )
     display_name: Optional[str] = Field(None, description="set_measure: display name")
-    format_json: Optional[str] = Field(None, description='set_measure: format as JSON, e.g. {"type": "number"}')
+    format_json: Optional[str] = Field(
+        None, description='set_measure: format as JSON, e.g. {"type": "number"}'
+    )
     comment: Optional[str] = Field(None, description="set_measure: comment")
     clear_window: Optional[bool] = Field(
         None,
         description="set_measure: true only when the measure is now the current period. A prior-year "
         "measure (it has a window) keeps its window when the expr is replaced; set this to remove it.",
     )
-    classification: Optional[str] = Field(None, description="classify: " + " | ".join(CLASSIFICATIONS))
-    note: Optional[str] = Field(None, description="classify: what was checked and why it is not a translation error")
+    classification: Optional[str] = Field(
+        None, description="classify: " + " | ".join(CLASSIFICATIONS)
+    )
+    note: Optional[str] = Field(
+        None,
+        description="classify: what was checked and why it is not a translation error",
+    )
 
 
 class UCMVWorkbenchTool(BaseTool):
@@ -149,10 +197,16 @@ class UCMVWorkbenchTool(BaseTool):
             data = None
         if isinstance(data, dict) and data.get("yaml"):
             return data
-        from src.services.tools.metric_view_validator_tool import MetricViewValidatorTool
+        from src.services.tools.metric_view_validator_tool import (
+            MetricViewValidatorTool,
+        )
 
         job_id = self._job_id()
-        latest = MetricViewValidatorTool._fetch_latest_ucmv_from_db(job_id, attempts=1) if job_id else {}
+        latest = (
+            MetricViewValidatorTool._fetch_latest_ucmv_from_db(job_id, attempts=1)
+            if job_id
+            else {}
+        )
         if not (isinstance(latest, dict) and latest.get("yaml")):
             latest = MetricViewValidatorTool._fetch_latest_ucmv_from_db()
         return latest if isinstance(latest, dict) else {}
@@ -167,9 +221,13 @@ class UCMVWorkbenchTool(BaseTool):
     # ── deploy / reconcile through the existing tools ──────────────────────
 
     def _target(self) -> tuple[str, str]:
-        return str(self._cfg("catalog") or "main"), str(self._cfg("schema_name") or "default")
+        return str(self._cfg("catalog") or "main"), str(
+            self._cfg("schema_name") or "default"
+        )
 
-    def _deploy(self, bench: Workbench, view: str, mode: Optional[str] = None) -> dict[str, object]:
+    def _deploy(
+        self, bench: Workbench, view: str, mode: Optional[str] = None
+    ) -> dict[str, object]:
         from src.services.tools.metric_view_deployer_tool import MetricViewDeployerTool
 
         v = bench.view(view)
@@ -196,13 +254,20 @@ class UCMVWorkbenchTool(BaseTool):
 
         v = bench.view(view)
         if not v.mapping.get("measures"):
-            raise edits.EditError("this view has no reconciliation mapping; set pbi_measure on set_measure first")
+            raise edits.EditError(
+                "this view has no reconciliation mapping; set pbi_measure on set_measure first"
+            )
         fqn = self._fqn(v.key)
-        model = {"dataset_id": self._cfg("dataset_id"), "workspace_id": self._cfg("workspace_id")}
+        model = {
+            "dataset_id": self._cfg("dataset_id"),
+            "workspace_id": self._cfg("workspace_id"),
+        }
         mapping = bench.reconciliation_mapping(v.key, fqn, model)
         ctor = {dst: self._cfg(src) for src, dst in _PBI_KEYS.items() if self._cfg(src)}
         statistics_only = self._cfg("statistics_only")
-        ctor["statistics_only"] = True if statistics_only is None else bool(statistics_only)
+        ctor["statistics_only"] = (
+            True if statistics_only is None else bool(statistics_only)
+        )
         reconciler = UCMVReconciliationTool(**ctor)
         policy = getattr(self, "_confidential_policy", None)
         if policy:
@@ -221,7 +286,9 @@ class UCMVWorkbenchTool(BaseTool):
 
     # ── actions ────────────────────────────────────────────────────────────
 
-    def _act(self, bench: Workbench, action: str, a: dict[str, object]) -> dict[str, object]:
+    def _act(
+        self, bench: Workbench, action: str, a: dict[str, object]
+    ) -> dict[str, object]:
         view, measure = str(a.get("view") or ""), str(a.get("measure") or "")
         if action == "overview":
             return {"views": bench.overview(), "target": ".".join(self._target())}
@@ -231,7 +298,10 @@ class UCMVWorkbenchTool(BaseTool):
             return bench.show(view, measure or None)
         if action == "set_measure":
             how = bench.set_measure(
-                view, measure, str(a.get("expr") or ""), str(a.get("pbi_measure") or ""),
+                view,
+                measure,
+                str(a.get("expr") or ""),
+                str(a.get("pbi_measure") or ""),
                 display_name=str(a.get("display_name") or ""),
                 fmt=edits.parse_format(str(a.get("format_json") or "") or None),
                 comment=str(a.get("comment") or ""),
@@ -239,14 +309,22 @@ class UCMVWorkbenchTool(BaseTool):
             )
             window = bench.has_window(view, measure)
             return {
-                "ok": True, "measure": measure, "change": how, "window_kept": window,
+                "ok": True,
+                "measure": measure,
+                "change": how,
+                "window_kept": window,
                 "next": "deploy, then reconcile this view",
             }
         if action == "remove_measure":
             bench.remove_measure(view, measure)
             return {"ok": True, "removed": measure}
         if action == "classify":
-            bench.classify(view, measure, str(a.get("classification") or ""), str(a.get("note") or ""))
+            bench.classify(
+                view,
+                measure,
+                str(a.get("classification") or ""),
+                str(a.get("note") or ""),
+            )
             return {"ok": True, "classified": measure}
         if action in ("deploy", "check"):
             return self._deploy_action(bench, view, action)
@@ -258,15 +336,22 @@ class UCMVWorkbenchTool(BaseTool):
             return {
                 "yaml": {k: v.yaml for k, v in bench.views.items()},
                 "pbi_ucmv_mapping": {
-                    k: yaml.safe_dump(edits.rebind_mapping(v.mapping, self._fqn(k)), sort_keys=False)
-                    for k, v in bench.views.items() if v.mapping
+                    k: yaml.safe_dump(
+                        edits.rebind_mapping(v.mapping, self._fqn(k)), sort_keys=False
+                    )
+                    for k, v in bench.views.items()
+                    if v.mapping
                 },
                 "finishing_report": bench.report(),
                 **review_for_export(bench),
             }
-        raise edits.EditError(f"unknown action {action!r}; one of {', '.join(_ACTIONS)}")
+        raise edits.EditError(
+            f"unknown action {action!r}; one of {', '.join(_ACTIONS)}"
+        )
 
-    def _deploy_action(self, bench: Workbench, view: str, action: str) -> dict[str, object]:
+    def _deploy_action(
+        self, bench: Workbench, view: str, action: str
+    ) -> dict[str, object]:
         out = self._deploy(bench, view, mode="check" if action == "check" else None)
         v = bench.view(view)
         if action == "check":
@@ -274,14 +359,23 @@ class UCMVWorkbenchTool(BaseTool):
         result = _map(_map(out.get("deployment_results")).get(v.key))
         status = str(result.get("status") or out.get("error") or "unknown")
         message = str(result.get("message") or "")
-        v.deployed = "ok" if status.startswith("deployed") else (message or status)[:400]
+        v.deployed = (
+            "ok" if status.startswith("deployed") else (message or status)[:400]
+        )
         v.changed = True
-        return {"view": v.key, "status": status, "deployed_as": self._fqn(v.key), "message": message}
+        return {
+            "view": v.key,
+            "status": status,
+            "deployed_as": self._fqn(v.key),
+            "message": message,
+        }
 
     def _reconcile_action(self, bench: Workbench, view: str) -> dict[str, object]:
         v = bench.view(view)
         if v.deployed != "ok":
-            raise edits.EditError("deploy this view first (action=deploy); reconciliation reads the deployed view")
+            raise edits.EditError(
+                "deploy this view first (action=deploy); reconciliation reads the deployed view"
+            )
         out = self._reconcile(bench, view)
         if out.get("error"):
             return {"view": v.key, "error": out["error"]}
@@ -311,10 +405,16 @@ class UCMVWorkbenchTool(BaseTool):
         try:
             bench = self._workbench()
             if not bench.views:
-                return json.dumps({"error": "no generated metric views found: run the UC Metric View Generator first"})
+                return json.dumps(
+                    {
+                        "error": "no generated metric views found: run the UC Metric View Generator first"
+                    }
+                )
             return json.dumps(self._act(bench, action, kwargs), indent=2, default=str)
         except edits.EditError as e:
             return json.dumps({"error": str(e), "action": action})
-        except Exception as e:  # noqa: BLE001 — a tool returns its error to the agent instead of raising
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 — a tool returns its error to the agent instead of raising
             logger.warning("[UCMVWorkbench] %s failed", action, exc_info=True)
             return json.dumps({"error": f"{action} failed: {e}"})

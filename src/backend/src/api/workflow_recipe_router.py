@@ -105,7 +105,7 @@ async def curate_recipe(
             curated_by=group_context.group_email if group_context else None,
         )
     except ValueError as invalid:
-        raise BadRequestError(str(invalid))
+        raise BadRequestError(str(invalid)) from invalid
 
     if recipe is None:
         raise NotFoundError(f"Workflow recipe {recipe_id} not found")

@@ -189,9 +189,9 @@ async def create_skill(
     try:
         skill = await service.create_skill(body, group_context)
     except parser.SkillValidationError as exc:
-        raise BadRequestError("; ".join(exc.errors))
+        raise BadRequestError("; ".join(exc.errors)) from exc
     except ValueError as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
     return _to_response(skill)
 
 
@@ -213,9 +213,9 @@ async def update_skill(
     try:
         skill = await service.update_skill(skill_id, body, group_context)
     except parser.SkillValidationError as exc:
-        raise BadRequestError("; ".join(exc.errors))
+        raise BadRequestError("; ".join(exc.errors)) from exc
     except ValueError as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
     if not skill:
         raise NotFoundError(f"No skill {skill_id} available here.")
     return _to_response(skill, await _builtin_names_for(service, skill))
@@ -300,11 +300,11 @@ async def upload_skill(
     try:
         skill = await service.import_zip(data, group_context, replace=replace)
     except packaging.SkillPackageError as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
     except parser.SkillValidationError as exc:
-        raise BadRequestError("; ".join(exc.errors))
+        raise BadRequestError("; ".join(exc.errors)) from exc
     except ValueError as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
     return _to_response(skill)
 
 
@@ -334,7 +334,7 @@ async def read_skill_file(
     try:
         wanted = loader.normalise_path(path)
     except loader.SkillFileNotFound as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
 
     for stored in skill.files or []:
         if stored.path == wanted:

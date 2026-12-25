@@ -19,6 +19,7 @@ import json
 import re
 from collections import deque
 from dataclasses import dataclass, field
+
 from src.services.powerbi.scope.parts import JsonObj, PartTree, arr, obj, text_at
 
 _NAVIGATION_TARGET = {
@@ -91,12 +92,16 @@ def load_pages(report: PartTree) -> dict[str, Page]:
             hidden=raw.get("visibility") == "HiddenInViewMode",
             tooltip=raw.get("type") == "Tooltip",
             drillthrough_fields=[_field_name(e) for e in exprs] if drillthrough else [],
-            measure_fields=[_field_name(e) for e in exprs if "Measure" in e]
-            if drillthrough
-            else [],
-            tooltip_fields=[_field_name(e) for e in exprs]
-            if binding.get("type") == "Tooltip"
-            else [],
+            measure_fields=(
+                [_field_name(e) for e in exprs if "Measure" in e]
+                if drillthrough
+                else []
+            ),
+            tooltip_fields=(
+                [_field_name(e) for e in exprs]
+                if binding.get("type") == "Tooltip"
+                else []
+            ),
         )
     return pages
 
@@ -377,11 +382,11 @@ def _field_edges(
                     else "drillthrough"
                 )
                 edges.append((target, f"{kind} from '{origin}' via {field_name}"))
-        for field_name in page.tooltip_fields:
-            if any(_uses_field(v, field_name) for v in tooltip_visuals):
-                edges.append(
-                    (target, f"automatic tooltip on '{origin}' via {field_name}")
-                )
+        edges.extend(
+            ((target, f"automatic tooltip on '{origin}' via {field_name}"))
+            for field_name in page.tooltip_fields
+            if any(_uses_field(v, field_name) for v in tooltip_visuals)
+        )
     return edges
 
 

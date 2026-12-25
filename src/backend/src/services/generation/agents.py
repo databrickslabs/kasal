@@ -273,7 +273,7 @@ class AgentGenerationService:
             return self._process_agent_config(setup, model)
         except Exception as e:
             logger.error(f"Error generating completion: {str(e)}")
-            raise ValueError(f"Failed to generate agent configuration: {str(e)}")
+            raise ValueError(f"Failed to generate agent configuration: {str(e)}") from e
 
     def _process_agent_config(
         self, setup: Dict[str, Any], model: str, tools: Optional[List[str]] = None

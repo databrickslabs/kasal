@@ -40,7 +40,7 @@ class PowerBIConfigRepository(BaseRepository[PowerBIConfig]):
         Returns:
             Active configuration if found, else None
         """
-        query = select(self.model).where(self.model.is_active == True)
+        query = select(self.model).where(self.model.is_active.is_(True))
         if group_id is not None:
             query = query.where(self.model.group_id == group_id)
 
@@ -62,7 +62,7 @@ class PowerBIConfigRepository(BaseRepository[PowerBIConfig]):
         """
         query = (
             update(self.model)
-            .where(self.model.is_active == True)
+            .where(self.model.is_active.is_(True))
             .values(is_active=False, updated_at=datetime.now(timezone.utc))
         )
         if group_id is not None:

@@ -545,12 +545,12 @@ async def _databricks_route(model: str, group_id: str) -> ProviderRoute:
     """``databricks_route``; the unified auth module is required, no fallback."""
     try:
         return await databricks_route(model, group_id)
-    except ImportError:
+    except ImportError as exc:
         # SECURITY: databricks_auth module is required - no fallback allowed
         logger.error("Unified Databricks auth module not available for CrewAI LLM")
         raise ImportError(
             "databricks_auth module is required for Databricks authentication"
-        )
+        ) from exc
 
 
 async def _databricks_llm(

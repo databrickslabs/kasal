@@ -507,7 +507,7 @@ class SavedConverterConfigurationRepository(
 
         Ownership and ``is_public`` within the group are the service's rule.
         """
-        conditions = [self.model.is_template == True]
+        conditions: List[ColumnElement[bool]] = [self.model.is_template.is_(True)]
         if group_ids:
             conditions.append(self.model.group_id.in_(group_ids))
         query = select(self.model).where(self.model.id == config_id, or_(*conditions))
@@ -551,7 +551,7 @@ class SavedConverterConfigurationRepository(
         Returns:
             List of public configurations
         """
-        conditions = [self.model.is_public == True]
+        conditions: List[ColumnElement[bool]] = [self.model.is_public.is_(True)]
         if group_id:
             conditions.append(self.model.group_id == group_id)
 
@@ -572,7 +572,7 @@ class SavedConverterConfigurationRepository(
         """
         query = (
             select(self.model)
-            .where(self.model.is_template == True)
+            .where(self.model.is_template.is_(True))
             .order_by(self.model.name)
         )
         result = await self.session.execute(query)
@@ -607,7 +607,7 @@ class SavedConverterConfigurationRepository(
             conditions.append(
                 or_(
                     self.model.created_by_email == user_email,
-                    self.model.is_public == True,
+                    self.model.is_public.is_(True),
                 )
             )
 
@@ -669,7 +669,7 @@ class SavedConverterConfigurationRepository(
             conditions.append(
                 or_(
                     self.model.created_by_email == user_email,
-                    self.model.is_public == True,
+                    self.model.is_public.is_(True),
                 )
             )
 

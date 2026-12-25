@@ -39,9 +39,11 @@ class BaselineBinding:
 
 def _sources(view: BaselineView) -> list[str]:
     out = [str(view.spec.get("source") or "")]
-    for join in view.spec.get("joins") or []:
-        if isinstance(join, dict):
-            out.append(str(join.get("source") or ""))
+    out.extend(
+        str(join.get("source") or "")
+        for join in view.spec.get("joins") or []
+        if isinstance(join, dict)
+    )
     return [s.replace("`", "").strip() for s in out if s.strip()]
 
 

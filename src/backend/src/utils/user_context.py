@@ -669,12 +669,12 @@ def extract_user_context_from_request(request: Request) -> Dict[str, Any]:
             context["user_agent"] = user_agent
 
         # Extract Databricks-specific headers if present
-        databricks_headers = {}
-        for header_name, header_value in request.headers.items():
-            if header_name.lower().startswith(
-                "x-databricks-"
-            ) or header_name.lower().startswith("x-forwarded-"):
-                databricks_headers[header_name] = header_value
+        databricks_headers = {
+            header_name: header_value
+            for header_name, header_value in request.headers.items()
+            if header_name.lower().startswith("x-databricks-")
+            or header_name.lower().startswith("x-forwarded-")
+        }
 
         if databricks_headers:
             context["databricks_headers"] = databricks_headers

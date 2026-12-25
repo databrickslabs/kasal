@@ -109,11 +109,11 @@ async def create_execution(
                     # Validate that it's a proper UUID
                     config.flow_id = uuid.UUID(config.flow_id)
                     exec_logger.info(f"Converted flow_id to UUID: {config.flow_id}")
-                except ValueError:
+                except ValueError as e:
                     exec_logger.error(f"Invalid flow_id format: {config.flow_id}")
                     raise ValueError(
                         f"Invalid flow_id format: {config.flow_id}. Must be a valid UUID."
-                    )
+                    ) from e
 
             # Only verify flow exists in database if nodes are NOT already provided in config
             # If nodes are provided, it's an unsaved flow being executed from the canvas
@@ -138,7 +138,9 @@ async def create_execution(
                 except HTTPException as he:
                     if he.status_code == 404:
                         exec_logger.error(f"Flow with ID {config.flow_id} not found")
-                        raise ValueError(f"Flow with ID {config.flow_id} not found")
+                        raise ValueError(
+                            f"Flow with ID {config.flow_id} not found"
+                        ) from he
                     raise
             else:
                 exec_logger.info(
@@ -594,8 +596,8 @@ async def resume_execution(
     except ValueError as e:
         message = str(e)
         if "not found" in message:
-            raise NotFoundError(message)
-        raise HTTPException(status_code=409, detail=message)
+            raise NotFoundError(message) from e
+        raise HTTPException(status_code=409, detail=message) from e
 
     return ExecutionCreateResponse(
         execution_id=result["execution_id"],

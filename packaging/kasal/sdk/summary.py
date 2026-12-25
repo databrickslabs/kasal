@@ -382,7 +382,7 @@ def table(outcomes: Sequence[RunOutcome]) -> list[str]:
     return [
         "  ".join(
             cell.ljust(width) if index < len(row) - 1 else cell
-            for index, (cell, width) in enumerate(zip(row, widths))
+            for index, (cell, width) in enumerate(zip(row, widths, strict=False))
         ).rstrip()
         for row in [header, *body]
     ]

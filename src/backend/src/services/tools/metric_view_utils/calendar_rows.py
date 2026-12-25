@@ -331,7 +331,7 @@ def _apply(spec: MetricViewSpec) -> tuple[str, dict[str, str]]:
             name = measure.original_name or measure.measure_name
             return f"[{name}] cannot be limited to the fact rows", {}
         rewritten.append(blank_as_zero_sums(sql, quotients=True))
-    for measure, sql in zip(spec.measures, rewritten):
+    for measure, sql in zip(spec.measures, rewritten, strict=False):
         measure.sql_expr = sql
     for measure in shows_over_no_rows(spec.measures):
         if not measure.stated_difference:

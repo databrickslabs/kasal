@@ -358,29 +358,28 @@ async def get_flow_checkpoints(
     summaries = await checkpoint_service.list_for_flow(
         flow_id=flow_id, group_context=group_context, status_filter=status_filter
     )
-    checkpoint_infos = []
-    for summary in summaries:
-        checkpoint_infos.append(
-            CheckpointInfo(
-                execution_id=summary["execution_id"],
-                job_id=summary["job_id"],
-                flow_uuid=summary.get("flow_uuid"),
-                checkpoint_method=summary.get("checkpoint_method"),
-                checkpoint_status=summary.get("status") or "active",
-                created_at=summary["created_at"],
-                run_name=summary.get("run_name"),
-                crew_checkpoints=[
-                    CrewCheckpointInfo(
-                        crew_name=unit.get("name") or "Unknown Crew",
-                        sequence=int(unit.get("key") or 0),
-                        status="completed",
-                        output_preview=unit.get("output_preview"),
-                        completed_at=_parse_completed_at(unit.get("completed_at")),
-                    )
-                    for unit in summary.get("units", [])
-                ],
-            )
+    checkpoint_infos = [
+        CheckpointInfo(
+            execution_id=summary["execution_id"],
+            job_id=summary["job_id"],
+            flow_uuid=summary.get("flow_uuid"),
+            checkpoint_method=summary.get("checkpoint_method"),
+            checkpoint_status=summary.get("status") or "active",
+            created_at=summary["created_at"],
+            run_name=summary.get("run_name"),
+            crew_checkpoints=[
+                CrewCheckpointInfo(
+                    crew_name=unit.get("name") or "Unknown Crew",
+                    sequence=int(unit.get("key") or 0),
+                    status="completed",
+                    output_preview=unit.get("output_preview"),
+                    completed_at=_parse_completed_at(unit.get("completed_at")),
+                )
+                for unit in summary.get("units", [])
+            ],
         )
+        for summary in summaries
+    ]
 
     return CheckpointListResponse(
         flow_id=str(flow_id), checkpoints=checkpoint_infos, total=len(checkpoint_infos)

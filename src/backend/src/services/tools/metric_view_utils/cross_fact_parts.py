@@ -147,7 +147,7 @@ def _shared_keys(
                 and len(theirs_keys) == len(mine_keys)
                 and _identity(theirs) == identity
             ):
-                pairs.extend(zip(mine_keys, theirs_keys))
+                pairs.extend(zip(mine_keys, theirs_keys, strict=False))
                 break
     unique = list(dict.fromkeys(pairs))
     return tuple(m for m, _ in unique), tuple(o for _, o in unique)
@@ -346,7 +346,7 @@ def _source_builder(
             ]
             keys_sql = ", ".join(
                 f"{_quote(column)} AS {_quote(key)}"
-                for column, key in zip(other.other_keys, key_names)
+                for column, key in zip(other.other_keys, key_names, strict=False)
             )
             group_sql = ", ".join(_quote(column) for column in other.other_keys)
             rows = names.table(other.fact, queries[other.fact])
@@ -355,7 +355,7 @@ def _source_builder(
                 f"\nGROUP BY {group_sql}\n) {alias} ON "
                 + " AND ".join(
                     f"{_SOURCE}.{_quote(m)} = {alias}.{_quote(k)}"
-                    for m, k in zip(other.main_keys, key_names)
+                    for m, k in zip(other.main_keys, key_names, strict=False)
                 )
             )
             partition = ", ".join(f"{_SOURCE}.{_quote(m)}" for m in other.main_keys)

@@ -37,7 +37,6 @@ from dataclasses import dataclass
 from .m_exact_steps import (
     CompileContext,
     NotExact,
-    ParameterValue,
     Relation,
     RowLimit,
     compile_let,
@@ -46,6 +45,7 @@ from .m_exact_steps import (
     row_limit_refusal,
     split_m,
 )
+from .m_exact_types import ParameterValue
 from .m_text_literal import decode_m_text
 from .mquery_let_evaluator import _skip_string
 from .mquery_parser import strip_m_comments
@@ -67,7 +67,8 @@ class CombinedRead:
     ``sql`` is None when a step is not reproduced; ``reason`` then says which.
     ``notes`` are assumptions the SQL makes (a null parameter read as no row limit).
     ``row_limits``: ``(member, limit)`` of each row limit read as all rows; the SQL is then
-    not Power BI's rows (``approximation``), and ``exact_reason`` is why it is not exact."""
+    not Power BI's rows (``approximation``), and ``exact_reason`` is why it is not exact.
+    """
 
     sql: str | None
     reason: str

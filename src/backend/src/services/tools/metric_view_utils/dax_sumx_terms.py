@@ -59,10 +59,14 @@ def _split_signed(body: str) -> list[str]:
 
 def translate_sumx_terms(match: dict, table_key: str) -> tuple[str | None, str]:
     """SQL for a match from :func:`match_sumx_terms`: ``(sql, "")``, or a reason when the
-    iterator is over a table that is not the measure's fact (its columns are not this view's)."""
+    iterator is over a table that is not the measure's fact (its columns are not this view's).
+    """
     if "sql" in match:
         if str(match["table"]).lower() != table_key.lower():
-            return None, f"SUMX over {match['table']}, which is not the fact {table_key}"
+            return (
+                None,
+                f"SUMX over {match['table']}, which is not the fact {table_key}",
+            )
         return match["sql"], ""
     return _terms_sql(match["terms"])
 
@@ -84,10 +88,10 @@ def _terms_sql(terms: list[tuple[str, str]]) -> tuple[str, str]:
     )
 
 
-_ROW_SUMX = re.compile(r"\s*SUMX\s*\(\s*'?(\w+)'?\s*,\s*(.+?)\s*\)\s*", re.IGNORECASE | re.DOTALL)
-_ROW_TOKEN = re.compile(
-    r"\s*(?:(?:'(\w+)'|(\w+))\[(\w+)\]|(\d+(?:\.\d+)?)|([-+*()]))"
+_ROW_SUMX = re.compile(
+    r"\s*SUMX\s*\(\s*'?(\w+)'?\s*,\s*(.+?)\s*\)\s*", re.IGNORECASE | re.DOTALL
 )
+_ROW_TOKEN = re.compile(r"\s*(?:(?:'(\w+)'|(\w+))\[(\w+)\]|(\d+(?:\.\d+)?)|([-+*()]))")
 
 
 def _row_tokens(body: str) -> list[tuple] | None:
@@ -150,7 +154,11 @@ def _row_sql(tokens: list[tuple]) -> tuple[str, str] | None:
     def expr() -> tuple[str, str] | None:
         nonlocal pos
         left = product()
-        while left is not None and pos < len(tokens) and tokens[pos] in (("op", "+"), ("op", "-")):
+        while (
+            left is not None
+            and pos < len(tokens)
+            and tokens[pos] in (("op", "+"), ("op", "-"))
+        ):
             operator = tokens[pos][1]
             pos += 1
             right = product()
@@ -168,7 +176,8 @@ def _row_sql(tokens: list[tuple]) -> tuple[str, str] | None:
 def match_sumx_row(dax: str) -> dict | None:
     """``{"table", "sql"}`` for ``SUMX(T, <row expression>)`` where the row expression is
     ``+ - *`` over T's columns and numbers (``SUMX(Sales, Sales[q] * Sales[p] * (1 - Sales[d]))``):
-    the SUM of the row SQL. The table is checked by the translator (it must be the measure's fact)."""
+    the SUM of the row SQL. The table is checked by the translator (it must be the measure's fact).
+    """
     match = _ROW_SUMX.fullmatch(dax)
     if match is None:
         return None

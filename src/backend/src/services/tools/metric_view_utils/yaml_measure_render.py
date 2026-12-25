@@ -140,8 +140,7 @@ def render_base_measures(
         synonyms = m_override.get("synonyms", [])
         if synonyms:
             lines.append("    synonyms:")
-            for syn in synonyms:
-                lines.append(f"      - {_yaml_val(syn)}")
+            lines.extend(f"      - {_yaml_val(syn)}" for syn in synonyms)
         lines.append("")
 
 
@@ -339,8 +338,7 @@ def render_dax_measures(
         synonyms = m_override.get("synonyms", [])
         if synonyms:
             lines.append("    synonyms:")
-            for syn in synonyms:
-                lines.append(f"      - {_yaml_val(syn)}")
+            lines.extend(f"      - {_yaml_val(syn)}" for syn in synonyms)
         lines.append("")
 
 
@@ -462,8 +460,7 @@ def _review_draft_lines(lines: list[str], m: TranslationResult) -> None:
         return
     sql_lines = yaml_lines(draft["sql"])
     lines.append(f"  #       Draft SQL (not deployed, needs review): {sql_lines[0]}")
-    for sql_line in sql_lines[1:]:
-        lines.append(f"  #         {sql_line}")
+    lines.extend(f"  #         {sql_line}" for sql_line in sql_lines[1:])
     lines.append(
         f"  #       Not placed because: {one_line(str(draft.get('objection') or ''))}"
     )
@@ -522,8 +519,7 @@ def render_untranslatable_comments(lines: list[str], spec: MetricViewSpec) -> No
             dax = (getattr(m, "dax_expression", "") or "").strip()
             if dax:
                 lines.append("  #       DAX:")
-                for dax_line in yaml_lines(dax):
-                    lines.append(f"  #         {dax_line}")
+                lines.extend(f"  #         {dax_line}" for dax_line in yaml_lines(dax))
             _review_draft_lines(lines, m)
             # Best-effort, UNVERIFIED source-view SQL scaffold for the cross-fact /
             # multi-stage cases — a starting point to build a new view + UCMV on it.
@@ -543,5 +539,4 @@ def render_untranslatable_comments(lines: list[str], spec: MetricViewSpec) -> No
                 lines.append(
                     "  #       SOURCE-VIEW DRAFT (build this, then a UCMV on it):"
                 )
-                for _dl in yaml_lines(_draft):
-                    lines.append(f"  #         {_dl}")
+                lines.extend(f"  #         {_dl}" for _dl in yaml_lines(_draft))

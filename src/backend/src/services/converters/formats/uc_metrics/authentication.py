@@ -196,7 +196,7 @@ class DatabricksAuthService:
 
         except requests.exceptions.RequestException as ex:
             self.logger.error(f"Token acquisition failed: {str(ex)}")
-            raise Exception(f"Error retrieving access token: {str(ex)}")
+            raise Exception(f"Error retrieving access token: {str(ex)}") from ex
 
     def validate_token(self, token: Optional[str] = None) -> bool:
         """

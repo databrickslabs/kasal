@@ -220,11 +220,11 @@ def _extract_span_outputs(span: ReadableSpan) -> Dict[str, Any]:
 def _extract_span_attrs(span: ReadableSpan) -> Dict[str, Any]:
     """Extract all kasal.* attributes from a span."""
     attrs = dict(span.attributes) if span.attributes else {}
-    result: Dict[str, Any] = {}
-    for key, val in attrs.items():
-        if key.startswith("kasal.") and val is not None:
-            result[key] = val
-    return result
+    return {
+        key: val
+        for key, val in attrs.items()
+        if key.startswith("kasal.") and val is not None
+    }
 
 
 def _trace_items(
@@ -477,7 +477,7 @@ class KasalMLflowSpanExporter(SpanExporter):
                 )
 
         # Any unmatched start events become instants
-        for pairing_key, (
+        for (
             start_time,
             start_name,
             start_evt,
@@ -485,7 +485,7 @@ class KasalMLflowSpanExporter(SpanExporter):
             start_task,
             start_attrs,
             start_outputs,
-        ) in pending.items():
+        ) in pending.values():
             instants.append(
                 _InstantSpan(
                     name=start_name,

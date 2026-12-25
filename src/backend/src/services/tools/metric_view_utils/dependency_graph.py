@@ -144,7 +144,9 @@ def _find_cycle_group(
             continue
         visited.add(node)
         group.append(node)
-        for dep in adjacency.get(node, []):
-            if dep in cyclic_set and dep not in visited:
-                stack.append(dep)
+        stack.extend(
+            dep
+            for dep in adjacency.get(node, [])
+            if dep in cyclic_set and dep not in visited
+        )
     return group

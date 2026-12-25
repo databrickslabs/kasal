@@ -220,7 +220,7 @@ class CompleteGenerationMixin(CrewGenerationBase):
             except Exception as e:
                 error_msg = f"Error generating crew: {str(e)}"
                 logger.error(error_msg)
-                raise ValueError(error_msg)
+                raise ValueError(error_msg) from e
 
             # Log agent assignments before converting to dictionaries
             logger.info("CREATE CREW: Current agent assignments:")

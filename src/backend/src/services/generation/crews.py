@@ -11,8 +11,9 @@ own module under ``crew_generation/`` and is mixed in below:
 * ``RecipeHooksMixin``            — workflow-recipe reuse, used by the strategies above
 
 What stays HERE is the shared infrastructure every strategy needs: the session and
-repositories, LLM-interaction logging, prompt-template assembly, tool resolution,
-and the crew-config builder.
+repositories, LLM-interaction logging, prompt-template assembly and tool
+resolution. The ChatMode run-config builder is ``crew/run_config.py``;
+``build_crew_config_from_generated`` below is its entry point.
 
 Mixins rather than composition, deliberately: the split is then pure movement —
 every method still reads ``self`` exactly as it did in the single 2,332-line file,
@@ -21,11 +22,12 @@ and no call site changes.
 
 import logging
 import traceback
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from src.core.llm.effort import EffortSettings
 from src.repositories.crew_generator_repository import CrewGeneratorRepository
 from src.repositories.log_repository import LLMLogRepository
+from src.schemas.tool import ToolResponse
 from src.services.catalog.templates import TemplateService
 from src.services.execution.logs.llm_log_service import LLMLogService
 from src.services.generation.crew import (
@@ -34,7 +36,12 @@ from src.services.generation.crew import (
     ConversationGenerationMixin,
     ProgressiveGenerationMixin,
     RecipeHooksMixin,
-    apply_answer_mode,
+)
+from src.services.generation.crew.run_config import (
+    ANSWER_FROM_CONVERSATION_RULE as ANSWER_FROM_CONVERSATION_RULE,
+)
+from src.services.generation.crew.run_config import (
+    build_run_config,
 )
 from src.services.tools.tool_service import ToolService
 from src.utils.user_context import GroupContext
@@ -44,12 +51,85 @@ if TYPE_CHECKING:  # imported for the annotation only, no runtime cost
 
 logger = logging.getLogger(__name__)
 
-#: The brief a restate/reshape turn gets instead of the research grounding.
-#: ``services.memory.text`` strips it from what memory keeps of the task.
-ANSWER_FROM_CONVERSATION_RULE = (
-    "Restate or reshape that answer as asked. Use a tool only for something the "
-    "transcript does not contain; do not research the question again."
-)
+
+def _tool_as_dict(tool_detail: ToolResponse) -> Optional[Dict[str, object]]:
+    """A catalog tool as a detail dict, sure to carry a name and description."""
+    if not tool_detail:
+        return None
+    if hasattr(tool_detail, "model_dump"):
+        tool_dict = tool_detail.model_dump()
+    else:
+        # If it's already a dictionary or has __dict__
+        tool_dict = (
+            tool_detail.__dict__
+            if hasattr(tool_detail, "__dict__")
+            else dict(tool_detail)
+        )
+    if "name" not in tool_dict and hasattr(tool_detail, "title"):
+        tool_dict["name"] = tool_detail.title
+    if "description" not in tool_dict and hasattr(tool_detail, "description"):
+        tool_dict["description"] = tool_detail.description
+    return tool_dict
+
+
+def _placeholder_tool(
+    name: object, description: object, tool_id: object
+) -> Dict[str, object]:
+    return {"name": name, "description": description, "id": tool_id}
+
+
+@dataclass(frozen=True)
+class _ToolCatalog:
+    """The tool service's tools, looked up by title or by id."""
+
+    by_name: Dict[str, ToolResponse]
+    by_id: Dict[str, ToolResponse]
+
+    @classmethod
+    def of(cls, tools: List[ToolResponse]) -> "_ToolCatalog":
+        return cls(
+            by_name={tool.title: tool for tool in tools if hasattr(tool, "title")},
+            by_id={str(tool.id): tool for tool in tools if hasattr(tool, "id")},
+        )
+
+    def detail_for(self, identifier: object) -> Optional[Dict[str, object]]:
+        """The detail dict for one identifier, a placeholder, or None to skip it.
+
+        An identifier is a tool name or id, or a dict with ``name`` and/or ``id``.
+        """
+        if isinstance(identifier, str):
+            return self._detail_for_name_or_id(identifier)
+        if isinstance(identifier, dict):
+            return self._detail_for_mapping(identifier)
+        logger.warning(f"Unknown tool identifier format: {identifier}")
+        return None
+
+    def _detail_for_name_or_id(self, identifier: str) -> Optional[Dict[str, object]]:
+        if identifier in self.by_name:
+            return _tool_as_dict(self.by_name[identifier])
+        if identifier in self.by_id:
+            return _tool_as_dict(self.by_id[identifier])
+        logger.warning(f"Tool not found: {identifier}")
+        # Add a placeholder with just the name
+        return _placeholder_tool(identifier, f"A tool named {identifier}", identifier)
+
+    def _detail_for_mapping(
+        self, identifier: Dict[str, object]
+    ) -> Optional[Dict[str, object]]:
+        name = identifier.get("name")
+        tool_id = identifier.get("id")
+        if name and name in self.by_name:
+            return _tool_as_dict(self.by_name[name])
+        if tool_id and str(tool_id) in self.by_id:
+            return _tool_as_dict(self.by_id[str(tool_id)])
+        if name:
+            # If we have a name but no match, add it as is
+            logger.warning(f"Tool not found by name: {name}")
+            description = identifier.get("description", f"A tool named {name}")
+            # Use ID if available, otherwise use name
+            return _placeholder_tool(name, description, tool_id or name)
+        logger.warning(f"Invalid tool identifier, missing name or id: {identifier}")
+        return None
 
 
 class CrewGenerationService(
@@ -247,97 +327,18 @@ class CrewGenerationService(
         Returns:
             List of dictionaries with complete tool details
         """
-        detailed_tools = []
-
         try:
             # Get all available tools using the provided service
             tools_response = await tool_service.get_all_tools()
             all_tools = tools_response.tools
             logger.info(f"Retrieved {len(all_tools)} tools from tool service")
 
-            # Create lookup maps for faster tool retrieval
-            tools_by_name = {
-                tool.title: tool for tool in all_tools if hasattr(tool, "title")
-            }
-            tools_by_id = {
-                str(tool.id): tool for tool in all_tools if hasattr(tool, "id")
-            }
-
-            # Process each tool identifier
-            for identifier in tool_identifiers:
-                tool_detail = None
-
-                if isinstance(identifier, str):
-                    # Check if it's a name or ID
-                    if identifier in tools_by_name:
-                        tool_detail = tools_by_name[identifier]
-                    elif identifier in tools_by_id:
-                        tool_detail = tools_by_id[identifier]
-                    else:
-                        logger.warning(f"Tool not found: {identifier}")
-                        # Add a placeholder with just the name
-                        detailed_tools.append(
-                            {
-                                "name": identifier,
-                                "description": f"A tool named {identifier}",
-                                "id": identifier,
-                            }
-                        )
-                        continue
-
-                elif isinstance(identifier, dict):
-                    # Extract name or ID from dictionary
-                    name = identifier.get("name")
-                    tool_id = identifier.get("id")
-
-                    if name and name in tools_by_name:
-                        tool_detail = tools_by_name[name]
-                    elif tool_id and str(tool_id) in tools_by_id:
-                        tool_detail = tools_by_id[str(tool_id)]
-                    elif name:
-                        # If we have a name but no match, add it as is
-                        logger.warning(f"Tool not found by name: {name}")
-                        detailed_tools.append(
-                            {
-                                "name": name,
-                                "description": identifier.get(
-                                    "description", f"A tool named {name}"
-                                ),
-                                "id": tool_id
-                                or name,  # Use ID if available, otherwise use name
-                            }
-                        )
-                        continue
-                    else:
-                        logger.warning(
-                            f"Invalid tool identifier, missing name or id: {identifier}"
-                        )
-                        continue
-                else:
-                    logger.warning(f"Unknown tool identifier format: {identifier}")
-                    continue
-
-                # Convert tool to dictionary with all details
-                if tool_detail:
-                    if hasattr(tool_detail, "model_dump"):
-                        tool_dict = tool_detail.model_dump()
-                    else:
-                        # If it's already a dictionary or has __dict__
-                        tool_dict = (
-                            tool_detail.__dict__
-                            if hasattr(tool_detail, "__dict__")
-                            else dict(tool_detail)
-                        )
-
-                    # Ensure we have name and description
-                    if "name" not in tool_dict and hasattr(tool_detail, "title"):
-                        tool_dict["name"] = tool_detail.title
-                    if "description" not in tool_dict and hasattr(
-                        tool_detail, "description"
-                    ):
-                        tool_dict["description"] = tool_detail.description
-
-                    detailed_tools.append(tool_dict)
+            catalog = _ToolCatalog.of(all_tools)
+            detailed_tools = [
+                detail
+                for detail in map(catalog.detail_for, tool_identifiers)
+                if detail is not None
+            ]
 
             logger.info(
                 f"Processed {len(detailed_tools)} tools with detailed information"
@@ -405,266 +406,7 @@ class CrewGenerationService(
         just produced by progressive generation.
 
         Backend mirror of the frontend ``buildCrewConfigFromGenerated`` used by
-        ChatMode: keys agents as ``agent_<id>`` and tasks as ``task_<id>``, injects
-        the selected MCP servers into each agent's and task's ``tool_configs``,
-        grounds task descriptions with the user's request, resolves task→agent and
-        task→task (context) links, and applies the chat memory settings. Used only
-        for ChatMode auto-execute (``request.auto_execute``); the AgentBuilder /
-        crew canvas never calls this — it renders the plan as nodes instead.
+        ChatMode auto-execute only; the AgentBuilder / crew canvas never calls it.
+        The builder lives in ``crew/run_config.py``.
         """
-        mcp_servers = list(request.mcp_servers or [])
-        # Files attached in this chat turn. When present, the knowledge search tool
-        # is scoped to ONLY these files (by basename), so the run grounds on the
-        # just-uploaded document instead of any other file in the group.
-        knowledge_file_paths = list(
-            getattr(request, "knowledge_file_paths", None) or []
-        )
-        # Images attached in this chat turn — stamped on every agent as plain
-        # dicts so the prompt hint can name them (see chat/attachment_hint).
-        raw_images = getattr(request, "image_assets", None)
-        image_assets = [
-            a.model_dump() if hasattr(a, "model_dump") else dict(a)
-            for a in (raw_images if isinstance(raw_images, (list, tuple)) else [])
-        ]
-        # Skills picked in the chat "+" menu — attached to EVERY agent (skills are
-        # agent-level; the kernel builder reads spec["skills"] and injects the
-        # <available_skills> block + load_skill/read_skill_file tools). Mirrors the
-        # MCP/Agent-Bricks injection below: a chat-turn selection, not an LLM choice.
-        requested_skills = list(getattr(request, "skills", None) or [])
-        user_request = request.original_prompt or request.prompt
-
-        # Agent Bricks endpoints picked in the chat "+" menu. This backend builder is
-        # the ONLY config path for ChatMode auto-execute (the Crew canvas / AgentBuilder
-        # build their run config from saved-node tool_configs instead, which already
-        # carry the endpoint — that's why those channels work and chat didn't).
-        # Mirror the MCP injection below: when an endpoint is picked, equip + configure
-        # the AgentBricksTool (catalog seed id 71) on each agent/task; when NONE is
-        # picked, STRIP any AgentBricksTool the generator/LLM equipped on its own, since
-        # an unconfigured AgentBricksTool aborts the task ("endpoint name is not configured").
-        agentbricks_endpoints = list(
-            getattr(request, "agentbricks_endpoints", None) or []
-        )
-        has_agentbricks = bool(agentbricks_endpoints)
-        ABT_ID = "71"  # AgentBricksTool seed id
-
-        def _is_agentbricks_tool(tool: Any) -> bool:
-            return str(tool) == ABT_ID or str(tool) == "AgentBricksTool"
-
-        def _apply_agentbricks_tools(tools: List[Any]) -> List[Any]:
-            # Only operate on real lists — leave any other value (None, or a loose
-            # test mock) untouched, so this never iterates a non-list tools value.
-            if not isinstance(tools, list):
-                return tools
-            if has_agentbricks:
-                if not any(_is_agentbricks_tool(t) for t in tools):
-                    return [*tools, ABT_ID]
-                return tools
-            return [t for t in tools if not _is_agentbricks_tool(t)]
-
-        OPTIONAL_AGENT_FIELDS = (
-            "llm",
-            "function_calling_llm",
-            "max_iter",
-            "max_rpm",
-            "max_execution_time",
-            "memory",
-            "verbose",
-            "allow_delegation",
-            "cache",
-            "system_template",
-            "prompt_template",
-            "response_template",
-            "allow_code_execution",
-            "code_execution_mode",
-            "max_retry_limit",
-            "use_system_prompt",
-            "respect_context_window",
-            # Agent-level skills survive the copy like any other generated field;
-            # a chat-turn pick then UNIONS into them below.
-            "skills",
-        )
-
-        agents_yaml: Dict[str, Dict[str, Any]] = {}
-        agent_id_to_key: Dict[str, str] = {}
-        for agent in agent_results:
-            aid = str(agent.get("id") or "")
-            key = f"agent_{aid}"
-            agent_id_to_key[aid] = key
-            cfg: Dict[str, Any] = {
-                "role": agent.get("role") or "",
-                "goal": agent.get("goal") or "",
-                "backstory": agent.get("backstory") or "",
-                "tools": _apply_agentbricks_tools(agent.get("tools") or []),
-            }
-            for field in OPTIONAL_AGENT_FIELDS:
-                if agent.get(field) is not None:
-                    cfg[field] = agent[field]
-            # Honor the model picker: when an agent carries no explicit model, use
-            # the request's selected model. Without this the chat (light-agent) fast
-            # path — whose default agent has no llm — silently falls back to the
-            # engine default (databricks-llama-4-maverick), which serializes MCP/Genie
-            # tool calls as Pythonic text instead of executing them (no tool runs, no
-            # tool trace). The picker model (e.g. claude-sonnet) tool-calls reliably.
-            if request.model and not cfg.get("llm"):
-                cfg["llm"] = request.model
-            if mcp_servers:
-                cfg.setdefault("tool_configs", {})["MCP_SERVERS"] = {
-                    "servers": mcp_servers
-                }
-            if requested_skills:
-                # Union with any skills the generator already put on the agent
-                # (copied by the field loop above), so a chat-turn pick adds to —
-                # never replaces — a generated agent's skills.
-                merged = [*(cfg.get("skills") or []), *requested_skills]
-                cfg["skills"] = list(dict.fromkeys(merged))
-            if knowledge_file_paths:
-                cfg.setdefault("tool_configs", {})["DatabricksKnowledgeSearchTool"] = {
-                    "file_paths": knowledge_file_paths
-                }
-            if image_assets:
-                cfg["image_assets"] = list(image_assets)
-            if has_agentbricks:
-                cfg.setdefault("tool_configs", {})["AgentBricksTool"] = {
-                    "endpointName": agentbricks_endpoints
-                }
-            # "No memory" mode: force every agent to be created without memory so
-            # the backend disables crew memory entirely (nothing recalled/persisted).
-            if request.disable_memory:
-                cfg["memory"] = False
-            agents_yaml[key] = cfg
-
-        tasks_yaml: Dict[str, Dict[str, Any]] = {}
-        # The generated task, keyed the same way as its entry, so the answer-mode
-        # pass below can recover fields this builder does not copy across — the
-        # per-task ``llm_guardrail`` above all.
-        generated_by_key: Dict[str, Dict[str, Any]] = {}
-        for task in clean_tasks:
-            tid = str(task.get("id") or "")
-            key = f"task_{tid}"
-            generated_by_key[key] = task
-            agent_id = str(task.get("agent_id") or task.get("agent") or "")
-            agent_key = agent_id_to_key.get(agent_id)
-            context: List[str] = []
-            for dep in task.get("context") or []:
-                if isinstance(dep, str):
-                    context.append(f"task_{dep}")
-                elif isinstance(dep, dict) and dep.get("id"):
-                    context.append(f"task_{dep['id']}")
-            # Generated task descriptions are often generic mission statements;
-            # ground the run with the chat prompt + attached MCP sources so the
-            # crew has a concrete question and actually queries its tools.
-            base_desc = str(task.get("description") or "")
-            grounding: List[str] = []
-            # A turn the dispatcher judged a restatement of the answer on screen
-            # gets a different brief: the transcript is the source, tools are for
-            # gaps only. With "this run exists to answer it: gather …" plus
-            # "query the MCP sources", the agent researched a report it could
-            # already see in full.
-            answer_here = bool(getattr(request, "answer_from_conversation", False))
-            if user_request and answer_here:
-                grounding.append(
-                    "ANSWER FROM THE CONVERSATION — the transcript above already "
-                    f"holds what this turn needs:\n{user_request}"
-                )
-                grounding.append(ANSWER_FROM_CONVERSATION_RULE)
-            elif user_request:
-                grounding.append(
-                    f"USER REQUEST — this run exists to answer it:\n{user_request}"
-                )
-            if mcp_servers and not answer_here:
-                grounding.append(
-                    f"MCP data sources attached — query them for data questions: {', '.join(mcp_servers)}"
-                )
-            if has_agentbricks:
-                grounding.append(
-                    "An Agent Bricks agent is assigned to this task — use the AgentBricksTool to "
-                    "delegate the request to it and base your answer on its response: "
-                    f"{', '.join(agentbricks_endpoints)}"
-                )
-            description = (
-                f"{base_desc}\n\n" + "\n\n".join(grounding) if grounding else base_desc
-            )
-            entry: Dict[str, Any] = {
-                "id": tid,
-                "description": description,
-                "expected_output": task.get("expected_output") or "",
-                "tools": _apply_agentbricks_tools(task.get("tools") or []),
-                "context": context,
-                "agent": agent_key,
-                "async_execution": bool(task.get("async_execution")),
-                "output_file": task.get("output_file") or f"output/{tid}.md",
-            }
-            if mcp_servers:
-                entry.setdefault("tool_configs", {})["MCP_SERVERS"] = {
-                    "servers": mcp_servers
-                }
-            if knowledge_file_paths:
-                entry.setdefault("tool_configs", {})[
-                    "DatabricksKnowledgeSearchTool"
-                ] = {"file_paths": knowledge_file_paths}
-            if image_assets:
-                entry["image_assets"] = list(image_assets)
-            if has_agentbricks:
-                entry.setdefault("tool_configs", {})["AgentBricksTool"] = {
-                    "endpointName": agentbricks_endpoints
-                }
-            tasks_yaml[key] = entry
-
-        # ── ChatMode answer mode → reasoning budget / execution_type ──────────
-        # The mode now selects the MODEL's native reasoning budget (thinking effort)
-        # rather than a prompted planner — the engine has no planner/replan loop, so
-        # the old `planning` / `planning_llm` flags were a silent no-op and are gone.
-        # chat     = single light agent (Agent.kickoff_async), no crew, no extra thinking
-        # research = crew with a medium reasoning budget
-        # deep     = crew with a high reasoning budget
-        # The effort rides in inputs.reasoning_config and is applied per agent to the
-        # agent's own LLM by the shared agent builder, capability-gated per model
-        # (unsupported models drop it silently — see utils/model_config).
-        _mode = getattr(request, "chat_mode_type", "chat") or "chat"
-        _reasoning_effort = {"research": "medium", "deep": "high"}.get(_mode)
-        _reasoning = _reasoning_effort is not None
-        _execution_effort = getattr(request, "execution_effort", None)
-        _execution_type = "agent" if _mode == "chat" else "crew"
-
-        # Everything else the mode implies — the per-task guardrail that was
-        # generated and then dropped, execution caps, degrade-vs-abort, and (in
-        # deep) the JSON envelope and its gate. Reasoning effort alone was the
-        # ENTIRE difference between research and deep, and on a model without a
-        # native reasoning budget that was no difference at all.
-        apply_answer_mode(_mode, agents_yaml, tasks_yaml, generated_by_key)
-
-        return {
-            "agents_yaml": agents_yaml,
-            "tasks_yaml": tasks_yaml,
-            # reasoning_config rides in inputs — prepare_and_run_crew reads it from
-            # inputs_with_run_name.get("reasoning_config"), not a top-level key.
-            "inputs": (
-                {"reasoning_config": {"reasoning_effort": _reasoning_effort}}
-                if _reasoning_effort
-                else {}
-            )
-            | (
-                {"execution_effort": _execution_effort.model_dump(exclude_none=True)}
-                if isinstance(_execution_effort, EffortSettings)
-                else {}
-            )
-            | (
-                {"chat_user_message_id": request.user_message_id}
-                if getattr(request, "user_message_id", None)
-                else {}
-            ),
-            "reasoning": _reasoning,
-            "model": request.model or None,
-            "execution_type": _execution_type,
-            # Read by the crew-config builder to resolve the run-level wall
-            # clock from the same budget profile the agent caps came from.
-            "chat_mode_type": _mode,
-            # NOTE: inert — accepted on ExecutionConfig, plumbed through four
-            # call sites, read as a condition nowhere. Kept because it is a
-            # public API field; retiring it is a breaking change of its own and
-            # does not belong in this one. Do not mistake it for the real
-            # schema work above (output_schema / gate).
-            "schema_detection_enabled": True,
-            "session_id": request.session_id,
-            "memory_workspace_scope": request.memory_workspace_scope,
-        }
+        return build_run_config(request, agent_results, clean_tasks)

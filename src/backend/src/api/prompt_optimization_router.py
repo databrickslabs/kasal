@@ -85,7 +85,7 @@ async def start_optimization(
     try:
         result = await service.start_optimization(request, group_context)
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
     return PromptOptimizationStartResponse(**result)
 
 
@@ -108,7 +108,7 @@ async def start_crew_optimization(
     try:
         result = await service.start_crew_optimization(request, group_context)
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
     return PromptOptimizationStartResponse(**result)
 
 
@@ -149,8 +149,8 @@ async def add_eval_feedback(
     if value is not None:
         try:
             value = float(value)
-        except (TypeError, ValueError):
-            raise BadRequestError("Feedback 'value' must be a number 0-10")
+        except (TypeError, ValueError) as e:
+            raise BadRequestError("Feedback 'value' must be a number 0-10") from e
     try:
         ok = await service.add_eval_feedback(
             trace_id,
@@ -161,7 +161,7 @@ async def add_eval_feedback(
             judge=(str(body.get("judge") or "").strip() or None),
         )
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
     return {"ok": ok}
 
 
@@ -174,7 +174,7 @@ async def list_judges(
     try:
         return {"judges": await service.list_judges(group_context)}
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
 
 
 @router.get("/judges/registry", response_model=None)
@@ -220,7 +220,7 @@ async def create_judge(
             group_context=group_context,
         )
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
     return result
 
 
@@ -237,7 +237,7 @@ async def assign_judge(
     try:
         return await service.assign_judge(name, crew_id, group_context)
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
 
 
 @router.post("/judges/{name}/align", response_model=None)
@@ -255,7 +255,7 @@ async def align_judge(
     try:
         return await service.align_judge(name, crew_id, group_context)
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
 
 
 @router.put("/judges/{name}", response_model=None)
@@ -277,7 +277,7 @@ async def update_judge(
             group_context=group_context,
         )
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
 
 
 @router.delete("/judges/{name}", response_model=None)
@@ -289,7 +289,7 @@ async def delete_judge(
     try:
         ok = await service.delete_judge(name, group_context)
     except ValueError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
     return {"ok": ok}
 
 
@@ -334,7 +334,7 @@ async def cancel_run(
     try:
         return await service.cancel_run(run_id, group_context)
     except ValueError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
 
 
 @router.delete("/runs/{run_id}", response_model=None)
@@ -367,7 +367,7 @@ async def apply_run(
     try:
         result = await service.apply_run(run_id, group_context)
     except ValueError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     return PromptOptimizationApplyResponse(**result)
 
 
@@ -389,5 +389,5 @@ async def revert_run(
     try:
         result = await service.revert_run(run_id, group_context)
     except ValueError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     return PromptOptimizationRevertResponse(**result)

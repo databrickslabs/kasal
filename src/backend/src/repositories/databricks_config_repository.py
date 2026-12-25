@@ -40,7 +40,7 @@ class DatabricksConfigRepository(BaseRepository[DatabricksConfig]):
         Returns:
             Active configuration if found, else None
         """
-        query = select(self.model).where(self.model.is_active == True)
+        query = select(self.model).where(self.model.is_active.is_(True))
         query = query.where(self.model.group_id == group_id)
 
         # Order by updated_at descending to get the most recent one
@@ -61,7 +61,7 @@ class DatabricksConfigRepository(BaseRepository[DatabricksConfig]):
         """
         query = (
             update(self.model)
-            .where(self.model.is_active == True)
+            .where(self.model.is_active.is_(True))
             .values(is_active=False, updated_at=datetime.now(timezone.utc))
         )
         query = query.where(self.model.group_id == group_id)

@@ -86,14 +86,14 @@ def build_table_structure(
 
     # ── Step 2: Auto-generate dimensions from GROUP BY + calculated columns
     dimensions: list[dict] = []
-    for col in table_info.group_by_columns:
-        dimensions.append(
-            {
-                "name": col,
-                "expr": f"source.{col}",
-                "comment": col_to_readable(col),
-            }
-        )
+    dimensions.extend(
+        {
+            "name": col,
+            "expr": f"source.{col}",
+            "comment": col_to_readable(col),
+        }
+        for col in table_info.group_by_columns
+    )
     for calc in table_info.calculated_columns:
         expr = calc["expr"]
         for gb_col in table_info.group_by_columns:

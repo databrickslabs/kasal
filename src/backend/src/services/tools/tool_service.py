@@ -354,7 +354,7 @@ class ToolService:
             return ToolResponse.model_validate(tool)
         except Exception as e:
             logger.error(f"Failed to create tool: {str(e)}")
-            raise KasalError(detail=f"Failed to create tool: {str(e)}")
+            raise KasalError(detail=f"Failed to create tool: {str(e)}") from e
 
     async def create_tool_with_group(
         self, tool_data: ToolCreate, group_context: GroupContext
@@ -386,7 +386,7 @@ class ToolService:
             return ToolResponse.model_validate(tool)
         except Exception as e:
             logger.error(f"Failed to create tool: {str(e)}")
-            raise KasalError(detail=f"Failed to create tool: {str(e)}")
+            raise KasalError(detail=f"Failed to create tool: {str(e)}") from e
 
     async def set_global_availability(
         self, tool_id: int, enabled: bool, group_context: GroupContext
@@ -449,7 +449,7 @@ class ToolService:
             return ToolResponse.model_validate(updated_tool)
         except Exception as e:
             logger.error(f"Failed to update tool: {str(e)}")
-            raise KasalError(detail=f"Failed to update tool: {str(e)}")
+            raise KasalError(detail=f"Failed to update tool: {str(e)}") from e
 
     async def delete_tool_with_group_check(
         self, tool_id: int, group_context: GroupContext
@@ -492,7 +492,7 @@ class ToolService:
             return True
         except Exception as e:
             logger.error(f"Failed to delete tool: {str(e)}")
-            raise KasalError(detail=f"Failed to delete tool: {str(e)}")
+            raise KasalError(detail=f"Failed to delete tool: {str(e)}") from e
 
     async def _toggle_default_tool_for_group(
         self,
@@ -603,7 +603,7 @@ class ToolService:
             raise
         except Exception as e:
             logger.error(f"Failed to toggle tool: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle tool: {str(e)}")
+            raise KasalError(detail=f"Failed to toggle tool: {str(e)}") from e
 
     # Removed enable_all_tools and disable_all_tools methods for security reasons
     # Individual tool enabling now requires security disclaimer confirmation

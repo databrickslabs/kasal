@@ -254,12 +254,12 @@ def build_distillation_prompt(
             lines.append(f"- source: {d['source_from']!r} -> {d['source_to']!r}")
         if _norm(d["filter_from"]) != _norm(d["filter_to"]):
             lines.append(f"- filter: {d['filter_from']!r} -> {d['filter_to']!r}")
-        for c in d["changed_measures"]:
-            lines.append(
-                f"- measure `{c['name']}` changed:\n"
-                f"    ours:      {c['from_expr']}\n"
-                f"    corrected: {c['to_expr']}"
-            )
+        lines.extend(
+            f"- measure `{c['name']}` changed:\n"
+            f"    ours:      {c['from_expr']}\n"
+            f"    corrected: {c['to_expr']}"
+            for c in d["changed_measures"]
+        )
         if d["added_measures"]:
             lines.append(
                 "- customer ADDED measures: "

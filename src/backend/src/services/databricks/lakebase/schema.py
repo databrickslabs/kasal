@@ -624,7 +624,7 @@ class LakebaseSchemaService(BaseService):
                 f"Creating {total_tables} tables in {len(waves)} dependency waves"
             )
 
-            for wave_idx, wave_table_names in enumerate(waves):
+            for wave_table_names in waves:
                 normal = [n for n in wave_table_names if n not in tables_to_skip]
                 special = [n for n in wave_table_names if n in tables_to_skip]
 

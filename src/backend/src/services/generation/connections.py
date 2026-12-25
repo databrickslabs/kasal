@@ -268,7 +268,7 @@ class ConnectionService:
                     error_message=error_msg,
                 )
 
-                raise ValueError(f"Failed to generate connections: {str(e)}")
+                raise ValueError(f"Failed to generate connections: {str(e)}") from e
 
             # Parse and process the response
             try:
@@ -309,7 +309,7 @@ class ConnectionService:
                     error_message=error_msg,
                 )
 
-                raise ValueError(error_msg)
+                raise ValueError(error_msg) from e
 
         except Exception as e:
             logger.error(f"Error generating connections: {str(e)}")

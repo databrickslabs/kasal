@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from .data_classes import MetricViewSpec
 from . import approximations, static_rank_report, what_if_report
+from .data_classes import MetricViewSpec
 from .replacing_filters import ReplacingFilter, replacing_filter_section
 
 # Class-based fallback proposals, used only when the LLM gave no actionable
@@ -202,8 +202,7 @@ def _skipped_table_lines(stats: dict[str, dict]) -> list[str]:
                 mq = (s.get("original_mquery") or "").strip()
                 if mq:
                     lines.append("  ```m")
-                    for ml in mq.split("\n"):
-                        lines.append(f"  {ml}")
+                    lines.extend(f"  {ml}" for ml in mq.split("\n"))
                     lines.append("  ```")
             lines.append("")
     return lines
@@ -361,11 +360,11 @@ def _limitation_lines(lim: dict) -> list[str]:
         lines.append("")
         lines.append("| From Table | From Column | To Table | To Column |")
         lines.append("|-----------|-------------|----------|----------|")
-        for rel in lim["m2n_relationships"]:
-            lines.append(
-                f"| {rel['from_table']} | {rel['from_column']} "
-                f"| {rel['to_table']} | {rel['to_column']} |"
-            )
+        lines.extend(
+            f"| {rel['from_table']} | {rel['from_column']} "
+            f"| {rel['to_table']} | {rel['to_column']} |"
+            for rel in lim["m2n_relationships"]
+        )
         lines.append("")
 
     # ── Incremental Refresh Policies ─────────────────────────────────────
@@ -378,8 +377,7 @@ def _limitation_lines(lim: dict) -> list[str]:
             "Consider adding a date filter to the UC Metric View for performance."
         )
         lines.append("")
-        for rp in lim["refresh_policies"]:
-            lines.append(f"- **{rp['table_name']}**")
+        lines.extend(f"- **{rp['table_name']}**" for rp in lim["refresh_policies"])
         lines.append("")
 
     # ── Summarization Override Warnings ───────────────────────────────────
@@ -394,8 +392,10 @@ def _limitation_lines(lim: dict) -> list[str]:
         lines.append("")
         lines.append("| Table | Column |")
         lines.append("|-------|--------|")
-        for sw in lim["summarization_warnings"]:
-            lines.append(f"| {sw['table_name']} | {sw['column_name']} |")
+        lines.extend(
+            f"| {sw['table_name']} | {sw['column_name']} |"
+            for sw in lim["summarization_warnings"]
+        )
         lines.append("")
 
     # ── Row-Level Security Warning ────────────────────────────────────────
@@ -408,8 +408,7 @@ def _limitation_lines(lim: dict) -> list[str]:
         )
         lines.append("Configure Databricks row filters separately.")
         lines.append("")
-        for t in sorted(lim["rls_tables"]):
-            lines.append(f"- {t}")
+        lines.extend(f"- {t}" for t in sorted(lim["rls_tables"]))
         lines.append("")
 
     # ── Aggregation Table Warnings ─────────────────────────────────────────
@@ -422,8 +421,9 @@ def _limitation_lines(lim: dict) -> list[str]:
         )
         lines.append("Verify the source grain matches your metric view expectations.")
         lines.append("")
-        for w in lim["aggregation_warnings"]:
-            lines.append(f"- **{w['table']}**: {w['warning']}")
+        lines.extend(
+            f"- **{w['table']}**: {w['warning']}" for w in lim["aggregation_warnings"]
+        )
         lines.append("")
 
     # ── Perspectives (Agent 9) ────────────────────────────────────────────

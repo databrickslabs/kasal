@@ -156,7 +156,7 @@ class ModelConfigRepository(BaseRepository[ModelConfig]):
             # Use SQLAlchemy update with proper boolean values
             stmt = (
                 update(self.model)
-                .where(self.model.enabled == False)
+                .where(self.model.enabled.is_(False))
                 .values(enabled=True)
             )
             await self.session.execute(stmt)
@@ -186,7 +186,7 @@ class ModelConfigRepository(BaseRepository[ModelConfig]):
             # Use SQLAlchemy update with proper boolean values
             stmt = (
                 update(self.model)
-                .where(self.model.enabled == True)
+                .where(self.model.enabled.is_(True))
                 .values(enabled=False)
             )
             await self.session.execute(stmt)

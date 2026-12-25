@@ -178,9 +178,7 @@ async def list_groups(
     groups_with_counts = await service.list_groups(skip=skip, limit=limit)
 
     # Convert to response objects
-    response_groups = []
-    for group_data in groups_with_counts:
-        response_groups.append(GroupResponse(**group_data))
+    response_groups = [GroupResponse(**group_data) for group_data in groups_with_counts]
 
     return response_groups
 
@@ -388,9 +386,10 @@ async def list_group_users(
     )
 
     # Construct responses
-    responses = []
-    for group_user_data in group_users_with_details:
-        responses.append(GroupUserResponse(**group_user_data))
+    responses = [
+        GroupUserResponse(**group_user_data)
+        for group_user_data in group_users_with_details
+    ]
 
     return responses
 

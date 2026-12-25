@@ -30,9 +30,13 @@ from src.services.powerbi.scope.report_links import related_reports, report_link
 from src.services.powerbi.scope.tmdl_model import Model, source_class
 
 
-def inventory(model: Model, seeds: Seeds, closure: Closure, rows: list[dict]) -> list[dict[str, object]]:
+def inventory(
+    model: Model, seeds: Seeds, closure: Closure, rows: list[dict]
+) -> list[dict[str, object]]:
     """One row per table: what it is, where its data comes from, and how the report uses it."""
-    decisions = {r["pbi_table"]: r["decision"] for r in rows if r["object_type"] == "table"}
+    decisions = {
+        r["pbi_table"]: r["decision"] for r in rows if r["object_type"] == "table"
+    }
     drawn = Counter(k[1] for k in seeds.drawn if k[0] == "c")
     filtered = Counter(k[1] for k in seeds.filters if k[0] == "c")
     out: list[dict[str, object]] = []

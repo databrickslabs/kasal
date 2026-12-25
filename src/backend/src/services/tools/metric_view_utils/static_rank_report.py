@@ -27,15 +27,17 @@ def static_rank_lines(limitations: Mapping[str, object]) -> list[str]:
         "| View | Rank attribute | Dimension | Ranked measure | Order | Ties | Member dimension | Measures that read it |"
     )
     lines.append("|---|---|---|---|---|---|---|---|")
-    for row in rows:
-        if isinstance(row, Mapping):
-            lines.append(_row(row))
+    lines.extend(_row(row) for row in rows if isinstance(row, Mapping))
     return lines
 
 
 def _row(row: Mapping[str, object]) -> str:
     readers = row.get("measures")
-    names = ", ".join(str(n) for n in readers) if isinstance(readers, list) and readers else "none"
+    names = (
+        ", ".join(str(n) for n in readers)
+        if isinstance(readers, list) and readers
+        else "none"
+    )
     return (
         f"| {row.get('view')} | `{row.get('attribute')}` | {row.get('dimension')} | "
         f"{row.get('measure')} | {row.get('order')} | {row.get('ties')} | "

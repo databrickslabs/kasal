@@ -38,11 +38,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .data_classes import TableInfo
-from .measure_owners import (  # noqa: F401 - re-exported: the allocator's owner names
-    _DIM,
-    _FACT,
-    _IGNORED,
-    _UNKNOWN,
+from .measure_owners import (
     _Owners,
     _referenced,
     sole_qualified_fact,

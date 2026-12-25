@@ -9,13 +9,15 @@ import pytest
 from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
 from src.services.tools.metric_view_utils.dax_llm_fallback import (
-    _build_batch_user_prompt,
     _build_user_prompt,
     _content_hash,
     _parse_response,
     _validate_sql,
     translate_batch_with_llm,
     translate_with_llm,
+)
+from src.services.tools.metric_view_utils.dax_llm_prompt_builders import (
+    _build_batch_user_prompt,
 )
 
 
@@ -678,7 +680,7 @@ class TestTimeIntelligenceRule:
         assert "TIME-INTELLIGENCE" in m._OUTPUT_CONTRACT
 
     def test_directive_enabled_tells_model_to_translate(self):
-        from src.services.tools.metric_view_utils.dax_llm_fallback import (
+        from src.services.tools.metric_view_utils.dax_llm_prompt_builders import (
             _time_intel_directive,
         )
 
@@ -688,7 +690,7 @@ class TestTimeIntelligenceRule:
         assert "SAMEPERIODLASTYEAR" in d
 
     def test_directive_disabled_tells_model_to_decline(self):
-        from src.services.tools.metric_view_utils.dax_llm_fallback import (
+        from src.services.tools.metric_view_utils.dax_llm_prompt_builders import (
             _time_intel_directive,
         )
 

@@ -357,7 +357,7 @@ def _layout(b: _Builder) -> Layout:
     for j in b.joins:
         order += [k for k in j.keys if k not in order]
         for fact, own_keys in j.own_keys.items():
-            for out, col in zip(j.keys, own_keys):
+            for out, col in zip(j.keys, own_keys, strict=False):
                 columns[fact][out] = b.known[fact].get(col.lower(), col)
         for fact, parent in j.via.items():
             for out in j.keys:

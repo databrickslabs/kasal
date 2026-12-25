@@ -57,9 +57,11 @@ def statement_table(payload: dict[str, object]) -> ResultTable:
     data = body.get("data_array") if isinstance(body, dict) else None
     raw_rows = data if isinstance(data, list) else []
     rows: list[tuple[str | None, ...]] = []
-    for raw in raw_rows[:MAX_ROWS]:
-        if isinstance(raw, list):
-            rows.append(tuple(None if cell is None else str(cell) for cell in raw))
+    rows.extend(
+        tuple(None if cell is None else str(cell) for cell in raw)
+        for raw in raw_rows[:MAX_ROWS]
+        if isinstance(raw, list)
+    )
     return ResultTable(
         columns=tuple(names),
         types=tuple(types),
@@ -101,8 +103,10 @@ def markdown(table: ResultTable) -> str:
         "| " + " | ".join(table.columns) + " |",
         "|" + " --- |" * len(table.columns),
     ]
-    for row in table.rows:
-        lines.append("| " + " | ".join("" if c is None else c for c in row) + " |")
+    lines.extend(
+        "| " + " | ".join("" if c is None else c for c in row) + " |"
+        for row in table.rows
+    )
     if table.truncated:
         lines.append(f"(more than {MAX_ROWS} rows; the rest not shown)")
     return "\n".join(lines)

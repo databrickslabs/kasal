@@ -56,7 +56,7 @@ class KasalCallback(ABC):
                     task_key=self.task_key,
                     error=str(e),
                     metadata=self.metadata,
-                )
+                ) from e
 
     @abstractmethod
     async def execute(self, output: Any) -> Any:

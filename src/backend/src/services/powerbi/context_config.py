@@ -90,7 +90,9 @@ class PowerBIContextConfigService:
             raise
         except Exception as e:
             logger.error(f"Error creating business mapping: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to create business mapping: {str(e)}")
+            raise KasalError(
+                detail=f"Failed to create business mapping: {str(e)}"
+            ) from e
 
     async def update_business_mapping(
         self, mapping_id: int, mapping_data: PowerBIBusinessMappingUpdate
@@ -128,7 +130,9 @@ class PowerBIContextConfigService:
             raise
         except Exception as e:
             logger.error(f"Error updating business mapping: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to update business mapping: {str(e)}")
+            raise KasalError(
+                detail=f"Failed to update business mapping: {str(e)}"
+            ) from e
 
     async def delete_business_mapping(self, mapping_id: int) -> bool:
         """
@@ -161,7 +165,9 @@ class PowerBIContextConfigService:
             raise
         except Exception as e:
             logger.error(f"Error deleting business mapping: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to delete business mapping: {str(e)}")
+            raise KasalError(
+                detail=f"Failed to delete business mapping: {str(e)}"
+            ) from e
 
     async def get_business_mappings(
         self, semantic_model_id: str
@@ -185,7 +191,7 @@ class PowerBIContextConfigService:
             logger.error(f"Error retrieving business mappings: {e}", exc_info=True)
             raise KasalError(
                 detail=f"Failed to retrieve business mappings: {str(e)}",
-            )
+            ) from e
 
     # ===== Field Synonyms Operations =====
 
@@ -238,7 +244,7 @@ class PowerBIContextConfigService:
             raise
         except Exception as e:
             logger.error(f"Error creating field synonym: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to create field synonym: {str(e)}")
+            raise KasalError(detail=f"Failed to create field synonym: {str(e)}") from e
 
     async def update_field_synonym(
         self, synonym_id: int, synonym_data: PowerBIFieldSynonymUpdate
@@ -276,7 +282,7 @@ class PowerBIContextConfigService:
             raise
         except Exception as e:
             logger.error(f"Error updating field synonym: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to update field synonym: {str(e)}")
+            raise KasalError(detail=f"Failed to update field synonym: {str(e)}") from e
 
     async def delete_field_synonym(self, synonym_id: int) -> bool:
         """
@@ -309,7 +315,7 @@ class PowerBIContextConfigService:
             raise
         except Exception as e:
             logger.error(f"Error deleting field synonym: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to delete field synonym: {str(e)}")
+            raise KasalError(detail=f"Failed to delete field synonym: {str(e)}") from e
 
     async def get_field_synonyms(
         self, semantic_model_id: str
@@ -331,7 +337,9 @@ class PowerBIContextConfigService:
 
         except Exception as e:
             logger.error(f"Error retrieving field synonyms: {e}", exc_info=True)
-            raise KasalError(detail=f"Failed to retrieve field synonyms: {str(e)}")
+            raise KasalError(
+                detail=f"Failed to retrieve field synonyms: {str(e)}"
+            ) from e
 
     # ===== Bulk Operations =====
 
@@ -359,7 +367,7 @@ class PowerBIContextConfigService:
             logger.error(f"Error retrieving context configuration: {e}", exc_info=True)
             raise KasalError(
                 detail=f"Failed to retrieve context configuration: {str(e)}",
-            )
+            ) from e
 
     async def get_context_config_dict(
         self, semantic_model_id: str
@@ -392,4 +400,4 @@ class PowerBIContextConfigService:
             )
             raise KasalError(
                 detail=f"Failed to retrieve context configuration: {str(e)}",
-            )
+            ) from e

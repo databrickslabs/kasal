@@ -134,7 +134,7 @@ def group_differences(
             entry["uc_rows"] = int(right[0])
         sums = [
             name
-            for name, a, b in zip(sum_names, left[1:], right[1:])
+            for name, a, b in zip(sum_names, left[1:], right[1:], strict=False)
             if not _close(a, b)
         ]
         if sums:

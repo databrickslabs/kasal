@@ -76,7 +76,7 @@ async def convert_measure(
         return result
     except ValueError as e:
         logger.error(f"Validation error during conversion: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.exception("Error during measure conversion")
         raise HTTPException(status_code=500, detail="Conversion failed") from e
@@ -134,7 +134,7 @@ async def batch_convert_measures(
         return results
     except ValueError as e:
         logger.error(f"Validation error during batch conversion: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.exception("Error during batch conversion")
         raise HTTPException(status_code=500, detail="Batch conversion failed") from e

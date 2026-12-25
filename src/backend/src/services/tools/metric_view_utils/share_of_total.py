@@ -51,7 +51,10 @@ def _base_measure(spec: MetricViewSpec, name: str) -> TranslationResult | None:
     snake = to_snake_case(name)
     for measure in spec.measures:
         # A base measure (a column the view sums) is named by its column, not its DAX name.
-        if measure.measure_name != snake and (measure.original_name or "").strip().lower() != name.strip().lower():
+        if (
+            measure.measure_name != snake
+            and (measure.original_name or "").strip().lower() != name.strip().lower()
+        ):
             continue
         if measure.window_spec or measure.removed_context or measure.helper_of:
             return None
@@ -63,7 +66,8 @@ def _base_measure(spec: MetricViewSpec, name: str) -> TranslationResult | None:
 
 def _windows(spec: MetricViewSpec, removed: list[dict]) -> list[dict] | None:
     """The ``range: all`` windows of the removed targets, None when one cannot be placed or the
-    view has no dimension the removal changes (then the ratio is 1 and is not a share)."""
+    view has no dimension the removal changes (then the ratio is 1 and is not a share).
+    """
     windows: list[dict] = []
     for target in removed:
         found = cr.dimensions_for(spec, target)

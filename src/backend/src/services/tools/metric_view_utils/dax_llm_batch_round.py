@@ -297,11 +297,11 @@ class BatchRound:
                     missing,
                     (notes or {}).get(m.original_name, ""),
                 )
-                for m, store in zip(measures, stores)
+                for m, store in zip(measures, stores, strict=False)
             )
         )
         out = []
-        for m, before, store in zip(measures, befores, stores):
+        for m, before, store in zip(measures, befores, stores, strict=False):
             answer = store.get(self._cache_key(m))
             if answer is not None and not notes:
                 self._remember(self._cache_key(m), answer)

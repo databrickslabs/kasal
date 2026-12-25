@@ -12,9 +12,11 @@ import pytest
 from src.services.tools.metric_view_utils import dax_llm_endpoint
 from src.services.tools.metric_view_utils.data_classes import TranslationResult
 from src.services.tools.metric_view_utils.dax_llm_fallback import (
-    _build_batch_user_prompt,
     translate_batch_with_llm,
     translate_with_llm,
+)
+from src.services.tools.metric_view_utils.dax_llm_prompt_builders import (
+    _build_batch_user_prompt,
 )
 from src.services.tools.metric_view_utils.sql_measure_sanitizer import (
     not_emitted_reason,

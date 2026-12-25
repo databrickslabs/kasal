@@ -390,7 +390,9 @@ class ModelConfigService:
 
         except Exception as e:
             logger.error(f"Error getting model configuration: {str(e)}")
-            raise KasalError(detail=f"Failed to get model configuration: {str(e)}")
+            raise KasalError(
+                detail=f"Failed to get model configuration: {str(e)}"
+            ) from e
 
     async def _model_row_config(
         self, model: str, normalized_key: str
@@ -841,7 +843,7 @@ class ModelConfigService:
             raise
         except Exception as e:
             logger.error(f"Failed to toggle model: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle model: {str(e)}")
+            raise KasalError(detail=f"Failed to toggle model: {str(e)}") from e
 
 
 async def _invalidate_model_cache(group_id: str, key: str) -> None:

@@ -115,7 +115,9 @@ class PbiClient:
         with httpx.Client(timeout=_TIMEOUT) as client:
             response = send_with_throttle_retry(
                 lambda: client.get(
-                    f"{self._base}/refreshes", headers=self._headers, params={"$top": top}
+                    f"{self._base}/refreshes",
+                    headers=self._headers,
+                    params={"$top": top},
                 ),
                 "refresh history",
             )

@@ -245,7 +245,7 @@ class GraphMemory:
                 for f in extracted_facts
             ]
         )
-        for extracted, vector in zip(extracted_facts, vectors):
+        for extracted, vector in zip(extracted_facts, vectors, strict=False):
             start = time.perf_counter()
             event_bus.emit(
                 self,

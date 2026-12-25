@@ -135,7 +135,9 @@ def resolve_dependents(
     }
     readers = [m for m in candidates if compose_comparison(m, placed)]
     translated.extend(readers)
-    held = [m for m in candidates if held_equality(m) and not any(m is r for r in readers)]
+    held = [
+        m for m in candidates if held_equality(m) and not any(m is r for r in readers)
+    ]
     candidates = [
         m
         for m in candidates

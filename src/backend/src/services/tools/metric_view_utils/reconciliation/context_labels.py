@@ -48,7 +48,7 @@ def labels_from_ucmv(
             raise ValueError(
                 f"{ref}: more than one UCMV label in periods {list(ambiguous[:5])}"
             )
-        for period, value in zip(per_period["period"], per_period[alias]):
+        for period, value in zip(per_period["period"], per_period[alias], strict=False):
             labels.setdefault(str(period), {})[ref] = value
     return labels
 
@@ -84,7 +84,7 @@ def drop_skipped_cells(
     }
     keep = [
         (m, norm(p)) not in dropped_keys
-        for m, p in zip(long_df["ucmv_kbi_name"], long_df["period"])
+        for m, p in zip(long_df["ucmv_kbi_name"], long_df["period"], strict=False)
     ]
     removed = long_df[[not k for k in keep]]
     counts = removed["ucmv_kbi_name"].value_counts().to_dict()

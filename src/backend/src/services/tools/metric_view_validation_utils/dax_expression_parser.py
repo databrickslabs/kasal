@@ -390,8 +390,9 @@ class DAXExpressionParser:
         # This is a function call
         result = [f"{indent_str}- {tree['function']}"]
 
-        for arg in tree.get("arguments", []):
-            result.append(self.format_parse_tree(arg, indent + 1))
+        result.extend(
+            self.format_parse_tree(arg, indent + 1) for arg in tree.get("arguments", [])
+        )
 
         return "\n".join(result)
 

@@ -74,7 +74,8 @@ def _close_index(text: str, open_at: int) -> int | None:
 
 def single_aggregate(sql: str | None) -> bool:
     """Whether ``sql`` is one aggregate of the fact (optionally ``FILTER (WHERE ...)``) with no
-    aggregate inside it: a window applies to one aggregate, not to a ratio or a sum of measures."""
+    aggregate inside it: a window applies to one aggregate, not to a ratio or a sum of measures.
+    """
     text = (sql or "").strip()
     head = _AGGREGATE.match(text)
     if head is None:
@@ -111,7 +112,8 @@ def split_removals(
     """The row filters left in a CALCULATE's filter arguments, and the targets removed by its
     ``ALL`` / ``REMOVEFILTERS`` arguments. None when a removal is not one this module can place
     (``ALLSELECTED``, or a target it does not parse). ``allselected_as_all``: an ``ALLSELECTED``
-    of a target is read as its ``ALL``, the target marked ``allselected`` (an approximation)."""
+    of a target is read as its ``ALL``, the target marked ``allselected`` (an approximation).
+    """
     kept: list[str] = []
     removed: list[dict] = []
     for part in split_top_level_args(filter_text or ""):
@@ -187,7 +189,9 @@ def answer_keeps_removed(targets: list[dict], sql: str | None) -> str | None:
                     f"{target.get('table')}"
                 )
             continue
-        if re.search(rf"\b{re.escape(str(column))}\b", text, re.IGNORECASE) and _PREDICATE_IN_SQL.search(text):
+        if re.search(
+            rf"\b{re.escape(str(column))}\b", text, re.IGNORECASE
+        ) and _PREDICATE_IN_SQL.search(text):
             return f"the answer keeps a filter on {column}, which the DAX removes"
     return None
 

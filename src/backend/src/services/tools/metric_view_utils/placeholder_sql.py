@@ -37,7 +37,7 @@ _KINDS = (
 def _kind(sql: object) -> str:
     """Which placeholder ``sql`` carries outside its string literals; "" for none."""
     text = _LITERAL.sub("''", str(sql or ""))
-    for marker, kind in zip(_MARKERS, _KINDS):
+    for marker, kind in zip(_MARKERS, _KINDS, strict=False):
         if marker.search(text):
             return kind
     return ""

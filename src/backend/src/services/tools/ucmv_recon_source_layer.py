@@ -331,7 +331,7 @@ def deploy_source_layer(
                 outcomes = list(pool.map(create, level))
         else:
             outcomes = [create(table) for table in level]
-        for table, (created, reason, kind) in zip(level, outcomes):
+        for table, (created, reason, kind) in zip(level, outcomes, strict=False):
             done += 1
             logger.info(
                 "[UCMV] source layer %d/%d: %s %s",

@@ -175,7 +175,7 @@ def _eval_node(
     # Comparisons ----------------------------------------------------------
     if isinstance(node, ast.Compare):
         left = _eval_node(node.left, names, allowed_call_names)
-        for op_node, comparator in zip(node.ops, node.comparators):
+        for op_node, comparator in zip(node.ops, node.comparators, strict=True):
             op = _CMP_OPS.get(type(op_node))
             if op is None:
                 raise UnsafeExpressionError(
@@ -203,7 +203,7 @@ def _eval_node(
             _eval_node(k, names, allowed_call_names): _eval_node(
                 v, names, allowed_call_names
             )
-            for k, v in zip(node.keys, node.values)
+            for k, v in zip(node.keys, node.values, strict=True)
             if k is not None
         }
 

@@ -125,7 +125,7 @@ class KPIConversionService:
             raise
         except Exception as e:
             logger.error(f"Error during conversion: {e}", exc_info=True)
-            raise ValueError(f"Conversion failed: {str(e)}")
+            raise ValueError(f"Conversion failed: {str(e)}") from e
 
     async def validate(
         self, format: ConversionFormat, input_data: Any
@@ -186,7 +186,7 @@ class KPIConversionService:
 
         except Exception as e:
             logger.error(f"Error during validation: {e}", exc_info=True)
-            raise ValueError(f"Validation failed: {str(e)}")
+            raise ValueError(f"Validation failed: {str(e)}") from e
 
     async def batch_convert(
         self, requests: List[ConversionRequest]
@@ -219,4 +219,4 @@ class KPIConversionService:
 
         except Exception as e:
             logger.error(f"Error during batch conversion: {e}", exc_info=True)
-            raise ValueError(f"Batch conversion failed: {str(e)}")
+            raise ValueError(f"Batch conversion failed: {str(e)}") from e

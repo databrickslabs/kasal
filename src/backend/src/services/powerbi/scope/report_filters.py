@@ -68,7 +68,9 @@ def field_text(expression: object, alias: Mapping[str, str]) -> str:
         node = obj(expression, kind)
         if node:
             source = obj(node, "Expression", "SourceRef")
-            table = text_at(source, "Entity") or alias.get(text_at(source, "Source") or "", "?")
+            table = text_at(source, "Entity") or alias.get(
+                text_at(source, "Source") or "", "?"
+            )
             return f"{table}[{text_at(node, 'Property')}]"
     aggregation = obj(expression, "Aggregation")
     if aggregation:
@@ -111,7 +113,9 @@ def condition_text(condition: object, alias: Mapping[str, str]) -> str:
     comparison = obj(condition, "Comparison")
     if comparison:
         kind = comparison.get("ComparisonKind")
-        operator = _OPERATORS.get(kind, str(kind)) if isinstance(kind, int) else str(kind)
+        operator = (
+            _OPERATORS.get(kind, str(kind)) if isinstance(kind, int) else str(kind)
+        )
         return f"{field_text(comparison.get('Left'), alias)} {operator} {_literal(comparison.get('Right'))}"
     for text_match in ("Contains", "StartsWith"):
         operands = obj(condition, text_match)
@@ -131,11 +135,17 @@ def _in_filter(conditions: list[object], alias: Mapping[str, str]) -> InFilter |
     ref = _column_ref(expressions[0], alias)
     if ref is None:
         return None
-    values = [_literal(row[0]) for row in arr(within, "Values") if isinstance(row, list) and len(row) == 1]
+    values = [
+        _literal(row[0])
+        for row in arr(within, "Values")
+        if isinstance(row, list) and len(row) == 1
+    ]
     return {"table": ref[0], "column": ref[1], "values": values} if values else None
 
 
-def _row(entry: object, level: str, page: str, visual_type: str, visual_id: str) -> FilterRow:
+def _row(
+    entry: object, level: str, page: str, visual_type: str, visual_id: str
+) -> FilterRow:
     definition = obj(entry, "filter")
     alias = {
         name: entity
@@ -166,7 +176,11 @@ def _slicer_selection(visual: rr.Visual, page: str) -> FilterRow | None:
     for general in arr(visual.raw, "visual", "objects", "general"):
         saved = obj(general, "properties", "filter", "filter")
         if saved and arr(saved, "Where"):
-            projections = arr(obj(visual.raw, "visual", "query", "queryState"), "Values", "projections")
+            projections = arr(
+                obj(visual.raw, "visual", "query", "queryState"),
+                "Values",
+                "projections",
+            )
             first = projections[0] if projections else {}
             entry: JsonObj = {"filter": saved, "field": obj(first, "field")}
             return _row(entry, "slicer", page, visual.type, visual.name)
@@ -176,14 +190,22 @@ def _slicer_selection(visual: rr.Visual, page: str) -> FilterRow | None:
 def collect_filters(report: PartTree) -> list[FilterRow]:
     """Filter rows of every level, report first, then pages, visuals and slicer selections."""
     pages = rr.load_pages(report)
-    rows = [_row(e, "report", "", "", "") for e in arr(report.json("report.json"), "filterConfig", "filters")]
+    rows = [
+        _row(e, "report", "", "", "")
+        for e in arr(report.json("report.json"), "filterConfig", "filters")
+    ]
     for pid, page in pages.items():
         page_json = report.json(f"pages/{pid}/page.json")
-        rows += [_row(e, "page", page.name, "", "") for e in arr(page_json, "filterConfig", "filters")]
+        rows += [
+            _row(e, "page", page.name, "", "")
+            for e in arr(page_json, "filterConfig", "filters")
+        ]
     for visual in rr.load_visuals(report):
         page_name = pages[visual.page].name if visual.page in pages else visual.page
         filters = arr(visual.raw, "filterConfig", "filters")
-        rows += [_row(e, "visual", page_name, visual.type, visual.name) for e in filters]
+        rows += [
+            _row(e, "visual", page_name, visual.type, visual.name) for e in filters
+        ]
         selection = _slicer_selection(visual, page_name)
         if selection:
             rows.append(selection)
@@ -204,7 +226,9 @@ def reached_tables(model: Model, table: str) -> set[str]:
     return found
 
 
-def page_scopes(rows: Iterable[FilterRow], model: Model | None = None) -> list[PageScope]:
+def page_scopes(
+    rows: Iterable[FilterRow], model: Model | None = None
+) -> list[PageScope]:
     """Pages grouped by identical active page + slicer filter sets (report filters apply to all)."""
     by_page: dict[str, list[FilterRow]] = defaultdict(list)
     for row in rows:
@@ -220,7 +244,11 @@ def page_scopes(rows: Iterable[FilterRow], model: Model | None = None) -> list[P
         for f in (r["in_filter"] for r in members):
             if f is not None and f not in filters:
                 filters.append(f)
-        reaches = set().union(*(reached_tables(model, f["table"]) for f in filters)) if model and filters else set()
+        reaches = (
+            set().union(*(reached_tables(model, f["table"]) for f in filters))
+            if model and filters
+            else set()
+        )
         scopes.append(
             {
                 "scope": " / ".join(sorted(pages)),
@@ -253,7 +281,9 @@ def measure_page_filters(
         if first is None or any(s is not first for s in scoped):
             continue
         reads = {model.home[key[1]]} | refs.of(model.measure(key[1]))[2]
-        filters = [f for f in first["filters"] if reads & reached_tables(model, f["table"])]
+        filters = [
+            f for f in first["filters"] if reads & reached_tables(model, f["table"])
+        ]
         if filters:
             out[key[1]] = filters
     return out

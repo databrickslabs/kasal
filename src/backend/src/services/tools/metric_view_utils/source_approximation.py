@@ -94,7 +94,9 @@ def _limits(entry: Mapping[str, object]) -> list[Limit]:
             continue
         value = _number(raw.get("value"))
         if value is not None and raw.get("parameter"):
-            out.append(Limit(str(raw.get("member") or ""), str(raw["parameter"]), value))
+            out.append(
+                Limit(str(raw.get("member") or ""), str(raw["parameter"]), value)
+            )
     return out
 
 
@@ -153,7 +155,9 @@ def apply_option(
     label = approximations.enabled(cfg)
     out: list[dict] = []
     for entry in entries or []:
-        if not (isinstance(entry, dict) and (entry.get(ENTRY_KEY) or entry.get(LIMITS_KEY))):
+        if not (
+            isinstance(entry, dict) and (entry.get(ENTRY_KEY) or entry.get(LIMITS_KEY))
+        ):
             out.append(entry)
             continue
         limits = _limits(entry)
@@ -166,7 +170,9 @@ def apply_option(
         elif not label:
             out.append(_refusal(entry))
         else:
-            text = row_limit_text(binding) if binding else str(entry.get(ENTRY_KEY) or "")
+            text = (
+                row_limit_text(binding) if binding else str(entry.get(ENTRY_KEY) or "")
+            )
             out.append({**entry, ENTRY_KEY: text})
     return out
 
@@ -198,7 +204,9 @@ def _texts(
     own = tables.get(spec.fact_table_key) or tables.get(key) or ""
     texts = [own] if own else []
     dax = measure.dax_expression or ""
-    texts += [t for name, t in tables.items() if t not in texts and patterns[name].search(dax)]
+    texts += [
+        t for name, t in tables.items() if t not in texts and patterns[name].search(dax)
+    ]
     return texts
 
 

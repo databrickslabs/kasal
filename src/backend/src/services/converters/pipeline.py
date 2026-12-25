@@ -270,22 +270,21 @@ class ConversionPipeline:
             dax_measures = generator.generate_all_measures(definition)
 
             # Convert to output format
-            measures = []
-            for dax_measure in dax_measures:
-                measures.append(
-                    {
-                        "name": dax_measure.name,
-                        "expression": dax_measure.dax_formula,
-                        "description": dax_measure.description,
-                        # DAXMeasure has no ``table`` field; the measure's home
-                        # table is the source table of the KPI it came from.
-                        "table": (
-                            dax_measure.original_kbi.source_table
-                            if dax_measure.original_kbi
-                            else None
-                        ),
-                    }
-                )
+            measures = [
+                {
+                    "name": dax_measure.name,
+                    "expression": dax_measure.dax_formula,
+                    "description": dax_measure.description,
+                    # DAXMeasure has no ``table`` field; the measure's home
+                    # table is the source table of the KPI it came from.
+                    "table": (
+                        dax_measure.original_kbi.source_table
+                        if dax_measure.original_kbi
+                        else None
+                    ),
+                }
+                for dax_measure in dax_measures
+            ]
 
             self.logger.info(
                 f"Generated {len(measures)} DAX measures with dependency resolution"

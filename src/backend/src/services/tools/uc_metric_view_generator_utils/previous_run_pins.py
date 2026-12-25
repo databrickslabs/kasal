@@ -331,9 +331,11 @@ def _missing_reads(spec: MetricViewSpec, sql: str) -> list[str]:
                 missing.append(f"column {qualifier}.{column}")
         elif qualifier.lower() not in aliases:
             missing.append(f"join alias {qualifier}")
-    for m in _MEASURE_CALL.finditer(sql):
-        if m.group(1).lower() not in measures:
-            missing.append(f"measure {m.group(1)}")
+    missing.extend(
+        f"measure {m.group(1)}"
+        for m in _MEASURE_CALL.finditer(sql)
+        if m.group(1).lower() not in measures
+    )
     return missing
 
 

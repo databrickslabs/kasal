@@ -761,7 +761,9 @@ def _sql_result(data: Mapping[str, object]) -> SqlResult:
     result = as_map(data.get("result"))
     data_rows = result.get("data_array")
     rows: list[list[str | None]] = []
-    for row in data_rows if isinstance(data_rows, list) else []:
-        if isinstance(row, list):
-            rows.append([None if v is None else str(v) for v in row])
+    rows.extend(
+        [None if v is None else str(v) for v in row]
+        for row in (data_rows if isinstance(data_rows, list) else [])
+        if isinstance(row, list)
+    )
     return SqlResult(columns=columns, rows=rows)

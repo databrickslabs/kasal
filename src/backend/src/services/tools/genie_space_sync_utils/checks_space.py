@@ -79,15 +79,17 @@ def sql_items(serialized: dict[str, object]) -> list[SqlItem]:
         for item in _dicts(instructions.get("example_question_sqls"))
     ]
     for question in _dicts(_section(serialized, "benchmarks").get("questions")):
-        for answer in _dicts(question.get("answer")):
-            if answer.get("format") == "SQL":
-                items.append(
-                    (
-                        "benchmark",
-                        _label(question.get("question")),
-                        _text(answer.get("content")),
-                    )
+        items.extend(
+            (
+                (
+                    "benchmark",
+                    _label(question.get("question")),
+                    _text(answer.get("content")),
                 )
+            )
+            for answer in _dicts(question.get("answer"))
+            if answer.get("format") == "SQL"
+        )
     return items
 
 

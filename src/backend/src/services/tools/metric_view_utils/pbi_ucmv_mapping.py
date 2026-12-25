@@ -118,8 +118,7 @@ def _emit_filter_block(lines: list[str], filters: list, indent: str = "    ") ->
         lines.append(f"{indent}  column: {_yaml_str(str(f.get('column', '')))}")
         vals = f.get("values") or []
         lines.append(f"{indent}  values:")
-        for v in vals:
-            lines.append(f"{indent}  - {_yaml_str(str(v))}")
+        lines.extend(f"{indent}  - {_yaml_str(str(v))}" for v in vals)
 
 
 def _measure_pbi_kind(m: TranslationResult) -> dict:
@@ -373,8 +372,7 @@ def _emit_measure_entry(m: TranslationResult) -> list[str]:
         pages = sorted({o.get("page", "") for o in m.used_in_visuals if o.get("page")})
         if pages:
             lines.append("    used_in_visuals:")
-            for page in pages:
-                lines.append(f"      - {_yaml_str(page)}")
+            lines.extend(f"      - {_yaml_str(page)}" for page in pages)
 
     lines.append("")
     return lines
@@ -389,7 +387,7 @@ def derive_pbi_ucmv_mapping(specs: dict[str, MetricViewSpec]) -> dict[str, str]:
     no measures at all (nothing to map).
     """
     out: dict[str, str] = {}
-    for table_key, spec in specs.items():
+    for spec in specs.values():
         all_measures = list(spec.measures) + list(spec.untranslatable)
         if not all_measures:
             continue

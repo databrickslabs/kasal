@@ -230,7 +230,7 @@ class AgentBricksTool(BaseTool):
 
         except Exception as e:
             logger.error(f"Failed to get workspace URL from databricks_auth: {e}")
-            raise ValueError(f"Could not obtain workspace URL: {e}")
+            raise ValueError(f"Could not obtain workspace URL: {e}") from e
 
     def _make_url(self, workspace_url: str, path: str) -> str:
         """Create a full URL from workspace URL and path."""

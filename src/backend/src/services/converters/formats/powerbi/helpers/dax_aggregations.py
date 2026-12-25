@@ -364,9 +364,10 @@ class DAXAggregationBuilder:
             return f"{exception_agg_type}({source_table}[{formula}])"
 
         # Build SUMMARIZE columns (grouping fields)
-        summarize_columns = []
-        for field in fields_for_exception:
-            summarize_columns.append(f"'{source_table}'[{field}]")
+        summarize_columns: list[str] = []
+        summarize_columns.extend(
+            f"'{source_table}'[{field}]" for field in fields_for_exception
+        )
 
         # Parse the formula to handle complex expressions like CASE WHEN
         calculated_expression = self._parse_exception_formula(formula, source_table)

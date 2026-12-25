@@ -260,4 +260,4 @@ async def delete_all_agents(
         logger.warning(f"Attempted to delete agents referenced by tasks: {ie}")
         raise ConflictError(
             "Cannot delete agents because some are still referenced by tasks. Please delete or reassign the associated tasks first."
-        )
+        ) from ie

@@ -100,7 +100,7 @@ class ToolRepository(BaseRepository[Tool]):
         Returns:
             List of enabled tools
         """
-        query = select(self.model).where(self.model.enabled == True)
+        query = select(self.model).where(self.model.enabled.is_(True))
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
@@ -205,7 +205,7 @@ class ToolRepository(BaseRepository[Tool]):
             # Update all tools where enabled is False to True
             stmt = (
                 update(self.model)
-                .where(self.model.enabled == False)
+                .where(self.model.enabled.is_(False))
                 .values(enabled=True)
             )
             await self.session.execute(stmt)
@@ -232,7 +232,7 @@ class ToolRepository(BaseRepository[Tool]):
             # Update all tools where enabled is True to False
             stmt = (
                 update(self.model)
-                .where(self.model.enabled == True)
+                .where(self.model.enabled.is_(True))
                 .values(enabled=False)
             )
             await self.session.execute(stmt)

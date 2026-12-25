@@ -213,8 +213,9 @@ def build_direct_query(
     if period is not None:
         lines.extend(_time_filter_lines(binding, period))
     lines.extend(_extra_filter_lines(measures))
-    for m in measures:
-        lines.append(f"{_dax_string(m.ucmv_measure)}, {measure_dax_expr(m)}")
+    lines.extend(
+        f"{_dax_string(m.ucmv_measure)}, {measure_dax_expr(m)}" for m in measures
+    )
 
     body = _JOIN_SEP.join(lines)
     return f"EVALUATE\nSUMMARIZECOLUMNS(\n    {body}\n)"
@@ -305,8 +306,9 @@ def build_direct_context_queries(
                 f"TREATAS({{{_context_value(ref, period, context_labels)}}}, {_column_ref(table, column)})"
             )
         lines.extend(_extra_filter_lines(measures))
-        for m in measures:
-            lines.append(f"{_dax_string(m.ucmv_measure)}, {measure_dax_expr(m)}")
+        lines.extend(
+            f"{_dax_string(m.ucmv_measure)}, {measure_dax_expr(m)}" for m in measures
+        )
 
         body = _JOIN_SEP.join(lines)
         queries.append((f"EVALUATE\nSUMMARIZECOLUMNS(\n    {body}\n)", period))

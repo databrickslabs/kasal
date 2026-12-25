@@ -231,7 +231,7 @@ class Crew(BaseModel):
             task_mapping[task.key] = cloned
             cloned_tasks.append(cloned)
         # second pass: context lists referring to later tasks
-        for original, cloned in zip(self.tasks, cloned_tasks):
+        for original, cloned in zip(self.tasks, cloned_tasks, strict=True):
             if isinstance(original.context, list):
                 cloned.context = [task_mapping.get(t.key, t) for t in original.context]
         data = self.model_dump(

@@ -45,11 +45,11 @@ class SmartDAXGenerator:
             return self.tree_generator.generate_all_measures(definition)
         else:
             # Use standard generation
-            measures = []
-            for kpi in definition.kpis:
-                measures.append(
-                    self.standard_generator.generate_dax_measure(definition, kpi)
-                )
+            measures: List[DAXMeasure] = []
+            measures.extend(
+                self.standard_generator.generate_dax_measure(definition, kpi)
+                for kpi in definition.kpis
+            )
             return measures
 
     def generate_measures_with_dependencies(
@@ -69,10 +69,7 @@ class SmartDAXGenerator:
 
         # More thorough check for potential dependencies
         self.tree_generator.dependency_resolver.register_measures(definition)
-        for (
-            measure_name,
-            deps,
-        ) in self.tree_generator.dependency_resolver.dependency_graph.items():
+        for deps in self.tree_generator.dependency_resolver.dependency_graph.values():
             if deps:  # Has dependencies
                 return True
 

@@ -165,30 +165,33 @@ def _overall_table(ordered: list[BenchmarkRecord], bar: str) -> list[str]:
         f"| Business approximated | Approximated at or above {bar} % |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for record in ordered:
-        lines.append(
-            f"| {_cell(record.model)} "
-            f"| {record.business_measures_in_scope} "
-            f"| {record.business_translated} "
-            f"| {_shown(record.business_share_translated, ' %')} "
-            f"| {_shown(record.business_measures_at_or_above_bar)} "
-            f"| {_shown(record.business_share_at_bar, ' %')} "
-            f"| {record.measures_in_scope} | {record.translated} "
-            f"| {_shown(record.compared)} "
-            f"| {_shown(record.measures_at_or_above_bar)} "
-            f"| {_shown(record.share_at_bar, ' %')} "
-            f"| {_shown(record.cells_compared)} "
-            f"| {_shown(record.cells_matching)} "
-            f"| {_shown(record.run_time_seconds, ' s')} "
-            f"| {_shown(record.translated_exact)} "
-            f"| {_shown(record.translated_with_stated_difference)} "
-            f"| {_shown(record.business_translated_exact)} "
-            f"| {_shown(record.business_translated_with_stated_difference)} "
-            f"| {_shown(record.translated_approximated)} "
-            f"| {_shown(record.business_translated_approximated)} "
-            f"| {_shown(record.approximated_at_or_above_bar)} |"
-        )
+    lines.extend(_model_row(record) for record in ordered)
     return lines
+
+
+def _model_row(record: BenchmarkRecord) -> str:
+    return (
+        f"| {_cell(record.model)} "
+        f"| {record.business_measures_in_scope} "
+        f"| {record.business_translated} "
+        f"| {_shown(record.business_share_translated, ' %')} "
+        f"| {_shown(record.business_measures_at_or_above_bar)} "
+        f"| {_shown(record.business_share_at_bar, ' %')} "
+        f"| {record.measures_in_scope} | {record.translated} "
+        f"| {_shown(record.compared)} "
+        f"| {_shown(record.measures_at_or_above_bar)} "
+        f"| {_shown(record.share_at_bar, ' %')} "
+        f"| {_shown(record.cells_compared)} "
+        f"| {_shown(record.cells_matching)} "
+        f"| {_shown(record.run_time_seconds, ' s')} "
+        f"| {_shown(record.translated_exact)} "
+        f"| {_shown(record.translated_with_stated_difference)} "
+        f"| {_shown(record.business_translated_exact)} "
+        f"| {_shown(record.business_translated_with_stated_difference)} "
+        f"| {_shown(record.translated_approximated)} "
+        f"| {_shown(record.business_translated_approximated)} "
+        f"| {_shown(record.approximated_at_or_above_bar)} |"
+    )
 
 
 def _class_tables(ordered: list[BenchmarkRecord], bar: str) -> list[str]:

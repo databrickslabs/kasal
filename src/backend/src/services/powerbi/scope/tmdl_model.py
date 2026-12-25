@@ -153,7 +153,9 @@ def named_expressions(tmdl: str, pattern: re.Pattern, depth: int) -> dict[str, s
         i += 1
         if match:
             body = ""
-            if match.group(2) is not None:  # no "=": an empty expression, properties follow
+            if (
+                match.group(2) is not None
+            ):  # no "=": an empty expression, properties follow
                 body, i = read_expression(lines, i, match.group(2), depth * 4)
             found[unquote(match.group(1))] = body.strip()
     return found
@@ -296,26 +298,29 @@ def parse_relationships(tmdl: str) -> list[Relationship]:
     return found
 
 
+def _first_present(row: Mapping[str, object], *keys: str) -> object:
+    """The value of the first key in ``keys`` that ``row`` has, else ``""``."""
+    return next((row[k] for k in keys if k in row), "")
+
+
 def relationships_from_rows(rows: Iterable[Mapping[str, object]]) -> list[Relationship]:
     """Kasal's REST relationship rows (``from_table`` ...) or DAX ``INFO.VIEW.RELATIONSHIPS`` rows."""
     found: list[Relationship] = []
-    for row in rows:
-
-        def get(*keys: str) -> object:
-            return next((row[k] for k in keys if k in row), "")
-
-        found.append(
+    found.extend(
+        (
             (
-                str(get("from_table", "fromTable", "[FromTable]")),
-                str(get("from_column", "fromColumn", "[FromColumn]")),
-                str(get("to_table", "toTable", "[ToTable]")),
-                str(get("to_column", "toColumn", "[ToColumn]")),
+                str(_first_present(row, "from_table", "fromTable", "[FromTable]")),
+                str(_first_present(row, "from_column", "fromColumn", "[FromColumn]")),
+                str(_first_present(row, "to_table", "toTable", "[ToTable]")),
+                str(_first_present(row, "to_column", "toColumn", "[ToColumn]")),
                 bool(
-                    get("is_active", "isActive", "[IsActive]")
+                    _first_present(row, "is_active", "isActive", "[IsActive]")
                     not in (False, "false", 0)
                 ),
             )
         )
+        for row in rows
+    )
     return found
 
 

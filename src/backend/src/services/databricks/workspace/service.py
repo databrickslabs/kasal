@@ -264,7 +264,9 @@ class DatabricksService:
             }
         except Exception as e:
             logger.error(f"Error setting Databricks configuration: {e}")
-            raise KasalError(detail=f"Error setting Databricks configuration: {str(e)}")
+            raise KasalError(
+                detail=f"Error setting Databricks configuration: {str(e)}"
+            ) from e
 
     async def get_databricks_config(self) -> Optional[DatabricksConfigResponse]:
         """
@@ -421,7 +423,9 @@ class DatabricksService:
             raise
         except Exception as e:
             logger.error(f"Error getting Databricks configuration: {e}")
-            raise KasalError(detail=f"Error getting Databricks configuration: {str(e)}")
+            raise KasalError(
+                detail=f"Error getting Databricks configuration: {str(e)}"
+            ) from e
 
     async def check_personal_token_required(self) -> Dict:
         """
@@ -470,7 +474,7 @@ class DatabricksService:
             logger.error(f"Error checking personal token requirement: {e}")
             raise KasalError(
                 detail=f"Error checking personal token requirement: {str(e)}"
-            )
+            ) from e
 
     async def get_workspace_auth(
         self, host: str | None = None

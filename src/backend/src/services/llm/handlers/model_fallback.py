@@ -98,8 +98,7 @@ def _iter_exc(exc: Optional[BaseException]) -> List[BaseException]:
             continue
         seen_ids.add(id(e))
         out.append(e)
-        for sub in getattr(e, "exceptions", None) or []:
-            stack.append(sub)
+        stack.extend(getattr(e, "exceptions", None) or [])
         cause = getattr(e, "__cause__", None)
         if cause is not None:
             stack.append(cause)

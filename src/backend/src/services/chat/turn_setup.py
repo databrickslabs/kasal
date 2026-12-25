@@ -119,7 +119,7 @@ def _prompt(config: object) -> str:
     prompt = ""
     tasks_yaml = getattr(config, "tasks_yaml", None)
     if tasks_yaml and isinstance(tasks_yaml, dict):
-        for _tid, task_config in tasks_yaml.items():
+        for task_config in tasks_yaml.values():
             prompt = str(task_config.get("description") or "")
             expected = str(task_config.get("expected_output") or "")
             if expected:

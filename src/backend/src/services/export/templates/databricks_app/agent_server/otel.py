@@ -74,25 +74,29 @@ def setup_otel_logging(log_level: str = "INFO") -> None:
         from opentelemetry.sdk.resources import Resource
 
         protocol = os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc").lower()
+        logs_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint)
         if protocol.startswith("http"):
             from opentelemetry.exporter.otlp.proto.http._log_exporter import (
-                OTLPLogExporter,
+                OTLPLogExporter as HTTPLogExporter,
             )
+
+            # The HTTP exporter has no ``insecure`` flag (TLS follows the URL
+            # scheme); passing one raised TypeError and export never started.
+            exporter = HTTPLogExporter(endpoint=logs_endpoint)
         else:
             from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
                 OTLPLogExporter,
             )
 
-        logs_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint)
-        # Localhost (Databricks Apps sidecar) / http:// endpoints are insecure.
-        use_insecure = bool(logs_endpoint) and (
-            "localhost" in logs_endpoint
-            or "127.0.0.1" in logs_endpoint
-            or logs_endpoint.startswith("http://")
-        )
+            # Localhost (Databricks Apps sidecar) / http:// endpoints are insecure.
+            use_insecure = bool(logs_endpoint) and (
+                "localhost" in logs_endpoint
+                or "127.0.0.1" in logs_endpoint
+                or logs_endpoint.startswith("http://")
+            )
+            exporter = OTLPLogExporter(endpoint=logs_endpoint, insecure=use_insecure)
         service_name = os.environ.get("OTEL_SERVICE_NAME", "{{APP_NAME}}")
         resource = Resource.create({"service.name": service_name})
-        exporter = OTLPLogExporter(endpoint=logs_endpoint, insecure=use_insecure)
         provider = LoggerProvider(resource=resource)
         provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
 

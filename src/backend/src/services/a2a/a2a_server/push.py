@@ -43,7 +43,7 @@ async def register(
     try:
         await assert_safe_outbound_url(url)
     except UnsafeUrlError as exc:
-        raise ValueError(f"Webhook URL is not permitted: {exc}")
+        raise ValueError(f"Webhook URL is not permitted: {exc}") from exc
 
     # The caller must be able to see the task, or this becomes a way to attach a
     # webhook to another workspace's run and watch it.

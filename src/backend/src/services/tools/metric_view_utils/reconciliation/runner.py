@@ -159,7 +159,10 @@ def _keyed_frame(
     df = df.rename(columns={c: pq.strip_table_prefix(c) for c in df.columns})
     if time_dimension.pbi_year_month:
         year_col, month_col = df.columns[1], df.columns[2]
-        period = [_year_month_key(y, m) for y, m in zip(df[year_col], df[month_col])]
+        period = [
+            _year_month_key(y, m)
+            for y, m in zip(df[year_col], df[month_col], strict=False)
+        ]
         df = df.drop(columns=[year_col, month_col])
         df.insert(1, "period", period)
         return df.rename(columns={df.columns[0]: dimension_name})
@@ -322,7 +325,7 @@ def _run_direct_queries(
     ]
     pending = [(ms, dax) for ms, dax in batched if dax is not None]
     outcomes = _execute_many(executor, model_id, [dax for _, dax in pending])
-    for (ms, _), (df, err) in zip(pending, outcomes):
+    for (ms, _), (df, err) in zip(pending, outcomes, strict=False):
         if df is not None and not df.empty:
             result = _merge_on_dimension(result, frames_for(ms)(df), dimension_name)
         elif is_timeout(err):
@@ -414,7 +417,7 @@ def _context_group_frame(
         outcomes = [(None, None)] * len(built)
     strict = False
     rows: list[pd.DataFrame] = []
-    for (_, period), (df, err) in zip(built, outcomes):
+    for (_, period), (df, err) in zip(built, outcomes, strict=False):
         if chunk_by is None and df is not None and not df.empty:
             rows.append(
                 _context_frame(df, dimension_name, period, measures, strict, report)
@@ -480,6 +483,7 @@ def _run_switch_queries(
         zip(
             batch_index,
             _execute_many(executor, model_id, [specs[i][0] for i in batch_index]),
+            strict=False,
         )
     )
     for i, (_dax, group, sel_col, sel2_col) in enumerate(specs):

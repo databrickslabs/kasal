@@ -398,21 +398,19 @@ class UCMVGenieConfigGeneratorTool(BaseTool):
         [s["view_name"] for s in summaries]
 
         # Extract join specs from UCMV YAMLs
-        join_specs = []
+        join_specs: list[dict[str, object]] = []
         for s in summaries:
-            for j in s.get("joins", []):
-                if (
-                    isinstance(j.get("source"), str)
-                    and "." in j.get("source", "")
-                    and "SELECT" not in j.get("source", "").upper()
-                ):
-                    join_specs.append(
-                        {
-                            "left_table": j["source"].strip(),
-                            "right_table": s["view_name"],
-                            "join_condition": j.get("on", ""),
-                        }
-                    )
+            join_specs.extend(
+                {
+                    "left_table": j["source"].strip(),
+                    "right_table": s["view_name"],
+                    "join_condition": j.get("on", ""),
+                }
+                for j in s.get("joins", [])
+                if isinstance(j.get("source"), str)
+                and "." in j.get("source", "")
+                and "SELECT" not in j.get("source", "").upper()
+            )
 
         output = {
             # Connection params

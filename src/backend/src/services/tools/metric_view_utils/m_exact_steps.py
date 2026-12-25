@@ -38,13 +38,18 @@ Pure functions: no I/O.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable
 
 from src.utils.sql_compose import SQL, Identifier
 
 from .dax_condition_sql import _sql_str_literal
 from .join_columns import _ALIAS, _PLAIN, _SELECT, _split_top_level, final_select
+from .m_exact_types import (
+    CompileContext,
+    NotExact,
+    Relation,
+    RowLimit,
+)
 from .m_native_sql import (
     native_sql_with_parameters,
     without_leading_comments,
@@ -60,49 +65,6 @@ from .mquery_let_evaluator import (
 from .mquery_parser import strip_m_comments
 from .mquery_steps import type_change_sql
 from .sql_guard import is_read_only_view_body
-
-ParameterValue = str | float | bool | None
-
-
-class NotExact(Exception):
-    """A step that no SQL reproduces exactly; the message names it."""
-
-
-@dataclass(frozen=True)
-class Relation:
-    """One SQL query and its output columns, in order, as Power Query names them."""
-
-    sql: str
-    columns: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class RowLimit:
-    """A ``Table.FirstN`` by a model parameter that has a value, read as all rows."""
-
-    step: str
-    parameter: str
-    value: float
-
-    def shown(self) -> str:
-        """The value as Power Query writes it: ``1000``, not ``1000.0``."""
-        return f"{self.value:g}" if self.value != int(self.value) else str(int(self.value))
-
-
-@dataclass
-class CompileContext:
-    """What a compile needs besides the M: the model's parameter values, a resolver for
-    references to other queries of the model, and the notes it collects."""
-
-    parameters: Mapping[str, ParameterValue]
-    external: Callable[[str], Relation]
-    notes: list[str] = field(default_factory=list)
-    row_limits: list[RowLimit] = field(default_factory=list)
-    counter: list[int] = field(default_factory=lambda: [0])
-
-    def alias(self) -> str:
-        self.counter[0] += 1
-        return f"_m{self.counter[0]}"
 
 
 def quote(name: str) -> str:
@@ -608,7 +570,9 @@ def _rename(name: str, src: Relation, args: list[str], ctx: CompileContext) -> R
         for old, new in pair_list(args[0])
     }
     columns = tuple(pairs.get(c.lower(), c) for c in src.columns)
-    items = [f"{quote(c)} AS {quote(n)}" for c, n in zip(src.columns, columns)]
+    items = [
+        f"{quote(c)} AS {quote(n)}" for c, n in zip(src.columns, columns, strict=False)
+    ]
     return Relation(_select(items, src, ctx), columns)
 
 

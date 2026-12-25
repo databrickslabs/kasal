@@ -118,11 +118,11 @@ def _texts(spec: Mapping[str, object]) -> list[tuple[str, str]]:
     """``(what, SQL text)`` of every expression of a metric-view YAML."""
     out: list[tuple[str, str]] = []
     for kind in ("dimensions", "measures"):
-        for item in _items(spec.get(kind)):
-            if isinstance(item, Mapping):
-                out.append(
-                    (f"{kind[:-1]} {item.get('name')}", str(item.get("expr") or ""))
-                )
+        out.extend(
+            ((f"{kind[:-1]} {item.get('name')}", str(item.get("expr") or "")))
+            for item in _items(spec.get(kind))
+            if isinstance(item, Mapping)
+        )
     if spec.get("filter"):
         out.append(("filter", str(spec.get("filter"))))
     return out

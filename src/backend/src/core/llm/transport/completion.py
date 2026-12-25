@@ -556,17 +556,21 @@ class OpenAICompletion(ContextWindowBudget, BaseLLM):
         # per-field `if is not None`). Merging it last, as this did, meant the
         # only way to set a parameter also became the only way to break one.
         params.update(self.additional_params)
-        for key, value in (
-            ("temperature", self.temperature),
-            ("top_p", self.top_p),
-            ("frequency_penalty", self.frequency_penalty),
-            ("presence_penalty", self.presence_penalty),
-            ("reasoning_effort", self._reasoning_effort_for(tools)),
-            ("stop", self.stop if self.supports_stop_words() else None),
-            ("tools", tools),
-        ):
-            if value is not None:
-                params[key] = value
+        params.update(
+            {
+                key: value
+                for key, value in (
+                    ("temperature", self.temperature),
+                    ("top_p", self.top_p),
+                    ("frequency_penalty", self.frequency_penalty),
+                    ("presence_penalty", self.presence_penalty),
+                    ("reasoning_effort", self._reasoning_effort_for(tools)),
+                    ("stop", self.stop if self.supports_stop_words() else None),
+                    ("tools", tools),
+                )
+                if value is not None
+            }
+        )
         if self.max_completion_tokens is not None:
             params["max_completion_tokens"] = self.max_completion_tokens
         elif self.max_tokens is not None:

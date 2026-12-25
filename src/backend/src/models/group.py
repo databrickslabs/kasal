@@ -5,6 +5,7 @@ This foundation can be incrementally enhanced with Unity Catalog and SCIM integr
 """
 
 from datetime import datetime, timezone
+from enum import Enum
 from uuid import uuid4
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, String
@@ -18,9 +19,6 @@ def generate_uuid() -> str:
 
 
 # Simple enums for group management
-from enum import Enum  # noqa: E402 - import follows module initialization
-
-
 class GroupStatus(str, Enum):
     ACTIVE = "active"
     SUSPENDED = "suspended"

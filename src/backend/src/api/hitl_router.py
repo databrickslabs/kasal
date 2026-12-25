@@ -156,7 +156,7 @@ async def get_pending_approvals(
         )
     except HITLServiceError as e:
         logger.error(f"Error getting pending approvals: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.get("/approvals/{approval_id}", response_model=HITLApprovalResponse)
@@ -226,7 +226,7 @@ async def get_approval(
 
     except HITLServiceError as e:
         logger.error(f"Error getting approval {approval_id}: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.post("/approvals/{approval_id}/approve", response_model=HITLActionResponse)
@@ -254,18 +254,18 @@ async def approve_gate(
         return result
 
     except HITLApprovalNotFoundError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     except HITLApprovalAlreadyProcessedError as e:
-        raise ConflictError(str(e))
+        raise ConflictError(str(e)) from e
     except HITLApprovalExpiredError as e:
-        raise GoneError(str(e))
+        raise GoneError(str(e)) from e
     except HITLApprovalValidationError as e:
-        raise BadRequestError(str(e))
+        raise BadRequestError(str(e)) from e
     except HITLPermissionDeniedError as e:
-        raise ForbiddenError(str(e))
+        raise ForbiddenError(str(e)) from e
     except HITLServiceError as e:
         logger.error(f"Error approving gate {approval_id}: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.post("/approvals/{approval_id}/reject", response_model=HITLActionResponse)
@@ -296,16 +296,16 @@ async def reject_gate(
         return result
 
     except HITLApprovalNotFoundError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     except HITLApprovalAlreadyProcessedError as e:
-        raise ConflictError(str(e))
+        raise ConflictError(str(e)) from e
     except HITLApprovalExpiredError as e:
-        raise GoneError(str(e))
+        raise GoneError(str(e)) from e
     except HITLPermissionDeniedError as e:
-        raise ForbiddenError(str(e))
+        raise ForbiddenError(str(e)) from e
     except HITLServiceError as e:
         logger.error(f"Error rejecting gate {approval_id}: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.get("/execution/{execution_id}", response_model=ExecutionHITLStatus)
@@ -332,7 +332,7 @@ async def get_execution_hitl_status(
         )
     except HITLServiceError as e:
         logger.error(f"Error getting execution HITL status: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 # =============================================================================
@@ -352,7 +352,7 @@ async def list_webhooks(
         return await service.list_webhooks(group_id=require_group_id(group_context))
     except HITLWebhookServiceError as e:
         logger.error(f"Error listing webhooks: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.post(
@@ -377,7 +377,7 @@ async def create_webhook(
 
     except HITLWebhookServiceError as e:
         logger.error(f"Error creating webhook: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.get("/webhooks/{webhook_id}", response_model=HITLWebhookResponse)
@@ -394,10 +394,10 @@ async def get_webhook(
             webhook_id=webhook_id, group_id=require_group_id(group_context)
         )
     except HITLWebhookNotFoundError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     except HITLWebhookServiceError as e:
         logger.error(f"Error getting webhook {webhook_id}: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.patch("/webhooks/{webhook_id}", response_model=HITLWebhookResponse)
@@ -418,10 +418,10 @@ async def update_webhook(
         )
 
     except HITLWebhookNotFoundError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     except HITLWebhookServiceError as e:
         logger.error(f"Error updating webhook {webhook_id}: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e
 
 
 @router.delete("/webhooks/{webhook_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -439,7 +439,7 @@ async def delete_webhook(
         )
 
     except HITLWebhookNotFoundError as e:
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
     except HITLWebhookServiceError as e:
         logger.error(f"Error deleting webhook {webhook_id}: {str(e)}")
-        raise KasalError(str(e))
+        raise KasalError(str(e)) from e

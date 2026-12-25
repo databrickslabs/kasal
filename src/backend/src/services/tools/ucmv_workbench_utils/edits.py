@@ -58,7 +58,9 @@ def dimension_names(text: str) -> list[str]:
     dimensions = _load(text).get("dimensions")
     if not isinstance(dimensions, list):
         return []
-    return [str(d.get("name")) for d in dimensions if isinstance(d, dict) and d.get("name")]
+    return [
+        str(d.get("name")) for d in dimensions if isinstance(d, dict) and d.get("name")
+    ]
 
 
 def measure_entry(text: str, name: str) -> Optional[dict[str, object]]:
@@ -71,7 +73,9 @@ def parse_format(raw: Optional[str]) -> Optional[dict[str, object]]:
     try:
         value = json.loads(raw)
     except ValueError as e:
-        raise EditError(f"format must be a JSON object, e.g. {{\"type\": \"number\"}}: {e}") from e
+        raise EditError(
+            f'format must be a JSON object, e.g. {{"type": "number"}}: {e}'
+        ) from e
     if not isinstance(value, dict):
         raise EditError("format must be a JSON object")
     return value
@@ -94,7 +98,9 @@ def set_measure(
     a fix to its base. ``clear_window`` removes it, for a measure that is now the current period.
     """
     if not _IDENTIFIER.match(name or ""):
-        raise EditError(f"measure name {name!r} must be a plain identifier (letters, digits, _)")
+        raise EditError(
+            f"measure name {name!r} must be a plain identifier (letters, digits, _)"
+        )
     if not (expr or "").strip():
         raise EditError("expr is empty")
     data = _load(text)
@@ -173,7 +179,11 @@ def upsert_mapping_measure(
     in its second pass, grouped by the calendar, so the mapping entry must say so.
     """
     measures = mapping.get("measures")
-    entries = [dict(m) for m in measures if isinstance(m, dict)] if isinstance(measures, list) else []
+    entries = (
+        [dict(m) for m in measures if isinstance(m, dict)]
+        if isinstance(measures, list)
+        else []
+    )
     for m in entries:
         if m.get("ucmv_measure") == ucmv_measure:
             if m.get("pbi_kind") in (None, "unresolved"):
@@ -185,14 +195,27 @@ def upsert_mapping_measure(
                 m["time_shifted"] = False
             break
     else:
-        entry: dict[str, object] = {"ucmv_measure": ucmv_measure, "pbi_measure": pbi_measure, "pbi_kind": "direct"}
+        entry: dict[str, object] = {
+            "ucmv_measure": ucmv_measure,
+            "pbi_measure": pbi_measure,
+            "pbi_kind": "direct",
+        }
         if time_shifted:
             entry["time_shifted"] = True
         entries.append(entry)
     return {**mapping, "measures": entries}
 
 
-def drop_mapping_measure(mapping: dict[str, object], ucmv_measure: str) -> dict[str, object]:
+def drop_mapping_measure(
+    mapping: dict[str, object], ucmv_measure: str
+) -> dict[str, object]:
     measures = mapping.get("measures")
-    entries = [m for m in measures if isinstance(m, dict)] if isinstance(measures, list) else []
-    return {**mapping, "measures": [m for m in entries if m.get("ucmv_measure") != ucmv_measure]}
+    entries = (
+        [m for m in measures if isinstance(m, dict)]
+        if isinstance(measures, list)
+        else []
+    )
+    return {
+        **mapping,
+        "measures": [m for m in entries if m.get("ucmv_measure") != ucmv_measure],
+    }

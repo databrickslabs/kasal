@@ -101,7 +101,8 @@ class DaxTranslator(
 
     def set_model_tables(self, tables: Iterable[str]) -> None:
         """Every table of the model. A ``Table[col]`` of the DAX that names a table outside
-        this set (and not the view) has no column in the view, so the measure is a gap."""
+        this set (and not the view) has no column in the view, so the measure is a gap.
+        """
         self._model_tables = frozenset(t for t in tables if t)
 
     def set_model_relationships(self, relationships: list[dict]) -> None:
@@ -432,7 +433,11 @@ class DaxTranslator(
     def _unknown_table_reference(self, dax: str, table_key: str) -> str | None:
         """The first table of the DAX that the model does not have (see dax_model_tables)."""
         return unknown_table_reference(
-            dax, table_key, self._model_tables, self._dim_alias_map, self._fact_join_map_cfg
+            dax,
+            table_key,
+            self._model_tables,
+            self._dim_alias_map,
+            self._fact_join_map_cfg,
         )
 
     def translate_expression(self, dax_expr: str, table_key: str) -> str | None:

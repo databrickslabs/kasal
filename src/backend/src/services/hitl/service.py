@@ -223,7 +223,9 @@ class HITLService:
 
         except SQLAlchemyError as e:
             logger.error(f"Database error creating HITL approval: {str(e)}")
-            raise HITLServiceError(f"Failed to create approval request: {str(e)}")
+            raise HITLServiceError(
+                f"Failed to create approval request: {str(e)}"
+            ) from e
 
     async def approve(
         self,
@@ -331,7 +333,7 @@ class HITLService:
             raise
         except SQLAlchemyError as e:
             logger.error(f"Database error approving HITL: {str(e)}")
-            raise HITLServiceError(f"Failed to approve: {str(e)}")
+            raise HITLServiceError(f"Failed to approve: {str(e)}") from e
 
     async def reject(
         self,
@@ -449,7 +451,7 @@ class HITLService:
             raise
         except SQLAlchemyError as e:
             logger.error(f"Database error rejecting HITL: {str(e)}")
-            raise HITLServiceError(f"Failed to reject: {str(e)}")
+            raise HITLServiceError(f"Failed to reject: {str(e)}") from e
 
     async def get_approval(
         self, approval_id: Union[int, str]
@@ -497,7 +499,7 @@ class HITLService:
 
         except SQLAlchemyError as e:
             logger.error(f"Database error getting pending approvals: {str(e)}")
-            raise HITLServiceError(f"Failed to get pending approvals: {str(e)}")
+            raise HITLServiceError(f"Failed to get pending approvals: {str(e)}") from e
 
     async def get_execution_hitl_status(
         self, execution_id: str, group_id: str, include_snapshot: bool = True
@@ -551,7 +553,7 @@ class HITLService:
 
         except SQLAlchemyError as e:
             logger.error(f"Database error getting execution HITL status: {str(e)}")
-            raise HITLServiceError(f"Failed to get HITL status: {str(e)}")
+            raise HITLServiceError(f"Failed to get HITL status: {str(e)}") from e
 
     async def process_expired_approvals(self) -> List[int]:
         """
@@ -568,7 +570,9 @@ class HITLService:
             return await GateExpiry(self.session, self.approval_repo).process_expired()
         except SQLAlchemyError as e:
             logger.error(f"Database error processing expired approvals: {str(e)}")
-            raise HITLServiceError(f"Failed to process expired approvals: {str(e)}")
+            raise HITLServiceError(
+                f"Failed to process expired approvals: {str(e)}"
+            ) from e
 
     async def reap_abandoned_gates(self, started_before: datetime) -> List[int]:
         """Close in-run gates a previous server process left open; see expiry.py."""

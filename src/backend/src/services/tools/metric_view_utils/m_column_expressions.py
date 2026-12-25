@@ -18,6 +18,7 @@ Pure functions: no I/O.
 from __future__ import annotations
 
 import re
+from functools import partial
 
 from src.utils.sql_compose import SQL, Identifier
 
@@ -243,6 +244,11 @@ def star_select_list(
     return ",\n".join(f"  {part}" for part in parts)
 
 
+def _constant_text(text: str, _match: re.Match[str]) -> str:
+    """A ``re.sub`` replacement that ignores the match and returns ``text``."""
+    return text
+
+
 def quote_references(col_exprs: dict[str, str | None]) -> dict[str, str | None]:
     """Back-quote each column name that is not a plain identifier where its own expression
     reads it: the step builders write ``CAST(Color Formatting AS BIGINT)`` and
@@ -251,7 +257,9 @@ def quote_references(col_exprs: dict[str, str | None]) -> dict[str, str | None]:
     for col, expr in col_exprs.items():
         if expr and not _COLUMN.match(col) and sql_ident(col) not in expr:
             expr = re.sub(
-                rf"(?<![\w`]){re.escape(col)}(?![\w`])", lambda _m: sql_ident(col), expr
+                rf"(?<![\w`]){re.escape(col)}(?![\w`])",
+                partial(_constant_text, sql_ident(col)),
+                expr,
             )
         out[col] = expr
     return out

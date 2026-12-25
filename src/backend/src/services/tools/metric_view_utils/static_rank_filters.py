@@ -52,7 +52,9 @@ def filter_aggregates(sql: str, condition: str) -> str | None:
         return None
     try:
         starts = [m.end() - 1 for m in _AGGREGATE.finditer(sql)]
-        edits: list[tuple[int, int, str]] = []  # (start, end, replacement) on the original text
+        edits: list[tuple[int, int, str]] = (
+            []
+        )  # (start, end, replacement) on the original text
         for open_at in starts:
             close = _close(sql, open_at)
             after = _FILTER.match(sql, close + 1)

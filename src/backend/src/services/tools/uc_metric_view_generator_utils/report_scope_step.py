@@ -102,7 +102,8 @@ def _review(rows: list[dict], pipeline: MetricViewPipeline) -> list[dict[str, ob
     for spec in (getattr(pipeline, "all_specs", None) or {}).values():
         specs[spec.view_name] = {
             "measures": [
-                {"name": m.measure_name, "comment": f"PBI measure: {m.original_name}"} for m in spec.measures
+                {"name": m.measure_name, "comment": f"PBI measure: {m.original_name}"}
+                for m in spec.measures
             ],
             "dimensions": [d for d in spec.dimensions if isinstance(d, dict)],
         }

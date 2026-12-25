@@ -83,7 +83,9 @@ def add_helpers(host: _HelperHost) -> list[str]:
     stated_differences.apply(host.all_specs)
     # A source read past a row limit: its measures' approximation or stated difference
     # (source_approximation.py), before both are propagated below.
-    changed.update(source_approximation.label_measures(host.all_specs, host.mquery_tables))
+    changed.update(
+        source_approximation.label_measures(host.all_specs, host.mquery_tables)
+    )
     # Last: a measure that reads a measure with a stated difference carries it (any arithmetic
     # of measures), one that reads a selection measure its selection difference, and one that
     # reads an approximated measure its approximation (listed in limitations["approximations"]).

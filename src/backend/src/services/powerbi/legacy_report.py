@@ -227,12 +227,10 @@ def to_pbir_parts(parts: list[Json]) -> list[Json]:
             converted.append(
                 _part(f"{_PAGES}{page}/visuals/{visual['name']}/visual.json", visual)
             )
-    for bookmark in _bookmarks(report_config):
-        converted.append(
-            _part(
-                f"definition/bookmarks/{bookmark.get('name')}.bookmark.json", bookmark
-            )
-        )
+    converted.extend(
+        _part(f"definition/bookmarks/{bookmark.get('name')}.bookmark.json", bookmark)
+        for bookmark in _bookmarks(report_config)
+    )
     return converted
 
 

@@ -61,7 +61,9 @@ def _install_gepa_reflection_bridge() -> None:
             kwargs["reflection_lm"] = override
         return original(*args, **kwargs)
 
-    setattr(bridged, "_kasal_reflection_bridge", True)
+    setattr(
+        bridged, "_kasal_reflection_bridge", True
+    )  # mypy rejects attribute on a function
     gepa.optimize = bridged
 
 
@@ -153,7 +155,7 @@ def _preflight_reflection(
             f"Reflection model '{model}' failed a test call — the "
             f"optimization cannot generate candidates with it. Pick a different "
             f"reflection model. Provider error: {str(e)[:300]}"
-        )
+        ) from e
 
 
 def _sync_llm_completion(

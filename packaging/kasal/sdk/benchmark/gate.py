@@ -318,15 +318,15 @@ def compare_runs(
     """
     regressions: list[Regression] = []
     notes: list[str] = []
-    for model in sorted(previous):
-        if model not in new:
-            regressions.append(
-                Regression(
-                    model,
-                    "model_missing",
-                    f"{model}: the previous run has a result and the new run has none",
-                )
-            )
+    regressions.extend(
+        Regression(
+            model,
+            "model_missing",
+            f"{model}: the previous run has a result and the new run has none",
+        )
+        for model in sorted(previous)
+        if model not in new
+    )
     for model in sorted(new):
         if model not in previous:
             notes.append(f"{model}: no previous result, nothing to compare with")

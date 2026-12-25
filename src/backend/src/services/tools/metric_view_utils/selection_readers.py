@@ -53,7 +53,9 @@ def _branch(text: str, placed: Mapping[str, str]) -> str:
     def resolve_ref(name: str) -> str:
         snake = placed.get(name.strip().lower())
         if snake is None:
-            raise DispatchDecline(f"branch reads [{name}], which is not a measure of this view")
+            raise DispatchDecline(
+                f"branch reads [{name}], which is not a measure of this view"
+            )
         return f"MEASURE({snake})"
 
     def translate_text(value: str) -> str:

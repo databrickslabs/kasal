@@ -36,10 +36,10 @@ def what_if_lines(limitations: Mapping[str, object]) -> list[str]:
         if not isinstance(item, Mapping):
             continue
         lines.append(_row(item))
-    for key in not_read:
-        lines.append(
-            f"- `{key}`: the option names a parameter that no measure reads (not applied)"
-        )
+    lines.extend(
+        f"- `{key}`: the option names a parameter that no measure reads (not applied)"
+        for key in not_read
+    )
     return lines
 
 

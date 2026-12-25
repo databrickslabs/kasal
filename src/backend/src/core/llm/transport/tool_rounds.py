@@ -171,7 +171,7 @@ def run_chat_round(
         }
     )
     outcome = _run_calls(function_calls, execute, deadline, available_functions)
-    for call, result in zip(function_calls, outcome.results):
+    for call, result in zip(function_calls, outcome.results, strict=True):
         conversation.append(
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
@@ -190,7 +190,7 @@ def run_responses_round(
     Mutates ``conversation``.
     """
     outcome = _run_calls(function_calls, execute, deadline, available_functions)
-    for call, result in zip(function_calls, outcome.results):
+    for call, result in zip(function_calls, outcome.results, strict=True):
         conversation.append(
             {
                 "type": "function_call_output",
@@ -290,10 +290,10 @@ def stub_repeated_chat_round(
             "tool_calls": [chat_tool_call(call) for call in function_calls],
         }
     )
-    for call in function_calls:
-        conversation.append(
-            {"role": "tool", "tool_call_id": call["id"], "content": REPEATED_RESULT}
-        )
+    conversation.extend(
+        {"role": "tool", "tool_call_id": call["id"], "content": REPEATED_RESULT}
+        for call in function_calls
+    )
 
 
 def stub_repeated_responses_round(
@@ -301,14 +301,14 @@ def stub_repeated_responses_round(
     function_calls: list[dict[str, Any]],
 ) -> None:
     """Answer a repeated batch with REPEATED_RESULT stubs (Responses shape)."""
-    for call in function_calls:
-        conversation.append(
-            {
-                "type": "function_call_output",
-                "call_id": call["id"],
-                "output": REPEATED_RESULT,
-            }
-        )
+    conversation.extend(
+        {
+            "type": "function_call_output",
+            "call_id": call["id"],
+            "output": REPEATED_RESULT,
+        }
+        for call in function_calls
+    )
 
 
 #: Un-executed tool-call syntax, in the shapes self-hosted function-calling

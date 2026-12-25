@@ -209,9 +209,11 @@ class Workbench:
                 open_rows.append(
                     (m, {"classification": "not_compared", "reason": reason})
                 )
-        for m in sorted(v.edited):
-            if m not in v.reconciliation and (v.key, m) not in self.classified:
-                open_rows.append((m, {"classification": "edited_not_compared"}))
+        open_rows.extend(
+            ((m, {"classification": "edited_not_compared"}))
+            for m in sorted(v.edited)
+            if m not in v.reconciliation and (v.key, m) not in self.classified
+        )
         return open_rows
 
     def overview(self) -> list[dict[str, object]]:

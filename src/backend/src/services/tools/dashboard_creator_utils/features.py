@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import partial
 
 from src.services.powerbi.scope.parts import PartTree
 from src.services.powerbi.scope.report_reachability import Page, load_pages
@@ -114,6 +115,12 @@ class _DrillField:
     feature: Feature | None = None
 
 
+def _settle_drill(
+    drill: _DrillField, name: str, page: str, status: str, note: str
+) -> None:
+    drill.feature = _feature("drillthrough", name, page, status, note=note)
+
+
 def _drill_fields(
     pages: Mapping[str, Page],
     visuals: Mapping[str, list[Mapping[str, object]]],
@@ -127,11 +134,7 @@ def _drill_fields(
         for name in page.drillthrough_fields:
             drill = _DrillField(page, name)
             fields.append(drill)
-
-            def settle(status: str, note: str) -> None:
-                drill.feature = _feature(
-                    "drillthrough", name, page.name, status, note=note
-                )
+            settle = partial(_settle_drill, drill, name, page.name)
 
             on_page = visuals.get(page.name, [])
             if name in page.measure_fields:
@@ -296,6 +299,19 @@ def _unbuildable(
     return "unsupported", "same filter state as its page: nothing to keep"
 
 
+def _add_bookmark_feature(
+    features: list[Feature],
+    bookmark: Bookmark,
+    source: str,
+    status: str,
+    target: str,
+    note: str,
+) -> None:
+    features.append(
+        _feature("bookmark", bookmark.display_name, source, status, target, note)
+    )
+
+
 def _bookmark_features(
     bookmarks: list[Bookmark],
     pages: Mapping[str, Page],
@@ -314,12 +330,7 @@ def _bookmark_features(
         visuals = built.visuals.get(source, [])
         status, note = _unbuildable(bookmark, page, visuals)
 
-        def add(status: str, target: str, note: str) -> None:
-            features.append(
-                _feature(
-                    "bookmark", bookmark.display_name, source, status, target, note
-                )
-            )
+        add = partial(_add_bookmark_feature, features, bookmark, source)
 
         if status:
             add(status, "", note)

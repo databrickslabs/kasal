@@ -82,7 +82,10 @@ DASHBOARD_CREW = {
     "id": DASHBOARD_CREW_ID,
     "name": "8 · Rebuild Report as AI/BI Dashboard",
     # Older seeded name(s) — renamed in place on existing installs.
-    "previous_names": ["Databricks Dashboard Creator", "Rebuild Report as AI/BI Dashboard"],
+    "previous_names": [
+        "Databricks Dashboard Creator",
+        "Rebuild Report as AI/BI Dashboard",
+    ],
     "process": "sequential",
     "reasoning": False,
     "memory": False,

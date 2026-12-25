@@ -479,11 +479,11 @@ class EngineConfigService:
         try:
             binding_for(resolved)
         except HarnessUnavailableError as e:
-            raise BadRequestError(detail=str(e))
+            raise BadRequestError(detail=str(e)) from e
         except Exception as e:  # noqa: BLE001 — surface the real reason
             raise BadRequestError(
                 detail=f"Harness {resolved.value!r} cannot run here: {e}",
-            )
+            ) from e
 
         await self.repository.set_harness(resolved.value)
         logger.info("Default harness set to %s", resolved.value)

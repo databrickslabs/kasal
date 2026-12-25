@@ -212,8 +212,8 @@ async def build_flow_resume_config(
     if from_unit not in (None, ""):
         try:
             resume_at = int(cast(str, from_unit))  # None/'' excluded above
-        except (TypeError, ValueError):
-            raise ValueError(f"Invalid resume point '{from_unit}'")
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid resume point '{from_unit}'") from exc
     elif units:
         # Continue after everything recorded: the first crew that did not
         # complete is one past the highest sequence stored.

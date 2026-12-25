@@ -88,8 +88,7 @@ class SSEEvent:
             data_str = str(self.data)
 
         # SSE requires data to be on separate lines prefixed with "data: "
-        for line in data_str.split("\n"):
-            lines.append(f"data: {line}")
+        lines.extend(f"data: {line}" for line in data_str.split("\n"))
 
         # SSE events must end with two newlines
         return "\n".join(lines) + "\n\n"

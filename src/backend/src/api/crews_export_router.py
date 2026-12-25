@@ -162,7 +162,7 @@ async def export_crew(
 
     except ValueError as e:
         logger.error(f"Crew not found: {e}")
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
 
 
 @router.get("/{crew_id}/export/download")
@@ -260,7 +260,7 @@ async def download_export(
 
     except ValueError as e:
         logger.error(f"Crew not found: {e}")
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
 
 
 @router.post(
@@ -298,10 +298,10 @@ async def deploy_crew_app(
             group_context=group_context,
         )
     except PermissionError as e:
-        raise ForbiddenError(str(e))
+        raise ForbiddenError(str(e)) from e
     except ValueError as e:
         logger.error(f"Crew not found: {e}")
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
 
 
 @router.get(
@@ -348,7 +348,7 @@ async def list_lakebase_instances(
         instances = await service.list_lakebase_instances(group_context=group_context)
         return LakebaseInstancesResponse(instances=instances)
     except PermissionError as e:
-        raise ForbiddenError(str(e))
+        raise ForbiddenError(str(e)) from e
 
 
 @router.post(
@@ -408,7 +408,7 @@ async def deploy_crew(
 
     except ValueError as e:
         logger.error(f"Crew not found: {e}")
-        raise NotFoundError(str(e))
+        raise NotFoundError(str(e)) from e
 
 
 @router.get("/{crew_id}/deployment/status")

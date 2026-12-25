@@ -242,14 +242,13 @@ def merge_similar_memories(memory: Any, scope: str | None = None) -> dict[str, i
         indices = cluster.get("merge")
         if not merged_text or not isinstance(indices, list) or len(indices) < 2:
             continue
-        members = []
-        for index in indices:
-            if (
-                isinstance(index, int)
-                and 0 <= index < len(records)
-                and index not in consumed
-            ):
-                members.append(records[index])
+        members = [
+            records[index]
+            for index in indices
+            if isinstance(index, int)
+            and 0 <= index < len(records)
+            and index not in consumed
+        ]
         if len(members) < 2:
             continue
         try:

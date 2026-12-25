@@ -106,13 +106,16 @@ def parse_scope(raw: object) -> str:
         return DEFAULT_SCOPE
     text = str(raw).strip().lower()
     if text not in SCOPES:
-        raise ValueError(f"{SCOPE_OPTION} must be one of {', '.join(SCOPES)}; got {raw!r}")
+        raise ValueError(
+            f"{SCOPE_OPTION} must be one of {', '.join(SCOPES)}; got {raw!r}"
+        )
     return text
 
 
 def round_scope(config: Mapping[str, object] | None) -> str:
     """The LLM approximation round of a run: "" when approximations are off, else its scope.
-    A scope that does not parse is ``refused`` (``apply_config_overlays`` refuses it first)."""
+    A scope that does not parse is ``refused`` (``apply_config_overlays`` refuses it first).
+    """
     if not enabled(config):
         return ""
     try:

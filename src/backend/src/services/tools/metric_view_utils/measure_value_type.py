@@ -172,7 +172,7 @@ def _is_null(text: str) -> bool:
 def _args(inner: str) -> list[str]:
     commas = [pos for pos, token in _top_level(inner) if token == ","]
     bounds = [-1, *commas, len(inner)]
-    return [inner[a + 1 : b].strip() for a, b in zip(bounds, bounds[1:])]
+    return [inner[a + 1 : b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
 
 
 def _results_text(results: list[str], names: Collection[str], dax: bool) -> bool:

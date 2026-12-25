@@ -251,8 +251,7 @@ class UCMetricsGenerator:
         # Get intersection of all filter sets (common non-query filters)
         if all_filters:
             common_non_query_filters = set.intersection(*all_filters)
-            for filter_expr in sorted(common_non_query_filters):
-                common_filters.append(filter_expr)
+            common_filters.extend(sorted(common_non_query_filters))
 
         if common_filters:
             return " AND ".join(common_filters)
@@ -343,8 +342,9 @@ class UCMetricsGenerator:
                 lines.append("    subquery: |")
                 # Indent each line of the subquery
                 subquery_lines = measure["subquery"].split("\n")
-                for subquery_line in subquery_lines:
-                    lines.append(f"      {subquery_line}")
+                lines.extend(
+                    f"      {subquery_line}" for subquery_line in subquery_lines
+                )
 
             lines.append("")  # Empty line between measures
 

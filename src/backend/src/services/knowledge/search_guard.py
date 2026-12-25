@@ -76,7 +76,7 @@ def filter_by_relevance(
 
     if min_score is None:
         min_score = configured_min_score()
-    kept = [r for r, s in zip(results, scores) if s >= min_score]
+    kept = [r for r, s in zip(results, scores, strict=True) if s >= min_score]
     return kept, best, True
 
 

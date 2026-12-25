@@ -57,7 +57,7 @@ class DataProcessingRepository(BaseRepository):
         query = (
             select(func.count())
             .select_from(self.model)
-            .where(self.model.processed == False)
+            .where(self.model.processed.is_(False))
         )
         result = self.sync_session.execute(query)
         return result.scalar() or 0

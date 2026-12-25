@@ -165,7 +165,9 @@ def tracked_objects(
         values = [_shown(v) for v in row.values()]
         columns = [str(c).split("[")[-1].rstrip("]") for c in row]
         if values:
-            body = "; ".join(f"{c}={v}" for c, v in zip(columns[1:], values[1:]))
+            body = "; ".join(
+                f"{c}={v}" for c, v in zip(columns[1:], values[1:], strict=False)
+            )
             objects.append(make("tracked_row", table, values[0], body))
     return objects
 
@@ -230,9 +232,7 @@ def compare(
         change_type = (
             "added"
             if old_hash is None
-            else "removed"
-            if new_hash is None
-            else "changed"
+            else "removed" if new_hash is None else "changed"
         )
         changes.append(
             {
@@ -298,7 +298,9 @@ def action(change: Mapping[str, str], row: Mapping[str, str] | None) -> str:
         return f"update the mirror: {mirror or '(mirrored_as missing)'}"
     if decision == "genie":
         return "check the Genie pattern / examples that stand in for it"
-    if decision == "review":  # still undecided: the change must reach a person, not wait silently
+    if (
+        decision == "review"
+    ):  # still undecided: the change must reach a person, not wait silently
         return "triage: open decision in the scope table (decide it, then handle the change)"
     if decision in ("drop", "n/a"):
         return "none (not mirrored)"
@@ -312,7 +314,8 @@ def with_impact(
     draft_rows: Iterable[Mapping[str, str]] = (),
 ) -> list[dict[str, str]]:
     """Each change with its scope decision, mirror and action; ``draft_rows`` (today's closure draft)
-    adds a draft decision where the scope table has none, or where a dropped object became needed."""
+    adds a draft decision where the scope table has none, or where a dropped object became needed.
+    """
     index, draft = _scope_index(scope_rows), _scope_index(draft_rows)
     result = []
     for change in changes:

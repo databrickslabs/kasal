@@ -71,17 +71,17 @@ def page_names(report_data: Mapping[str, object]) -> list[str]:
     reports = report_data.get("reports")
     for report in reports if isinstance(reports, list) else []:
         pages = report.get("pages") if isinstance(report, dict) else None
-        for page in pages if isinstance(pages, list) else []:
-            if isinstance(page, dict):
-                names.append(
-                    str(
-                        page.get("page_display_name")
-                        or page.get("displayName")
-                        or page.get("page_name")
-                        or page.get("name")
-                        or ""
-                    )
-                )
+        names.extend(
+            str(
+                page.get("page_display_name")
+                or page.get("displayName")
+                or page.get("page_name")
+                or page.get("name")
+                or ""
+            )
+            for page in (pages if isinstance(pages, list) else [])
+            if isinstance(page, dict)
+        )
     flat = report_data.get("pages")
     if not names and isinstance(flat, list):
         names = [str(p.get("page_name") or "") for p in flat if isinstance(p, dict)]

@@ -16,6 +16,7 @@ Both return ``(layout, lost)``: the page layout and what was lost building it.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import partial
 
 from .bookmarks import Bookmark
 from .build import Built, _filters_for_page, _Grid, _widget_for, safe_name
@@ -145,7 +146,7 @@ def static_page(
         predicates = bookmark.page_filters + bookmark.visual_filters.get(visual_id, [])
         clauses: list[str] = []
         for predicate in predicates:
-            clause = predicate.render(lambda column: dimensions.resolve(view, column))
+            clause = predicate.render(partial(dimensions.resolve, view))
             if clause is None:
                 missing = ", ".join(str(c) for c in predicate.columns)
                 lost.append(

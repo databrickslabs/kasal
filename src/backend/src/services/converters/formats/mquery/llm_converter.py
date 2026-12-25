@@ -723,9 +723,10 @@ Respond with valid JSON only (no markdown code blocks around the JSON)."""
             return sql
 
         # Build calculated column expressions
-        calc_expressions = []
-        for col in successful_cols:
-            calc_expressions.append(f"  {col.sql_expression} AS `{col.column_name}`")
+        calc_expressions: list[str] = []
+        calc_expressions.extend(
+            f"  {col.sql_expression} AS `{col.column_name}`" for col in successful_cols
+        )
 
         # Add as comment block showing calculated columns
         calc_sql_block = ",\n".join(calc_expressions)

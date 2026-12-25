@@ -96,7 +96,7 @@ async def download_genie_space_export(
     try:
         result = await service.export_genie_space(space_id)
     except ValueError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
     folder_name: str = result["folder_name"]
     files: list = result["files"]
@@ -140,7 +140,7 @@ async def download_genie_space_export_post(
             space_id, serialized_space=body.serialized_space
         )
     except ValueError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
     folder_name: str = result["folder_name"]
     files: list = result["files"]
@@ -176,7 +176,7 @@ async def preview_genie_space_export(
     try:
         result = await service.export_genie_space(space_id)
     except ValueError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
     return JSONResponse(
         {
@@ -265,7 +265,7 @@ async def download_dashboard_export(
     try:
         result = await service.export_dashboard(dashboard_id)
     except ValueError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
     folder_name: str = result["folder_name"]
     files: list = result["files"]
@@ -301,7 +301,7 @@ async def preview_dashboard_export(
     try:
         result = await service.export_dashboard(dashboard_id)
     except ValueError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
 
     return JSONResponse(
         {

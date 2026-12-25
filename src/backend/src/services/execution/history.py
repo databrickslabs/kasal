@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.dependencies.providers import SessionDep
 from src.repositories.execution_history_repository import ExecutionHistoryRepository
 from src.repositories.execution_logs_repository import ExecutionLogsRepository
 from src.schemas.execution_history import (
@@ -368,17 +369,16 @@ class ExecutionHistoryService:
             )
 
             # Create debug items
-            debug_items = []
-            for log in logs:
-                debug_items.append(
-                    ExecutionOutputDebug(
-                        id=log.id,
-                        timestamp=log.timestamp,
-                        task_name=None,  # These fields aren't in our new model
-                        agent_name=None,
-                        output_preview=log.content[:200] if log.content else None,
-                    )
+            debug_items = [
+                ExecutionOutputDebug(
+                    id=log.id,
+                    timestamp=log.timestamp,
+                    task_name=None,  # These fields aren't in our new model
+                    agent_name=None,
+                    output_preview=log.content[:200] if log.content else None,
                 )
+                for log in logs
+            ]
 
             return ExecutionOutputDebugList(
                 run_id=run.id,
@@ -883,17 +883,15 @@ class ExecutionHistoryService:
         runs = await self.history_repo.find_recent_results_containing(
             key, group_ids=group_ids, limit=limit
         )
-        out: list[dict] = []
-        for run in runs:
-            out.append(
-                {
-                    "job_id": getattr(run, "job_id", None),
-                    "run_name": getattr(run, "run_name", None),
-                    "created_at": getattr(run, "created_at", None),
-                    "result": getattr(run, "result", None),
-                }
-            )
-        return out
+        return [
+            {
+                "job_id": getattr(run, "job_id", None),
+                "run_name": getattr(run, "run_name", None),
+                "created_at": getattr(run, "created_at", None),
+                "result": getattr(run, "result", None),
+            }
+            for run in runs
+        ]
 
     async def update_result(
         self, job_id: str, result_data: dict, group_ids: Optional[list[str]] = None
@@ -966,11 +964,6 @@ class ExecutionHistoryService:
         if len(pending) != 1:
             return None
         return {"approval_id": pending[0].id, "gate_node_id": pending[0].gate_node_id}
-
-
-from src.dependencies.providers import (  # noqa: E402 - import follows module initialization
-    SessionDep,
-)
 
 
 def get_execution_history_service(session: SessionDep) -> ExecutionHistoryService:

@@ -143,11 +143,16 @@ def held_conversation(
     return None
 
 
+def _normalise_request(text: Optional[str]) -> str:
+    """Lower-case, collapse whitespace, drop trailing sentence punctuation."""
+    return " ".join((text or "").lower().split()).rstrip(" .?!")
+
+
 def _same_request(a: str, b: str) -> bool:
     """Whether two messages ask the same thing, allowing for case, spacing and
     a trailing full stop or question mark — not for rewording."""
-    norm = lambda t: " ".join((t or "").lower().split()).rstrip(" .?!")  # noqa: E731
-    return bool(norm(a)) and norm(a) == norm(b)
+    norm_a = _normalise_request(a)
+    return bool(norm_a) and norm_a == _normalise_request(b)
 
 
 def is_repeat_of_last_answer(

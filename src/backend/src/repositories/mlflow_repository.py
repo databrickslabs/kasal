@@ -129,7 +129,7 @@ class MLflowRepository:
         self, uri: Optional[str], group_id: Optional[str] = None
     ) -> bool:
         cfg = await self._ensure(group_id)
-        setattr(cfg, "local_tracking_uri", (uri or "").strip().rstrip("/") or None)
+        cfg.local_tracking_uri = (uri or "").strip().rstrip("/") or None
         await self.session.flush()
         return True
 
@@ -137,7 +137,7 @@ class MLflowRepository:
         self, model: Optional[str], group_id: Optional[str] = None
     ) -> bool:
         cfg = await self._ensure(group_id)
-        setattr(cfg, "evaluation_judge_model", (model or "").strip() or None)
+        cfg.evaluation_judge_model = (model or "").strip() or None
         await self.session.flush()
         return True
 

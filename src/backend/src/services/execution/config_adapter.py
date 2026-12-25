@@ -1,27 +1,27 @@
-from src.utils.model_config import DEFAULT_ENGINE_MODEL
-
 """
 Configuration Adapter for CrewAI engine.
 
 This module provides functionality for adapting various configuration formats
 to the format expected by the CrewAI engine.
 """
-import logging  # noqa: E402 - import follows module initialization
-from typing import (  # noqa: E402 - import follows module initialization
+
+import logging
+from typing import (
     Any,
     Dict,
     Optional,
 )
 
-from src.core.logger import (  # noqa: E402 - import follows module initialization
+from src.core.logger import (
     LoggerManager,
 )
-from src.schemas.execution import (  # noqa: E402 - import follows module initialization
+from src.schemas.execution import (
     CrewConfig,
 )
-from src.services.agent_builder.conversion_helpers import (  # noqa: E402 - import follows module initialization
+from src.services.agent_builder.conversion_helpers import (
     extract_crew_yaml_data,
 )
+from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
 
 def get_execution_logger(config: Optional[dict] = None) -> logging.Logger:
@@ -304,8 +304,12 @@ def normalize_flow_config(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
     # Copy any additional configuration
-    for key, value in config.items():
-        if key not in ["agents", "tasks", "flow"]:
-            normalized[key] = value
+    normalized.update(
+        {
+            key: value
+            for key, value in config.items()
+            if key not in ["agents", "tasks", "flow"]
+        }
+    )
 
     return normalized

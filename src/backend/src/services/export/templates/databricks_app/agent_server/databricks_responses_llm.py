@@ -36,8 +36,9 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from agent_server.kasal_runtime.core.events import (
     LLMCallType,
@@ -46,6 +47,9 @@ from agent_server.kasal_runtime.core.events import (
 )
 from agent_server.kasal_runtime.core.llm.transport import OpenAICompletion
 from agent_server.kasal_runtime.core.llm.transport.tool_rounds import cap_observation
+
+if TYPE_CHECKING:
+    from openai.types import responses
 
 #: Output cap for the Responses API when the model sets none.
 DEFAULT_RESPONSES_MAX_OUTPUT_TOKENS = 16000
@@ -62,6 +66,150 @@ class ParsedResponse:
 
     text: str
     builtin_tool_outputs: list[dict[str, Any]] = field(default_factory=list)
+
+
+#: The Responses API rejects an ``input[].id`` longer than this.
+_MAX_INPUT_ID_LENGTH = 64
+
+
+class _ChatFunction(TypedDict, total=False):
+    """``function`` of a Chat Completions tool call."""
+
+    name: str
+    arguments: str
+
+
+class _ChatToolCall(TypedDict, total=False):
+    """One entry of a Chat Completions assistant message's ``tool_calls``."""
+
+    id: str
+    function: _ChatFunction
+
+
+def _scrub(item: dict[str, object]) -> None:
+    """Drop or trim the fields the Responses API rejects on any input item."""
+    # CrewAI's executor stamps a top-level ``cache_breakpoint`` flag on
+    # messages for prompt caching (crewai.llms.cache.mark_cache_breakpoint).
+    # Only Claude's native caching understands it; the Responses API
+    # rejects it with 400 "Unknown parameter: 'input[N].cache_breakpoint'".
+    # Strip it here — the sibling handlers (databricks_retry_llm and the
+    # exported-app databricks_llm) do the same for chat completions.
+    item.pop("cache_breakpoint", None)
+
+    # Drop an empty ``name``. CrewAI can emit a message with
+    # ``name=""``; the Responses API rejects it with 400
+    # "Invalid 'input[N].name': empty string. Expected a string with
+    # minimum length 1". The field is optional, so omit it when blank.
+    if "name" in item and not item["name"]:
+        item.pop("name", None)
+
+    # Truncate oversized IDs
+    item_id = item.get("id")
+    if isinstance(item_id, str) and len(item_id) > _MAX_INPUT_ID_LENGTH:
+        item["id"] = item_id[:_MAX_INPUT_ID_LENGTH]
+
+
+def _function_call_output(
+    item: dict[str, object], dropped_call_ids: set[str]
+) -> list[object]:
+    """A ``role: "tool"`` message as a ``function_call_output`` item."""
+    call_id = item.get("tool_call_id", "")
+    if call_id in dropped_call_ids:
+        # Its function_call was dropped for a blank name; a
+        # function_call_output with no matching call is a 400.
+        return []
+    output = item.get("content", "")
+    if output is None:
+        output = ""
+    return [{"type": "function_call_output", "call_id": call_id, "output": str(output)}]
+
+
+def _function_calls(
+    tool_calls: Iterable[_ChatToolCall], dropped_call_ids: set[str]
+) -> list[object]:
+    """An assistant message's ``tool_calls`` as ``function_call`` items."""
+    calls: list[object] = []
+    for tc in tool_calls:
+        func = tc.get("function", {})
+        name = func.get("name", "")
+        if not name:
+            # Cannot send a function_call with a blank name;
+            # drop it and remember to drop its output too.
+            dropped_call_ids.add(tc.get("id", ""))
+            continue
+        calls.append(
+            {
+                "type": "function_call",
+                "call_id": tc.get("id", ""),
+                "name": name,
+                "arguments": func.get("arguments", "{}"),
+            }
+        )
+    return calls
+
+
+def _sanitise_item(item: object, dropped_call_ids: set[str]) -> list[object]:
+    """What one input item becomes on the wire: none, one, or several items."""
+    if not isinstance(item, dict):
+        return [item]
+    entry = dict(item)  # shallow copy
+    _scrub(entry)
+
+    role = entry.get("role")
+    # Convert role:"tool" → function_call_output
+    if role == "tool":
+        return _function_call_output(entry, dropped_call_ids)
+    # Convert assistant tool_calls → function_call items
+    if role == "assistant" and "tool_calls" in entry:
+        return _function_calls(entry.get("tool_calls", []), dropped_call_ids)
+
+    # Replace null content with empty string
+    if "content" in entry and entry["content"] is None:
+        entry["content"] = ""
+    return [entry]
+
+
+def _sanitise_input(items: Iterable[object]) -> list[object]:
+    """Rewrite Chat Completions messages into Responses API input items.
+
+    CrewAI's executor builds messages in Chat Completions format
+    (role: assistant/tool with tool_calls), but the Responses API
+    uses a different schema:
+      - assistant tool calls → function_call items
+      - tool results (role: "tool") → function_call_output items
+      - content: null is rejected → use empty string
+      - id fields max 64 chars
+
+    A tool call with a blank function name cannot be sent: the Responses
+    API requires input[].name (min length 1) on a function_call. Track any
+    we drop so their matching function_call_output is dropped too — an
+    orphaned output ("No tool call found for call_id …") is just a
+    different 400. With the delegated-call shape now matching the transport
+    (see ``DatabricksResponsesLLM._delegate``), a blank name should not arise;
+    this is the belt-and-suspenders that stops one from failing the run.
+    """
+    sanitised: list[object] = []
+    dropped_call_ids: set[str] = set()
+    for item in items:
+        sanitised.extend(_sanitise_item(item, dropped_call_ids))
+    return sanitised
+
+
+#: What a round returns when its tools ran and the model must be asked again.
+_NEXT_ROUND = object()
+
+
+@dataclass
+class _Turn:
+    """One ``_run_responses`` call: its request, its caller, and the usage the
+    next completion event reports (the latest counted round's)."""
+
+    params: dict[str, Any]
+    available_functions: dict[str, object] | None
+    from_task: object
+    from_agent: object
+    response_model: object
+    usage: dict[str, object] | None = None
 
 
 class DatabricksResponsesLLM(OpenAICompletion):
@@ -183,95 +331,7 @@ class DatabricksResponsesLLM(OpenAICompletion):
             params["max_output_tokens"] = cap
 
         # Sanitise input items for Responses API compatibility.
-        # CrewAI's executor builds messages in Chat Completions format
-        # (role: assistant/tool with tool_calls), but the Responses API
-        # uses a different schema:
-        #   - assistant tool calls → function_call items
-        #   - tool results (role: "tool") → function_call_output items
-        #   - content: null is rejected → use empty string
-        #   - id fields max 64 chars
-        sanitised_input: list[Any] = []
-        # A tool call with a blank function name cannot be sent: the Responses
-        # API requires input[].name (min length 1) on a function_call. Track any
-        # we drop so their matching function_call_output is dropped too — an
-        # orphaned output ("No tool call found for call_id …") is just a
-        # different 400. With the delegated-call shape now matching the transport
-        # (see the return in _run_responses), a blank name should not arise;
-        # this is the belt-and-suspenders that stops one from failing the run.
-        dropped_call_ids: set[str] = set()
-        for item in params.get("input", []):
-            if isinstance(item, dict):
-                item = dict(item)  # shallow copy
-
-                # CrewAI's executor stamps a top-level ``cache_breakpoint`` flag on
-                # messages for prompt caching (crewai.llms.cache.mark_cache_breakpoint).
-                # Only Claude's native caching understands it; the Responses API
-                # rejects it with 400 "Unknown parameter: 'input[N].cache_breakpoint'".
-                # Strip it here — the sibling handlers (databricks_retry_llm and the
-                # exported-app databricks_llm) do the same for chat completions.
-                item.pop("cache_breakpoint", None)
-
-                # Drop an empty ``name``. CrewAI can emit a message with
-                # ``name=""``; the Responses API rejects it with 400
-                # "Invalid 'input[N].name': empty string. Expected a string with
-                # minimum length 1". The field is optional, so omit it when blank.
-                if "name" in item and not item["name"]:
-                    item.pop("name", None)
-
-                # Truncate oversized IDs
-                if (
-                    "id" in item
-                    and isinstance(item["id"], str)
-                    and len(item["id"]) > 64
-                ):
-                    item["id"] = item["id"][:64]
-
-                # Convert role:"tool" → function_call_output
-                if item.get("role") == "tool":
-                    call_id = item.get("tool_call_id", "")
-                    if call_id in dropped_call_ids:
-                        # Its function_call was dropped for a blank name; a
-                        # function_call_output with no matching call is a 400.
-                        continue
-                    output = item.get("content", "")
-                    if output is None:
-                        output = ""
-                    sanitised_input.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": call_id,
-                            "output": str(output),
-                        }
-                    )
-                    continue
-
-                # Convert assistant tool_calls → function_call items
-                if item.get("role") == "assistant" and "tool_calls" in item:
-                    tool_calls = item.get("tool_calls", [])
-                    for tc in tool_calls:
-                        func = tc.get("function", {})
-                        name = func.get("name", "")
-                        if not name:
-                            # Cannot send a function_call with a blank name;
-                            # drop it and remember to drop its output too.
-                            dropped_call_ids.add(tc.get("id", ""))
-                            continue
-                        sanitised_input.append(
-                            {
-                                "type": "function_call",
-                                "call_id": tc.get("id", ""),
-                                "name": name,
-                                "arguments": func.get("arguments", "{}"),
-                            }
-                        )
-                    continue
-
-                # Replace null content with empty string
-                if "content" in item and item["content"] is None:
-                    item["content"] = ""
-
-            sanitised_input.append(item)
-        params["input"] = sanitised_input
+        params["input"] = _sanitise_input(params.get("input", []))
 
         # tool_choice is deliberately NOT set here. This handler used to keep
         # "required" until a tool-call counter passed
@@ -465,7 +525,7 @@ class DatabricksResponsesLLM(OpenAICompletion):
         budget = getattr(self, "_execution_budget", None)
         rounds, deadline = budget(from_agent) if callable(budget) else (10, None)
 
-        usage_for_event: dict[str, Any] | None = None
+        turn = _Turn(params, available_functions, from_task, from_agent, response_model)
         try:
             for _round in range(max(1, rounds)):
                 check_deadline = getattr(self, "_check_deadline", None)
@@ -479,142 +539,12 @@ class DatabricksResponsesLLM(OpenAICompletion):
                 response: Response = self._responses_create(
                     params, from_task, from_agent
                 )
+                self._absorb(response, turn)
+                answer = self._answer(response, turn)
+                if answer is not _NEXT_ROUND:
+                    return answer
 
-                # Capture raw output items WITH phase for next turn
-                self._capture_output_items(response)
-
-                if self.auto_chain and response.id:
-                    self._last_response_id = response.id
-                if self.auto_chain_reasoning:
-                    reasoning_items = self._extract_reasoning_items(response)
-                    if reasoning_items:
-                        self._last_reasoning_items = reasoning_items
-
-                usage_for_event = self._record_round_usage(response)
-
-                self._log_response(response)
-
-                # If parse_tool_outputs is enabled, return structured result
-                if self.parse_tool_outputs:
-                    parsed_result = ParsedResponse(
-                        text=self._apply_stop_words(response.output_text or ""),
-                        builtin_tool_outputs=self._extract_builtin_tool_outputs(
-                            response
-                        ),
-                    )
-                    self._emit_call_completed_event(
-                        response=parsed_result.text,
-                        call_type=LLMCallType.LLM_CALL,
-                        from_task=from_task,
-                        from_agent=from_agent,
-                        messages=params.get("input", []),
-                        usage=usage_for_event,
-                    )
-                    return parsed_result
-
-                function_calls = self._extract_function_calls_from_response(response)
-
-                if function_calls and not available_functions:
-                    # The caller owns the tool loop and wants only the DECISION.
-                    # Hand back the transport's normalized shape — flat
-                    # {id, name, arguments}, exactly what base OpenAICompletion
-                    # returns from its delegated path. The sole consumer,
-                    # _as_crewai_tool_calls (harnesses/crewai/llm.py), reads these
-                    # keys at the TOP LEVEL. Nesting name/arguments under
-                    # "function" (the Chat Completions shape) made it read both as
-                    # absent, so every codex tool call became a nameless
-                    # _ToolCall and the next request 400'd on the empty
-                    # function_call name.
-                    delegated_calls = [
-                        {
-                            "id": fc.get("id", ""),
-                            "name": fc.get("name", ""),
-                            "arguments": fc.get("arguments", "{}"),
-                        }
-                        for fc in function_calls
-                    ]
-                    self._emit_call_completed_event(
-                        response=delegated_calls,
-                        call_type=LLMCallType.TOOL_CALL,
-                        from_task=from_task,
-                        from_agent=from_agent,
-                        messages=params.get("input", []),
-                        usage=usage_for_event,
-                    )
-                    return delegated_calls
-
-                if function_calls and available_functions:
-                    answer = self._run_tool_round(
-                        params, function_calls, available_functions
-                    )
-                    if answer is not None:
-                        # A result_as_answer tool: its output IS the answer.
-                        answer = self._apply_stop_words(answer)
-                        self._emit_call_completed_event(
-                            response=answer,
-                            call_type=LLMCallType.TOOL_CALL,
-                            from_task=from_task,
-                            from_agent=from_agent,
-                            messages=params.get("input", []),
-                            usage=usage_for_event,
-                        )
-                        return answer
-                    # Tools ran; their outputs are now in params["input"]. Loop
-                    # so the model can read them and decide the next step.
-                    continue
-
-                # No tool calls: this response is the answer.
-                content = response.output_text or ""
-
-                if response_model:
-                    try:
-                        structured_result = self._validate_structured_output(
-                            content, response_model
-                        )
-                        self._emit_call_completed_event(
-                            response=structured_result,
-                            call_type=LLMCallType.LLM_CALL,
-                            from_task=from_task,
-                            from_agent=from_agent,
-                            messages=params.get("input", []),
-                            usage=usage_for_event,
-                        )
-                        return structured_result
-                    except ValueError as e:
-                        logging.warning(f"Structured output validation failed: {e}")
-
-                content = self._apply_stop_words(content)
-
-                self._emit_call_completed_event(
-                    response=content,
-                    call_type=LLMCallType.LLM_CALL,
-                    from_task=from_task,
-                    from_agent=from_agent,
-                    messages=params.get("input", []),
-                    usage=usage_for_event,
-                )
-
-                return content
-
-            # Round budget exhausted while still calling tools. One final,
-            # tool-less request so the model answers with what it gathered rather
-            # than the run ending on a bare tool result.
-            params.pop("tools", None)
-            response = self._responses_create(params, from_task, from_agent)
-            self._capture_output_items(response)
-            if not getattr(self, "_last_response_from_cache", False):
-                usage_for_event = self._extract_responses_token_usage(response)
-                self._track_token_usage_internal(usage_for_event)
-            content = self._apply_stop_words(response.output_text or "")
-            self._emit_call_completed_event(
-                response=content,
-                call_type=LLMCallType.LLM_CALL,
-                from_task=from_task,
-                from_agent=from_agent,
-                messages=params.get("input", []),
-                usage=usage_for_event,
-            )
-            return content
+            return self._final_answer(turn)
 
         except Exception as e:
             logger.error("[DatabricksCodex] API error: %s", str(e)[:300])
@@ -625,6 +555,138 @@ class DatabricksResponsesLLM(OpenAICompletion):
                 from_agent=from_agent,
             )
             raise
+
+    def _absorb(self, response: responses.Response, turn: _Turn) -> None:
+        """Keep what one response leaves for the next request; count its usage."""
+        # Capture raw output items WITH phase for next turn
+        self._capture_output_items(response)
+
+        if self.auto_chain and response.id:
+            self._last_response_id = response.id
+        if self.auto_chain_reasoning:
+            reasoning_items = self._extract_reasoning_items(response)
+            if reasoning_items:
+                self._last_reasoning_items = reasoning_items
+
+        turn.usage = self._record_round_usage(response)
+
+        self._log_response(response)
+
+    def _answer(self, response: responses.Response, turn: _Turn) -> object:
+        """This round's answer, or ``_NEXT_ROUND`` when its tools ran."""
+        # If parse_tool_outputs is enabled, return structured result
+        if self.parse_tool_outputs:
+            return self._parsed_answer(response, turn)
+
+        function_calls = self._extract_function_calls_from_response(response)
+        if function_calls:
+            if not turn.available_functions:
+                return self._delegate(function_calls, turn)
+            return self._tool_round_answer(
+                function_calls, turn.available_functions, turn
+            )
+
+        # No tool calls: this response is the answer.
+        return self._text_answer(response, turn)
+
+    def _complete(self, turn: _Turn, response: object, call_type: LLMCallType) -> None:
+        """Announce the answer this call returns."""
+        self._emit_call_completed_event(
+            response=response,
+            call_type=call_type,
+            from_task=turn.from_task,
+            from_agent=turn.from_agent,
+            messages=turn.params.get("input", []),
+            usage=turn.usage,
+        )
+
+    def _parsed_answer(
+        self, response: responses.Response, turn: _Turn
+    ) -> ParsedResponse:
+        """The ``parse_tool_outputs`` answer: text plus built-in tool outputs."""
+        parsed_result = ParsedResponse(
+            text=self._apply_stop_words(response.output_text or ""),
+            builtin_tool_outputs=self._extract_builtin_tool_outputs(response),
+        )
+        self._complete(turn, parsed_result.text, LLMCallType.LLM_CALL)
+        return parsed_result
+
+    def _delegate(
+        self, function_calls: list[dict[str, object]], turn: _Turn
+    ) -> list[dict[str, object]]:
+        """Hand the model's tool calls back to a caller that owns the loop.
+
+        The caller owns the tool loop and wants only the DECISION.
+        Hand back the transport's normalized shape — flat
+        {id, name, arguments}, exactly what base OpenAICompletion
+        returns from its delegated path. The sole consumer,
+        _as_crewai_tool_calls (harnesses/crewai/llm.py), reads these
+        keys at the TOP LEVEL. Nesting name/arguments under
+        "function" (the Chat Completions shape) made it read both as
+        absent, so every codex tool call became a nameless
+        _ToolCall and the next request 400'd on the empty
+        function_call name.
+        """
+        delegated_calls: list[dict[str, object]] = [
+            {
+                "id": fc.get("id", ""),
+                "name": fc.get("name", ""),
+                "arguments": fc.get("arguments", "{}"),
+            }
+            for fc in function_calls
+        ]
+        self._complete(turn, delegated_calls, LLMCallType.TOOL_CALL)
+        return delegated_calls
+
+    def _tool_round_answer(
+        self,
+        function_calls: list[dict[str, object]],
+        available_functions: dict[str, object],
+        turn: _Turn,
+    ) -> object:
+        """Run this round's tools; a ``result_as_answer`` output ends the call."""
+        answer = self._run_tool_round(turn.params, function_calls, available_functions)
+        if answer is None:
+            # Tools ran; their outputs are now in params["input"]. Loop
+            # so the model can read them and decide the next step.
+            return _NEXT_ROUND
+        # A result_as_answer tool: its output IS the answer.
+        answer = self._apply_stop_words(answer)
+        self._complete(turn, answer, LLMCallType.TOOL_CALL)
+        return answer
+
+    def _text_answer(self, response: responses.Response, turn: _Turn) -> object:
+        """A tool-free response: validated into ``response_model`` when one is
+        set and the text fits it, else the text itself."""
+        content = response.output_text or ""
+
+        if turn.response_model:
+            try:
+                structured_result = self._validate_structured_output(
+                    content, turn.response_model
+                )
+                self._complete(turn, structured_result, LLMCallType.LLM_CALL)
+                return structured_result
+            except ValueError as e:
+                logging.warning(f"Structured output validation failed: {e}")
+
+        content = self._apply_stop_words(content)
+        self._complete(turn, content, LLMCallType.LLM_CALL)
+        return content
+
+    def _final_answer(self, turn: _Turn) -> str:
+        """Round budget exhausted while still calling tools. One final,
+        tool-less request so the model answers with what it gathered rather
+        than the run ending on a bare tool result."""
+        turn.params.pop("tools", None)
+        response = self._responses_create(turn.params, turn.from_task, turn.from_agent)
+        self._capture_output_items(response)
+        if not getattr(self, "_last_response_from_cache", False):
+            turn.usage = self._extract_responses_token_usage(response)
+            self._track_token_usage_internal(turn.usage)
+        content = self._apply_stop_words(response.output_text or "")
+        self._complete(turn, content, LLMCallType.LLM_CALL)
+        return content
 
     def _record_round_usage(self, response: Any) -> dict[str, Any] | None:
         """Count one response's tokens; the usage to report on its event.

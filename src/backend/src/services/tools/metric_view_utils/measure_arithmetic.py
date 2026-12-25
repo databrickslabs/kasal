@@ -24,7 +24,6 @@ from .dax_var_chain import code_text
 from .prior_year_dax import _arguments
 from .sql_blank_arithmetic import blank_as_zero_sums
 from .sql_division import constant_alternate, divide_sql, null_safe_divisions
-from .sql_division import operand as _operand  # noqa: F401 - imported by name in tests
 from .sql_measure_sanitizer import not_emitted_reason, rejection_reason
 from .utils import to_snake_case
 

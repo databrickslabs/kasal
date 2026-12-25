@@ -141,16 +141,14 @@ def _mquery_from_admin_scan(
     mquery_entries: list[dict[str, object]] = []
     for model in scan_result:
         for table in model.tables:
-            for expr in table.source_expressions:
-                mquery_entries.append(
-                    {
-                        "table_name": table.name,
-                        "transpiled_sql": expr.embedded_sql
-                        or expr.raw_expression
-                        or "",
-                        "validation_passed": ("Yes" if expr.embedded_sql else "No"),
-                    }
-                )
+            mquery_entries.extend(
+                {
+                    "table_name": table.name,
+                    "transpiled_sql": expr.embedded_sql or expr.raw_expression or "",
+                    "validation_passed": ("Yes" if expr.embedded_sql else "No"),
+                }
+                for expr in table.source_expressions
+            )
     result["mquery"] = mquery_entries
     logger.info(
         "[UCMV] Extracted %s MQuery tables from PBI Admin API", len(mquery_entries)
@@ -186,18 +184,18 @@ def _relationships_from_api(
         raw = resp.json()
         rows = raw.get("results", [{}])[0].get("tables", [{}])[0].get("rows", [])
         relationships: list[dict[str, object]] = []
-        for row in rows:
-            relationships.append(
-                {
-                    "from_table": row.get("[FromTable]", ""),
-                    "from_column": row.get("[FromColumn]", ""),
-                    "from_cardinality": row.get("[FromCardinality]", "Many"),
-                    "to_table": row.get("[ToTable]", ""),
-                    "to_column": row.get("[ToColumn]", ""),
-                    "to_cardinality": row.get("[ToCardinality]", "One"),
-                    "is_active": row.get("[IsActive]", True),
-                }
-            )
+        relationships.extend(
+            {
+                "from_table": row.get("[FromTable]", ""),
+                "from_column": row.get("[FromColumn]", ""),
+                "from_cardinality": row.get("[FromCardinality]", "Many"),
+                "to_table": row.get("[ToTable]", ""),
+                "to_column": row.get("[ToColumn]", ""),
+                "to_cardinality": row.get("[ToCardinality]", "One"),
+                "is_active": row.get("[IsActive]", True),
+            }
+            for row in rows
+        )
         result["relationships"] = relationships
         logger.info(
             "[UCMV] Extracted %s relationships from PBI API", len(relationships)

@@ -33,7 +33,9 @@ def stamp_page_filters(pipeline: MetricViewPipeline) -> int:
     ``page_filters_by_measure``: PBI measure -> [{table, column, values}]) onto the
     measures, so the reconciliation mapping draft repeats them as ``extra_filter``."""
     config = getattr(pipeline, "config", None)
-    by_measure = config.get("page_filters_by_measure") if isinstance(config, dict) else None
+    by_measure = (
+        config.get("page_filters_by_measure") if isinstance(config, dict) else None
+    )
     if not isinstance(by_measure, dict) or not by_measure:
         return 0
     stamped = 0

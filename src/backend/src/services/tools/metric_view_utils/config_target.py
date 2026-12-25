@@ -112,16 +112,18 @@ def _namespace(name: str) -> str:
 
 def _emitted_joins(yaml_by_view: Mapping[str, object]) -> list[tuple[str, str, str]]:
     """``(view, join, source)`` of every join of the emitted views."""
-    out = []
+    out: list[tuple[str, str, str]] = []
     for view, text in (yaml_by_view or {}).items():
         try:
             spec = yaml.safe_load(str(text or "")) or {}
         except yaml.YAMLError:
             continue
         joins = spec.get("joins") if isinstance(spec, dict) else None
-        for join in joins if isinstance(joins, list) else []:
-            if isinstance(join, dict) and str(join.get("source") or "").count(".") == 2:
-                out.append((str(view), str(join.get("name")), str(join["source"])))
+        out.extend(
+            ((str(view), str(join.get("name")), str(join["source"])))
+            for join in (joins if isinstance(joins, list) else [])
+            if isinstance(join, dict) and str(join.get("source") or "").count(".") == 2
+        )
     return out
 
 

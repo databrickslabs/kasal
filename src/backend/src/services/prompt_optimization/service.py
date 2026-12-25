@@ -92,27 +92,11 @@ from src.services.prompt_optimization.gepa.judge_model import (
     _stored_judge_model_to_key,
     resolve_run_judge,
 )
-from src.services.prompt_optimization.gepa.reflection import (  # noqa: F401
-    _GEPA_REFLECTION_STATE,
-    _JUDGE_SYSTEM,
-    DEFAULT_JUDGE_SAMPLES,
-    _install_gepa_reflection_bridge,
-    _judge_sample_count,
-    _make_reflection_fn,
-    _preflight_reflection,
-    _sync_llm_completion,
-)
 from src.services.prompt_optimization.labels.operations import LabelOperationsMixin
-from src.services.prompt_optimization.run_state import (  # noqa: F401
+from src.services.prompt_optimization.run_state import (
     _LIVE_COUNTERS,
-    _MAX_KEPT_RUNS,
-    _PUBLIC_FIELDS,
-    _RUN_COLUMNS,
     _RUNS,
     RUN_HEARTBEAT_SECONDS,
-    RUN_STALE_SECONDS,
-    _persist_run_changes,
-    _row_to_public,
     _run_to_columns,
 )
 from src.utils.user_context import GroupContext
@@ -584,8 +568,8 @@ class PromptOptimizationService(
         # malformed value the same as not-found (clean 400, not a 500).
         try:
             crew_key = uuid.UUID(str(request.crew_id))
-        except (ValueError, AttributeError):
-            raise ValueError(f"Crew '{request.crew_id}' not found")
+        except (ValueError, AttributeError) as exc:
+            raise ValueError(f"Crew '{request.crew_id}' not found") from exc
         # Crews are CrewService's domain. get_by_group takes a GroupContext, so the
         # group check lives in the owning service rather than here.
         crew = await CrewService(self.session).get_by_group(crew_key, group_context)

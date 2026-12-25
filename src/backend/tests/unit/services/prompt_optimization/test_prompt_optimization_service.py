@@ -42,15 +42,6 @@ from src.services.prompt_optimization import service as svc_module
 from src.services.prompt_optimization.gepa import reflection as gepa_reflection
 from src.services.prompt_optimization.service import (
     PromptOptimizationService,
-    _checklist_grade,
-    _distill_requirements,
-    _extract_user_from_log,
-    _grade_judge_verdict,
-    _intent_format_score,
-    _json_keys_score,
-    _judge_sample_count,
-    _median_sample,
-    _parse_requirement_lines,
     _resolve_judge_model,
 )
 from src.utils.user_context import GroupContext
@@ -162,9 +153,9 @@ def _group(gid="grp1"):
 
 @pytest.fixture(autouse=True)
 def clear_runs():
-    svc_module._RUNS.clear()
+    run_state_mod._RUNS.clear()
     yield
-    svc_module._RUNS.clear()
+    run_state_mod._RUNS.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -262,26 +253,6 @@ def _service(template="TEMPLATE", sync_result=None, sync_error=None):
     return svc, patches
 
 
-class TestIntentFormatScore:
-    def test_full_contract_scores_one(self):
-        out = (
-            '{"intent": "generate_crew", "confidence": 0.95, '
-            '"extracted_info": {"goal": "x"}, "suggested_prompt": "do it"}'
-        )
-        assert _intent_format_score(out) == pytest.approx(1.0)
-
-    def test_invalid_intent_loses_main_weight(self):
-        out = '{"intent": "nonsense", "confidence": 0.9, "extracted_info": {}, "suggested_prompt": "p"}'
-        assert _intent_format_score(out) == pytest.approx(0.4)
-
-    def test_garbage_scores_zero(self):
-        assert _intent_format_score("not json at all {{{") == 0.0
-
-    def test_out_of_range_confidence_not_counted(self):
-        out = '{"intent": "generate_crew", "confidence": 1.7}'
-        assert _intent_format_score(out) == pytest.approx(0.6)
-
-
 class TestStartOptimization:
     @pytest.mark.asyncio
     async def test_inline_examples_run_completes(self):
@@ -296,7 +267,7 @@ class TestStartOptimization:
             run_id = result["run_id"]
             assert result["status"] == "pending"
             assert result["dataset_size"] == len(EXAMPLES)
-            await svc_module._RUNS[run_id]["task"]
+            await run_state_mod._RUNS[run_id]["task"]
         run = await svc.get_run(run_id, _group())
         assert run["status"] == "completed"
         assert run["optimized_template"] == "BETTER TEMPLATE"
@@ -314,7 +285,7 @@ class TestStartOptimization:
                 ),
                 _group(),
             )
-            await svc_module._RUNS[result["run_id"]]["task"]
+            await run_state_mod._RUNS[result["run_id"]]["task"]
         run = await svc.get_run(result["run_id"], _group())
         assert run["status"] == "failed"
         assert "gepa exploded" in run["error"]
@@ -424,20 +395,20 @@ class TestLLMManagerRouting:
         fake_gepa.optimize = original_optimize
         monkeypatch.setitem(sys.modules, "gepa", fake_gepa)
 
-        svc_module._install_gepa_reflection_bridge()
+        gepa_reflection._install_gepa_reflection_bridge()
         assert getattr(fake_gepa.optimize, "_kasal_reflection_bridge", False)
         # Idempotent — a second install must not double-wrap.
         wrapped = fake_gepa.optimize
-        svc_module._install_gepa_reflection_bridge()
+        gepa_reflection._install_gepa_reflection_bridge()
         assert fake_gepa.optimize is wrapped
 
         marker = object()
-        svc_module._GEPA_REFLECTION_STATE.reflection_fn = marker
+        gepa_reflection._GEPA_REFLECTION_STATE.reflection_fn = marker
         try:
             fake_gepa.optimize(reflection_lm="openai/placeholder")
             assert calls["reflection_lm"] is marker
         finally:
-            svc_module._GEPA_REFLECTION_STATE.reflection_fn = None
+            gepa_reflection._GEPA_REFLECTION_STATE.reflection_fn = None
 
         # With no override armed, the caller's reflection_lm passes through.
         calls.clear()
@@ -451,7 +422,9 @@ class TestLLMManagerRouting:
             MagicMock(side_effect=RuntimeError("connection refused")),
         ):
             with pytest.raises(ValueError, match="failed a test call"):
-                svc_module._preflight_reflection(MagicMock(), "dead-model", None, None)
+                gepa_reflection._preflight_reflection(
+                    MagicMock(), "dead-model", None, None
+                )
 
     def test_reflection_fn_shapes_messages_and_params(self):
         captured = {}
@@ -468,7 +441,9 @@ class TestLLMManagerRouting:
             return "IMPROVED DOC"
 
         with patch.object(gepa_reflection, "_sync_llm_completion", fake_completion):
-            fn = svc_module._make_reflection_fn(MagicMock(), "qwen-30b", None, None)
+            fn = gepa_reflection._make_reflection_fn(
+                MagicMock(), "qwen-30b", None, None
+            )
             assert fn("improve this") == "IMPROVED DOC"
         assert captured["model"] == "qwen-30b"
         assert captured["temperature"] == 0.8
@@ -483,135 +458,11 @@ class TestLLMManagerRouting:
         # A second call must produce a DIFFERENT cache-buster.
         first_buster = captured["messages"][0]["content"]
         with patch.object(gepa_reflection, "_sync_llm_completion", fake_completion):
-            fn = svc_module._make_reflection_fn(MagicMock(), "qwen-30b", None, None)
+            fn = gepa_reflection._make_reflection_fn(
+                MagicMock(), "qwen-30b", None, None
+            )
             fn("improve this")
         assert captured["messages"][0]["content"] != first_buster
-
-
-class TestGenericScoringHelpers:
-    def test_extract_user_from_generation_log(self):
-        assert (
-            _extract_user_from_log("System: tpl text\nUser: build a report")
-            == "build a report"
-        )
-        assert _extract_user_from_log("just a raw message") is None
-        assert _extract_user_from_log("System: tpl\nUser:   ") is None
-
-    def test_json_keys_score_fraction(self):
-        keys = ("name", "role", "goal", "backstory")
-        full = '{"name": "A", "role": "B", "goal": "C", "backstory": "D"}'
-        assert _json_keys_score(full, keys) == pytest.approx(1.0)
-        half = '{"name": "A", "role": "B", "goal": "", "backstory": null}'
-        assert _json_keys_score(half, keys) == pytest.approx(0.5)
-        assert _json_keys_score("not json {{{", keys) == 0.0
-
-    def test_json_keys_score_accepts_lists_and_objects(self):
-        keys = ("agents", "tasks")
-        crew = '{"agents": [{"name": "A"}], "tasks": [{"name": "T"}]}'
-        assert _json_keys_score(crew, keys) == pytest.approx(1.0)
-        empty = '{"agents": [], "tasks": [{"name": "T"}]}'
-        assert _json_keys_score(empty, keys) == pytest.approx(0.5)
-
-    def test_job_name_score(self):
-        from src.services.prompt_optimization.service import _job_name_score
-
-        assert _job_name_score("Swiss News Digest") == pytest.approx(1.0)
-        assert _job_name_score('"Sales Analysis"') == pytest.approx(1.0)
-        assert _job_name_score("Run") == pytest.approx(0.5)
-        assert _job_name_score('{"name": "Swiss News"}') == 0.0
-        assert _job_name_score("") == 0.0
-
-
-class TestRequirementsDistillation:
-    def test_dedupes_repeated_complaints(self):
-        notes = [
-            "it is giving french side we need german side of switzerland",
-            "It is giving FRENCH side, we need german side of switzerland!",
-            "you provided me a link of rent and not buy.",
-            "I am expecting apartments for sale and not rent",
-            "",
-            "it is giving french side we need german side of switzerland",
-        ]
-        reqs = _distill_requirements(notes)
-        assert len(reqs) == 3
-        assert reqs[0].startswith("it is giving french side")
-
-    def test_respects_limit_and_order(self):
-        notes = [f"requirement {i}" for i in range(12)]
-        reqs = _distill_requirements(notes, limit=8)
-        assert len(reqs) == 8
-        assert reqs[0] == "requirement 0"
-
-    def test_empty_input(self):
-        assert _distill_requirements([]) == []
-        assert _distill_requirements(["", "   ", None]) == []
-
-
-class TestCrewDocFenceRescue:
-    DOC = (
-        "[AGENT a1]\nROLE: r\nGOAL: g\nBACKSTORY: b\n\n"
-        "[TASK t1]\nDESCRIPTION: d\nEXPECTED_OUTPUT: e"
-    )
-
-    def test_fenced_doc_parses(self):
-        fenced = f"```\n{self.DOC}\n```"
-        fields = svc_module._parse_crew_doc(fenced)
-        assert fields is not None
-        assert fields["agent.a1.role"] == "r"
-        assert fields["task.t1.expected_output"] == "e"
-
-    def test_language_tagged_fence_parses(self):
-        fenced = f"```text\n{self.DOC}\n```"
-        assert svc_module._parse_crew_doc(fenced) is not None
-
-    def test_json_blob_still_rejected(self):
-        assert svc_module._parse_crew_doc('{"instruction": "be better"}') is None
-
-
-class TestParseRequirementLines:
-    def test_parses_numbered_lines(self):
-        text = (
-            "R1. Only German-speaking Switzerland.\n\n"
-            "R2: Apartments for sale, not rent.\n"
-            "Some trailing chatter."
-        )
-        assert _parse_requirement_lines(text) == [
-            "Only German-speaking Switzerland.",
-            "Apartments for sale, not rent.",
-        ]
-
-    def test_empty_or_chatter_returns_nothing(self):
-        assert _parse_requirement_lines("") == []
-        assert _parse_requirement_lines("I could not produce a list.") == []
-
-
-class TestChecklistGrade:
-    def test_grade_computed_from_marks_not_model_arithmetic(self):
-        # The model claims "40" — the grade must come from the marks.
-        verdict = "R1: FAIL — quotes Geneva\nR2: PASS\nR3: PASS\n\n40"
-        grade = _checklist_grade(verdict, 3)
-        # 0.8 * (2/3) + 0.2 * 0.5 (no Q mark -> default 5/10)
-        assert grade == pytest.approx(0.8 * (2 / 3) + 0.1)
-
-    def test_quality_mark_blends_in(self):
-        verdict = "R1: PASS\nR2: PASS\nQ: 8"
-        assert _checklist_grade(verdict, 2) == pytest.approx(0.8 + 0.2 * 0.8)
-
-    def test_all_fail_scores_low_but_not_none(self):
-        verdict = "R1: FAIL — x\nR2: FAIL — y\nQ: 0"
-        assert _checklist_grade(verdict, 2) == pytest.approx(0.0)
-
-    def test_no_marks_returns_none_for_fallback(self):
-        assert _checklist_grade("I think this is a 7.", 3) is None
-        assert _checklist_grade("", 3) is None
-
-    def test_duplicate_marks_first_wins(self):
-        verdict = "R1: PASS\nR1: FAIL — restated\nQ: 5"
-        assert _checklist_grade(verdict, 1) == pytest.approx(0.8 + 0.1)
-
-    def test_case_insensitive_marks(self):
-        verdict = "r1: pass\nr2: fail — z"
-        assert _checklist_grade(verdict, 2) == pytest.approx(0.8 * 0.5 + 0.1)
 
 
 def _local_mlflow(monkeypatch, uri):
@@ -675,7 +526,7 @@ class TestVisibilityAndApply:
                 ),
                 _group("grp1"),
             )
-            await svc_module._RUNS[result["run_id"]]["task"]
+            await run_state_mod._RUNS[result["run_id"]]["task"]
         assert await svc.get_run(result["run_id"], _group("other")) is None
         assert await svc.list_runs(_group("other")) == []
         assert len(await svc.list_runs(_group("grp1"))) == 1
@@ -690,7 +541,7 @@ class TestVisibilityAndApply:
                 ),
                 _group(),
             )
-            await svc_module._RUNS[result["run_id"]]["task"]
+            await run_state_mod._RUNS[result["run_id"]]["task"]
 
         fake_row = SimpleNamespace(id=42)
         fake_template_service = MagicMock()
@@ -808,33 +659,6 @@ class TestCrewDocSerialization:
         fields = svc_module._parse_crew_doc(partial)
         assert fields is not None
         assert set(fields) != set(keys)
-
-
-class TestJudgeValueToGrade:
-    def test_numeric_scales(self):
-        grade = svc_module._judge_value_to_grade
-        assert grade(7) == 0.7
-        assert grade(0.4) == 0.4
-        assert grade("3") == pytest.approx(0.3)
-        assert grade(10) == 1.0
-        # Above the 0-10 scale clamps rather than exploding
-        assert grade(15) == 1.0
-
-    def test_booleans(self):
-        assert svc_module._judge_value_to_grade(True) == 1.0
-        assert svc_module._judge_value_to_grade(False) == 0.0
-
-    def test_categorical_words(self):
-        grade = svc_module._judge_value_to_grade
-        assert grade("excellent") == 1.0
-        assert grade("Satisfactory") == 0.75
-        assert grade("partial") == 0.5
-        assert grade("poor") == 0.25
-        assert grade("fail") == 0.0
-
-    def test_unusable_values_return_none(self):
-        assert svc_module._judge_value_to_grade(None) is None
-        assert svc_module._judge_value_to_grade("gibberish verdict") is None
 
 
 class _FakeJudgeStore:
@@ -1117,9 +941,9 @@ class TestJudgeLifecycle:
 
 class TestRunRegistryBehaviors:
     def test_public_fields_expose_progress_chips(self):
-        assert "human_feedback_count" in svc_module._PUBLIC_FIELDS
-        assert "candidates_tried" in svc_module._PUBLIC_FIELDS
-        assert "executions_used" in svc_module._PUBLIC_FIELDS
+        assert "human_feedback_count" in run_state_mod._PUBLIC_FIELDS
+        assert "candidates_tried" in run_state_mod._PUBLIC_FIELDS
+        assert "executions_used" in run_state_mod._PUBLIC_FIELDS
 
     @pytest.mark.asyncio
     async def test_get_run_never_leaks_internal_keys(self):
@@ -1135,7 +959,7 @@ class TestRunRegistryBehaviors:
         )
         # The in-process entry carries un-serializable internals; the projection
         # must never surface them (the task handle would break the response).
-        svc_module._RUNS["r1"] = {
+        run_state_mod._RUNS["r1"] = {
             "run_id": "r1",
             "status": "running",
             "group_id": "grp1",
@@ -1145,7 +969,7 @@ class TestRunRegistryBehaviors:
         run = await svc.get_run("r1", _group("grp1"))
         assert "task" not in run
         assert "cancel_requested" not in run
-        assert set(run) == set(svc_module._PUBLIC_FIELDS)
+        assert set(run) == set(run_state_mod._PUBLIC_FIELDS)
 
     @pytest.mark.asyncio
     async def test_list_runs_sorts_descending_and_returns_aware_timestamps(self):
@@ -1191,7 +1015,7 @@ class TestRunRegistryBehaviors:
                 "candidates_tried": 1,
             }
         )
-        svc_module._RUNS["r1"] = {
+        run_state_mod._RUNS["r1"] = {
             "run_id": "r1",
             "status": "running",
             "group_id": "grp1",
@@ -1210,7 +1034,7 @@ class TestRunRegistryBehaviors:
             {"id": "r1", "status": "running", "group_id": "grp1", "executions_used": 1}
         )
         # A cache entry recorded under a DIFFERENT group must not be overlaid.
-        svc_module._RUNS["r1"] = {
+        run_state_mod._RUNS["r1"] = {
             "run_id": "r1",
             "status": "running",
             "group_id": "other",
@@ -1224,7 +1048,7 @@ class TestRunRegistryBehaviors:
         svc = PromptOptimizationService(MagicMock())
         repo, persist = _attach_run_repo(svc)
         await repo.create({"id": "r1", "status": "running", "group_id": "grp1"})
-        svc_module._RUNS["r1"] = {
+        run_state_mod._RUNS["r1"] = {
             "run_id": "r1",
             "status": "running",
             "group_id": "grp1",
@@ -1232,7 +1056,7 @@ class TestRunRegistryBehaviors:
         with persist:
             result = await svc.cancel_run("r1", _group("grp1"))
             assert result["cancelling"] is True
-            assert svc_module._RUNS["r1"]["cancel_requested"] is True
+            assert run_state_mod._RUNS["r1"]["cancel_requested"] is True
 
             await repo.update_fields("r1", {"status": "completed"})
             with pytest.raises(ValueError, match="not active"):
@@ -1245,7 +1069,7 @@ class TestRunRegistryBehaviors:
         svc = PromptOptimizationService(MagicMock())
         repo, persist = _attach_run_repo(svc)
         await repo.create({"id": "r1", "status": "pending", "group_id": "grp1"})
-        svc_module._RUNS["r1"] = {
+        run_state_mod._RUNS["r1"] = {
             "run_id": "r1",
             "status": "pending",
             "group_id": "grp1",
@@ -1260,7 +1084,7 @@ class TestRunRegistryBehaviors:
             result = await svc.delete_run("r1", _group("grp1"))
             assert result["deleted"] is True
             assert "r1" not in repo.rows
-            assert "r1" not in svc_module._RUNS
+            assert "r1" not in run_state_mod._RUNS
 
             # Deleting a missing run is idempotent, not an error.
             again = await svc.delete_run("r1", _group("grp1"))
@@ -1290,7 +1114,7 @@ class TestRunRegistryBehaviors:
                 "status": "running",
                 "group_id": "grp1",
                 "updated_at": datetime.utcnow()
-                - timedelta(seconds=svc_module.RUN_STALE_SECONDS + 60),
+                - timedelta(seconds=run_state_mod.RUN_STALE_SECONDS + 60),
             }
         )
         with persist:
@@ -1310,10 +1134,10 @@ class TestRunRegistryBehaviors:
                 "status": "running",
                 "group_id": "grp1",
                 "updated_at": datetime.utcnow()
-                - timedelta(seconds=svc_module.RUN_STALE_SECONDS + 60),
+                - timedelta(seconds=run_state_mod.RUN_STALE_SECONDS + 60),
             }
         )
-        svc_module._RUNS["slow"] = {
+        run_state_mod._RUNS["slow"] = {
             "run_id": "slow",
             "status": "running",
             "group_id": "grp1",
@@ -1337,12 +1161,12 @@ class TestRunRegistryBehaviors:
                 "status": "running",
                 "group_id": "grp1",
                 "updated_at": datetime.utcnow()
-                - timedelta(seconds=svc_module.RUN_STALE_SECONDS + 60),
+                - timedelta(seconds=run_state_mod.RUN_STALE_SECONDS + 60),
             }
         )
         done_task = asyncio.get_event_loop().create_future()
         done_task.set_result(None)  # a finished task
-        svc_module._RUNS["dead_task"] = {
+        run_state_mod._RUNS["dead_task"] = {
             "run_id": "dead_task",
             "status": "running",
             "group_id": "grp1",
@@ -1356,16 +1180,16 @@ class TestRunRegistryBehaviors:
     def test_prune_keeps_active_runs(self):
 
         base = datetime.now(timezone.utc)
-        for i in range(svc_module._MAX_KEPT_RUNS + 5):
-            svc_module._RUNS[f"r{i}"] = {
+        for i in range(run_state_mod._MAX_KEPT_RUNS + 5):
+            run_state_mod._RUNS[f"r{i}"] = {
                 "run_id": f"r{i}",
                 "status": "completed" if i else "running",
                 "group_id": "grp1",
                 "created_at": base + timedelta(seconds=i),
             }
         PromptOptimizationService._prune_runs()
-        assert len(svc_module._RUNS) == svc_module._MAX_KEPT_RUNS
-        assert "r0" in svc_module._RUNS  # the running one survived pruning
+        assert len(run_state_mod._RUNS) == run_state_mod._MAX_KEPT_RUNS
+        assert "r0" in run_state_mod._RUNS  # the running one survived pruning
 
 
 class TestJudgeModelResolution:
@@ -1421,7 +1245,7 @@ class TestJudgeModelResolution:
                 ),
                 _group(),
             )
-            await svc_module._RUNS[result["run_id"]]["task"]
+            await run_state_mod._RUNS[result["run_id"]]["task"]
             kwargs = (
                 PromptOptimizationService._execute_optimization_sync.call_args.kwargs
             )
@@ -1431,84 +1255,6 @@ class TestJudgeModelResolution:
         # Recorded on the run so a reader can tell whether it judged itself.
         assert run["judge_model"] == "independent-judge"
         assert run["model"] == "target-model"
-
-
-class TestJudgeSampling:
-    def test_default_and_configured_value(self):
-        """The count comes from Configuration → MLflow → Advanced, passed in."""
-        assert _judge_sample_count() == svc_module.DEFAULT_JUDGE_SAMPLES
-        assert _judge_sample_count(None) == svc_module.DEFAULT_JUDGE_SAMPLES
-        assert _judge_sample_count(5) == 5
-        assert _judge_sample_count(1) == 1
-
-    def test_bounds(self):
-        assert _judge_sample_count(0) == 1
-        assert _judge_sample_count(99) == 9
-
-    def test_median_ignores_a_wild_outlier(self):
-        """The observed failure: identical prompts graded 0.0 and 4/10 minutes
-        apart. A mean would let the 0.0 move the score; the median does not."""
-        grade, rationale = _median_sample(
-            [(0.0, "zero"), (0.8, "eight"), (0.7, "seven")]
-        )
-        assert grade == pytest.approx(0.7)
-        assert rationale == "seven"
-
-    def test_single_sample_is_returned_untouched(self):
-        assert _median_sample([(0.42, "why")]) == (0.42, "why")
-
-    def test_even_count_averages_the_middle_pair(self):
-        grade, _ = _median_sample([(0.2, "a"), (0.4, "b"), (0.6, "c"), (0.8, "d")])
-        assert grade == pytest.approx(0.5)
-
-    def test_rationale_is_the_sample_nearest_the_median(self):
-        # Even count -> median 0.5 lies between samples; the nearest one wins so
-        # the text GEPA reads explains the score it was given.
-        _, rationale = _median_sample([(0.4, "low"), (0.6, "high")])
-        assert rationale in ("low", "high")
-
-    def test_no_samples_is_a_zero(self):
-        assert _median_sample([]) == (0.0, "")
-
-    def test_wide_spread_is_reported(self, caplog):
-        with caplog.at_level("WARNING"):
-            _median_sample([(0.0, "a"), (0.5, "b"), (1.0, "c")])
-        assert "disagreed with itself" in caplog.text
-
-    def test_tight_spread_is_quiet(self, caplog):
-        with caplog.at_level("WARNING"):
-            _median_sample([(0.70, "a"), (0.75, "b"), (0.72, "c")])
-        assert "disagreed with itself" not in caplog.text
-
-
-class TestGradeJudgeVerdict:
-    """The parsing contract the multi-sample loop reuses per sample."""
-
-    def test_checklist_wins_over_the_models_own_arithmetic(self):
-        # "40" at the end would clamp to a perfect 10/10 if last-number ran.
-        grade, rationale = _grade_judge_verdict(
-            "R1: FAIL — quotes Geneva\nR2: PASS\nR3: PASS\n\n40", 3
-        )
-        assert grade == pytest.approx(0.8 * (2 / 3) + 0.1)
-        assert "Geneva" in rationale
-
-    def test_last_number_wins_when_no_checklist(self):
-        grade, _ = _grade_judge_verdict("thinking about 3 things...\n7", 0)
-        assert grade == pytest.approx(0.7)
-
-    def test_above_ten_is_read_as_a_percentage(self):
-        assert _grade_judge_verdict("40", 0)[0] == pytest.approx(0.4)
-
-    def test_checklist_mode_falls_back_to_last_number_without_marks(self):
-        # No R<n> marks at all — the run still has requirements, but this reply
-        # cannot be scored from marks, so last-number parsing applies.
-        assert _grade_judge_verdict("Overall I would say 6", 3)[0] == pytest.approx(0.6)
-
-    def test_ungradable_reply_is_none_not_zero(self):
-        """A parse miss is not evidence the deliverable was bad — the sample is
-        discarded rather than scored 0."""
-        assert _grade_judge_verdict("no digits at all", 0) is None
-        assert _grade_judge_verdict("", 2) is None
 
 
 class TestApplyIsReversible:
@@ -1734,7 +1480,7 @@ class TestApplyIsReversible:
         svc = PromptOptimizationService(MagicMock())
         repo, _ = _attach_run_repo(svc)
         await self._completed_crew_run(svc, repo)
-        assert svc_module._RUNS == {}
+        assert run_state_mod._RUNS == {}
         agent_repo, task_repo = self._entity_repos()
         with self._patched_entity_repos(agent_repo, task_repo):
             result = await svc.apply_run("c1", _group("grp1"))
@@ -1936,7 +1682,7 @@ class TestTemplateOptimizationOrchestration:
             # The reflection callable must be ARMED while gepa runs — the bridge
             # can only swap it in if it is on the thread-local right now.
             captured["reflection_armed"] = (
-                getattr(svc_module._GEPA_REFLECTION_STATE, "reflection_fn", None)
+                getattr(gepa_reflection._GEPA_REFLECTION_STATE, "reflection_fn", None)
                 is not None
             )
             captured["scored"] = []
@@ -2036,7 +1782,10 @@ class TestTemplateOptimizationOrchestration:
     def test_reflection_bridge_is_armed_during_and_cleared_after(self):
         _, captured, _ = self._run([])
         assert captured["reflection_armed"] is True
-        assert getattr(svc_module._GEPA_REFLECTION_STATE, "reflection_fn", None) is None
+        assert (
+            getattr(gepa_reflection._GEPA_REFLECTION_STATE, "reflection_fn", None)
+            is None
+        )
 
     def test_autolog_flags_are_restored(self):
         """Flavors are force-disabled for the span to dodge the importlib
@@ -2141,7 +1890,7 @@ class TestCrewOptimizationOrchestration:
         scored = []
 
         if run_entry:
-            svc_module._RUNS[self.RUN_ID] = {
+            run_state_mod._RUNS[self.RUN_ID] = {
                 "run_id": self.RUN_ID,
                 "status": "running",
                 "group_id": "grp1",
@@ -2267,7 +2016,7 @@ class TestCrewOptimizationOrchestration:
         docs = [base] + [_variant(base, m) for m in ("a", "b", "c")]
         run = self._drive(docs, max_metric_calls=2, samples_env="1")
         assert run.executions["n"] == 2
-        assert svc_module._RUNS[self.RUN_ID]["executions_used"] == 2
+        assert run_state_mod._RUNS[self.RUN_ID]["executions_used"] == 2
         # Over-cap candidates scored 0 without executing and without a judge call.
         assert run.scored[2][0] == ""
         assert run.scored[2][1]["output_format"] == 0.0
@@ -2279,7 +2028,7 @@ class TestCrewOptimizationOrchestration:
         entry, which start_crew_optimization always creates."""
         base, _, _, _ = _crew_fixture()
         self._drive([base], max_metric_calls=2, samples_env="1")
-        assert svc_module._RUNS[self.RUN_ID]["candidates_tried"] == 1
+        assert run_state_mod._RUNS[self.RUN_ID]["candidates_tried"] == 1
 
     # -- caching -------------------------------------------------------------
 
@@ -2325,7 +2074,7 @@ class TestCrewOptimizationOrchestration:
 
         def cancel_before_second(index):
             if index == 1:
-                svc_module._RUNS[self.RUN_ID]["cancel_requested"] = True
+                run_state_mod._RUNS[self.RUN_ID]["cancel_requested"] = True
 
         with pytest.raises(RuntimeError, match="Cancelled by user"):
             self._drive(
@@ -2335,7 +2084,7 @@ class TestCrewOptimizationOrchestration:
                 samples_env="1",
             )
         # The first candidate executed; nothing after the flag did.
-        assert svc_module._RUNS[self.RUN_ID]["executions_used"] == 1
+        assert run_state_mod._RUNS[self.RUN_ID]["executions_used"] == 1
 
     # -- answer-first judging ------------------------------------------------
 
@@ -2406,7 +2155,7 @@ class TestCrewOptimizationOrchestration:
             )
 
         baseline_doc, keys, agents_yaml, tasks_yaml = _crew_fixture()
-        svc_module._RUNS[self.RUN_ID] = {
+        run_state_mod._RUNS[self.RUN_ID] = {
             "run_id": self.RUN_ID,
             "status": "running",
             "group_id": "grp1",
@@ -2525,7 +2274,7 @@ class TestCrewOptimizationOrchestration:
                 final_eval_score=0.2,
             )
 
-        svc_module._RUNS[self.RUN_ID] = {
+        run_state_mod._RUNS[self.RUN_ID] = {
             "run_id": self.RUN_ID,
             "status": "running",
             "group_id": "grp1",
@@ -2576,7 +2325,7 @@ class TestCrewOptimizationOrchestration:
     def _drive_with_handler(self, handler, docs, judge_samples=None):
         baseline_doc, keys, agents_yaml, tasks_yaml = _crew_fixture()
         calls = []
-        svc_module._RUNS[self.RUN_ID] = {
+        run_state_mod._RUNS[self.RUN_ID] = {
             "run_id": self.RUN_ID,
             "status": "running",
             "group_id": "grp1",

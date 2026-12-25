@@ -59,8 +59,8 @@ class MemoryBackendRepository(BaseRepository[MemoryBackend]):
             query = select(self.model).where(
                 and_(
                     self.model.group_id == group_id,
-                    self.model.is_default == True,
-                    self.model.is_active == True,
+                    self.model.is_default.is_(True),
+                    self.model.is_active.is_(True),
                 )
             )
 
@@ -112,7 +112,7 @@ class MemoryBackendRepository(BaseRepository[MemoryBackend]):
 
             # First, unset any existing defaults
             query = select(self.model).where(
-                and_(self.model.group_id == group_id, self.model.is_default == True)
+                and_(self.model.group_id == group_id, self.model.is_default.is_(True))
             )
             result = await self.session.execute(query)
             existing_defaults = result.scalars().all()
@@ -149,7 +149,7 @@ class MemoryBackendRepository(BaseRepository[MemoryBackend]):
                     and_(
                         self.model.group_id == group_id,
                         self.model.backend_type == backend_type,
-                        self.model.is_active == True,
+                        self.model.is_active.is_(True),
                     )
                 )
                 .order_by(self.model.created_at.desc())

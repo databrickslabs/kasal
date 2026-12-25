@@ -249,9 +249,11 @@ class KasalClient:
         wanted = list(dict.fromkeys(name.strip() for name in crews if name.strip()))
         if wanted:
             existing = _rows(await self.request("GET", "/crews"), "crews")
-            for name in wanted:
-                if named(existing, name, "crew") is not None:
-                    found.append(f"crew {name!r}")
+            found.extend(
+                f"crew {name!r}"
+                for name in wanted
+                if named(existing, name, "crew") is not None
+            )
         if flow and flow.strip():
             flows = _rows(await self.request("GET", "/flows"), "flows")
             if named(flows, flow.strip(), "flow") is not None:

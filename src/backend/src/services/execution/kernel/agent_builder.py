@@ -1,5 +1,3 @@
-from src.utils.model_config import DEFAULT_ENGINE_MODEL
-
 """Shared agent-build logic used by BOTH the crew path
 (``agent_adapter.create_agent``) and the flow path
 (``flow.modules.agent_adapter``).
@@ -18,44 +16,46 @@ The security preamble is injected by the CALLER
 returns, so each path keeps its own ``[SECURITY]`` log line while the injection
 itself stays shared (Phase 1).
 """
-import re  # noqa: E402 - import follows module initialization
-from typing import (  # noqa: E402 - import follows module initialization
+
+import re
+from typing import (
     Any,
     Dict,
     List,
     Optional,
 )
 
-from src.core.llm.output_cap import (  # noqa: E402 - import follows module initialization
+from src.core.llm.output_cap import (
     output_cap,
 )
-from src.core.logger import (  # noqa: E402 - import follows module initialization
+from src.core.logger import (
     LoggerManager,
 )
-from src.core.process_role import (  # noqa: E402 - import follows module initialization
+from src.core.process_role import (
     in_run_subprocess,
 )
-from src.services.execution.harnesses import (  # noqa: E402 - import follows module initialization
+from src.services.execution.harnesses import (
     active_harness,
 )
-from src.services.execution.harnesses.binding import (  # noqa: E402 - import follows module initialization
+from src.services.execution.harnesses.binding import (
     Capability,
 )
-from src.services.execution.kernel.agent_plan import (  # noqa: E402 - import follows module initialization
+from src.services.execution.kernel.agent_plan import (
     add_plan_tool,
 )
-from src.services.execution.kernel.agent_security import (  # noqa: E402 - import follows module initialization
+from src.services.execution.kernel.agent_security import (
     inject_security_preamble,
 )
-from src.services.execution.kernel.agent_skills import (  # noqa: E402 - import follows module initialization
+from src.services.execution.kernel.agent_skills import (
     inject_skills,
 )
-from src.services.execution.kernel.skill_tool_context import (  # noqa: E402 - import follows module initialization
+from src.services.execution.kernel.skill_tool_context import (
     AGENT_ATTR as SKILL_TOOL_CONTEXT_ATTR,
 )
-from src.services.settings import (  # noqa: E402 - import follows module initialization
+from src.services.settings import (
     engine_settings,
 )
+from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
 logger = LoggerManager.get_instance().crew
 

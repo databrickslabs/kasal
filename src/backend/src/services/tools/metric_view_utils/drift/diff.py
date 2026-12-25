@@ -77,8 +77,7 @@ def classify(match: MatchResult, pbi: list[PbiMeasure]) -> list[MeasureDrift]:
         p = by_name[original]
         current_fp = dax_fingerprint(p.dax)
         accepted = dax_fingerprint_forms(p.dax)
-        for b in hits:
-            out.append(_matched_drift(p, b, current_fp, accepted))
+        out.extend(_matched_drift(p, b, current_fp, accepted) for b in hits)
 
     for p in match.unmatched_pbi:
         view = match.fact_to_view.get(p.primary) if p.primary else None

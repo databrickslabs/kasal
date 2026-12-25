@@ -129,7 +129,7 @@ class SchemaService:
             self._validate_json_fields(schema_dict)
         except ValueError as e:
             logger.warning(f"JSON validation failed: {str(e)}")
-            raise BadRequestError(detail=f"Invalid JSON format: {str(e)}")
+            raise BadRequestError(detail=f"Invalid JSON format: {str(e)}") from e
 
         # Create schema
         try:
@@ -137,7 +137,7 @@ class SchemaService:
             return SchemaResponse.model_validate(schema)
         except Exception as e:
             logger.error(f"Error creating schema: {str(e)}")
-            raise KasalError(detail=f"Error creating schema: {str(e)}")
+            raise KasalError(detail=f"Error creating schema: {str(e)}") from e
 
     async def update_schema(
         self, name: str, schema_data: SchemaUpdate
@@ -181,7 +181,7 @@ class SchemaService:
             self._validate_json_fields(update_data)
         except ValueError as e:
             logger.warning(f"JSON validation failed: {str(e)}")
-            raise BadRequestError(detail=f"Invalid JSON format: {str(e)}")
+            raise BadRequestError(detail=f"Invalid JSON format: {str(e)}") from e
 
         # Update schema
         try:
@@ -190,7 +190,7 @@ class SchemaService:
             return SchemaResponse.model_validate(updated_schema)
         except Exception as e:
             logger.error(f"Error updating schema: {str(e)}")
-            raise KasalError(detail=f"Error updating schema: {str(e)}")
+            raise KasalError(detail=f"Error updating schema: {str(e)}") from e
 
     async def delete_schema(self, name: str) -> bool:
         """
@@ -243,7 +243,9 @@ class SchemaService:
                     try:
                         data[field] = json.loads(value)
                     except json.JSONDecodeError as e:
-                        raise ValueError(f"{label} contains invalid JSON: {str(e)}")
+                        raise ValueError(
+                            f"{label} contains invalid JSON: {str(e)}"
+                        ) from e
 
                 # Additional validation for array fields
                 if field in ["keywords", "tools"] and data[field] is not None:

@@ -223,7 +223,11 @@ def build_resolved_measures_by_table(
                     "pbi_sources": m.get("pbi_sources"),
                     "stated_difference": m.get("stated_difference", ""),
                     # Only when the measure is an approximation (approximations.py).
-                    **({"approximation": m["approximation"]} if m.get("approximation") else {}),
+                    **(
+                        {"approximation": m["approximation"]}
+                        if m.get("approximation")
+                        else {}
+                    ),
                 }
             )
         if rows:

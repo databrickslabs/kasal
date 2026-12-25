@@ -122,7 +122,7 @@ class HITLWebhookService:
 
         except SQLAlchemyError as e:
             logger.error(f"Database error creating webhook: {str(e)}")
-            raise HITLWebhookServiceError(f"Failed to create webhook: {str(e)}")
+            raise HITLWebhookServiceError(f"Failed to create webhook: {str(e)}") from e
 
     async def get_webhook(self, webhook_id: int, group_id: str) -> HITLWebhookResponse:
         """

@@ -713,11 +713,13 @@ class CrewAppDeploymentService:
                 try:
                     result = waiter.result()
                     dep_id = result.deployment_id
-                except TimeoutError:
+                except TimeoutError as timeout_exc:
                     if not dep_id or not self._wait_for_deployment(
                         client, app_name, dep_id
                     ):
-                        raise RuntimeError("App deployment did not succeed")
+                        raise RuntimeError(
+                            "App deployment did not succeed"
+                        ) from timeout_exc
                 break
             except Exception as exc:
                 if (

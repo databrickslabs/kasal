@@ -1,5 +1,3 @@
-from src.utils.model_config import DEFAULT_ENGINE_MODEL
-
 """Shared agent tool-sourcing + agent assembly used by BOTH the crew path
 (``agent_adapter.create_agent``) and the flow path
 (``flow.modules.agent_adapter.configure_agent_and_tools``).
@@ -9,19 +7,21 @@ a DB ``tool_service``; flow: ORM objects + the flow graph + a per-agent
 ``ToolFactory``). That difference is expressed through the parameters here —
 the resolution + MCP wiring + agent construction all live in one place.
 """
-from typing import (  # noqa: E402 - import follows module initialization
+
+from typing import (
     Any,
     Dict,
     List,
     Optional,
 )
 
-from src.core.logger import (  # noqa: E402 - import follows module initialization
+from src.core.logger import (
     LoggerManager,
 )
-from src.services.execution.kernel.agent_builder import (  # noqa: E402 - import follows module initialization
+from src.services.execution.kernel.agent_builder import (
     build_agent,
 )
+from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
 logger = LoggerManager.get_instance().crew
 

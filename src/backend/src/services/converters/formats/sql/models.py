@@ -102,8 +102,7 @@ class SQLQuery(BaseModel):
             lines.append(f"FROM {self.from_clause}")
 
         # JOIN clauses
-        for join in self.join_clauses:
-            lines.append(join)
+        lines.extend(self.join_clauses)
 
         # WHERE clause with proper formatting
         if self.where_clause:
@@ -164,8 +163,7 @@ class SQLQuery(BaseModel):
             sql_parts.append(f"FROM {self.from_clause}")
 
         # JOINs
-        for join in self.join_clauses:
-            sql_parts.append(join)
+        sql_parts.extend(self.join_clauses)
 
         # WHERE
         if self.where_clause:
@@ -265,7 +263,7 @@ class SQLQuery(BaseModel):
         parts = re.split(r"\s+UNION\s+ALL\s+", sql, flags=re.IGNORECASE)
 
         formatted_parts = []
-        for i, part in enumerate(parts):
+        for part in parts:
             # Format each SELECT statement
             formatted_part = self._format_single_select(part.strip())
             formatted_parts.append(formatted_part)
@@ -488,8 +486,9 @@ class SQLTranslationResult(BaseModel):
         if self.optimization_suggestions:
             output_lines.append("--")
             output_lines.append("-- Optimization Suggestions:")
-            for suggestion in self.optimization_suggestions:
-                output_lines.append(f"-- • {suggestion}")
+            output_lines.extend(
+                f"-- • {suggestion}" for suggestion in self.optimization_suggestions
+            )
 
         output_lines.append("")
 

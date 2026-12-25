@@ -167,7 +167,7 @@ async def add_crew_feedback(
             group_context=group_context,
         )
     except ValueError as e:
-        raise UnprocessableEntityError(str(e))
+        raise UnprocessableEntityError(str(e)) from e
     return CrewFeedbackResponse.model_validate(record)
 
 
@@ -250,7 +250,7 @@ async def create_crew(
         return _crew_to_response(crew)
     except ValidationError as e:
         logger.error(f"Validation error: {e.errors()}")
-        raise UnprocessableEntityError(str(e))
+        raise UnprocessableEntityError(str(e)) from e
 
 
 @router.post(
@@ -421,7 +421,7 @@ async def update_crew(
         return _crew_to_response(updated_crew)
     except ValidationError as e:
         logger.error(f"Validation error: {e.errors()}")
-        raise UnprocessableEntityError(str(e))
+        raise UnprocessableEntityError(str(e)) from e
 
 
 @router.delete("/{crew_id}", status_code=status.HTTP_204_NO_CONTENT)

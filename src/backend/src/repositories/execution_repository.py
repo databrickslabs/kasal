@@ -55,7 +55,7 @@ class ExecutionRepository(BaseRepository[ExecutionHistory]):
                 base_filter = False  # This will return no results
             else:
                 base_filter = (ExecutionHistory.group_id.in_(group_ids)) & (
-                    ExecutionHistory.group_id != None
+                    ExecutionHistory.group_id.is_not(None)
                 )
         else:
             # SECURITY: If no group context provided, deny access
@@ -185,7 +185,7 @@ class ExecutionRepository(BaseRepository[ExecutionHistory]):
             base_filter = (
                 base_filter
                 & ExecutionHistory.group_id.in_(group_ids)
-                & (ExecutionHistory.group_id != None)
+                & (ExecutionHistory.group_id.is_not(None))
             )
 
         stmt = select(ExecutionHistory).where(base_filter)

@@ -21,7 +21,9 @@ OPTION = "static_ranks"
 _RANKX_CALL = re.compile(r"^\s*RANKX\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
 _SWITCH_CALL = re.compile(r"^\s*SWITCH\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
 _ISINSCOPE = re.compile(r"^\s*ISINSCOPE\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
-_FUNCTION_ARG = re.compile(r"^\s*(ALL|ALLSELECTED|VALUES)\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
+_FUNCTION_ARG = re.compile(
+    r"^\s*(ALL|ALLSELECTED|VALUES)\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL
+)
 _TABLE_ARG = re.compile(
     r"^\s*(?:'((?:[^']|'')+)'|([A-Za-z_]\w*))\s*(?:\[\s*([^\]]+?)\s*\])?\s*$"
 )
@@ -116,7 +118,9 @@ def flag(raw: object) -> bool:
     raise ValueError(f"{OPTION} must be true or false, not {raw!r}")
 
 
-def _dimension(text: str, functions: tuple[str, ...]) -> tuple[DimensionArg | None, str]:
+def _dimension(
+    text: str, functions: tuple[str, ...]
+) -> tuple[DimensionArg | None, str]:
     """The dimension a ``ALL(...)`` / ``VALUES(...)`` argument names, or the reason it names none."""
     found = _FUNCTION_ARG.match(text)
     if found is None:
@@ -139,7 +143,10 @@ def _dimension(text: str, functions: tuple[str, ...]) -> tuple[DimensionArg | No
 def _rankx(text: str, scope: str | None, other: int) -> tuple[RankShape | None, str]:
     call = _RANKX_CALL.match(text)
     if call is None:
-        return None, "RANKX inside a larger expression: the view can compute a rank only as a whole"
+        return (
+            None,
+            "RANKX inside a larger expression: the view can compute a rank only as a whole",
+        )
     args = split_top_level_args(call.group(1))
     if not 2 <= len(args) <= 5:
         return None, "RANKX with an unexpected number of arguments"
@@ -172,7 +179,8 @@ def _rankx(text: str, scope: str | None, other: int) -> tuple[RankShape | None, 
 
 def _switch_rank(text: str) -> tuple[RankShape | None, str]:
     """``SWITCH(TRUE(), ISINSCOPE(c1), RANKX(...), ISINSCOPE(c2), RANKX(...), RANKX(...))``: the rank of
-    the first branch, the finest level of the visual. The other levels are named by the caller."""
+    the first branch, the finest level of the visual. The other levels are named by the caller.
+    """
     switch = _SWITCH_CALL.match(text)
     if switch is None:
         return None, "not a SWITCH call"
@@ -221,7 +229,10 @@ def _if_reader(text: str) -> tuple[RankReader | None, str]:
         measure, other = false_ref.group(1), true_part
         operator = _NEGATED[operator]
     else:
-        return None, "IF of two measures: only a measure kept where a rank holds is a rank reader"
+        return (
+            None,
+            "IF of two measures: only a measure kept where a rank holds is a rank reader",
+        )
     return (
         RankReader(
             measure,

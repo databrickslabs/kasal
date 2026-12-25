@@ -133,7 +133,7 @@ async def create_agent(
     try:
         agent = await service.create_agent(body, group_context)
     except ValueError as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
     return _to_response(agent)
 
 
@@ -148,7 +148,7 @@ async def update_agent(
     try:
         agent = await service.update_agent(agent_id, body, group_context)
     except ValueError as exc:
-        raise BadRequestError(str(exc))
+        raise BadRequestError(str(exc)) from exc
     if not agent:
         raise NotFoundError(f"No global remote agent {agent_id}.")
     return _to_response(agent)

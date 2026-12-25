@@ -125,7 +125,7 @@ class MinimumNumberGuardrail(BaseGuardrail):
             if value is None:
                 # Special fallback for task output with results attribute
                 if is_task_output(output) and hasattr(output, "results"):
-                    results = getattr(output, "results")
+                    results = output.results
                     if isinstance(results, list):
                         count = len(results)
                         logger.info(
@@ -249,14 +249,14 @@ class MinimumNumberGuardrail(BaseGuardrail):
 
             # Try to access raw_output attribute which might be a dict
             if hasattr(output, "raw_output"):
-                raw_output = getattr(output, "raw_output")
+                raw_output = output.raw_output
                 if isinstance(raw_output, dict):
                     logger.info("Processing raw_output as dict")
                     return self._get_value_from_dict(raw_output)
 
             # If there's a content attribute, try to parse it as JSON
             if hasattr(output, "content"):
-                content = getattr(output, "content")
+                content = output.content
                 if isinstance(content, str):
                     try:
                         json_content = json.loads(content)

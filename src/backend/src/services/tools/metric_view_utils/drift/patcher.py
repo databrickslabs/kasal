@@ -127,7 +127,9 @@ def apply_patch(
             return PatchResult(None, problems=["baseline has no measures block"])
         indent = _item_indent(lines, span)
         starts = _item_starts(lines, span, indent)
-        bounds = list(zip(starts, starts[1:] + [_content_end(lines, span)]))
+        bounds = list(
+            zip(starts, starts[1:] + [_content_end(lines, span)], strict=False)
+        )
         wanted = {r.name: r for r in replace_measures}
         # Bottom-up so earlier line indices stay valid.
         for start, end in reversed(bounds):
@@ -240,7 +242,7 @@ def verify_invariant(
         problems.append(
             f"measure count {len(p_meas)} != baseline {len(b_meas)} + {len(added_measures)} added"
         )
-    for b, p in zip(b_meas, p_meas):
+    for b, p in zip(b_meas, p_meas, strict=False):
         if (
             not isinstance(b, dict)
             or not isinstance(p, dict)

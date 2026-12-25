@@ -800,8 +800,7 @@ class GenieRepository:
             if len(query_result.data) > 0:
                 preview_rows = query_result.data[:5]
                 response_parts.append("Preview:")
-                for row in preview_rows:
-                    response_parts.append(str(row))
+                response_parts.extend(str(row) for row in preview_rows)
 
         return (
             "\n\n".join(response_parts)

@@ -12,6 +12,7 @@ embedding storage/search when Lakebase is the active backend.
 """
 
 import logging
+import re
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional, Tuple
 
@@ -199,8 +200,6 @@ async def resolve_lakebase_instance(
         )
         return None
 
-
-import re  # noqa: E402 - import follows module initialization
 
 # Lakebase objects (tables, schema) created by Databricks are owned by the
 # databricks_superuser role; individual principals are NOINHERIT members of it,

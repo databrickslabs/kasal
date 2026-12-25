@@ -11,62 +11,54 @@ USAGE:
 
 import logging
 import os
+from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Callable, Optional, Union, cast
 
+from src.core.otel_log_export import _NoneAttributeFilter, otlp_log_exporter
+
 #: A log directory given as a string or a path.
 StrPath = Union[str, "os.PathLike[str]"]
 
-# Standard Python LogRecord attributes that may legitimately be None
-# (e.g. exc_info, exc_text, stack_info) and should never be stripped.
-_STANDARD_LOG_RECORD_ATTRS = frozenset(
-    {
-        "args",
-        "created",
-        "exc_info",
-        "exc_text",
-        "filename",
-        "funcName",
-        "levelname",
-        "levelno",
-        "lineno",
-        "message",
-        "module",
-        "msg",
-        "msecs",
-        "name",
-        "pathname",
-        "process",
-        "processName",
-        "relativeCreated",
-        "stack_info",
-        "thread",
-        "threadName",
-        "taskName",
-    }
+#: Log level names accepted in KASAL_LOG_* variables. ``OFF`` sits above
+#: CRITICAL so nothing is emitted.
+_LOG_LEVELS = {
+    "OFF": logging.CRITICAL + 1,
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "WARN": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+
+#: Loggers the API domain logger's handlers are shared with.
+_API_LOGGER_NAMES = (
+    "src.api",  # All API routers under src.api
+    "backendcrew.api.runs",
+    "backendcrew.api.jobs",
+    "backendcrew.api.tools",
+    "backendcrew.api.keys",
+    "backendcrew.api.uc_tools",
+)
+
+#: Loggers that write to the scheduler log file only.
+_SCHEDULER_LOGGER_NAMES = (
+    "backendcrew.scheduler",
+    "apscheduler.scheduler",
+    "apscheduler.executors",
+    "apscheduler.jobstores",
 )
 
 
-class _NoneAttributeFilter(logging.Filter):
-    """Strips None-valued non-standard attributes from log records.
+@dataclass(frozen=True)
+class _DomainHandlers:
+    """One domain logger and the handlers ``_setup_logger`` gave it."""
 
-    The OTel OTLP exporter cannot encode ``None`` values in log record
-    attributes — it raises ``Invalid type <class 'NoneType'>``.
-    Third-party libraries (notably MLflow) add extra attributes such as
-    ``experiment_id=None`` to their Python log records.  This filter
-    removes those before the OTel LoggingHandler extracts them.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        for key in list(record.__dict__):
-            if (
-                record.__dict__[key] is None
-                and not key.startswith("_")
-                and key not in _STANDARD_LOG_RECORD_ATTRS
-            ):
-                del record.__dict__[key]
-        return True
+    logger: logging.Logger
+    file_handler: RotatingFileHandler
+    console_handler: Optional[logging.Handler]
 
 
 class LoggerManager:
@@ -234,9 +226,7 @@ class LoggerManager:
 
         # Re-attach OTel handler if it was previously active (survives --reload)
         if self._otel_handler is not None:
-            for domain_logger in self._get_all_domain_loggers():
-                domain_logger.addHandler(self._otel_handler)
-            logging.getLogger().addHandler(self._otel_handler)
+            self._attach_otel_handler(self._otel_handler)
 
         # Log initialization success
         self._system_logger.info(
@@ -329,71 +319,7 @@ class LoggerManager:
         os.environ.pop("OTEL_SDK_DISABLED", None)
 
         try:
-            from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-            from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
-            from opentelemetry.sdk.resources import Resource
-
-            protocol = os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc").lower()
-
-            if protocol == "grpc":
-                from opentelemetry.exporter.otlp.proto.grpc._log_exporter import (
-                    OTLPLogExporter,
-                )
-            else:
-                from opentelemetry.exporter.otlp.proto.http._log_exporter import (  # type: ignore[assignment]  # HTTP/gRPC exporters: same interface, distinct classes
-                    OTLPLogExporter,
-                )
-
-            service_name = os.environ.get("OTEL_SERVICE_NAME", "kasal")
-            resource = Resource.create({"service.name": service_name})
-
-            # Use dedicated logs endpoint if set, otherwise share the main endpoint
-            logs_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint)
-            # Determine TLS mode:
-            # - Localhost endpoints (Databricks Apps sidecar, local collectors)
-            #   never need TLS — the sidecar runs in the same pod.
-            # - Remote endpoints respect the URL scheme (http:// = insecure).
-            is_localhost = bool(
-                logs_endpoint
-                and ("localhost" in logs_endpoint or "127.0.0.1" in logs_endpoint)
-            )
-            is_http_scheme = bool(logs_endpoint and logs_endpoint.startswith("http://"))
-            use_insecure = is_localhost or is_http_scheme
-            exporter = OTLPLogExporter(endpoint=logs_endpoint, insecure=use_insecure)
-            provider = LoggerProvider(resource=resource)
-            provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
-
-            otel_level = getattr(logging, log_level.upper(), logging.INFO)
-            otel_handler = LoggingHandler(
-                level=otel_level,
-                logger_provider=provider,
-            )
-
-            # Add filter to strip None-valued extra attributes from log records.
-            # The OTLP exporter cannot encode None values — it raises:
-            #   "Invalid type <class 'NoneType'> of value None"
-            # Third-party libraries (notably MLflow) add extra attributes such as
-            # experiment_id=None to their log records.  This filter strips those
-            # before the OTel pipeline processes them.
-            otel_handler.addFilter(_NoneAttributeFilter())
-
-            self._otel_logger_provider = provider
-            self._otel_handler = otel_handler
-
-            # Attach to all domain loggers (they have propagate=False so root won't reach them)
-            for domain_logger in self._get_all_domain_loggers():
-                domain_logger.addHandler(otel_handler)
-
-            # Also attach to root logger for any non-domain logs
-            logging.getLogger().addHandler(otel_handler)
-
-            if self._system_logger:
-                self._system_logger.info(
-                    f"Databricks App Telemetry (OTel) configured: "
-                    f"endpoint={endpoint}, protocol={protocol}, service={service_name}, "
-                    f"log_level={log_level.upper()}"
-                )
-
+            self._start_otel_export(endpoint, log_level)
         except ImportError as e:
             if self._system_logger:
                 self._system_logger.warning(
@@ -406,6 +332,58 @@ class LoggerManager:
                 self._system_logger.error(
                     f"Failed to configure Databricks App Telemetry: {e}"
                 )
+
+    def _start_otel_export(self, endpoint: str, log_level: str) -> None:
+        """Build the OTel log pipeline and attach it to every domain logger."""
+        from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+        from opentelemetry.sdk.resources import Resource
+
+        protocol = os.environ.get("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc").lower()
+        build_exporter = otlp_log_exporter(protocol)
+
+        service_name = os.environ.get("OTEL_SERVICE_NAME", "kasal")
+        resource = Resource.create({"service.name": service_name})
+
+        # Use dedicated logs endpoint if set, otherwise share the main endpoint
+        logs_endpoint = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint)
+        exporter = build_exporter(logs_endpoint)
+        provider = LoggerProvider(resource=resource)
+        provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
+
+        otel_level = getattr(logging, log_level.upper(), logging.INFO)
+        otel_handler = LoggingHandler(
+            level=otel_level,
+            logger_provider=provider,
+        )
+
+        # Add filter to strip None-valued extra attributes from log records.
+        # The OTLP exporter cannot encode None values — it raises:
+        #   "Invalid type <class 'NoneType'> of value None"
+        # Third-party libraries (notably MLflow) add extra attributes such as
+        # experiment_id=None to their log records.  This filter strips those
+        # before the OTel pipeline processes them.
+        otel_handler.addFilter(_NoneAttributeFilter())
+
+        self._otel_logger_provider = provider
+        self._otel_handler = otel_handler
+        self._attach_otel_handler(otel_handler)
+
+        if self._system_logger:
+            self._system_logger.info(
+                f"Databricks App Telemetry (OTel) configured: "
+                f"endpoint={endpoint}, protocol={protocol}, service={service_name}, "
+                f"log_level={log_level.upper()}"
+            )
+
+    def _attach_otel_handler(self, otel_handler: logging.Handler) -> None:
+        """Send every domain logger's records, and the root's, to OTel."""
+        # Attach to all domain loggers (they have propagate=False so root won't reach them)
+        for domain_logger in self._get_all_domain_loggers():
+            domain_logger.addHandler(otel_handler)
+
+        # Also attach to root logger for any non-domain logs
+        logging.getLogger().addHandler(otel_handler)
 
     def set_otel_log_level(self, log_level: str) -> None:
         """Change the OTel handler log level at runtime.
@@ -473,22 +451,7 @@ class LoggerManager:
         if not level_str:
             return None
 
-        level_str = level_str.upper().strip()
-
-        if level_str == "OFF":
-            return logging.CRITICAL + 1
-        elif level_str == "DEBUG":
-            return logging.DEBUG
-        elif level_str == "INFO":
-            return logging.INFO
-        elif level_str in ["WARNING", "WARN"]:
-            return logging.WARNING
-        elif level_str == "ERROR":
-            return logging.ERROR
-        elif level_str == "CRITICAL":
-            return logging.CRITICAL
-        else:
-            return None
+        return _LOG_LEVELS.get(level_str.upper().strip())
 
     def _configure_uvicorn_logging(self) -> None:
         """Configure Uvicorn logging to redirect to our loggers."""
@@ -567,18 +530,7 @@ class LoggerManager:
     ) -> logging.Logger:
         """Set up a specific logger with both file and console handlers."""
         logger = logging.getLogger(name)
-
-        # Determine the log level based on environment variables
-        env_level = self._get_logger_level(name)
-        if env_level is not None:
-            logger.setLevel(env_level)
-        elif os.environ.get("KASAL_LOG_APP"):
-            # Apply app-level setting if this is an app logger
-            app_level = self._parse_log_level(os.environ.get("KASAL_LOG_APP"))
-            if app_level:
-                logger.setLevel(app_level)
-        else:
-            logger.setLevel(logging.DEBUG if debug_level else logging.INFO)
+        self._set_domain_level(logger, name, debug_level)
 
         logger.propagate = False
         logger.handlers = []  # Clear any existing handlers
@@ -602,115 +554,124 @@ class LoggerManager:
         ]
 
         # Create console handler for all loggers except scheduler and when not suppressed
+        console_handler: Optional[logging.Handler] = None
         if console_enabled and name != "scheduler" and not suppress_stdout:
             console_handler = logging.StreamHandler()
             console_handler.setFormatter(formatter)
             logger.addHandler(console_handler)
 
-        # Special handling for LLM logger
-        if name == "llm":
-            litellm_logger = logging.getLogger("LiteLLM")
-            litellm_logger.handlers = []
-            litellm_logger.propagate = True
-            litellm_logger.addHandler(
-                # A Logger has handle(), the only thing MemoryHandler calls on it.
-                logging.handlers.MemoryHandler(capacity=1024 * 1024, target=logger)  # type: ignore[arg-type]  # a Logger flushes like a Handler (.handle)
-            )
-
-            llm_config_logger = logging.getLogger("backendcrew.llm_config")
-            llm_config_logger.handlers = []
-            llm_config_logger.propagate = True
-            llm_config_logger.addHandler(
-                logging.handlers.MemoryHandler(capacity=1024 * 1024, target=logger)  # type: ignore[arg-type]  # a Logger flushes like a Handler (.handle)
-            )
-
-        # Special handling for scheduler logger
-        elif name == "scheduler":
-            for scheduler_logger_name in [
-                "backendcrew.scheduler",
-                "apscheduler.scheduler",
-                "apscheduler.executors",
-                "apscheduler.jobstores",
-            ]:
-                sub_logger = logging.getLogger(scheduler_logger_name)
-                sub_logger.handlers = []
-                sub_logger.propagate = False
-                sub_logger.setLevel(logging.INFO)
-                sub_logger.addHandler(file_handler)
-                # No console handler for scheduler-related loggers
-
-        # Special handling for API logger
-        elif name == "api":
-            # Configure all API-related loggers
-            api_logger_names = [
-                "src.api",  # All API routers under src.api
-                "backendcrew.api.runs",
-                "backendcrew.api.jobs",
-                "backendcrew.api.tools",
-                "backendcrew.api.keys",
-                "backendcrew.api.uc_tools",
-            ]
-
-            for api_logger_name in api_logger_names:
-                api_logger = logging.getLogger(api_logger_name)
-                api_logger.handlers = []
-                api_logger.propagate = False
-
-                # Respect environment variable for API log level
-                api_env_level = self._get_logger_level("api")
-                if api_env_level is not None:
-                    api_logger.setLevel(api_env_level)
-                else:
-                    api_logger.setLevel(logging.INFO)
-
-                api_logger.addHandler(file_handler)
-
-                # Also add console handler if enabled
-                if console_enabled and not suppress_stdout:
-                    api_logger.addHandler(console_handler)
-
-        # Special handling for access logger
-        elif name == "access":
-            uvicorn_logger = logging.getLogger("uvicorn.access")
-            uvicorn_logger.handlers = []
-            uvicorn_logger.propagate = (
-                False  # Change to False to prevent logging to stdout
-            )
-
-            class AccessLogHandler(logging.Handler):
-                def __init__(
-                    self,
-                    target_logger: logging.Logger,
-                    api_logger: Optional[logging.Logger] = None,
-                ) -> None:
-                    super().__init__()
-                    self.target_logger = target_logger
-                    self.api_logger = api_logger
-
-                def emit(self, record: logging.LogRecord) -> None:
-                    try:
-                        client_addr = getattr(record, "client_addr", "-")
-                        status_code = getattr(record, "status_code", "-")
-                        request_line = getattr(record, "request_line", "-")
-
-                        # Skip empty or placeholder requests
-                        if request_line == "-":
-                            return
-
-                        msg = f'{client_addr} - "{request_line}" {status_code}'
-
-                        # Route API requests to the API log file
-                        if self.api_logger and "/api/" in request_line:
-                            self.api_logger.info(msg)
-                        else:
-                            self.target_logger.info(msg)
-                    except Exception:
-                        self.handleError(record)
-
-            # Pass both loggers to handle routing based on the request path
-            uvicorn_logger.addHandler(AccessLogHandler(logger, self._api_logger))
-
+        self._route_library_loggers(
+            name, _DomainHandlers(logger, file_handler, console_handler)
+        )
         return logger
+
+    def _set_domain_level(
+        self, logger: logging.Logger, name: str, debug_level: bool
+    ) -> None:
+        """Set a domain logger's level from the environment, else its default."""
+        env_level = self._get_logger_level(name)
+        if env_level is not None:
+            logger.setLevel(env_level)
+        elif os.environ.get("KASAL_LOG_APP"):
+            # Apply app-level setting if this is an app logger
+            app_level = self._parse_log_level(os.environ.get("KASAL_LOG_APP"))
+            if app_level:
+                logger.setLevel(app_level)
+        else:
+            logger.setLevel(logging.DEBUG if debug_level else logging.INFO)
+
+    def _route_library_loggers(self, name: str, domain: _DomainHandlers) -> None:
+        """Point the library loggers that belong to domain ``name`` at it."""
+        route = {
+            "llm": self._route_llm_libraries,
+            "scheduler": self._route_scheduler_libraries,
+            "api": self._route_api_libraries,
+            "access": self._route_uvicorn_access,
+        }.get(name)
+        if route is not None:
+            route(domain)
+
+    @staticmethod
+    def _route_llm_libraries(domain: _DomainHandlers) -> None:
+        """LiteLLM and the LLM config logger flow into the LLM logger."""
+        for library_logger_name in ("LiteLLM", "backendcrew.llm_config"):
+            library_logger = logging.getLogger(library_logger_name)
+            library_logger.handlers = []
+            library_logger.propagate = True
+            library_logger.addHandler(
+                # A Logger has handle(), the only thing MemoryHandler calls on it.
+                logging.handlers.MemoryHandler(capacity=1024 * 1024, target=domain.logger)  # type: ignore[arg-type]  # a Logger flushes like a Handler (.handle)
+            )
+
+    @staticmethod
+    def _route_scheduler_libraries(domain: _DomainHandlers) -> None:
+        """Scheduler libraries write to the scheduler log file only."""
+        for scheduler_logger_name in _SCHEDULER_LOGGER_NAMES:
+            sub_logger = logging.getLogger(scheduler_logger_name)
+            sub_logger.handlers = []
+            sub_logger.propagate = False
+            sub_logger.setLevel(logging.INFO)
+            sub_logger.addHandler(domain.file_handler)
+            # No console handler for scheduler-related loggers
+
+    def _route_api_libraries(self, domain: _DomainHandlers) -> None:
+        """Every API-related logger shares the API logger's handlers."""
+        for api_logger_name in _API_LOGGER_NAMES:
+            api_logger = logging.getLogger(api_logger_name)
+            api_logger.handlers = []
+            api_logger.propagate = False
+
+            # Respect environment variable for API log level
+            api_env_level = self._get_logger_level("api")
+            if api_env_level is not None:
+                api_logger.setLevel(api_env_level)
+            else:
+                api_logger.setLevel(logging.INFO)
+
+            api_logger.addHandler(domain.file_handler)
+
+            # Also add console handler if enabled
+            if domain.console_handler is not None:
+                api_logger.addHandler(domain.console_handler)
+
+    def _route_uvicorn_access(self, domain: _DomainHandlers) -> None:
+        """Uvicorn's access log goes to the access logger, API paths to the API's."""
+        uvicorn_logger = logging.getLogger("uvicorn.access")
+        uvicorn_logger.handlers = []
+        uvicorn_logger.propagate = False  # Change to False to prevent logging to stdout
+
+        class AccessLogHandler(logging.Handler):
+            def __init__(
+                self,
+                target_logger: logging.Logger,
+                api_logger: Optional[logging.Logger] = None,
+            ) -> None:
+                super().__init__()
+                self.target_logger = target_logger
+                self.api_logger = api_logger
+
+            def emit(self, record: logging.LogRecord) -> None:
+                try:
+                    client_addr = getattr(record, "client_addr", "-")
+                    status_code = getattr(record, "status_code", "-")
+                    request_line = getattr(record, "request_line", "-")
+
+                    # Skip empty or placeholder requests
+                    if request_line == "-":
+                        return
+
+                    msg = f'{client_addr} - "{request_line}" {status_code}'
+
+                    # Route API requests to the API log file
+                    if self.api_logger and "/api/" in request_line:
+                        self.api_logger.info(msg)
+                    else:
+                        self.target_logger.info(msg)
+                except Exception:
+                    self.handleError(record)
+
+        # Pass both loggers to handle routing based on the request path
+        uvicorn_logger.addHandler(AccessLogHandler(domain.logger, self._api_logger))
 
     @property
     def crew(self) -> logging.Logger:

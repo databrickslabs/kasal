@@ -190,8 +190,8 @@ class ServingEndpointOwnershipService:
         )
         try:
             crew_uuid = UUID(str(crew_id))
-        except ValueError:
-            raise not_found
+        except ValueError as exc:
+            raise not_found from exc
         crew = await self.crew_service.get_by_group(crew_uuid, group_context)
         if not crew:
             raise not_found

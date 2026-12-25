@@ -54,12 +54,16 @@ def resolve_mquery_with_notes(
     if not sql:
         return None, []
     texts = [mquery]
-    for ref in (
-        _extract_bare_reference(mquery),
-        _extract_first_binding_reference(mquery),
-    ):
-        if ref and expressions and ref in expressions:
-            texts.append(expressions[ref])
+    texts.extend(
+        expressions[ref]
+        for ref in (
+            (
+                _extract_bare_reference(mquery),
+                _extract_first_binding_reference(mquery),
+            )
+        )
+        if ref and expressions and ref in expressions
+    )
     notes: list[str] = []
     for text in texts:
         steps, _ = classify_m_steps(text)
@@ -158,7 +162,12 @@ def combined_entry(
             # turns this entry into the refusal below (``source_approximation.py``).
             entry["source_approximation"] = approximation
             entry["row_limits"] = [
-                {"member": member, "step": lim.step, "parameter": lim.parameter, "value": lim.value}
+                {
+                    "member": member,
+                    "step": lim.step,
+                    "parameter": lim.parameter,
+                    "value": lim.value,
+                }
                 for member, lim in combined.row_limits
             ]
             entry["exact_refusal"] = (

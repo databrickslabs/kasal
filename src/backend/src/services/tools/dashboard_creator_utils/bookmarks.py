@@ -63,9 +63,11 @@ def _predicates(
             continue
         if predicate is not None:
             into.append(predicate)
-    for other in ("byName", "byType"):
-        if arr(filters, other):
-            failed.append(f"{scope} filters stored {other} are not read")
+    failed.extend(
+        f"{scope} filters stored {other} are not read"
+        for other in (("byName", "byType"))
+        if arr(filters, other)
+    )
 
 
 def _slicer_selection(state: object, into: list[Predicate], failed: list[str]) -> None:

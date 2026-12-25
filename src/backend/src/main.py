@@ -1,43 +1,44 @@
 import asyncio
+import logging
 import os
 from collections.abc import Sequence
+from contextlib import (
+    asynccontextmanager,
+    closing,
+)
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, AsyncIterator, Dict, Optional
+
+from fastapi import (
+    FastAPI,
+    Request,
+)
+from fastapi.middleware.cors import (
+    CORSMiddleware,
+)
+from fastapi.responses import (
+    JSONResponse,
+)
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+)
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from src.utils.paths import BACKEND_ROOT
 
 # CRITICAL: Set USE_NULLPOOL BEFORE any database imports to prevent asyncpg connection pool issues
 # This must be done before importing any modules that might create database connections
 os.environ["USE_NULLPOOL"] = "true"
 
-# Configure logging BEFORE any other imports to ensure all loggers respect configuration
+# Configure logging BEFORE the first-party imports so all loggers respect configuration
 from src.config.logging import CentralizedLoggingConfig, configure_early_logging
 
 configure_early_logging()
 
 
 # Now import everything else
-import logging  # noqa: E402 - import follows module initialization
-from contextlib import (  # noqa: E402 - import follows module initialization
-    asynccontextmanager,
-    closing,
-)
-
-from fastapi import (  # noqa: E402 - import follows module initialization
-    FastAPI,
-    Request,
-)
-from fastapi.middleware.cors import (  # noqa: E402 - import follows module initialization
-    CORSMiddleware,
-)
-from fastapi.responses import (  # noqa: E402 - import follows module initialization
-    JSONResponse,
-)
-from sqlalchemy import text  # noqa: E402 - import follows module initialization
-from sqlalchemy.ext.asyncio import (  # noqa: E402 - import follows module initialization
-    AsyncSession,
-    async_sessionmaker,
-)
-from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402
-
 from src.api import api_router  # noqa: E402 - import follows module initialization
 from src.config.settings import (  # noqa: E402 - import follows module initialization
     settings,
@@ -58,7 +59,6 @@ from src.services.settings.auth_store import (  # noqa: E402 - import follows mo
     register_service_auth_store,
 )
 from src.utils.memory_paths import warn_if_local_memory_is_ephemeral  # noqa: E402
-from src.utils.paths import BACKEND_ROOT  # noqa: E402
 
 if TYPE_CHECKING:
     from src.services.triggers import TriggerQueueConsumerService

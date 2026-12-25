@@ -103,7 +103,9 @@ async def _read_keyset(
         keys = [_key_value(row, key) for row in page]
         if after is not None and keys[0] <= after:
             raise SnapshotRefused("paging did not advance; the table is not read")
-        if any(later <= earlier for earlier, later in zip(keys, keys[1:])):
+        if any(
+            later <= earlier for earlier, later in zip(keys, keys[1:], strict=False)
+        ):
             raise SnapshotRefused("a page is not in key order; the table is not read")
         collected.extend(page)
         after = keys[-1]

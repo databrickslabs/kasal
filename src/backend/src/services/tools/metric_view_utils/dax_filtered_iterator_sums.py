@@ -126,7 +126,7 @@ def match_filtered_iterator_sum(dax: str, fact: str) -> dict | None:
     if keywords[0].start() != 0 or keywords[-1].group(1).upper() != "RETURN":
         return None
     variables: dict[str, dict] = {}
-    for keyword, following in zip(keywords, keywords[1:]):
+    for keyword, following in zip(keywords, keywords[1:], strict=False):
         if keyword.group(1).upper() != "VAR":
             return None  # a second RETURN
         assignment = _ASSIGNMENT.fullmatch(text[keyword.end() : following.start()])

@@ -1,46 +1,46 @@
-from src.utils.model_config import DEFAULT_ENGINE_MODEL
-
 """
 Utilities for Agent configuration, validation, and setup.
 
 This module provides helper functions for working with CrewAI agents.
 """
-from typing import (  # noqa: E402 - import follows module initialization
+
+from typing import (
     Any,
     Dict,
     List,
     Optional,
 )
 
-from src.core.logger import (  # noqa: E402 - import follows module initialization
-    LoggerManager,
-)
-from src.utils.sensitive_data_utils import (  # noqa: E402 - import follows module initialization
-    mask_sensitive_fields,
-)
+from src.core.logger import LoggerManager
 
-# Get logger from the centralized logging system
-logger = LoggerManager.get_instance().crew
+# redact_llm_repr now lives in the shared common package (used by both the crew
+# and flow agent builders); re-exported here for existing call sites.
+# Security: prompt hardening / spotlighting now lives in the shared common
+# package so the crew and flow agent builders inject the identical preamble.
+# The names below are re-exported for backward compatibility with existing
+# call sites and tests, hence the explicit ``as`` form.
+from src.services.execution.kernel.agent_builder import (
+    redact_llm_repr as redact_llm_repr,
+)
+from src.services.execution.kernel.agent_security import (
+    _SECURITY_PREAMBLE as _SECURITY_PREAMBLE,
+)
+from src.services.execution.kernel.agent_security import (
+    _build_security_preamble as _build_security_preamble,
+)
+from src.services.execution.kernel.agent_security import (
+    inject_security_preamble as inject_security_preamble,
+)
+from src.utils.model_config import DEFAULT_ENGINE_MODEL
+from src.utils.sensitive_data_utils import mask_sensitive_fields
 
 # NOTE: Knowledge sources are now implemented as tools (DatabricksKnowledgeSearchTool)
 # Agents should have the DatabricksKnowledgeSearchTool in their tools list instead of knowledge_sources
 # The tool provides direct control over when and how knowledge is searched
 
 
-# redact_llm_repr now lives in the shared common package (used by both the crew
-# and flow agent builders); re-exported here for existing call sites.
-from src.services.execution.kernel.agent_builder import (  # noqa: E402,F401
-    redact_llm_repr,
-)
-
-# Security: prompt hardening / spotlighting now lives in the shared common
-# package so the crew and flow agent builders inject the identical preamble.
-# Re-exported here for backward compatibility with existing call sites/tests.
-from src.services.execution.kernel.agent_security import (  # noqa: E402,F401
-    _SECURITY_PREAMBLE,
-    _build_security_preamble,
-    inject_security_preamble,
-)
+# Get logger from the centralized logging system
+logger = LoggerManager.get_instance().crew
 
 
 async def create_agent(

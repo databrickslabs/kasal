@@ -92,7 +92,7 @@ async def get_external_caller(
         )
     except ExternalAuthError as exc:
         logger.warning("[mcp-server] refused caller: %s", exc.detail)
-        raise ExternalAuthRequired(exc.detail)
+        raise ExternalAuthRequired(exc.detail) from exc
 
 
 CallerDep = Annotated[ExternalCaller, Depends(get_external_caller)]
@@ -139,30 +139,32 @@ async def call_tool(
             session=session,
         )
     except mcp_server.UnknownToolError as exc:
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except ExternalPermissionError as exc:
         # 403, not 401: the caller IS authenticated, their role is the problem.
         # Answering 401 would send them round the auth loop with the same
         # credentials forever.
         from src.core.exceptions import ForbiddenError
 
-        raise ForbiddenError(exc.detail)
+        raise ForbiddenError(exc.detail) from exc
     except (UnknownCapabilityError, UnknownRunError) as exc:
         # 404 for both "does not exist" and "not yours". They must stay
         # indistinguishable, or run ids and capability names become an oracle
         # for other workspaces.
-        raise NotFoundError(str(exc))
+        raise NotFoundError(str(exc)) from exc
     except ExternalAuthError as exc:
         # A genuine failure of the Databricks auth chain mid-call — not merely a
         # missing header, which falls back like everywhere else in Kasal. This
         # is the auth_required state.
-        raise ExternalAuthRequired(exc.detail)
+        raise ExternalAuthRequired(exc.detail) from exc
     except TypeError as exc:
         # Wrong/missing arguments for a known tool. A 422 rather than a 500:
         # this is the caller's mistake and it can fix it.
         from src.core.exceptions import UnprocessableEntityError
 
-        raise UnprocessableEntityError(f"Invalid arguments for {request.name}: {exc}")
+        raise UnprocessableEntityError(
+            f"Invalid arguments for {request.name}: {exc}"
+        ) from exc
 
     if not request.stream:
         return {"content": result, "isError": False}

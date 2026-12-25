@@ -527,7 +527,7 @@ class CrewGeneratorRepository:
         except Exception as e:
             logger.error(f"Error creating single agent: {e}")
             logger.error(traceback.format_exc())
-            raise KasalError(f"Failed to persist agent: {e}")
+            raise KasalError(f"Failed to persist agent: {e}") from e
 
     async def create_single_task(
         self,
@@ -591,7 +591,7 @@ class CrewGeneratorRepository:
         except Exception as e:
             logger.error(f"Error creating single task: {e}")
             logger.error(traceback.format_exc())
-            raise KasalError(f"Failed to persist task: {e}")
+            raise KasalError(f"Failed to persist task: {e}") from e
 
     async def update_task_dependencies(
         self, task_id: str, context_ids: List[str]
@@ -614,7 +614,7 @@ class CrewGeneratorRepository:
                 logger.warning(f"Task {task_id} not found for dependency update")
         except Exception as e:
             logger.error(f"Error updating task dependencies: {e}")
-            raise KasalError(f"Failed to update task dependencies: {e}")
+            raise KasalError(f"Failed to update task dependencies: {e}") from e
 
 
 def _partial_match_score(name: str, known: str) -> int:

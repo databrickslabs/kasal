@@ -56,5 +56,7 @@ def covers_all(window: object, orders_needed: Iterable[str]) -> bool:
     """Whether the window has a ``range: all`` spec over each of the dimensions (a replacing filter
     on them is then placed by a window, not left to a caveat)."""
     wanted = set(orders_needed)
-    ranged = {str(s.get("order")) for s in specs(window) if str(s.get("range")) == "all"}
+    ranged = {
+        str(s.get("order")) for s in specs(window) if str(s.get("range")) == "all"
+    }
     return bool(wanted) and wanted <= ranged

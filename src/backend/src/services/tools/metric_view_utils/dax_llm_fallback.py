@@ -26,12 +26,9 @@ from .dax_llm_approximation import approximation_rounds
 from .dax_llm_batch_round import BatchRound
 from .dax_llm_decline_routes import describe as describe_needs
 from .dax_llm_decline_routes import parse_needs
-from .dax_llm_prompt_builders import (  # noqa: F401 - names the tests and callers import here
-    _build_batch_user_prompt,
+from .dax_llm_prompt_builders import (
     _build_user_prompt,
-    _domain_context_block,
     _rule_rejection_line,
-    _time_intel_directive,
 )
 from .dax_llm_prompts import _BATCH_OUTPUT_CONTRACT as _BATCH_OUTPUT_CONTRACT
 from .dax_llm_prompts import _FALLBACK_INSTRUCTIONS as _FALLBACK_INSTRUCTIONS

@@ -3,15 +3,73 @@
 This parser repairs malformed/truncated responses and accepts dictionaries and
 arrays. Keep it distinct from json_extraction.extract_json_dict, whose contract
 is to extract a valid dictionary or return None without structural repair.
+
+``robust_json_parser`` runs a fixed ladder of recovery steps (``_STEPS``). Each
+step gets the text left by the step before it and returns ``(parsed, text)``:
+the parsed value, or ``_UNPARSED`` to move on, and the text the next step
+starts from. Most steps hand the text on unchanged; the fenced-block and
+embedded-span steps narrow it to what they extracted. The order matters and is
+part of the contract: an earlier step that succeeds wins.
 """
 
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 
 # Preserve the existing logger name for log filters and observability.
 logger = logging.getLogger("src.utils.prompt_utils")
+
+# Reasoning models (Qwen3, DeepSeek-R1-style, gpt-oss) wrap or precede the JSON
+# in thinking blocks, which break every downstream parser.
+_REASONING_BLOCK = re.compile(
+    r"<(think|thinking|reasoning|analysis)>[\s\S]*?</\1>", re.IGNORECASE
+)
+# Truncated thinking: a block opened and the JSON only begins after its close.
+_REASONING_PREFIX = re.compile(
+    r"^[\s\S]*?</(?:think|thinking|reasoning|analysis)>", re.IGNORECASE
+)
+_CODE_BLOCK = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
+_TRUNCATED_CODE_BLOCK = re.compile(r"```(?:json)?\s*([\s\S]+)")
+_JSON_SPAN = re.compile(r"({[\s\S]*}|\[[\s\S]*\])")
+_BARE_KEY = re.compile(r"([{,])\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:")
+_TRAILING_COMMA = re.compile(r",\s*([\]}])")
+_VALUELESS_FIELD = re.compile(r'("(?:[^"\\]|\\.)*")\s*:\s*(?![\{\}\[\]"0-9a-zA-Z-])')
+_QUOTE_BEFORE_CLOSER = re.compile(r'(?<!\\)"(?=\s*[,}\]])')
+_DANGLING_KEY = re.compile(r'[,\s]*"(?:[^"\\]|\\.)*"\s*:\s*$')
+
+_CLOSER_OF = {"{": "}", "[": "]"}
+_OPENER_OF = {"}": "{", "]": "["}
+
+
+class _Unparsed:
+    """Marks a step that produced no JSON. ``None`` cannot: ``null`` parses to it."""
+
+
+_UNPARSED = _Unparsed()
+
+# (pattern, note logged when it matches, note logged when its body fails to parse)
+_FENCES = (
+    (
+        _CODE_BLOCK,
+        "Extracted JSON from code block",
+        "Code block extraction didn't yield valid JSON, continuing...",
+    ),
+    (
+        _TRUNCATED_CODE_BLOCK,
+        "Extracted JSON from truncated code block (no closing ```)",
+        "Truncated code block extraction didn't yield valid JSON, continuing...",
+    ),
+)
+
+
+def _advance_in_string(ch: str, escaped: bool) -> tuple[bool, bool]:
+    """Return ``(still_in_string, escaped)`` after reading ``ch`` inside a string."""
+    if escaped:
+        return True, False
+    if ch == "\\":
+        return True, True
+    return ch != '"', False
 
 
 def _repair_json_structure(s: str) -> str:
@@ -28,36 +86,293 @@ def _repair_json_structure(s: str) -> str:
     esc = False
     for ch in s:
         if in_str:
-            out.append(ch)
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
+            in_str, esc = _advance_in_string(ch, esc)
+        elif ch == '"':
+            in_str = True
+        elif ch in _CLOSER_OF:
+            stack.append(ch)
+        elif ch in _OPENER_OF:
+            if not stack or stack[-1] != _OPENER_OF[ch]:
+                continue  # spurious or mismatched closer: drop it
+            stack.pop()
+        out.append(ch)
+    out.extend(_CLOSER_OF[opener] for opener in reversed(stack))
+    return _TRAILING_COMMA.sub(r"\1", "".join(out))
+
+
+def _loads_or_note(candidate: str, failure_note: str) -> object:
+    """Parse ``candidate``; on a decode error log ``failure_note`` and return _UNPARSED."""
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        logger.info(failure_note)
+        return _UNPARSED
+
+
+def _strip_reasoning_blocks(text: str) -> str:
+    """Remove thinking blocks, including a truncated one closed before the JSON."""
+    return _REASONING_PREFIX.sub("", _REASONING_BLOCK.sub("", text)).strip()
+
+
+def _first_opener_index(text: str) -> int:
+    """Index of the first ``{`` or ``[``, or -1 when there is neither."""
+    found = [index for index in (text.find("{"), text.find("[")) if index != -1]
+    return min(found, default=-1)
+
+
+def _balanced_end(text: str, start: int) -> int | None:
+    """Index of the closer that balances the opener at ``start``, if any.
+
+    String-aware; a backslash escapes the next character wherever it appears.
+    """
+    depth = 0
+    in_str = False
+    esc = False
+    for index in range(start, len(text)):
+        ch = text[index]
+        if esc:
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == '"':
+            in_str = not in_str
+        elif in_str:
+            continue
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _unclosed(s: str) -> tuple[bool, list[str]]:
+    """Scan ``s``; return whether it ends inside a string, and the closers owed.
+
+    Braces inside strings are ignored and an escape inside a string skips the
+    next character. A closer that does not match the innermost opener is
+    ignored rather than treated as an error.
+    """
+    closers: list[str] = []
+    in_str = False
+    index = 0
+    while index < len(s):
+        ch = s[index]
+        if ch == "\\" and in_str:
+            index += 2
             continue
         if ch == '"':
-            in_str = True
-            out.append(ch)
-        elif ch in "{[":
-            stack.append(ch)
-            out.append(ch)
-        elif ch == "}":
-            if stack and stack[-1] == "{":
+            in_str = not in_str
+        elif not in_str and ch in _CLOSER_OF:
+            closers.append(_CLOSER_OF[ch])
+        elif not in_str and ch in "]}" and closers and closers[-1] == ch:
+            closers.pop()
+        index += 1
+    return in_str, closers
+
+
+# --- Recovery steps: each takes the text and returns (parsed, next text) ------
+
+
+def _parse_direct(text: str) -> tuple[object, str]:
+    """Step 0: the text may already be valid JSON."""
+    return (
+        _loads_or_note(text, "Initial JSON parsing failed, attempting recovery"),
+        text,
+    )
+
+
+def _parse_balanced_prefix(text: str) -> tuple[object, str]:
+    """Step 0b: the first COMPLETE top-level value, ignoring trailing prose.
+
+    Balanced-brace scanning (string/escape aware) is more reliable than the
+    greedy span regex when the model appends prose after a valid object.
+    """
+    start = _first_opener_index(text)
+    end = None if start == -1 else _balanced_end(text, start)
+    if end is None:
+        return _UNPARSED, text
+    note = "Balanced-brace extraction didn't yield valid JSON, continuing..."
+    return _loads_or_note(text[start : end + 1], note), text
+
+
+def _parse_structurally_repaired(text: str) -> tuple[object, str]:
+    """Step 0c: drop spurious/mismatched closers and append missing ones.
+
+    Fixes the common reasoning-model error of an extra '}' or ']' inside a
+    value, e.g. ``[{...}},{...}]``.
+    """
+    try:
+        return json.loads(_repair_json_structure(text)), text
+    except (json.JSONDecodeError, Exception):
+        logger.info("Structural brace repair didn't yield valid JSON, continuing...")
+    return _UNPARSED, text
+
+
+def _parse_fenced(text: str) -> tuple[object, str]:
+    """Steps 1 and 1b: the body of a markdown code block, closed or truncated.
+
+    A matched block becomes the text for every later step even when its body
+    does not parse.
+    """
+    for pattern, found_note, failure_note in _FENCES:
+        match = pattern.search(text)
+        if not match:
+            continue
+        text = match.group(1).strip()
+        logger.info(found_note)
+        parsed = _loads_or_note(text, failure_note)
+        if parsed is not _UNPARSED:
+            return parsed, text
+    return _UNPARSED, text
+
+
+def _parse_embedded_span(text: str) -> tuple[object, str]:
+    """Step 2: the widest ``{...}`` or ``[...]`` span; later steps keep it."""
+    match = _JSON_SPAN.search(text)
+    if not match:
+        return _UNPARSED, text
+    span = match.group(0)
+    logger.info("Extracted JSON object/array from text")
+    note = "JSON extraction didn't yield valid JSON, continuing..."
+    return _loads_or_note(span, note), span
+
+
+# --- The fix chain (steps 3-8): each fix builds on the previous one's output --
+
+
+def _quote_bare_keys(text: str) -> str:
+    fixed = _BARE_KEY.sub(r'\1"\2":', text)
+    logger.info("Attempting to fix missing quotes around keys")
+    return fixed
+
+
+def _drop_trailing_commas(text: str) -> str:
+    fixed = _TRAILING_COMMA.sub(r"\1", text)
+    logger.info("Attempting to fix trailing commas")
+    return fixed
+
+
+def _null_valueless_fields(text: str) -> str:
+    """Give fields that are missing a value (or truncated) a ``null``."""
+    fixed = _VALUELESS_FIELD.sub(r"\1: null", text)
+    logger.info("Fixed truncated field values")
+    return fixed
+
+
+def _close_unbalanced(text: str) -> str:
+    """Append missing closers, counting braces without regard to strings."""
+    if text.count("{") > text.count("}"):
+        stack = []
+        for char in text:
+            if char in _CLOSER_OF:
+                stack.append(_CLOSER_OF[char])
+            elif char in "]}" and stack and stack[-1] == char:
                 stack.pop()
-                out.append(ch)
-            # else: spurious '}', drop it
-        elif ch == "]":
-            if stack and stack[-1] == "[":
-                stack.pop()
-                out.append(ch)
-            # else: spurious ']', drop it
-        else:
-            out.append(ch)
-    while stack:
-        out.append("}" if stack.pop() == "{" else "]")
-    repaired = "".join(out)
-    return re.sub(r",\s*([\]}])", r"\1", repaired)
+        logger.info(f"Added balanced closing braces: {''.join(reversed(stack))}")
+        return text + "".join(reversed(stack))
+    missing_brackets = text.count("[") - text.count("]")
+    if missing_brackets > 0:
+        logger.info(f"Added {missing_brackets} closing brackets")
+        return text + "]" * missing_brackets
+    return text
+
+
+def _complete_dangling_tail(text: str) -> str:
+    """Finish a value cut off after a colon, an open brace or an open bracket."""
+    if text.strip().endswith(":"):
+        text += " null"
+        logger.info("Added null value for incomplete field")
+    if text.strip().endswith("{"):
+        text += "}"
+        logger.info("Completed truncated object")
+    elif text.strip().endswith("["):
+        text += "]"
+        logger.info("Completed truncated array")
+    return text
+
+
+def _unescape_quotes(text: str) -> str:
+    fixed = _QUOTE_BEFORE_CLOSER.sub('\\"', text.replace('\\"', '"'))
+    logger.info("Attempting to fix quote escaping issues")
+    return fixed
+
+
+_FIX_CHAIN: tuple[tuple[Callable[[str], str], str], ...] = (
+    (_quote_bare_keys, "Fixing quotes didn't yield valid JSON, continuing..."),
+    (
+        _drop_trailing_commas,
+        "Fixing trailing commas didn't yield valid JSON, continuing...",
+    ),
+    (
+        _null_valueless_fields,
+        "Fixing truncated values didn't yield valid JSON, continuing...",
+    ),
+    (
+        _close_unbalanced,
+        "Fixing unbalanced braces didn't yield valid JSON, continuing...",
+    ),
+    (_complete_dangling_tail, "Adding null values didn't yield valid JSON"),
+    (_unescape_quotes, "Fixing quote escaping didn't yield valid JSON"),
+)
+
+
+def _parse_with_fix_chain(text: str) -> tuple[object, str]:
+    """Steps 3-8: apply each fix cumulatively, trying to parse after each one.
+
+    The fixes work on a copy; the next step starts again from ``text``.
+    """
+    fixed = text
+    for fix, failure_note in _FIX_CHAIN:
+        fixed = fix(fixed)
+        parsed = _loads_or_note(fixed, failure_note)
+        if parsed is not _UNPARSED:
+            return parsed, text
+    return _UNPARSED, text
+
+
+def _close_truncated(text: str) -> str:
+    """Close an open string, drop a dangling key, then balance the closers."""
+    truncated = text.strip()
+    ends_in_string, _ = _unclosed(truncated)
+    if ends_in_string:
+        truncated += '"'
+        logger.info("Closed open string in truncated JSON")
+
+    # Drop a dangling key with no value (truncated right after the colon),
+    # e.g. ...,"role": — and any trailing separator, so the balance step
+    # below produces valid JSON instead of `"role":}`.
+    truncated = _DANGLING_KEY.sub("", truncated)
+    truncated = truncated.rstrip().rstrip(",:").rstrip()
+
+    _, closers = _unclosed(truncated)
+    if closers:
+        truncated += "".join(reversed(closers))
+        logger.info(
+            f"Balanced {len(closers)} unclosed braces/brackets in truncated JSON"
+        )
+    return _TRAILING_COMMA.sub(r"\1", truncated)
+
+
+def _parse_truncation_recovered(text: str) -> tuple[object, str]:
+    """Step 9: aggressive truncation recovery on the text before the fix chain."""
+    try:
+        return json.loads(_close_truncated(text)), text
+    except (json.JSONDecodeError, Exception):
+        logger.info("Aggressive truncation recovery didn't yield valid JSON")
+    return _UNPARSED, text
+
+
+_STEPS: tuple[Callable[[str], tuple[object, str]], ...] = (
+    _parse_direct,
+    _parse_balanced_prefix,
+    _parse_structurally_repaired,
+    _parse_fenced,
+    _parse_embedded_span,
+    _parse_with_fix_chain,
+    _parse_truncation_recovered,
+)
 
 
 def robust_json_parser(text: str) -> Any:
@@ -82,278 +397,18 @@ def robust_json_parser(text: str) -> Any:
     if not text or not text.strip():
         raise ValueError("Empty text cannot be parsed as JSON")
 
-    # Original text for logging
-    original_text = text
-
-    # Step 0: Strip reasoning / thinking blocks emitted by reasoning models
-    # (Qwen3, DeepSeek-R1-style, gpt-oss). These wrap or precede the JSON and
-    # break every downstream parser. Removing them is a no-op for clean output.
-    text = re.sub(
-        r"<(think|thinking|reasoning|analysis)>[\s\S]*?</\1>",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    # Truncated thinking: a block opened and the JSON only begins after its close.
-    if re.search(
-        r"</(?:think|thinking|reasoning|analysis)>", text, flags=re.IGNORECASE
-    ):
-        text = re.sub(
-            r"^[\s\S]*?</(?:think|thinking|reasoning|analysis)>",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        )
-    text = text.strip()
-
-    # Try direct parsing first
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        logger.info("Initial JSON parsing failed, attempting recovery")
-
-    # Step 0b: Extract the first COMPLETE top-level JSON value via balanced-brace
-    # scanning (string/escape aware). More reliable than the greedy regex below
-    # when the model appends trailing prose after a valid object.
-    _start = text.find("{")
-    _alt = text.find("[")
-    if _start == -1 or (0 <= _alt < _start):
-        _start = _alt
-    if _start != -1:
-        _depth = 0
-        _in_str = False
-        _esc = False
-        for _k in range(_start, len(text)):
-            _c = text[_k]
-            if _esc:
-                _esc = False
-                continue
-            if _c == "\\":
-                _esc = True
-                continue
-            if _c == '"':
-                _in_str = not _in_str
-                continue
-            if _in_str:
-                continue
-            if _c in "{[":
-                _depth += 1
-            elif _c in "}]":
-                _depth -= 1
-                if _depth == 0:
-                    try:
-                        return json.loads(text[_start : _k + 1])
-                    except json.JSONDecodeError:
-                        logger.info(
-                            "Balanced-brace extraction didn't yield valid JSON, continuing..."
-                        )
-                    break
-
-    # Step 0c: Structural repair — drop spurious/mismatched closing braces and
-    # append any missing ones (string-aware). Fixes the common reasoning-model
-    # error of an extra '}' or ']' inside a value, e.g. [{...}},{...}].
-    try:
-        return json.loads(_repair_json_structure(text))
-    except (json.JSONDecodeError, Exception):
-        logger.info("Structural brace repair didn't yield valid JSON, continuing...")
-
-    # Step 1: Remove markdown code block formatting
-    code_block_pattern = re.compile(r"```(?:json)?\s*([\s\S]*?)\s*```")
-    matches = code_block_pattern.search(text)
-    if matches:
-        try:
-            text = matches.group(1).strip()
-            logger.info("Extracted JSON from code block")
-            return json.loads(text)
-        except json.JSONDecodeError:
-            logger.info("Code block extraction didn't yield valid JSON, continuing...")
-
-    # Step 1b: Handle truncated code blocks (opening ``` but no closing ```)
-    truncated_block_pattern = re.compile(r"```(?:json)?\s*([\s\S]+)")
-    truncated_matches = truncated_block_pattern.search(text)
-    if truncated_matches:
-        try:
-            text = truncated_matches.group(1).strip()
-            logger.info("Extracted JSON from truncated code block (no closing ```)")
-            return json.loads(text)
-        except json.JSONDecodeError:
-            logger.info(
-                "Truncated code block extraction didn't yield valid JSON, continuing..."
-            )
-
-    # Step 2: Try to extract JSON object or array from text with extra content
-    json_pattern = re.compile(r"({[\s\S]*}|\[[\s\S]*\])")
-    matches = json_pattern.search(text)
-    if matches:
-        try:
-            extracted_text = matches.group(0)
-            logger.info("Extracted JSON object/array from text")
-            return json.loads(extracted_text)
-        except json.JSONDecodeError:
-            logger.info("JSON extraction didn't yield valid JSON, continuing...")
-            text = matches.group(
-                0
-            )  # Continue with the extracted text for further fixes
-
-    # Step 3: Fix missing quotes around keys
-    try:
-        fixed_text = re.sub(r"([{,])\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:", r'\1"\2":', text)
-        logger.info("Attempting to fix missing quotes around keys")
-        return json.loads(fixed_text)
-    except json.JSONDecodeError:
-        logger.info("Fixing quotes didn't yield valid JSON, continuing...")
-
-    # Step 4: Handle trailing commas
-    try:
-        fixed_text = re.sub(r",\s*([\]}])", r"\1", fixed_text)
-        logger.info("Attempting to fix trailing commas")
-        return json.loads(fixed_text)
-    except json.JSONDecodeError:
-        logger.info("Fixing trailing commas didn't yield valid JSON, continuing...")
-
-    # Step 5: Fix truncated or incomplete field values
-    try:
-        # Find fields that are missing values or have incomplete values
-        truncated_pattern = re.compile(
-            r'("(?:[^"\\]|\\.)*")\s*:\s*(?![\{\}\[\]"0-9a-zA-Z-])'
-        )
-        fixed_text = truncated_pattern.sub(r"\1: null", fixed_text)
-        logger.info("Fixed truncated field values")
-        return json.loads(fixed_text)
-    except json.JSONDecodeError:
-        logger.info("Fixing truncated values didn't yield valid JSON, continuing...")
-
-    # Step 6: Fix unbalanced braces and truncated JSON
-    try:
-        # Count opening and closing braces/brackets
-        open_curly = fixed_text.count("{")
-        close_curly = fixed_text.count("}")
-        open_square = fixed_text.count("[")
-        close_square = fixed_text.count("]")
-
-        # Add missing closing braces/brackets
-        if open_curly > close_curly:
-            # For nested objects, properly close all nested structures
-            # First handle JSON structure by analyzing the text
-            # Find the deepest nested structure that needs completion
-            stack = []
-            for char in fixed_text:
-                if char == "{":
-                    stack.append("}")
-                elif char == "[":
-                    stack.append("]")
-                elif char in "]}" and stack and stack[-1] == char:
-                    stack.pop()
-
-            # Add all necessary closing braces in correct order
-            fixed_text += "".join(reversed(stack))
-            logger.info(f"Added balanced closing braces: {''.join(reversed(stack))}")
-        elif open_square > close_square:
-            # Similar approach for brackets
-            fixed_text += "]" * (open_square - close_square)
-            logger.info(f"Added {open_square - close_square} closing brackets")
-
-        # Try to parse with balanced braces
-        return json.loads(fixed_text)
-    except json.JSONDecodeError:
-        logger.info("Fixing unbalanced braces didn't yield valid JSON, continuing...")
-
-    # Step 7: Handle null values for incomplete fields
-    try:
-        if fixed_text.strip().endswith(":"):
-            fixed_text += " null"
-            logger.info("Added null value for incomplete field")
-
-        # Fix truncated objects or arrays
-        if fixed_text.strip().endswith("{"):
-            fixed_text += "}"
-            logger.info("Completed truncated object")
-        elif fixed_text.strip().endswith("["):
-            fixed_text += "]"
-            logger.info("Completed truncated array")
-
-        return json.loads(fixed_text)
-    except json.JSONDecodeError:
-        logger.info("Adding null values didn't yield valid JSON")
-
-    # Step 8: More aggressive fix - try to handle escaped quotes issues
-    try:
-        # Try replacing common quote escaping mistakes
-        fixed_text = fixed_text.replace('\\"', '"').replace('"', '"')
-        fixed_text = re.sub(r'(?<!\\)"(?=\s*[,}\]])', '\\"', fixed_text)
-        logger.info("Attempting to fix quote escaping issues")
-        return json.loads(fixed_text)
-    except json.JSONDecodeError:
-        logger.info("Fixing quote escaping didn't yield valid JSON")
-
-    # Step 9: Aggressive truncation recovery - close open strings and balance braces
-    try:
-        # Work from the original extracted text (before quote mangling)
-        truncated = text.strip()
-        # Remove trailing incomplete content: find the last complete key-value pair
-        # by looking for the last comma or opening brace that precedes valid content
-
-        # Check if we're inside an open string (odd number of unescaped quotes)
-        in_string = False
-        i = 0
-        while i < len(truncated):
-            ch = truncated[i]
-            if ch == "\\" and in_string:
-                i += 2  # skip escaped character
-                continue
-            if ch == '"':
-                in_string = not in_string
-            i += 1
-
-        if in_string:
-            # Close the open string, then truncate any incomplete key-value
-            truncated = truncated[:i] + '"'
-            logger.info("Closed open string in truncated JSON")
-
-        # Drop a dangling key with no value (truncated right after the colon),
-        # e.g. ...,"role": — and any trailing separator, so the balance step
-        # below produces valid JSON instead of `"role":}`.
-        truncated = re.sub(r'[,\s]*"(?:[^"\\]|\\.)*"\s*:\s*$', "", truncated)
-        truncated = truncated.rstrip().rstrip(",:").rstrip()
-
-        # Now balance braces/brackets
-        stack = []
-        in_str = False
-        j = 0
-        while j < len(truncated):
-            ch = truncated[j]
-            if ch == "\\" and in_str:
-                j += 2
-                continue
-            if ch == '"':
-                in_str = not in_str
-            elif not in_str:
-                if ch == "{":
-                    stack.append("}")
-                elif ch == "[":
-                    stack.append("]")
-                elif ch in "]}" and stack and stack[-1] == ch:
-                    stack.pop()
-            j += 1
-
-        if stack:
-            truncated += "".join(reversed(stack))
-            logger.info(
-                f"Balanced {len(stack)} unclosed braces/brackets in truncated JSON"
-            )
-
-        # Remove trailing commas before closing braces
-        truncated = re.sub(r",\s*([\]}])", r"\1", truncated)
-        return json.loads(truncated)
-    except (json.JSONDecodeError, Exception):
-        logger.info("Aggressive truncation recovery didn't yield valid JSON")
+    remaining = _strip_reasoning_blocks(text)
+    for step in _STEPS:
+        parsed, remaining = step(remaining)
+        if parsed is not _UNPARSED:
+            return parsed
 
     # Log failure details for debugging. Log the FULL content (capped) and its
     # length — the previous 100-char preview hid the real failure point (e.g.
     # mid-array truncation from an exhausted max_tokens budget).
     logger.error(
         "Failed to parse JSON after all recovery attempts "
-        f"(len={len(original_text)}): {original_text[:4000]!r}"
+        f"(len={len(text)}): {text[:4000]!r}"
     )
     raise ValueError(
         "Could not parse response as JSON after multiple recovery attempts"

@@ -59,9 +59,8 @@ class BaseTreeParsingGenerator(ABC, Generic[TMeasure]):
         # Check for circular dependencies
         cycles = self.dependency_resolver.detect_circular_dependencies()
         if cycles:
-            cycle_descriptions = []
-            for cycle in cycles:
-                cycle_descriptions.append(" -> ".join(cycle))
+            cycle_descriptions: list[str] = []
+            cycle_descriptions.extend(" -> ".join(cycle) for cycle in cycles)
             raise ValueError(
                 "Circular dependencies detected:\n" + "\n".join(cycle_descriptions)
             )

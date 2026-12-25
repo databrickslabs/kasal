@@ -85,8 +85,8 @@ async def generate_templates(
         logger.info(f"Successfully generated templates for agent role: {request.role}")
         return templates_response
 
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as e:
         # Handle JSON parsing errors
         error_msg = "Failed to parse AI response as JSON"
         logger.error(error_msg)
-        raise KasalError(error_msg)
+        raise KasalError(error_msg) from e

@@ -183,7 +183,7 @@ class TemplateGenerationService:
                     error_message=error_msg,
                 )
 
-                raise ValueError(f"Failed to generate templates: {str(e)}")
+                raise ValueError(f"Failed to generate templates: {str(e)}") from e
 
             # Parse the response as JSON using robust parser
             templates = robust_json_parser(content)
@@ -212,7 +212,7 @@ class TemplateGenerationService:
 
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse AI response as JSON: {str(e)}")
-            raise ValueError("Failed to parse AI response as JSON")
+            raise ValueError("Failed to parse AI response as JSON") from e
         except Exception as e:
             logger.error(f"Error generating templates: {str(e)}")
             raise

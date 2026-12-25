@@ -54,11 +54,11 @@ async def generate_task(
         logger.info(f"Generated task: {task_response.name}")
         return task_response
 
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as e:
         # Handle JSON parsing errors
         error_msg = "Failed to parse AI response as JSON"
         logger.error(error_msg)
-        raise KasalError(error_msg)
+        raise KasalError(error_msg) from e
 
 
 @router.post("/suggest-guardrail", response_model=GuardrailSuggestionResponse)

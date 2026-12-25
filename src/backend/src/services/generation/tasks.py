@@ -321,7 +321,7 @@ class TaskGenerationService:
                 error_message=error_msg,
                 group_context=group_context,
             )
-            raise ValueError(error_msg)
+            raise ValueError(error_msg) from e
 
         # Directly try robust_json_parser which handles a variety of JSON issues
         try:
@@ -339,7 +339,7 @@ class TaskGenerationService:
                 error_message=error_msg,
                 group_context=group_context,
             )
-            raise ValueError(f"Could not parse response as JSON: {str(e)}")
+            raise ValueError(f"Could not parse response as JSON: {str(e)}") from e
 
         # Validate required fields
         required_fields = ["name", "description", "expected_output"]

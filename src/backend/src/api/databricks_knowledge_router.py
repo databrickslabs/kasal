@@ -126,7 +126,7 @@ async def upload_knowledge_file(
 
     except json.JSONDecodeError as e:
         logger.error(f"Invalid volume configuration: {e}")
-        raise BadRequestError("Invalid volume configuration")
+        raise BadRequestError("Invalid volume configuration") from e
 
 
 @router.get("/browse/{volume_path:path}")
@@ -300,4 +300,4 @@ async def select_volume_file(
 
     except json.JSONDecodeError as e:
         logger.error(f"Invalid selected_agents JSON: {e}")
-        raise BadRequestError("Invalid selected agents data")
+        raise BadRequestError("Invalid selected agents data") from e

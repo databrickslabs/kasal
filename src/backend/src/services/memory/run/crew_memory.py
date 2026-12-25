@@ -712,9 +712,9 @@ class CrewMemoryService:
                     for attr in ("_storage", "storage"):
                         storage = getattr(mem_obj, attr, None)
                         if storage is not None and hasattr(storage, "trace_context"):
-                            setattr(storage, "trace_context", trace_ctx)
+                            storage.trace_context = trace_ctx
                     if hasattr(mem_obj, "trace_context"):
-                        setattr(mem_obj, "trace_context", trace_ctx)
+                        mem_obj.trace_context = trace_ctx
                 except Exception as tag_err:
                     logger.debug("Could not tag memory trace context: %s", tag_err)
 

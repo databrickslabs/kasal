@@ -163,9 +163,11 @@ def _add_skill_tools(agent_kwargs: Dict[str, Any], group_ids: List[str]) -> None
 
         tools = list(agent_kwargs.get("tools") or [])
         present = {getattr(t, "name", "") for t in tools}
-        for tool in build_skill_tools(group_ids=group_ids):
-            if tool.name not in present:
-                tools.append(tool)
+        tools.extend(
+            tool
+            for tool in build_skill_tools(group_ids=group_ids)
+            if tool.name not in present
+        )
         agent_kwargs["tools"] = tools
     except Exception as exc:  # noqa: BLE001
         logger.warning("[skills] could not equip the skill tools: %s", exc)

@@ -166,20 +166,20 @@ class MQueryConnector(BaseInboundConnector):
         Returns:
             List of KPI objects (from DAX measures in tables)
         """
-        kpis = []
+        kpis: List[KPI] = []
 
         for model in self._semantic_models:
             for table in model.tables:
-                for measure in table.measures:
-                    kpis.append(
-                        KPI(
-                            description=measure.description or measure.name,
-                            formula=measure.expression,
-                            filters=[],
-                            technical_name=f"{table.name}.{measure.name}",
-                            source_table=table.name,
-                        )
+                kpis.extend(
+                    KPI(
+                        description=measure.description or measure.name,
+                        formula=measure.expression,
+                        filters=[],
+                        technical_name=f"{table.name}.{measure.name}",
+                        source_table=table.name,
                     )
+                    for measure in table.measures
+                )
 
         return kpis
 
