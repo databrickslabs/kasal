@@ -2,13 +2,12 @@
  * Leaf + layout renderers: text, media, containers.
  */
 import { useContext, useMemo } from 'react'
-import type { CSSProperties } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { NodeProps } from '../types'
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card'
 import { Separator } from '../ui/separator'
-import { DeckThemeContext, deckProseVars } from '../lib/deckThemes'
+import { DeckThemeContext } from '../lib/deckThemes'
 import { SurfaceContext } from '../lib/surfaceContext'
 import { mdComponents, linkifyCitations } from '../lib/markdown'
 import { SafeImage } from '../lib/safeImage'

@@ -10,7 +10,8 @@ import logging
 import os
 import re
 import tempfile
-from typing import Any, Optional, Type
+import time
+from typing import TYPE_CHECKING, Any, Optional, Type
 
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -18,6 +19,11 @@ from src.services.tools.base import BaseTool
 from src.services.tools.metric_view_validation_utils.comparison_status import (
     comparison_summary_for,
 )
+
+if TYPE_CHECKING:
+    from src.services.tools.metric_view_validation_utils.pipeline import (
+        MetricExpressionValidatorPipeline,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +188,395 @@ def _compact_output(
     return output
 
 
+# ── Reading the tool's inputs ────────────────────────────────────────────
+
+
+def _yaml_from_ucmv(ucmv_raw: str | dict, yaml_raw: str | dict) -> str | dict:
+    """The views' YAML in a raw UCMV Generator output (``yaml_raw`` when it holds none)."""
+    ucmv_data = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
+    if isinstance(ucmv_data, dict):
+        if "yaml" in ucmv_data:
+            yaml_raw = ucmv_data["yaml"]
+        elif "proposed_config" not in ucmv_data:  # Config Proposer output, not UCMV
+            yaml_raw = ucmv_data
+    logger.info(
+        f"[Validator] Extracted YAML from ucmv_output: {len(yaml_raw) if isinstance(yaml_raw, dict) else 'str'}"
+    )
+    return yaml_raw
+
+
+def _parse_inputs(
+    ucmv_raw: str | dict | None, yaml_raw: str | dict, measures_raw: str | list
+) -> tuple[dict, list]:
+    """The views' YAML (by table key) and the measures handed in. Raises
+    ``json.JSONDecodeError`` on input that is not JSON."""
+    # If ucmv_output is provided, extract yaml from it
+    if ucmv_raw:
+        yaml_raw = _yaml_from_ucmv(ucmv_raw, yaml_raw)
+    yaml_tables: dict = json.loads(yaml_raw) if isinstance(yaml_raw, str) else yaml_raw
+    measures: list = (
+        json.loads(measures_raw) if isinstance(measures_raw, str) else measures_raw
+    )
+    return yaml_tables, measures
+
+
+def _untranslatable_items(ucmv_raw: str | dict | None) -> list:
+    """Non-transpiled measures carried through from the UCMV generator so the
+    validation UI can list WHICH measures were not emitted and why (the
+    per-table counts alone don't tell a reviewer that). Passed through
+    untouched — the validator does not evaluate them (they have no SQL)."""
+    if not ucmv_raw:
+        return []
+    try:
+        ucmv_full = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if isinstance(ucmv_full, dict):
+        items = ucmv_full.get("untranslatable_items")
+        if isinstance(items, list):
+            return items
+    return []
+
+
+def _flatten_by_table(by_table: dict) -> list:
+    """The measures of every table of ``resolved_measures_by_table``, in one list."""
+    flat: list = []
+    for rows in by_table.values():
+        flat.extend(rows)
+    return flat
+
+
+def _resolved_measures(ucmv_raw: str | dict, measures: list) -> list:
+    """PREFERRED source: resolved_measures_by_table from the UCMV output. This
+    is the translated measures paired with their ORIGINAL DAX, keyed by the
+    FACT TABLE (same key as the YAML). It is the only source with the correct
+    measure↔fact-table pairing the comparison needs — the raw measures list
+    is keyed by PBI holder-table and won't line up with the YAML."""
+    try:
+        ucmv_full = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
+        if isinstance(ucmv_full, dict) and ucmv_full.get("resolved_measures_by_table"):
+            flat = _flatten_by_table(ucmv_full["resolved_measures_by_table"])
+            if flat:
+                measures = flat
+                logger.info(
+                    f"[Validator] Using {len(measures)} resolved measures "
+                    f"(fact-table-keyed, with DAX) from UCMV output"
+                )
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return measures
+
+
+def _measures_with_dax(ucmv_raw: str | dict, measures: list) -> list:
+    """The measures of the UCMV output's ``measures_with_dax`` key, if it has one."""
+    try:
+        ucmv_full = json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
+        if isinstance(ucmv_full, dict) and "measures_with_dax" in ucmv_full:
+            measures = ucmv_full["measures_with_dax"]
+            logger.info(
+                f"[Validator] Extracted {len(measures)} measures from UCMV measures_with_dax"
+            )
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return measures
+
+
+def _measure_table_mapping(measures: list) -> dict[str, str]:
+    """Build table→mapping lookup from measures.
+
+    Nothing reads the lookup (each view is validated with ``{table_key: "source"}``),
+    but building it reads every measure, so a measure that is not a mapping fails the
+    run here, before any view is validated.
+    """
+    table_mapping = {}
+    for m in measures:
+        table = m.get("proposed_allocation", m.get("table_name", ""))
+        if table and table != "__unassigned__":
+            table_mapping[table] = "source"
+    return table_mapping
+
+
+# ── Validating the views ─────────────────────────────────────────────────
+
+_TOTAL_KEYS = (
+    "total_evaluated",
+    "total_valid",
+    "total_equivalent",
+    "total_review",
+    "total_invalid",
+)
+
+# (verdict, the per-view count it is tallied under)
+_VERDICT_COUNTS = (
+    ("VALID", "valid"),
+    ("EQUIVALENT", "equivalent"),
+    ("REVIEW", "review"),
+    ("INVALID", "invalid"),
+)
+
+
+def _verdict_counts(evaluated: list) -> dict[str, int]:
+    """How many evaluated measures got each verdict."""
+    return {
+        key: sum(
+            1
+            for m in evaluated
+            if m.get("measure_eval_result", {}).get("status") == verdict
+        )
+        for verdict, key in _VERDICT_COUNTS
+    }
+
+
+def _skipped_detail(m: dict) -> dict:
+    """A skipped measure, as the UI breakdown lists it: its name and why it was skipped."""
+    kind = m.get("measure_eval")  # 'simple' | 'unmatched'
+    reason = (
+        "Trivial aggregation — nothing to compare (correct by construction)"
+        if kind == "simple"
+        else "No source DAX measure to compare against"
+    )
+    return {
+        "measure_name": m.get("measure_name"),
+        "measure_eval_result": {
+            "status": "skipped",
+            "reason": reason,
+        },
+    }
+
+
+class _ViewValidator:
+    """Runs the expression validator over each view of one run, and keeps the run's
+    totals."""
+
+    def __init__(
+        self,
+        pipeline_cls: "type[MetricExpressionValidatorPipeline]",
+        measures: list,
+    ) -> None:
+        self.pipeline_cls = pipeline_cls
+        self.measures = measures
+        self.totals: dict[str, int] = dict.fromkeys(_TOTAL_KEYS, 0)
+
+    def validate_all(self, yaml_tables: dict) -> dict[str, dict]:
+        """Each view's result, by table key (a view with no YAML is left out)."""
+        results: dict[str, dict] = {}
+
+        # Every measure of the model, for the measures a DAX expression references (the
+        # referenced measure may sit on another view's table than this view's mapping).
+        definitions_path = _temp_file("defs", "all", ".json", json.dumps(self.measures))
+
+        for table_key, yaml_str in yaml_tables.items():
+            if not yaml_str or not yaml_str.strip():
+                continue
+            results[table_key] = self._validate(table_key, yaml_str, definitions_path)
+        _remove_files(definitions_path)
+        return results
+
+    def _validate(self, table_key: str, yaml_str: str, definitions_path: str) -> dict:
+        """One view's result: its verdict counts and details, a skip or an error."""
+        yaml_path = mapping_path = ""
+        try:
+            # The validator expects file paths: the YAML, and this table's measures.
+            yaml_path = _temp_file("mv", table_key, ".yml", yaml_str)
+            table_measures = [
+                m
+                for m in self.measures
+                if m.get("proposed_allocation") == table_key
+                or m.get("table_name") == table_key
+            ]
+            mapping_path = _temp_file(
+                "map", table_key, ".json", json.dumps(table_measures)
+            )
+
+            if not table_measures:
+                return {"skipped": "No measures found for this table"}
+
+            pipeline = self.pipeline_cls(
+                table_mappings={table_key: "source"},
+            )
+            result = pipeline.run(
+                metrics_view_yaml_path=yaml_path,
+                table_mapping_json_path=mapping_path,
+                measure_definitions_json_path=definitions_path,
+            )
+            return self._tally(result)
+
+        except Exception as e:
+            logger.warning(f"[Validator] {table_key}: {e}")
+            return {"error": str(e)}
+        finally:
+            _remove_files(yaml_path, mapping_path)
+
+    def _tally(self, result: dict) -> dict:
+        """Add one view's verdicts to the run's totals, and return the view's result."""
+        evaluated = result.get("evaluated", [])
+        counts = _verdict_counts(evaluated)
+
+        self.totals["total_evaluated"] += len(evaluated)
+        for key, count in counts.items():
+            self.totals[f"total_{key}"] += count
+
+        # Surface the SKIPPED measures too (with a reason), so the UI
+        # breakdown shows EVERY measure — not just the evaluated ones —
+        # and the reviewer understands why the rest weren't compared.
+        # These do NOT count toward evaluated/valid/etc. The validation
+        # pipeline buckets a skipped measure as either 'simple' (a
+        # trivial FUNC(table.col) aggregation — correct by construction,
+        # nothing to compare) or 'unmatched' (no source DAX measure to
+        # compare against).
+        skipped_details = [_skipped_detail(m) for m in result.get("skipped", [])]
+
+        return {
+            "evaluated": len(evaluated),
+            **counts,
+            # total = evaluated + skipped, so the UI can show "N of M".
+            "total_measures": len(evaluated) + len(skipped_details),
+            # evaluated (with verdicts) FIRST, then skipped (with reasons).
+            "details": evaluated + skipped_details,
+        }
+
+
+# ── Reading this run's UCMV Generator output from the database ───────────
+
+
+async def _latest_generator_output(
+    group_ids: list[str], job_id: Optional[str]
+) -> Optional[str]:
+    """The output of the latest UCMV Generator span (of run ``job_id``, if set)."""
+    from src.services.tools.tool_session_provider import ToolSessionProvider
+
+    async with ToolSessionProvider.session() as session:
+        from src.services.trace.service import ExecutionTraceService
+
+        return await ExecutionTraceService(session).latest_output_for_span_prefix(
+            "UC Metric View Generator", group_ids=group_ids, job_id=job_id
+        )
+
+
+def _trace_content(raw: str) -> object:
+    """The tool result a trace output holds (its ``content``, decoded when a string)."""
+    data = json.loads(raw)
+    content = data.get("content", "")
+    return json.loads(content) if isinstance(content, str) else content
+
+
+def _measures_in_output(inner: object) -> list:
+    """The measures a UCMV Generator output records, or an empty list."""
+    if not isinstance(inner, dict):
+        return []
+    # PREFERRED: resolved_measures_by_table (fact-table-keyed, with DAX)
+    if inner.get("resolved_measures_by_table"):
+        flat = _flatten_by_table(inner["resolved_measures_by_table"])
+        if flat:
+            return flat
+    # Fallback: measures_with_dax (raw, holder-table-keyed)
+    if "measures_with_dax" in inner and inner["measures_with_dax"]:
+        with_dax: list = inner["measures_with_dax"]
+        return with_dax
+    return []
+
+
+async def _query_measures(group_ids: list[str], job_id: Optional[str]) -> list:
+    """The measures of this run's latest UCMV Generator span, or an empty list."""
+    # The UCMV tool output contains the full result with yaml/sql/stats
+    # The stats section has per-table measure info, but we need the raw
+    # DAX measures. Try fetching from the UCMV tool's input (execution inputs).
+    raw = await _latest_generator_output(group_ids, job_id)
+    if not raw:
+        return []
+    return _measures_in_output(_trace_content(raw))
+
+
+def _measures_with_retry(group_ids: list[str], job_id: Optional[str]) -> list:
+    """Retry up to 5x to handle the race condition where the UCMV
+    Generator's DB write hasn't committed yet when the validator starts."""
+    from src.db.loop_operations import create_and_run_loop
+
+    for attempt in range(5):
+        try:
+            result: list = create_and_run_loop(_query_measures(group_ids, job_id))
+            if result:  # _query_measures returns a (possibly empty) list of measures
+                return result
+            if attempt < 4:
+                logger.info(
+                    f"[Validator] Measures not in DB yet (attempt {attempt+1}/5), retrying in 3s..."
+                )
+                time.sleep(3)
+        except Exception as e:
+            logger.debug(f"[Validator] DB query attempt {attempt+1} failed: {e}")
+            if attempt < 4:
+                time.sleep(2)
+    return []
+
+
+def _ucmv_in_trace_output(raw: str) -> Optional[dict]:
+    """The UCMV output (YAML and all) a trace output holds, if it holds one."""
+    try:
+        inner = _trace_content(raw)
+        if isinstance(inner, dict) and "yaml" in inner:
+            logger.info("[Validator] Found UCMV output in execution_trace")
+            return inner
+    except (TypeError, ValueError, AttributeError) as exc:
+        logger.debug("[Validator] trace output unreadable: %s", exc)
+    return None
+
+
+async def _query_latest_ucmv(group_ids: list[str], job_id: Optional[str]) -> dict:
+    """The latest UCMV Generator output (of run ``job_id``, if set), or an empty dict."""
+    from src.services.tools.tool_session_provider import ToolSessionProvider
+
+    # Strategy 1: the latest UCMV Generator span (of run job_id, if set).
+    raw = await _latest_generator_output(group_ids, job_id)
+    inner = _ucmv_in_trace_output(raw) if raw else None
+    if inner is not None:
+        return inner
+
+    # Strategy 2: the latest result (of run job_id) with a full UCMV payload
+    # (written by the safety-net status update after the queue-drain fix).
+    async with ToolSessionProvider.execution_history_service() as history:
+        inner2 = await history.latest_result_with_keys(
+            ["yaml", "sql", "stats"], group_ids=group_ids, job_id=job_id
+        )
+        if inner2 and isinstance(inner2, dict) and "yaml" in inner2:
+            logger.info("[Validator] Found UCMV output in executionhistory.result")
+            return inner2
+
+        return {}
+
+
+def _latest_ucmv_with_retry(
+    group_ids: list[str], job_id: Optional[str], attempts: int
+) -> dict:
+    """``_query_latest_ucmv``, retried ``attempts`` times while the output is missing."""
+    # Use create_and_run_loop — the only reliable pattern in subprocess context.
+    # asyncio.run() fails in subprocesses because it inherits the parent's event
+    # loop policy. create_and_run_loop creates a fully isolated fresh loop, the
+    # same pattern used successfully by OTel trace writes in subprocess mode.
+    from src.db.loop_operations import create_and_run_loop
+
+    for attempt in range(attempts):
+        last = attempt == attempts - 1
+        try:
+            result: Optional[dict] = create_and_run_loop(
+                _query_latest_ucmv(group_ids, job_id)
+            )
+            if result and isinstance(result, dict) and "yaml" in result:
+                logger.info(
+                    f"[Validator] Found UCMV YAML in DB (attempt {attempt + 1})"
+                )
+                return result
+            if not last:
+                logger.info(
+                    f"[Validator] UCMV not in DB yet (attempt {attempt+1}/{attempts}), retrying in 3s..."
+                )
+                time.sleep(3)
+        except Exception as e:
+            logger.warning(f"[Validator] DB query attempt {attempt+1} failed: {e}")
+            if not last:
+                time.sleep(2)
+    return {}
+
+
 class MetricViewValidatorTool(BaseTool):
     """Validate generated UC Metric Views against original DAX expressions."""
 
@@ -228,64 +623,16 @@ class MetricViewValidatorTool(BaseTool):
 
         # Edits the user saved on THIS run (Save, or approving its review gate)
         # win over the run's raw output. Another run's edits are never read.
-        try:
-            saved = self._fetch_saved_ucmv_edits_from_db()
-            if saved and isinstance(saved, dict) and "yaml" in saved:
-                logger.info(
-                    "[Validator] Found this run's saved UCMV edits — using edited YAML instead of flow-passed output"
-                )
-                ucmv_raw = json.dumps(saved)
-        except Exception as _e:
-            logger.debug("[Validator] Could not check for saved edits: %s", _e)
+        ucmv_raw = self._with_saved_edits(ucmv_raw)
 
         try:
-            # If ucmv_output is provided, extract yaml from it
-            if ucmv_raw:
-                ucmv_data = (
-                    json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-                )
-                if isinstance(ucmv_data, dict):
-                    if "yaml" in ucmv_data:
-                        yaml_raw = ucmv_data["yaml"]
-                    elif "proposed_config" in ucmv_data:
-                        pass  # Config Proposer output, not UCMV
-                    else:
-                        yaml_raw = ucmv_data
-                logger.info(
-                    f"[Validator] Extracted YAML from ucmv_output: {len(yaml_raw) if isinstance(yaml_raw, dict) else 'str'}"
-                )
-
-            yaml_tables = (
-                json.loads(yaml_raw) if isinstance(yaml_raw, str) else yaml_raw
-            )
-            measures = (
-                json.loads(measures_raw)
-                if isinstance(measures_raw, str)
-                else measures_raw
-            )
+            yaml_tables, measures = _parse_inputs(ucmv_raw, yaml_raw, measures_raw)
         except json.JSONDecodeError as e:
             return json.dumps({"error": f"Invalid JSON input: {e}"})
 
         # Fallback: no YAML handed in — read THIS run's UCMV Generator output.
         if not yaml_tables:
-            logger.info(
-                "[Validator] No YAML in args — fetching this run's UCMV Generator output"
-            )
-            try:
-                _db_result = self._fetch_run_ucmv_from_db()
-                if isinstance(_db_result, dict) and "yaml" in _db_result:
-                    # Full UCMV output — extract yaml and keep the rest for validation
-                    yaml_tables = _db_result["yaml"]
-                    ucmv_raw = json.dumps(
-                        _db_result
-                    )  # Store full output for built-in validation
-                    logger.info(
-                        f"[Validator] Fetched full UCMV output from DB: {len(yaml_tables)} tables"
-                    )
-                elif isinstance(_db_result, dict):
-                    yaml_tables = _db_result
-            except Exception as db_err:
-                logger.warning(f"[Validator] DB fallback failed: {db_err}")
+            yaml_tables, ucmv_raw = self._yaml_from_run(yaml_tables, ucmv_raw)
 
         if not yaml_tables:
             return json.dumps(
@@ -295,213 +642,74 @@ class MetricViewValidatorTool(BaseTool):
                 }
             )
 
-        # Extract measures from the UCMV Generator output if available
-        # The UCMV tool stores the measures it used internally — we can
-        # reconstruct them from the execution trace
-        _builtin_stats = None
-        # Non-transpiled measures carried through from the UCMV generator so the
-        # validation UI can list WHICH measures were not emitted and why (the
-        # per-table counts alone don't tell a reviewer that). Passed through
-        # untouched — the validator does not evaluate them (they have no SQL).
-        untranslatable_items: list = []
-        if ucmv_raw:
-            try:
-                ucmv_full = (
-                    json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-                )
-                if isinstance(ucmv_full, dict):
-                    _builtin_stats = ucmv_full.get("stats", {})
-                    _ui = ucmv_full.get("untranslatable_items")
-                    if isinstance(_ui, list):
-                        untranslatable_items = _ui
-            except (json.JSONDecodeError, TypeError):
-                pass
+        untranslatable_items = _untranslatable_items(ucmv_raw)
+        measures = self._resolve_measures(measures, ucmv_raw)
+        _measure_table_mapping(measures)
 
-        # PREFERRED source: resolved_measures_by_table from the UCMV output. This
-        # is the translated measures paired with their ORIGINAL DAX, keyed by the
-        # FACT TABLE (same key as the YAML). It is the only source with the correct
-        # measure↔fact-table pairing the comparison needs — the raw measures list
-        # is keyed by PBI holder-table and won't line up with the YAML.
-        if not measures or measures == []:
-            if ucmv_raw:
-                try:
-                    ucmv_full = (
-                        json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-                    )
-                    if isinstance(ucmv_full, dict) and ucmv_full.get(
-                        "resolved_measures_by_table"
-                    ):
-                        flat = []
-                        for _tbl, _rows in ucmv_full[
-                            "resolved_measures_by_table"
-                        ].items():
-                            flat.extend(_rows)
-                        if flat:
-                            measures = flat
-                            logger.info(
-                                f"[Validator] Using {len(measures)} resolved measures "
-                                f"(fact-table-keyed, with DAX) from UCMV output"
-                            )
-                except (json.JSONDecodeError, TypeError):
-                    pass
+        validator = _ViewValidator(MetricExpressionValidatorPipeline, measures)
+        results = validator.validate_all(yaml_tables)
+        compact = _compact_output(
+            results, yaml_tables, untranslatable_items, validator.totals, ucmv_raw
+        )
+        return json.dumps(compact, indent=2, default=str)
+
+    def _with_saved_edits(self, ucmv_raw: str | dict | None) -> str | dict | None:
+        """This run's saved UCMV edits, as the UCMV output to validate, when there are
+        any; otherwise ``ucmv_raw``."""
+        try:
+            saved = self._fetch_saved_ucmv_edits_from_db()
+            if saved and isinstance(saved, dict) and "yaml" in saved:
+                logger.info(
+                    "[Validator] Found this run's saved UCMV edits — using edited YAML instead of flow-passed output"
+                )
+                ucmv_raw = json.dumps(saved)
+        except Exception as _e:
+            logger.debug("[Validator] Could not check for saved edits: %s", _e)
+        return ucmv_raw
+
+    def _yaml_from_run(
+        self, yaml_tables: dict, ucmv_raw: str | dict | None
+    ) -> tuple[dict, str | dict | None]:
+        """The views' YAML from this run's UCMV Generator output, and that output (to
+        validate with) when it is the full one."""
+        logger.info(
+            "[Validator] No YAML in args — fetching this run's UCMV Generator output"
+        )
+        try:
+            _db_result = self._fetch_run_ucmv_from_db()
+            if isinstance(_db_result, dict) and "yaml" in _db_result:
+                # Full UCMV output — extract yaml and keep the rest for validation
+                yaml_tables = _db_result["yaml"]
+                # Store full output for built-in validation
+                ucmv_raw = json.dumps(_db_result)
+                logger.info(
+                    f"[Validator] Fetched full UCMV output from DB: {len(yaml_tables)} tables"
+                )
+            elif isinstance(_db_result, dict):
+                yaml_tables = _db_result
+        except Exception as db_err:
+            logger.warning(f"[Validator] DB fallback failed: {db_err}")
+        return yaml_tables, ucmv_raw
+
+    def _resolve_measures(self, measures: list, ucmv_raw: str | dict | None) -> list:
+        """The measures to compare against: those handed in, else those the UCMV output
+        records, else those this run's UCMV Generator recorded in its trace."""
+        if not measures and ucmv_raw:
+            measures = _resolved_measures(ucmv_raw, measures)
 
         # If no measures, try extracting from the UCMV output (measures_with_dax key)
-        if not measures or measures == []:
-            if ucmv_raw:
-                try:
-                    ucmv_full = (
-                        json.loads(ucmv_raw) if isinstance(ucmv_raw, str) else ucmv_raw
-                    )
-                    if isinstance(ucmv_full, dict) and "measures_with_dax" in ucmv_full:
-                        measures = ucmv_full["measures_with_dax"]
-                        logger.info(
-                            f"[Validator] Extracted {len(measures)} measures from UCMV measures_with_dax"
-                        )
-                except (json.JSONDecodeError, TypeError):
-                    pass
+        if not measures and ucmv_raw:
+            measures = _measures_with_dax(ucmv_raw, measures)
 
         # Last: the measures THIS run's UCMV Generator recorded in its trace.
-        if not measures or measures == []:
+        if not measures:
             logger.info("[Validator] No measures — fetching this run's UCMV output")
             try:
                 measures = self._fetch_measures_from_db()
                 logger.info(f"[Validator] Fetched {len(measures)} measures from DB")
             except Exception as db_err:
                 logger.warning(f"[Validator] Measures DB fallback failed: {db_err}")
-
-        # Build table→mapping lookup from measures
-        table_mapping = {}
-        for m in measures:
-            table = m.get("proposed_allocation", m.get("table_name", ""))
-            if table and table != "__unassigned__":
-                table_mapping[table] = "source"
-
-        results: dict[str, dict[str, Any]] = {}
-        total_evaluated = 0
-        total_valid = 0
-        total_equivalent = 0
-        total_review = 0
-        total_invalid = 0
-
-        # Every measure of the model, for the measures a DAX expression references (the
-        # referenced measure may sit on another view's table than this view's mapping).
-        definitions_path = _temp_file("defs", "all", ".json", json.dumps(measures))
-
-        for table_key, yaml_str in yaml_tables.items():
-            if not yaml_str or not yaml_str.strip():
-                continue
-
-            yaml_path = mapping_path = ""
-            try:
-                # The validator expects file paths: the YAML, and this table's measures.
-                yaml_path = _temp_file("mv", table_key, ".yml", yaml_str)
-                table_measures = [
-                    m
-                    for m in measures
-                    if m.get("proposed_allocation") == table_key
-                    or m.get("table_name") == table_key
-                ]
-                mapping_path = _temp_file(
-                    "map", table_key, ".json", json.dumps(table_measures)
-                )
-
-                if not table_measures:
-                    results[table_key] = {"skipped": "No measures found for this table"}
-                    continue
-
-                pipeline = MetricExpressionValidatorPipeline(
-                    table_mappings={table_key: "source"},
-                )
-                result = pipeline.run(
-                    metrics_view_yaml_path=yaml_path,
-                    table_mapping_json_path=mapping_path,
-                    measure_definitions_json_path=definitions_path,
-                )
-
-                evaluated = result.get("evaluated", [])
-                valid = sum(
-                    1
-                    for m in evaluated
-                    if m.get("measure_eval_result", {}).get("status") == "VALID"
-                )
-                equivalent = sum(
-                    1
-                    for m in evaluated
-                    if m.get("measure_eval_result", {}).get("status") == "EQUIVALENT"
-                )
-                review = sum(
-                    1
-                    for m in evaluated
-                    if m.get("measure_eval_result", {}).get("status") == "REVIEW"
-                )
-                invalid = sum(
-                    1
-                    for m in evaluated
-                    if m.get("measure_eval_result", {}).get("status") == "INVALID"
-                )
-
-                total_evaluated += len(evaluated)
-                total_valid += valid
-                total_equivalent += equivalent
-                total_review += review
-                total_invalid += invalid
-
-                # Surface the SKIPPED measures too (with a reason), so the UI
-                # breakdown shows EVERY measure — not just the evaluated ones —
-                # and the reviewer understands why the rest weren't compared.
-                # These do NOT count toward evaluated/valid/etc. The validation
-                # pipeline buckets a skipped measure as either 'simple' (a
-                # trivial FUNC(table.col) aggregation — correct by construction,
-                # nothing to compare) or 'unmatched' (no source DAX measure to
-                # compare against).
-                skipped_details = []
-                for m in result.get("skipped", []):
-                    kind = m.get("measure_eval")  # 'simple' | 'unmatched'
-                    reason = (
-                        "Trivial aggregation — nothing to compare (correct by construction)"
-                        if kind == "simple"
-                        else "No source DAX measure to compare against"
-                    )
-                    skipped_details.append(
-                        {
-                            "measure_name": m.get("measure_name"),
-                            "measure_eval_result": {
-                                "status": "skipped",
-                                "reason": reason,
-                            },
-                        }
-                    )
-
-                results[table_key] = {
-                    "evaluated": len(evaluated),
-                    "valid": valid,
-                    "equivalent": equivalent,
-                    "review": review,
-                    "invalid": invalid,
-                    # total = evaluated + skipped, so the UI can show "N of M".
-                    "total_measures": len(evaluated) + len(skipped_details),
-                    # evaluated (with verdicts) FIRST, then skipped (with reasons).
-                    "details": evaluated + skipped_details,
-                }
-
-            except Exception as e:
-                logger.warning(f"[Validator] {table_key}: {e}")
-                results[table_key] = {"error": str(e)}
-            finally:
-                _remove_files(yaml_path, mapping_path)
-        _remove_files(definitions_path)
-
-        totals = {
-            "total_evaluated": total_evaluated,
-            "total_valid": total_valid,
-            "total_equivalent": total_equivalent,
-            "total_review": total_review,
-            "total_invalid": total_invalid,
-        }
-        compact = _compact_output(
-            results, yaml_tables, untranslatable_items, totals, ucmv_raw
-        )
-        return json.dumps(compact, indent=2, default=str)
+        return measures
 
     def _run_scope(self) -> tuple[Optional[str], list[str]]:
         """This run's job id (trace context) and group (GroupContext).
@@ -516,72 +724,16 @@ class MetricViewValidatorTool(BaseTool):
 
     def _fetch_measures_from_db(self) -> list:
         """Measures recorded by THIS run's UCMV Generator, or an empty list."""
-        from src.services.tools.tool_session_provider import ToolSessionProvider
-
         job_id, group_ids = self._run_scope()
         if not job_id or not group_ids:
             return []
 
-        async def _query() -> list:
-            async with ToolSessionProvider.session() as session:
-                # The UCMV tool output contains the full result with yaml/sql/stats
-                # The stats section has per-table measure info, but we need the raw
-                # DAX measures. Try fetching from the UCMV tool's input (execution inputs).
-                from src.services.trace.service import ExecutionTraceService
-
-                raw = await ExecutionTraceService(
-                    session
-                ).latest_output_for_span_prefix(
-                    "UC Metric View Generator", group_ids=group_ids, job_id=job_id
-                )
-                if not raw:
-                    return []
-                data = json.loads(raw)
-                content = data.get("content", "")
-                inner = json.loads(content) if isinstance(content, str) else content
-                if not isinstance(inner, dict):
-                    return []
-                # PREFERRED: resolved_measures_by_table (fact-table-keyed, with DAX)
-                if inner.get("resolved_measures_by_table"):
-                    flat: list = []
-                    for _rows in inner["resolved_measures_by_table"].values():
-                        flat.extend(_rows)
-                    if flat:
-                        return flat
-                # Fallback: measures_with_dax (raw, holder-table-keyed)
-                if "measures_with_dax" in inner and inner["measures_with_dax"]:
-                    with_dax: list = inner["measures_with_dax"]
-                    return with_dax
-                return []
-
-        import time
-
-        from src.db.loop_operations import create_and_run_loop
         from src.services.tools.async_bridge import run_sync_with_context
 
-        def _run_with_retry() -> list:
-            """Retry up to 5x to handle the race condition where the UCMV
-            Generator's DB write hasn't committed yet when the validator starts."""
-            for attempt in range(5):
-                try:
-                    result: list = create_and_run_loop(_query())
-                    if result:  # _query returns a (possibly empty) list of measures
-                        return result
-                    if attempt < 4:
-                        logger.info(
-                            f"[Validator] Measures not in DB yet (attempt {attempt+1}/5), retrying in 3s..."
-                        )
-                        time.sleep(3)
-                except Exception as e:
-                    logger.debug(
-                        f"[Validator] DB query attempt {attempt+1} failed: {e}"
-                    )
-                    if attempt < 4:
-                        time.sleep(2)
-            return []
-
         try:
-            return run_sync_with_context(_run_with_retry, timeout=60)
+            return run_sync_with_context(
+                lambda: _measures_with_retry(group_ids, job_id), timeout=60
+            )
         except Exception:
             return []
 
@@ -643,71 +795,4 @@ class MetricViewValidatorTool(BaseTool):
         group_ids = ToolSessionProvider.run_group_ids()
         if not group_ids:
             return {}
-
-        async def _query() -> dict:
-            async with ToolSessionProvider.session() as session:
-                from src.services.trace.service import ExecutionTraceService
-
-                # Strategy 1: the latest UCMV Generator span (of run job_id, if set).
-                raw = await ExecutionTraceService(
-                    session
-                ).latest_output_for_span_prefix(
-                    "UC Metric View Generator", group_ids=group_ids, job_id=job_id
-                )
-                if raw:
-                    try:
-                        data = json.loads(raw)
-                        content = data.get("content", "")
-                        inner = (
-                            json.loads(content) if isinstance(content, str) else content
-                        )
-                        if isinstance(inner, dict) and "yaml" in inner:
-                            logger.info(
-                                "[Validator] Found UCMV output in execution_trace"
-                            )
-                            return inner
-                    except (TypeError, ValueError, AttributeError) as exc:
-                        logger.debug("[Validator] trace output unreadable: %s", exc)
-
-            # Strategy 2: the latest result (of run job_id) with a full UCMV payload
-            # (written by the safety-net status update after the queue-drain fix).
-            async with ToolSessionProvider.execution_history_service() as history:
-                inner2 = await history.latest_result_with_keys(
-                    ["yaml", "sql", "stats"], group_ids=group_ids, job_id=job_id
-                )
-                if inner2:
-                    if isinstance(inner2, dict) and "yaml" in inner2:
-                        logger.info(
-                            "[Validator] Found UCMV output in executionhistory.result"
-                        )
-                        return inner2
-
-                return {}
-
-        # Use create_and_run_loop — the only reliable pattern in subprocess context.
-        # asyncio.run() fails in subprocesses because it inherits the parent's event
-        # loop policy. create_and_run_loop creates a fully isolated fresh loop, the
-        # same pattern used successfully by OTel trace writes in subprocess mode.
-        import time
-
-        from src.db.loop_operations import create_and_run_loop
-
-        for attempt in range(attempts):
-            last = attempt == attempts - 1
-            try:
-                result: Optional[dict] = create_and_run_loop(_query())
-                if result and isinstance(result, dict) and "yaml" in result:
-                    logger.info(
-                        f"[Validator] Found UCMV YAML in DB (attempt {attempt + 1})"
-                    )
-                    return result
-                if not last:
-                    logger.info(
-                        f"[Validator] UCMV not in DB yet (attempt {attempt+1}/{attempts}), retrying in 3s..."
-                    )
-                    time.sleep(3)
-            except Exception as e:
-                logger.warning(f"[Validator] DB query attempt {attempt+1} failed: {e}")
-                if not last:
-                    time.sleep(2)
-        return {}
+        return _latest_ucmv_with_retry(group_ids, job_id, attempts)

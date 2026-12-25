@@ -13,8 +13,6 @@ export interface CanvasControlsProps {
   onZoomOut?: () => void;
   onFitView?: () => void;
   onToggleInteractivity?: () => void;
-  isHorizontal?: boolean;
-  isLeftToRight?: boolean;
   children?: React.ReactNode; // For additional buttons
 }
 
@@ -24,8 +22,6 @@ const CanvasControls: React.FC<CanvasControlsProps> = ({
   onZoomOut,
   onFitView,
   onToggleInteractivity,
-  isHorizontal = true,
-  isLeftToRight = true,
   children,
 }) => {
   const [hoveredButton, setHoveredButton] = useState<string | null>(null);

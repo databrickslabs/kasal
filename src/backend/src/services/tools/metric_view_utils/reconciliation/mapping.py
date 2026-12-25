@@ -285,10 +285,6 @@ class Measure:
     time_shifted: bool = False
 
     @property
-    def pbi_visibility_field_name(self) -> Optional[str]:
-        return self.pbi_visual_field or self.pbi_field_name
-
-    @property
     def pbi_field_name(self) -> Optional[str]:
         """The PBI field name this measure/column is known by, or None when
         there is no single coherent field (composite of two different columns,

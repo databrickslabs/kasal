@@ -5,11 +5,11 @@
  * including task detection, field extraction, and UI rendering.
  */
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ThemeProvider } from '@mui/material/styles';
 import { createTheme } from '@mui/material/styles';
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 
 import PlanningOutputFormatter, { isPlanningOutput, parseJsonPlanningOutput } from './PlanningOutputFormatter';
 

@@ -5,7 +5,8 @@ the flow execution lifecycle, similar to execution_runner.py for crews.
 """
 
 import asyncio
-from typing import Any, Dict, Optional
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional
 
 from src.core.logger import LoggerManager
 from src.models.execution_status import ExecutionStatus
@@ -14,21 +15,12 @@ from src.services.execution.finalization import (
     persist_execution_outcome,
 )
 from src.services.execution.run_timeout import resolve_run_timeout
+from src.services.flow_builder.cicd_artifacts import with_cicd_artifacts
 from src.services.flow_builder.process_executor import process_flow_executor
 from src.utils.user_context import GroupContext
 
 # Use flow-specific logger
 logger = LoggerManager.get_instance().flow
-
-# CI/CD artifact aggregation query. CAST(... AS TEXT) is portable across SQLite
-# (dev) and Postgres/Lakebase; the Postgres-only ``output::text`` cast raises
-# "unrecognized token: ':'" on SQLite. Module-level so it's unit-testable.
-CICD_ARTIFACT_QUERY = (
-    "SELECT output FROM execution_trace "
-    "WHERE job_id = :jid AND CAST(output AS TEXT) LIKE '%cicd_download_url%' "
-    "ORDER BY created_at ASC"
-)
-
 
 #: Statuses the child already persisted that a missing IPC result must not
 #: overwrite with FAILED: a stop, an approval pause, or COMPLETED (a large result
@@ -67,6 +59,203 @@ async def update_execution_status_with_retry(
     return outcome.persisted
 
 
+@dataclass
+class _FlowRun:
+    """A flow run as the parent sees it, filled in as each step learns more.
+
+    Mutable on purpose: a cancel or error part-way through keeps whatever an
+    earlier step already set (a completed run's result survives a cancel during
+    surface composition), exactly as the persisted outcome always has.
+    """
+
+    execution_id: str
+    config: Dict[str, object]
+    inputs: Dict[str, object]
+    group_context: Optional[GroupContext]
+    status: Optional[str] = None
+    message: Optional[str] = None
+    result: object = None
+
+
+def _prepare_config(
+    config: Dict[str, object],
+    user_token: Optional[str],
+    group_context: Optional[GroupContext],
+) -> None:
+    """Put what the subprocess authenticates with into ``config``."""
+    # CRITICAL: the user token is how the subprocess authenticates OBO.
+    if user_token:
+        config["user_token"] = user_token
+        logger.info(
+            "[run_flow_in_process] Added user_token to flow_config for OBO authentication"
+        )
+    else:
+        logger.info(
+            "[run_flow_in_process] No user_token - subprocess will use the SPN, or a PAT when no SPN is configured"
+        )
+
+    # CRITICAL: the group id is what the PAT fallback is looked up under.
+    group_id = getattr(group_context, "primary_group_id", None)
+    if group_id and not config.get("group_id"):
+        config["group_id"] = group_id
+        logger.info("[run_flow_in_process] Added group_id to flow_config: %s", group_id)
+
+
+def _paused_for_approval(result: Mapping[str, object]) -> bool:
+    """The subprocess stopped at a HITL gate.
+
+    Checked FIRST: a pause can also report status COMPLETED, because the flow
+    method returns success when it pauses at the gate.
+    """
+    return bool(
+        result.get("paused_for_approval")
+        or result.get("hitl_paused")
+        or result.get("status") == "WAITING_FOR_APPROVAL"
+    )
+
+
+async def _compose_surface(run: _FlowRun) -> None:
+    """Compose an A2UI surface for the result, exactly as the crew path does.
+
+    This was MISSING from the flow path entirely (`wrap_result_with_surface` had
+    a single caller, in agent_builder), so a flow's answer reached the chat as
+    raw text and rendered as nothing. The composer is shared on purpose: chat,
+    Agent Builder, flows and the exported app all render through ONE
+    implementation, and a second one here is how they would drift.
+
+    Runs in the PARENT, after the subprocess has exited, so the composition must
+    name the execution explicitly: the OTel bridge that would otherwise
+    attribute it went with the child.
+    """
+    try:
+        from src.services.a2ui.runner import SurfaceScope, wrap_result_with_surface
+
+        run.result = await wrap_result_with_surface(
+            run.result,
+            config=run.config,
+            inputs=run.inputs,
+            scope=SurfaceScope.for_run(run.group_context, run.execution_id),
+        )
+    except Exception as a2ui_err:  # noqa: BLE001 — never break a finished run
+        logger.debug(
+            "[a2ui] flow surface skipped for %s: %s", run.execution_id, a2ui_err
+        )
+
+
+async def _on_completed(run: _FlowRun, value: object, warnings: List[str]) -> None:
+    run.status = ExecutionStatus.COMPLETED.value
+    run.result = value
+    await _compose_surface(run)
+
+    if warnings:
+        run.message = "Flow execution completed with warnings: " + "; ".join(warnings)
+        logger.warning(
+            "Flow execution completed with MCP warnings for %s: %s",
+            run.execution_id,
+            warnings,
+        )
+    else:
+        run.message = "Flow execution completed successfully"
+    logger.info("Flow execution COMPLETED for %s", run.execution_id)
+
+    # Every parallel crew's download, not just the last crew's (see cicd_artifacts).
+    try:
+        run.result = await with_cicd_artifacts(run.execution_id, run.result)
+    except Exception as _ce:
+        logger.warning("[CI/CD] Artifact injection failed: %s", _ce)
+
+
+async def _on_failed(run: _FlowRun, error: Optional[str]) -> None:
+    """Record FAILED, unless the run already holds a status that must win.
+
+    This prevents overwriting a STOPPED (or paused, or child-saved COMPLETED)
+    status with FAILED.
+    """
+    from src.services.execution.status import ExecutionStatusService
+
+    execution_record = await ExecutionStatusService.get_status(run.execution_id)
+    current_status = getattr(execution_record, "status", None)
+    if current_status and current_status.upper() in _PRESERVED_STATUSES:
+        logger.info(
+            "Flow execution %s has status %s - preserving it",
+            run.execution_id,
+            current_status,
+        )
+        return
+    run.status = ExecutionStatus.FAILED.value
+    run.message = error
+    logger.error("Flow execution failed for %s: %s", run.execution_id, run.message)
+
+
+async def _execute(run: _FlowRun) -> None:
+    """Run the flow in its subprocess and read what it reported."""
+    logger.info(
+        "[run_flow_in_process] Calling process_flow_executor.run_flow_isolated for %s",
+        run.execution_id,
+    )
+    result = await process_flow_executor.run_flow_isolated(
+        execution_id=run.execution_id,
+        flow_config=run.config,
+        group_context=run.group_context,
+        inputs=run.inputs,
+        timeout=resolve_run_timeout(run.config.get("run_timeout_seconds")),
+    )
+    logger.info(
+        "[run_flow_in_process] Process executor returned result for %s",
+        run.execution_id,
+    )
+    await _read_result(run, result)
+
+
+async def _read_result(run: _FlowRun, result: Dict[str, Any]) -> None:
+    """Record what the subprocess reported.
+
+    The one place the child's untyped IPC dict is read; each step below gets
+    the typed values it needs.
+    """
+    if _paused_for_approval(result):
+        # The status was already set by flow_runner_service; leave it alone.
+        logger.info("🚦 Flow execution %s paused for HITL approval", run.execution_id)
+        logger.info("   Approval ID: %s", result.get("approval_id"))
+        logger.info("   Gate: %s", result.get("gate_node_id"))
+        run.status = None
+        run.message = None
+    elif result.get("status") == "COMPLETED":
+        await _on_completed(run, result.get("result"), result.get("warnings", []))
+    else:
+        await _on_failed(run, result.get("error", "Process execution failed"))
+
+
+async def _persist(run: _FlowRun) -> bool:
+    """Write the run's final status; a None status means "keep the stored one"."""
+    if not run.status:
+        logger.info(
+            "[run_flow_in_process] Skipping status update for %s - execution was stopped (preserving current status)",
+            run.execution_id,
+        )
+        return False
+    logger.info(
+        "[run_flow_in_process] Updating status to %s for %s",
+        run.status,
+        run.execution_id,
+    )
+    try:
+        persisted = await update_execution_status_with_retry(
+            execution_id=run.execution_id,
+            status=run.status,
+            message=run.message,
+            result=run.result,
+        )
+    except Exception as status_error:
+        logger.error("[run_flow_in_process] Failed to update status: %s", status_error)
+        return False
+    if persisted:
+        logger.info(
+            "[run_flow_in_process] Successfully updated status to %s", run.status
+        )
+    return persisted
+
+
 async def run_flow_in_process(
     execution_id: str,
     config: Dict[str, Any],
@@ -87,280 +276,38 @@ async def run_flow_in_process(
         group_context: Group context for logging isolation
         user_token: User access token for OAuth authentication
     """
-    # Log immediately to ensure we know the function was called
     logger.info(
-        f"[run_flow_in_process] *** FUNCTION ENTERED *** execution_id: {execution_id}"
+        "[run_flow_in_process] *** FUNCTION ENTERED *** execution_id: %s", execution_id
     )
-
-    # Extract inputs from config
-    user_inputs = config.get("inputs", {})
-
-    final_status = None
-    final_message = None
-    final_result = None
-
+    run = _FlowRun(execution_id, config, config.get("inputs", {}), group_context)
+    persisted = False
     try:
         logger.info(
-            f"[run_flow_in_process] Preparing to run flow {execution_id} in process"
+            "[run_flow_in_process] Preparing to run flow %s in process", execution_id
         )
-
-        # CRITICAL: Add user_token to config for OBO authentication in subprocess
-        if user_token:
-            config["user_token"] = user_token
-            logger.info(
-                "[run_flow_in_process] Added user_token to flow_config for OBO authentication"
-            )
-        else:
-            logger.info(
-                "[run_flow_in_process] No user_token - subprocess will use the SPN, or a PAT when no SPN is configured"
-            )
-
-        # CRITICAL: Ensure group_id is in config for PAT authentication fallback
-        if (
-            group_context
-            and hasattr(group_context, "primary_group_id")
-            and group_context.primary_group_id
-        ):
-            if "group_id" not in config or not config["group_id"]:
-                config["group_id"] = group_context.primary_group_id
-                logger.info(
-                    f"[run_flow_in_process] Added group_id to flow_config: {group_context.primary_group_id}"
-                )
-
-        # Run the flow in an isolated process
-        logger.info(
-            f"[run_flow_in_process] Calling process_flow_executor.run_flow_isolated for {execution_id}"
-        )
-        result = await process_flow_executor.run_flow_isolated(
-            execution_id=execution_id,
-            flow_config=config,
-            group_context=group_context,
-            inputs=user_inputs,
-            timeout=resolve_run_timeout(config.get("run_timeout_seconds")),
-        )
-
-        logger.info(
-            f"[run_flow_in_process] Process executor returned result for {execution_id}"
-        )
-
-        # Check result status
-        # IMPORTANT: Check for HITL pause FIRST before checking COMPLETED status
-        # The subprocess may return both status='COMPLETED' AND paused_for_approval=True
-        # because the flow method returns success=True when pausing at HITL gate
-        if (
-            result.get("paused_for_approval")
-            or result.get("hitl_paused")
-            or result.get("status") == "WAITING_FOR_APPROVAL"
-        ):
-            # Flow paused at HITL gate - don't change status, it was already updated by flow_runner_service
-            logger.info(f"🚦 Flow execution {execution_id} paused for HITL approval")
-            logger.info(f"   Approval ID: {result.get('approval_id')}")
-            logger.info(f"   Gate: {result.get('gate_node_id')}")
-            final_status = None  # Status already set by flow_runner_service
-            final_message = None
-        elif result.get("status") == "COMPLETED":
-            final_status = ExecutionStatus.COMPLETED.value
-            final_result = result.get("result")
-
-            # Compose an A2UI surface, exactly as the crew path does. This was
-            # MISSING from the flow path entirely — `wrap_result_with_surface`
-            # had a single caller, in agent_builder — so a flow's answer reached
-            # the chat as raw text and rendered as nothing. The composer is
-            # shared on purpose: chat, Agent Builder, flows and the exported app
-            # all render through ONE implementation, and a second one here is
-            # how they would drift.
-            #
-            # Runs in the PARENT, after the subprocess has exited, so the
-            # composition must name the execution explicitly — the OTel bridge
-            # that would otherwise attribute it went with the child.
-            try:
-                from src.services.a2ui.runner import wrap_result_with_surface
-
-                final_result = await wrap_result_with_surface(
-                    final_result,
-                    config=config,
-                    group_id=(
-                        group_context.primary_group_id if group_context else None
-                    ),
-                    inputs=user_inputs,
-                    execution_id=execution_id,
-                    group_context=group_context,
-                )
-            except Exception as a2ui_err:  # noqa: BLE001 — never break a finished run
-                logger.debug(
-                    f"[a2ui] flow surface skipped for {execution_id}: {a2ui_err}"
-                )
-
-            warnings = result.get("warnings", [])
-            if warnings:
-                final_message = "Flow execution completed with warnings: " + "; ".join(
-                    warnings
-                )
-                logger.warning(
-                    f"Flow execution completed with MCP warnings for {execution_id}: {warnings}"
-                )
-            else:
-                final_message = "Flow execution completed successfully"
-            logger.info(f"Flow execution COMPLETED for {execution_id}")
-
-            # ── CI/CD artifact aggregation (parent process — always fresh code) ──
-            # The subprocess only returns the last crew's output as final_result.
-            # Scan the executiontrace table for ALL task outputs from this job
-            # that contain cicd_download_url and inject them as _cicd_all so
-            # ShowResult renders download buttons for every parallel crew
-            # (Genie Space Generator + Dashboard Creator).
-            try:
-                import json as _json
-
-                from src.db.session import routed_scoped_session
-                from src.services.trace.service import ExecutionTraceService
-
-                async with routed_scoped_session() as _session:
-                    # Traces are ExecutionTraceService's domain.
-                    _outputs = await ExecutionTraceService(_session).outputs_containing(
-                        execution_id, "cicd_download_url"
-                    )
-
-                _artifacts: list = []
-                _seen_urls: set = set()
-                for _output in _outputs:
-                    try:
-                        _parsed = (
-                            _json.loads(_output)
-                            if isinstance(_output, str)
-                            else _output
-                        )
-                        if isinstance(_parsed, str):
-                            _parsed = _json.loads(_parsed)
-                        # execution_trace wraps output as {"content": "<json_string>"}
-                        if (
-                            isinstance(_parsed, dict)
-                            and "content" in _parsed
-                            and "cicd_download_url" not in _parsed
-                        ):
-                            _inner = _parsed["content"]
-                            if isinstance(_inner, str):
-                                _parsed = _json.loads(_inner)
-                            elif isinstance(_inner, dict):
-                                _parsed = _inner
-                        _url = (
-                            _parsed.get("cicd_download_url")
-                            if isinstance(_parsed, dict)
-                            else None
-                        )
-                        if _url and _url not in _seen_urls:
-                            _seen_urls.add(_url)
-                            _art: Dict[str, Any] = {
-                                "cicd_download_url": _url,
-                                "cicd_type": _parsed.get("cicd_type", ""),
-                                "cicd_name": _parsed.get("cicd_name", ""),
-                            }
-                            if "cicd_serialized_space" in _parsed:
-                                _art["cicd_serialized_space"] = _parsed[
-                                    "cicd_serialized_space"
-                                ]
-                            _artifacts.append(_art)
-                    except Exception as exc:
-                        logger.debug("Skipping unparseable CI/CD artifact: %s", exc)
-                        continue
-
-                if _artifacts:
-                    if isinstance(final_result, dict):
-                        final_result["_cicd_all"] = _artifacts
-                    elif isinstance(final_result, str):
-                        try:
-                            _rv = _json.loads(final_result)
-                            _rv["_cicd_all"] = _artifacts
-                            final_result = _json.dumps(_rv, indent=2)
-                        except Exception:
-                            final_result = _json.dumps(
-                                {"_result": final_result, "_cicd_all": _artifacts},
-                                indent=2,
-                            )
-                    logger.info(
-                        f"[CI/CD] Injected {len(_artifacts)} artifacts into flow result: "
-                        f"{[a.get('cicd_type') for a in _artifacts]}"
-                    )
-                else:
-                    logger.info(
-                        "[CI/CD] No cicd_download_url entries found in executiontrace."
-                    )
-            except Exception as _ce:
-                logger.warning(f"[CI/CD] Artifact injection failed: {_ce}")
-            # ── end CI/CD aggregation ──────────────────────────────────────────
-        else:
-            # Before setting FAILED, check if the execution was stopped
-            # This prevents overwriting STOPPED status with FAILED
-            from src.services.execution.status import ExecutionStatusService
-
-            execution_record = await ExecutionStatusService.get_status(execution_id)
-            current_status = (
-                execution_record.status
-                if execution_record and hasattr(execution_record, "status")
-                else None
-            )
-            if current_status and current_status.upper() in _PRESERVED_STATUSES:
-                logger.info(
-                    "Flow execution %s has status %s - preserving it",
-                    execution_id,
-                    current_status,
-                )
-                final_status = None  # Don't update status
-                final_message = None
-            else:
-                final_status = ExecutionStatus.FAILED.value
-                final_message = result.get("error", "Process execution failed")
-                logger.error(
-                    f"Flow execution failed for {execution_id}: {final_message}"
-                )
-
+        _prepare_config(config, user_token, group_context)
+        await _execute(run)
     except asyncio.CancelledError:
-        # Execution was cancelled
-        final_status = ExecutionStatus.CANCELLED.value
-        final_message = "Flow execution was cancelled"
-        logger.warning(f"Flow execution CANCELLED for {execution_id}")
-        # Try to terminate the process
+        run.status = ExecutionStatus.CANCELLED.value
+        run.message = "Flow execution was cancelled"
+        logger.warning("Flow execution CANCELLED for %s", execution_id)
         await process_flow_executor.terminate_execution(execution_id)
-
     except Exception as e:
-        final_status = ExecutionStatus.FAILED.value
-        final_message = f"Flow execution error: {str(e)}"
-        logger.error(f"Flow execution EXCEPTION for {execution_id}: {e}", exc_info=True)
-
+        run.status = ExecutionStatus.FAILED.value
+        run.message = f"Flow execution error: {str(e)}"
+        logger.error(
+            "Flow execution EXCEPTION for %s: %s", execution_id, e, exc_info=True
+        )
     finally:
-        update_success = False
-        # Update execution status
-        if final_status:
-            logger.info(
-                f"[run_flow_in_process] Updating status to {final_status} for {execution_id}"
-            )
-            try:
-                update_success = await update_execution_status_with_retry(
-                    execution_id=execution_id,
-                    status=final_status,
-                    message=final_message,
-                    result=final_result,
-                )
-                if update_success:
-                    logger.info(
-                        f"[run_flow_in_process] Successfully updated status to {final_status}"
-                    )
-            except Exception as status_error:
-                logger.error(
-                    f"[run_flow_in_process] Failed to update status: {status_error}"
-                )
-        else:
-            # final_status is None - execution was stopped, don't update status
-            logger.info(
-                f"[run_flow_in_process] Skipping status update for {execution_id} - execution was stopped (preserving current status)"
-            )
-
+        persisted = await _persist(run)
         _forget_running_job(running_jobs, execution_id)
         logger.info(
-            f"[run_flow_in_process] *** FUNCTION EXITING *** execution_id: {execution_id}, final_status: {final_status}"
+            "[run_flow_in_process] *** FUNCTION EXITING *** execution_id: %s, final_status: %s",
+            execution_id,
+            run.status,
         )
 
-    return ExecutionOutcome(final_status, final_message, final_result, update_success)
+    return ExecutionOutcome(run.status, run.message, run.result, persisted)
 
 
 def _forget_running_job(running_jobs: Dict, execution_id: str) -> None:
@@ -381,7 +328,7 @@ def _forget_running_job(running_jobs: Dict, execution_id: str) -> None:
     ):
         return
     running_jobs.pop(execution_id, None)
-    logger.info(f"[run_flow_in_process] Removed {execution_id} from running_jobs")
+    logger.info("[run_flow_in_process] Removed %s from running_jobs", execution_id)
 
 
 async def run_flow(
@@ -401,7 +348,7 @@ async def run_flow(
         group_context: Group context for isolation
         user_token: User access token
     """
-    logger.info(f"[run_flow] Starting flow execution {execution_id}")
+    logger.info("[run_flow] Starting flow execution %s", execution_id)
 
     # Always use process-based execution for flows
     await run_flow_in_process(

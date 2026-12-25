@@ -17,6 +17,7 @@ Targets the uncovered paths in LakebaseService:
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from databricks.sdk.errors import NotFound
 from databricks.sdk.service.database import DatabaseAPI
 
 # ---------------------------------------------------------------------------
@@ -535,7 +536,7 @@ class TestGetInstance:
     async def test_falls_back_to_autoscaling(self):
         svc = _make_service()
         mock_w = MagicMock()
-        mock_w.database.get_database_instance.side_effect = Exception("not found")
+        mock_w.database.get_database_instance.side_effect = NotFound("not found")
         svc.connection_service.get_workspace_client = AsyncMock(return_value=mock_w)
         auto_info = {
             "name": "inst",
@@ -555,7 +556,7 @@ class TestGetInstance:
     async def test_returns_not_found_when_both_fail(self):
         svc = _make_service()
         mock_w = MagicMock()
-        mock_w.database.get_database_instance.side_effect = Exception("not found")
+        mock_w.database.get_database_instance.side_effect = NotFound("not found")
         svc.connection_service.get_workspace_client = AsyncMock(return_value=mock_w)
         svc._get_autoscaling_project = AsyncMock(return_value=None)
         with patch("src.services.databricks.lakebase.service.LAKEBASE_AVAILABLE", True):

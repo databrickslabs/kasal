@@ -204,9 +204,9 @@ class TestSettingsEdgeCases:
         # settings` still holds the ORIGINAL object. Leaving the new one in place
         # splits them in two, and a later test that flips a flag on the object it
         # imports has no effect on the one the code under test reads. That is not
-        # hypothetical: it made test_database_management_router_smoke set
-        # DEBUG_MODE=True on one instance while the router checked the other, and
-        # debug_permissions answered 404.
+        # hypothetical: it once made a router test set DEBUG_MODE=True on one
+        # instance while the router checked the other, and the debug endpoint
+        # under test answered 404.
         original_settings = settings_module.settings
         try:
             reloaded = importlib.reload(settings_module)

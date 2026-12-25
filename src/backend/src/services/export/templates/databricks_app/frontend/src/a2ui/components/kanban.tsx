@@ -5,7 +5,7 @@
 import { useContext } from 'react'
 import type { NodeProps } from '../types'
 import { DeckThemeContext } from '../lib/deckThemes'
-import { asArr, asNum, asStr } from './values'
+import { asArr, asStr } from './values'
 
 interface KanbanCard {
   id: string
@@ -27,7 +27,7 @@ export function Kanban({ node, resolve }: NodeProps) {
   const rawCols = asArr(resolve(node.columns))
   const defaultColor = theme.accent
 
-  const { columns, maxCards } = (() => {
+  const columns = (() => {
     const cols: KanbanColumn[] = rawCols
       .filter((c) => c && typeof c === 'object')
       .map((c) => c as Record<string, unknown>)
@@ -48,7 +48,7 @@ export function Kanban({ node, resolve }: NodeProps) {
       }))
       .filter((c) => c.id)
 
-    return { columns: cols, maxCards: Math.max(...cols.map((c) => c.cards.length), 1) }
+    return cols
   })()
 
   if (!columns.length) return null
@@ -79,7 +79,7 @@ export function Kanban({ node, resolve }: NodeProps) {
                 <span className="ml-2 text-xs opacity-80">{col.cards.length}</span>
               </div>
               <div className="flex flex-1 flex-col gap-2 p-2">
-                {col.cards.map((card, ki) => {
+                {col.cards.map((card) => {
                   const cardColor = card.color || colColor
                   return (
                     <div

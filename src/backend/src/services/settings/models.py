@@ -10,7 +10,7 @@ invalidation on mutations. See src/core/cache.py for cache implementation.
 
 import asyncio
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from src.core.exceptions import ForbiddenError, KasalError
 from src.core.logger import LoggerManager
 from src.models.model_config import ModelConfig
 from src.repositories.model_config_repository import ModelConfigRepository
+from src.schemas.model_config import ModelConfigCreate, ModelConfigUpdate
 from src.services.llm.endpoints import SELF_HOSTED_DEFAULTS, model_api_base
 from src.services.settings.api_keys import ApiKeysService
 from src.utils.user_context import GroupContext
@@ -183,7 +184,7 @@ class ModelConfigService:
         return row if definition is row else self._overlay(definition, row)
 
     async def create_model_config(
-        self, model_data: Any, group_id: Optional[str] = None
+        self, model_data: ModelConfigCreate, group_id: Optional[str] = None
     ) -> ModelConfig:
         """
         Create a new model configuration.
@@ -221,7 +222,10 @@ class ModelConfigService:
         return result
 
     async def update_model_config(
-        self, key: str, model_data: Any, group_id: Optional[str] = None
+        self,
+        key: str,
+        model_data: Union[ModelConfigUpdate, Mapping[str, object]],
+        group_id: Optional[str] = None,
     ) -> Optional[ModelConfig]:
         """
         Update an existing catalog (global) model configuration.
@@ -381,99 +385,103 @@ class ModelConfigService:
             normalized_key = (
                 model.rsplit("/", 1)[-1] if isinstance(model, str) else model
             )
-
-            # Read-through TTL cache (PERF-005): this runs on EVERY LLM
-            # completion, which previously meant a DB round trip per call.
-            # Keyed by THIS group: the row it resolves to is the group's own.
-            # API keys are never cached here — only the model row fields.
-            cache_group = self.group_id or "__default__"
-            cached = await model_config_cache.get(
-                cache_group, f"model:{normalized_key}"
-            )
-            if cached is not None:
-                config = dict(cached)
-            else:
-                rows = await self._resolve_rows(model, normalized_key)
-                if rows:
-                    row, definition = rows
-                    config = self._as_config(definition)
-                    config["enabled"] = row.enabled
-                else:
-                    raise ValueError(
-                        f"Model configuration not found for model: {model}"
-                    )
-                await model_config_cache.set(
-                    cache_group, f"model:{normalized_key}", dict(config)
-                )
-
-            # Get API key for the provider using class method
-            provider = config["provider"].lower()
-
-            # Check if we're using Databricks provider - unified auth handles it
-            if provider == "databricks":
-                # LOCAL FALLBACK: on a non-Databricks deployment, Databricks-provider
-                # models (the dispatcher / crew-agent-task generation / planning
-                # defaults, e.g. databricks-gpt-5-3-codex) can't authenticate, and
-                # litellm falls back to OpenAI with whatever key is set → 401
-                # "Incorrect API key". Resolve to the enabled LOCAL model instead so
-                # these system/auxiliary ops run on the local stack (vLLM / Ollama).
-                if not _databricks_configured():
-                    local = await self._local_fallback_config()
-                    if local and local.get("key") != config.get("key"):
-                        logger.warning(
-                            "Databricks model '%s' requested but no Databricks workspace "
-                            "is configured — falling back to local model '%s'",
-                            config.get("name"),
-                            local.get("name"),
-                        )
-                        return local
-                logger.info(
-                    "Databricks provider - unified auth will handle authentication"
-                )
-                # Don't add API key for Databricks - unified auth handles it
-                return config
-
-            # vLLM is self-hosted; api_key is baked into llm_manager via env var
-            if provider == "vllm":
-                return config
-
-            # Custom is self-hosted; api_key is baked into llm_manager via env var
-            if provider == "custom":
-                return config
-
-            # For non-Databricks providers, get API key
-            # SECURITY: group_id is REQUIRED for API key operations (multi-tenant isolation)
-            if not self.group_id:
-                raise ValueError(
-                    f"SECURITY: group_id is REQUIRED for fetching API keys for provider '{provider}'. "
-                    "All API key operations must be scoped to a group for multi-tenant isolation."
-                )
-            api_key = await ApiKeysService.get_provider_api_key(
-                provider, group_id=self.group_id
-            )
-            if not api_key:
-                # Try to use unified auth for external providers if available
-                try:
-                    from src.utils.databricks_auth import get_auth_context
-
-                    auth = await get_auth_context()
-                    if auth and auth.auth_method in ["obo", "service_principal"]:
-                        logger.warning(
-                            f"No API key found for provider {provider} - this may cause issues if the model requires external API access"
-                        )
-                        # Allow the request to proceed - the actual LLM call might fail, but that's better than failing here
-                        return config
-                except ImportError:
-                    pass
-                raise ValueError(f"No API key found for provider: {provider}")
-
-            # Add API key to config
-            config["api_key"] = api_key
-            return config
+            config = await self._model_row_config(model, normalized_key)
+            return await self._with_provider_auth(config)
 
         except Exception as e:
             logger.error(f"Error getting model configuration: {str(e)}")
             raise KasalError(detail=f"Failed to get model configuration: {str(e)}")
+
+    async def _model_row_config(
+        self, model: str, normalized_key: str
+    ) -> Dict[str, Any]:
+        """The model row's configuration for this group, without credentials."""
+        # Read-through TTL cache (PERF-005): this runs on EVERY LLM
+        # completion, which previously meant a DB round trip per call.
+        # Keyed by THIS group: the row it resolves to is the group's own.
+        # API keys are never cached here — only the model row fields.
+        cache_group = self.group_id or "__default__"
+        cached = await model_config_cache.get(cache_group, f"model:{normalized_key}")
+        if cached is not None:
+            config = dict(cached)
+        else:
+            rows = await self._resolve_rows(model, normalized_key)
+            if rows:
+                row, definition = rows
+                config = self._as_config(definition)
+                config["enabled"] = row.enabled
+            else:
+                raise ValueError(f"Model configuration not found for model: {model}")
+            await model_config_cache.set(
+                cache_group, f"model:{normalized_key}", dict(config)
+            )
+        return config
+
+    async def _with_provider_auth(self, config: Dict[str, Any]) -> Dict[str, Any]:
+        """``config`` ready to call: the provider's credential added, or left to
+        unified auth (Databricks) or the self-hosted endpoint (vLLM, custom)."""
+        # Get API key for the provider using class method
+        provider = config["provider"].lower()
+
+        # Check if we're using Databricks provider - unified auth handles it
+        if provider == "databricks":
+            # LOCAL FALLBACK: on a non-Databricks deployment, Databricks-provider
+            # models (the dispatcher / crew-agent-task generation / planning
+            # defaults, e.g. databricks-gpt-5-3-codex) can't authenticate, and
+            # litellm falls back to OpenAI with whatever key is set → 401
+            # "Incorrect API key". Resolve to the enabled LOCAL model instead so
+            # these system/auxiliary ops run on the local stack (vLLM / Ollama).
+            if not _databricks_configured():
+                local = await self._local_fallback_config()
+                if local and local.get("key") != config.get("key"):
+                    logger.warning(
+                        "Databricks model '%s' requested but no Databricks workspace "
+                        "is configured — falling back to local model '%s'",
+                        config.get("name"),
+                        local.get("name"),
+                    )
+                    return local
+            logger.info("Databricks provider - unified auth will handle authentication")
+            # Don't add API key for Databricks - unified auth handles it
+            return config
+
+        # vLLM is self-hosted; api_key is baked into llm_manager via env var
+        if provider == "vllm":
+            return config
+
+        # Custom is self-hosted; api_key is baked into llm_manager via env var
+        if provider == "custom":
+            return config
+
+        # For non-Databricks providers, get API key
+        # SECURITY: group_id is REQUIRED for API key operations (multi-tenant isolation)
+        if not self.group_id:
+            raise ValueError(
+                f"SECURITY: group_id is REQUIRED for fetching API keys for provider '{provider}'. "
+                "All API key operations must be scoped to a group for multi-tenant isolation."
+            )
+        api_key = await ApiKeysService.get_provider_api_key(
+            provider, group_id=self.group_id
+        )
+        if not api_key:
+            # Try to use unified auth for external providers if available
+            try:
+                from src.utils.databricks_auth import get_auth_context
+
+                auth = await get_auth_context()
+                if auth and auth.auth_method in ["obo", "service_principal"]:
+                    logger.warning(
+                        f"No API key found for provider {provider} - this may cause issues if the model requires external API access"
+                    )
+                    # Allow the request to proceed - the actual LLM call might fail, but that's better than failing here
+                    return config
+            except ImportError:
+                pass
+            raise ValueError(f"No API key found for provider: {provider}")
+
+        # Add API key to config
+        config["api_key"] = api_key
+        return config
 
     async def _resolve_rows(
         self, model: str, normalized_key: str
@@ -534,7 +542,7 @@ class ModelConfigService:
         return list(by_key.values())
 
     @staticmethod
-    def _as_config(m: Any) -> Dict[str, Any]:
+    def _as_config(m: ModelConfig) -> Dict[str, Any]:
         """Model row -> the config dict shape get_model_config returns.
 
         ``getattr`` throughout: a row here is not always a full ORM object (the
@@ -747,6 +755,22 @@ class ModelConfigService:
 
         return await self.repository.find_global_by_key(key)
 
+    async def _toggle_target(
+        self, key: str, primary_group_id: Optional[str]
+    ) -> Optional[ModelConfig]:
+        """The row a toggle of ``key`` changes: this group's override, else the global
+        row. Only the CURRENT group counts, never another id in ``group_ids``."""
+        target_model = None
+        default_model = None
+        for model in await self.repository.find_all():
+            if model.key != key:
+                continue
+            if model.group_id is None:
+                default_model = default_model or model
+            elif primary_group_id and model.group_id == primary_group_id:
+                target_model = target_model or model
+        return target_model or default_model
+
     async def toggle_model_enabled_with_group(
         self, key: str, enabled: bool, group_context: GroupContext
     ) -> Optional[ModelConfig]:
@@ -774,17 +798,7 @@ class ModelConfigService:
             # global row. The group is the CURRENT one (``primary_group_id``),
             # never any other id in ``group_ids``.
             primary_group_id = group_context.primary_group_id if group_context else None
-            all_models = await self.repository.find_all()
-            target_model = None
-            default_model = None
-            for model in all_models:
-                if model.key != key:
-                    continue
-                if model.group_id is None:
-                    default_model = default_model or model
-                elif primary_group_id and model.group_id == primary_group_id:
-                    target_model = target_model or model
-            target_model = target_model or default_model
+            target_model = await self._toggle_target(key, primary_group_id)
 
             if not target_model:
                 logger.warning(f"Model with key {key} not found")
@@ -794,14 +808,6 @@ class ModelConfigService:
             if primary_group_id is None or group_context is None:
                 logger.warning(f"No group context provided for toggling model {key}")
                 raise ForbiddenError(detail="Group context required to toggle models")
-
-            async def _invalidate_cache() -> None:
-                await model_config_cache.invalidate(primary_group_id, "models")
-                await model_config_cache.invalidate(primary_group_id, f"model:{key}")
-                await model_config_cache.invalidate("__default__", "models")
-                logger.info(
-                    f"[CACHE INVALIDATE] Model config cache invalidated for group {primary_group_id}"
-                )
 
             if target_model.group_id is None:
                 existing_group_model = await self.repository.find_by_key_and_group(
@@ -821,14 +827,14 @@ class ModelConfigService:
                         created_by_email=group_context.group_email,
                     )
                     result = await self.repository.create(model_data)
-                    await _invalidate_cache()
+                    await _invalidate_model_cache(primary_group_id, key)
                     return result
 
             # Toggle the group's own override in its group scope
             await self.repository.toggle_enabled_in_group(
                 key, primary_group_id, enabled
             )
-            await _invalidate_cache()
+            await _invalidate_model_cache(primary_group_id, key)
             return await self.repository.find_by_key_and_group(key, primary_group_id)
 
         except KasalError:
@@ -836,3 +842,13 @@ class ModelConfigService:
         except Exception as e:
             logger.error(f"Failed to toggle model: {str(e)}")
             raise KasalError(detail=f"Failed to toggle model: {str(e)}")
+
+
+async def _invalidate_model_cache(group_id: str, key: str) -> None:
+    """Drop the cached model list and ``key``'s row for ``group_id``, and the default list."""
+    await model_config_cache.invalidate(group_id, "models")
+    await model_config_cache.invalidate(group_id, f"model:{key}")
+    await model_config_cache.invalidate("__default__", "models")
+    logger.info(
+        f"[CACHE INVALIDATE] Model config cache invalidated for group {group_id}"
+    )

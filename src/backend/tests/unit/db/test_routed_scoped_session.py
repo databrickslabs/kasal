@@ -303,8 +303,9 @@ class TestTheChatPathIsConverted:
     @pytest.mark.parametrize(
         "relative",
         [
-            # Chat runs in-process: agent spec, tool factory, chat history.
-            "services/chat/service.py",
+            # Chat runs in-process: the turn's workspace reads (chat/service.py
+            # moved them into chat/turn_setup.py).
+            "services/chat/turn_setup.py",
             # Chat's summary folding, same background task.
             "services/chat/context_compaction.py",
             # The MCP lookup itself — where the user saw "Added 0".

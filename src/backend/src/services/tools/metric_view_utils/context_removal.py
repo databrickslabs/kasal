@@ -192,15 +192,6 @@ def answer_keeps_removed(targets: list[dict], sql: str | None) -> str | None:
     return None
 
 
-def has_removal(filter_text: str) -> bool:
-    """Whether a CALCULATE's filter arguments remove context (``ALL``, ``REMOVEFILTERS``,
-    ``ALLSELECTED``)."""
-    return any(
-        _REMOVAL_CALL.match(p) or _ALLSELECTED_CALL.match(p)
-        for p in split_top_level_args(filter_text or "")
-    )
-
-
 def sentinel(removed: list[dict]) -> str:
     """The skip-reason sentinel a rule returns for a translated measure with removed context."""
     return REMOVED_PREFIX + json.dumps(removed, sort_keys=True)

@@ -34,8 +34,15 @@ _UNKNOWN = "unknown"
 
 # The capability surface: source files whose content materially changes what the
 # transpiler can translate. Kept explicit (not a directory walk) so unrelated
-# helper edits don't churn the fingerprint.
-_SOURCE_FILES = ("dax_translator.py", "dax_llm_fallback.py")
+# helper edits don't churn the fingerprint. ``dax_measure_refs.py`` and
+# ``dax_sumx_filters.py`` hold pattern code split out of ``dax_translator.py``,
+# so they belong to the same surface.
+_SOURCE_FILES = (
+    "dax_translator.py",
+    "dax_measure_refs.py",
+    "dax_sumx_filters.py",
+    "dax_llm_fallback.py",
+)
 
 _SKILLS_DIRNAME = "skills"
 

@@ -86,7 +86,7 @@ export const useTaskHandlers = ({
       
       setSuccessMessage(`Task "${task.name}" generated successfully and added to canvas`);
       setShowSuccess(true);
-    } catch (error) {
+    } catch {
       errorStore.showErrorMessage('Failed to create task');
     }
   }, [nodes, onNodesChange, reactFlowInstanceRef, setSuccessMessage, setShowSuccess, errorStore]);

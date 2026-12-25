@@ -5,7 +5,8 @@ Handles table initialization, connection testing, and statistics
 for the Lakebase pgvector memory backend.
 """
 
-from typing import Any, Dict, Optional
+import json
+from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy import TextClause, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -605,8 +606,6 @@ class LakebaseMemoryService:
             async with get_lakebase_session(
                 instance_name=self.instance_name
             ) as session:
-                import json
-
                 where, gparams = self._group_where(group_id)
                 result = await session.execute(
                     _pg(
@@ -623,104 +622,98 @@ class LakebaseMemoryService:
                     ),
                     {**gparams, "limit": limit},
                 )
-                rows = result.fetchall()
-
-                entities = []
-                relationships = []
-                seen_entity_ids = set()
-
-                for row in rows:
-                    record_id = row[0]
-                    # SELECT id(0), crew_id(1), agent(2), content(3), metadata(4), score(5)
-                    content = row[3] or ""
-                    metadata_val = row[4]
-
-                    if isinstance(metadata_val, str):
-                        try:
-                            metadata_val = json.loads(metadata_val)
-                        except (ValueError, TypeError):
-                            metadata_val = {}
-                    metadata_val = metadata_val or {}
-
-                    # Extract entity name — try metadata first, fall back to content
-                    entity_name = (
-                        metadata_val.get("entity_name")
-                        or metadata_val.get("name")
-                        or content[:80]
-                    )
-                    entity_type = (
-                        metadata_val.get("entity_type")
-                        or metadata_val.get("type")
-                        or "entity"
-                    )
-
-                    entity_id = entity_name or record_id
-                    if entity_id not in seen_entity_ids:
-                        seen_entity_ids.add(entity_id)
-                        entities.append(
-                            {
-                                "id": entity_id,
-                                "name": entity_name,
-                                "type": entity_type,
-                                "attributes": {
-                                    "agent": row[2],
-                                    "crew_id": row[1],
-                                    "content": content,
-                                    "score": row[5],
-                                    **{
-                                        k: v
-                                        for k, v in metadata_val.items()
-                                        if k
-                                        not in (
-                                            "entity_name",
-                                            "name",
-                                            "entity_type",
-                                            "type",
-                                        )
-                                    },
-                                },
-                            }
-                        )
-
-                    # Extract relationships from metadata
-                    related_to = (
-                        metadata_val.get("related_to")
-                        or metadata_val.get("relationships")
-                        or []
-                    )
-                    if isinstance(related_to, str):
-                        related_to = [
-                            r.strip() for r in related_to.split(",") if r.strip()
-                        ]
-                    if isinstance(related_to, list):
-                        for target in related_to:
-                            target_name = (
-                                target if isinstance(target, str) else str(target)
-                            )
-                            relationships.append(
-                                {
-                                    "source": entity_id,
-                                    "target": target_name,
-                                    "type": "related_to",
-                                }
-                            )
-                            # Ensure target node exists
-                            if target_name not in seen_entity_ids:
-                                seen_entity_ids.add(target_name)
-                                entities.append(
-                                    {
-                                        "id": target_name,
-                                        "name": target_name,
-                                        "type": "entity",
-                                        "attributes": {},
-                                    }
-                                )
-
-                return {
-                    "entities": entities,
-                    "relationships": relationships,
-                }
+                return _entity_graph(result.fetchall())
 
         except Exception as e:
             logger.error(f"Failed to fetch entity data from {entity_table}: {e}")
             return {"entities": [], "relationships": []}
+
+
+#: Metadata keys that name the entity rather than describe it.
+_ENTITY_NAME_KEYS = ("entity_name", "name", "entity_type", "type")
+
+
+def _entity_graph(
+    rows: Sequence[Sequence[object]],
+) -> Dict[str, List[Dict[str, object]]]:
+    """Memory rows as graph nodes and ``related_to`` edges.
+
+    Each row is ``(id, crew_id, agent, content, metadata, score)``. A related name
+    with no row of its own still gets a bare node, so every edge has both ends.
+    """
+    entities: List[Dict[str, object]] = []
+    relationships: List[Dict[str, object]] = []
+    seen: set[object] = set()
+    for row in rows:
+        content = row[3] or ""
+        metadata = _row_metadata(row[4])
+        # Extract entity name — try metadata first, fall back to content
+        entity_name = (
+            metadata.get("entity_name") or metadata.get("name") or str(content)[:80]
+        )
+        entity_id = entity_name or row[0]
+        if entity_id not in seen:
+            seen.add(entity_id)
+            entities.append(_entity_node(entity_id, entity_name, row, metadata))
+        for target_name in _related_names(metadata):
+            relationships.append(
+                {"source": entity_id, "target": target_name, "type": "related_to"}
+            )
+            # Ensure target node exists
+            if target_name not in seen:
+                seen.add(target_name)
+                entities.append(
+                    {
+                        "id": target_name,
+                        "name": target_name,
+                        "type": "entity",
+                        "attributes": {},
+                    }
+                )
+    return {"entities": entities, "relationships": relationships}
+
+
+def _row_metadata(value: object) -> Dict[str, object]:
+    """A row's metadata column as a dict (stored as JSON text or as an object)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            value = {}
+    if not value:
+        return {}
+    if not isinstance(value, dict):
+        raise TypeError(f"memory metadata is a {type(value).__name__}, not an object")
+    return value
+
+
+def _entity_node(
+    entity_id: object,
+    entity_name: object,
+    row: Sequence[object],
+    metadata: Dict[str, object],
+) -> Dict[str, object]:
+    entity_type = metadata.get("entity_type") or metadata.get("type") or "entity"
+    attributes = {k: v for k, v in metadata.items() if k not in _ENTITY_NAME_KEYS}
+    return {
+        "id": entity_id,
+        "name": entity_name,
+        "type": entity_type,
+        "attributes": {
+            "agent": row[2],
+            "crew_id": row[1],
+            "content": row[3] or "",
+            "score": row[5],
+            **attributes,
+        },
+    }
+
+
+def _related_names(metadata: Dict[str, object]) -> List[str]:
+    """The names a row says it relates to: a list, or one comma-separated string."""
+    related_to = metadata.get("related_to") or metadata.get("relationships") or []
+    if isinstance(related_to, str):
+        related_to = [r.strip() for r in related_to.split(",") if r.strip()]
+    if not isinstance(related_to, list):
+        return []
+    return [t if isinstance(t, str) else str(t) for t in related_to]

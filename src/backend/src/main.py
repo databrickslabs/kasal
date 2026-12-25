@@ -1,7 +1,8 @@
 import asyncio
 import os
 from collections.abc import Sequence
-from typing import AsyncIterator, Dict, Optional
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, AsyncIterator, Dict, Optional
 
 # CRITICAL: Set USE_NULLPOOL BEFORE any database imports to prevent asyncpg connection pool issues
 # This must be done before importing any modules that might create database connections
@@ -59,13 +60,13 @@ from src.services.settings.auth_store import (  # noqa: E402 - import follows mo
 from src.utils.memory_paths import warn_if_local_memory_is_ephemeral  # noqa: E402
 from src.utils.paths import BACKEND_ROOT  # noqa: E402
 
+if TYPE_CHECKING:
+    from src.services.triggers import TriggerQueueConsumerService
+
 # Auth store: every Databricks auth read in this process goes through it. Module
 # level, not the lifespan, so it is in place before the first request and for any
 # importer of this module (fail-closed: an unregistered process raises).
 register_service_auth_store()
-
-# Get logger after configuration
-logger = logging.getLogger(__name__)
 
 # Get logger after configuration
 logger = logging.getLogger(__name__)
@@ -318,14 +319,21 @@ def _sqlite_has_tables(db_path: str) -> bool:
     return False
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """
-    Lifespan manager for the FastAPI application.
+@dataclass
+class _Startup:
+    """What the lifespan started, so shutdown stops exactly that."""
 
-    Handles startup and shutdown events for the application.
-    """
-    # Initialize the centralized logging system
+    installed_database: bool = False
+    db_initialized: bool = False
+    embedding_queue_started: bool = False
+    scheduler: Optional[SchedulerService] = None
+    hitl_timeout_started: bool = False
+    trace_broadcast_started: bool = False
+    execution_broadcast_started: bool = False
+
+
+def _start_logging() -> tuple[LoggerManager, logging.Logger]:
+    """Initialize the centralized logging system; returns the manager and its system logger."""
     log_dir = os.environ.get("LOG_DIR")
     logger_manager = LoggerManager.get_instance(log_dir)
     logger_manager.initialize()
@@ -345,7 +353,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Inside Apps, local (DEFAULT) memory is lost on redeploy: say so once.
     warn_if_local_memory_is_ephemeral()
+    return logger_manager, system_logger
 
+
+async def _initialize_database(system_logger: logging.Logger) -> bool:
+    """Create the file and the tables; returns whether this is an installed Lakebase.
+
+    A failure is fatal on an installed database, or inside Apps when
+    KASAL_REQUIRE_LAKEBASE_RESOURCE is "true"; elsewhere the app starts without it.
+    """
     # Import needed for DB init
     # pylint: disable=import-outside-toplevel
     from src.db.session import init_db, set_main_event_loop
@@ -380,423 +396,502 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             and os.getenv("KASAL_REQUIRE_LAKEBASE_RESOURCE") == "true"
         ):
             raise
+    return installed_database
 
-    # Start embedding queue service for SQLite to batch operations (non-blocking)
-    embedding_queue_started = False
-    if str(settings.DATABASE_URI).startswith("sqlite") and not installed_database:
-        try:
-            # Start the queue service in the background without blocking
-            import asyncio
 
-            from src.services.knowledge.embedding_queue import embedding_queue
+def _uses_local_sqlite(installed_database: bool) -> bool:
+    return str(settings.DATABASE_URI).startswith("sqlite") and not installed_database
 
-            asyncio.create_task(embedding_queue.start())
-            embedding_queue_started = True
-            system_logger.info(
-                "Embedding queue service started in background for SQLite batch processing"
-            )
-        except Exception as e:
-            system_logger.error(f"Failed to start embedding queue service: {e}")
 
-    # Now check if database exists and tables are initialized
-    scheduler = None
-    db_initialized = False
+def _start_embedding_queue(system_logger: logging.Logger) -> bool:
+    """Start the embedding queue that batches SQLite operations (non-blocking)."""
+    started = False
+    try:
+        from src.services.knowledge.embedding_queue import embedding_queue
 
+        # Start the queue service in the background without blocking
+        asyncio.create_task(embedding_queue.start())
+        started = True
+        system_logger.info(
+            "Embedding queue service started in background for SQLite batch processing"
+        )
+    except Exception as e:
+        system_logger.error(f"Failed to start embedding queue service: {e}")
+    return started
+
+
+async def _database_answers(system_logger: logging.Logger) -> bool:
+    """For database types other than SQLite: whether a simple query succeeds."""
+    answered = False
+    try:
+        async with async_session_factory() as session:
+            await session.execute(text("SELECT 1"))
+            await session.commit()
+            answered = True
+            system_logger.info("Database connection successful")
+    except Exception as e:
+        system_logger.warning(f"Database connection failed: {e}")
+    return answered
+
+
+async def _database_is_ready(
+    installed_database: bool, system_logger: logging.Logger
+) -> bool:
+    """Whether the database exists and its tables are initialized."""
     try:
         # Simple check for tables - just check if the database file exists with content
-        if str(settings.DATABASE_URI).startswith("sqlite") and not installed_database:
+        if _uses_local_sqlite(installed_database):
             db_path = settings.SQLITE_DB_PATH or str(BACKEND_ROOT / "app.db")
-            db_initialized = await asyncio.to_thread(_sqlite_has_tables, db_path)
-        else:
-            # For other database types, try a simple connection
-            try:
-                async with async_session_factory() as session:
-                    await session.execute(text("SELECT 1"))
-                    await session.commit()
-                    db_initialized = True
-                    system_logger.info("Database connection successful")
-            except Exception as e:
-                system_logger.warning(f"Database connection failed: {e}")
+            return await asyncio.to_thread(_sqlite_has_tables, db_path)
+        return await _database_answers(system_logger)
     except Exception as e:
         system_logger.error(f"Error checking database: {e}")
+        return False
 
+
+async def _zombie_cleanup_loop(system_logger: logging.Logger) -> None:
+    """Fix RUNNING jobs whose status update silently failed after subprocess completion."""
+    while True:
+        await asyncio.sleep(120)
+        try:
+            n = await ExecutionCleanupService.cleanup_zombie_jobs()
+            if n:
+                system_logger.info(f"[ZombieCleanup] Recovered {n} job(s)")
+        except Exception as _ze:
+            system_logger.error(f"[ZombieCleanup] Error: {_ze}")
+
+
+async def _knowledge_ttl_loop(system_logger: logging.Logger) -> None:
+    """Knowledge retention.
+
+    Expiry was already applied at search time and before each upload, which makes
+    expired uploads unreachable but not gone — a workspace where nobody uploads
+    again keeps them indefinitely. This sweep is what makes "we keep uploads for
+    the knowledge TTL" true of the database rather than only of what search will
+    show.
+    """
+    from src.services.knowledge.retention import sweep_expired_knowledge
+
+    # One pass shortly after startup catches whatever expired while the app
+    # was down, then daily. Not on the critical path: the delay keeps it out
+    # of the way of the first requests.
+    await asyncio.sleep(300)
+    while True:
+        try:
+            await sweep_expired_knowledge()
+        except Exception as _ke:  # noqa: BLE001
+            system_logger.error(f"[KnowledgeTTL] Sweep error: {_ke}")
+        await asyncio.sleep(24 * 60 * 60)
+
+
+async def _memory_sweep_loop(system_logger: logging.Logger) -> None:
+    """Memory maintenance.
+
+    Consolidation runs at the end of every run, which makes its coverage a
+    function of how often somebody runs something rather than of how big the
+    store is — exactly backwards. This sweep visits the scopes that have gone
+    longest without maintenance, so every workspace is eventually reached, and
+    gives the expensive passes (the LLM merge, supersession, forgetting)
+    somewhere to run that is not a user's teardown path. Kill switch:
+    Configuration → Engines → Advanced.
+    """
+    from src.services.memory.maintenance.sweep import (
+        sweep_enabled,
+        sweep_memory_maintenance,
+    )
+
+    # Same shape as the knowledge sweep: stay off the critical path while
+    # the app takes its first requests, then tick steadily.
+    await asyncio.sleep(600)
+    while True:
+        if not sweep_enabled():
+            await asyncio.sleep(3600)
+            continue
+        try:
+            await sweep_memory_maintenance()
+        except Exception as _me:  # noqa: BLE001
+            system_logger.error(f"[MemorySweep] Sweep error: {_me}")
+        await asyncio.sleep(30 * 60)
+
+
+async def _workflow_recipe_backfill(system_logger: logging.Logger) -> None:
+    """Workflow recipes: distil completed crew runs into reusable recipes.
+
+    Mining is EVENT-DRIVEN — process_crew_executor triggers it the moment a
+    crew subprocess is joined (see services/workflow_recipe_mining.py). It used
+    to be a 5-minute polling loop, which meant every run waited minutes before
+    it could be curated.
+
+    This one startup pass is the part polling did that an event cannot: it
+    back-fills history that finished while the server was down, or that
+    predates the feature.
+    """
+    from src.services.recipes.mining import mine_now
+
+    try:
+        n = await mine_now()
+        if n:
+            system_logger.info(f"[WorkflowRecipes] Back-filled {n} recipe(s)")
+    except Exception as _re:
+        system_logger.error(f"[WorkflowRecipes] Back-fill error: {_re}")
+
+
+def _start_sweeps(db_initialized: bool, system_logger: logging.Logger) -> None:
+    """Start the periodic background work, in the order it always started.
+
+    The knowledge and memory sweeps start whether or not the database is ready;
+    the zombie cleanup and the recipe back-fill need it.
+    """
+    # Periodic zombie-job recovery: every 2 min.
     if db_initialized:
-        await _on_database_ready(system_logger)
-
-    # Bound here, unconditionally, because the background tasks below are NOT
-    # all conditional. This import used to sit inside the `if db_initialized`
-    # block while the knowledge and memory sweeps called `_asyncio.create_task`
-    # outside it — so on any startup without an initialized database, lifespan
-    # raised UnboundLocalError and neither sweep ever started. `import asyncio`
-    # earlier in this function makes the plain name local too, so a module-level
-    # import is no escape.
-    import asyncio as _asyncio
-
-    # Periodic zombie-job recovery: every 5 min, fix RUNNING jobs whose
-    # status update silently failed after subprocess completion.
-    if db_initialized:
-
-        async def _zombie_cleanup_loop() -> None:
-            import asyncio as _asyncio
-
-            while True:
-                await _asyncio.sleep(120)
-                try:
-                    n = await ExecutionCleanupService.cleanup_zombie_jobs()
-                    if n:
-                        system_logger.info(f"[ZombieCleanup] Recovered {n} job(s)")
-                except Exception as _ze:
-                    system_logger.error(f"[ZombieCleanup] Error: {_ze}")
-
-        _asyncio.create_task(_zombie_cleanup_loop())
+        asyncio.create_task(_zombie_cleanup_loop(system_logger))
         system_logger.info(
             "[ZombieCleanup] Periodic zombie cleanup task started (every 2 min)"
         )
 
-    # Knowledge retention. Expiry was already applied at search time and before
-    # each upload, which makes expired uploads unreachable but not gone — a
-    # workspace where nobody uploads again keeps them indefinitely. This sweep
-    # is what makes "we keep uploads for the knowledge TTL" true of the
-    # database rather than only of what search will show.
-    async def _knowledge_ttl_loop() -> None:
-        import asyncio as _a
-
-        from src.services.knowledge.retention import sweep_expired_knowledge
-
-        # One pass shortly after startup catches whatever expired while the app
-        # was down, then daily. Not on the critical path: the delay keeps it out
-        # of the way of the first requests.
-        await _a.sleep(300)
-        while True:
-            try:
-                await sweep_expired_knowledge()
-            except Exception as _ke:  # noqa: BLE001
-                system_logger.error(f"[KnowledgeTTL] Sweep error: {_ke}")
-            await _a.sleep(24 * 60 * 60)
-
-    _asyncio.create_task(_knowledge_ttl_loop())
+    asyncio.create_task(_knowledge_ttl_loop(system_logger))
     system_logger.info("[KnowledgeTTL] Daily knowledge retention sweep started")
 
-    # Memory maintenance. Consolidation runs at the end of every run, which
-    # makes its coverage a function of how often somebody runs something rather
-    # than of how big the store is — exactly backwards. This sweep visits the
-    # scopes that have gone longest without maintenance, so every workspace is
-    # eventually reached, and gives the expensive passes (the LLM merge,
-    # supersession, forgetting) somewhere to run that is not a user's teardown
-    # path. Kill switch: Configuration → Engines → Advanced.
-    async def _memory_sweep_loop() -> None:
-        import asyncio as _a
-
-        from src.services.memory.maintenance.sweep import (
-            sweep_enabled,
-            sweep_memory_maintenance,
-        )
-
-        # Same shape as the knowledge sweep: stay off the critical path while
-        # the app takes its first requests, then tick steadily.
-        await _a.sleep(600)
-        while True:
-            if not sweep_enabled():
-                await _a.sleep(3600)
-                continue
-            try:
-                await sweep_memory_maintenance()
-            except Exception as _me:  # noqa: BLE001
-                system_logger.error(f"[MemorySweep] Sweep error: {_me}")
-            await _a.sleep(30 * 60)
-
-    _asyncio.create_task(_memory_sweep_loop())
+    asyncio.create_task(_memory_sweep_loop(system_logger))
     system_logger.info("[MemorySweep] Periodic memory maintenance sweep started")
 
-    # Workflow recipes: distil completed crew runs into reusable recipes.
-    #
-    # Mining is EVENT-DRIVEN — process_crew_executor triggers it the moment a
-    # crew subprocess is joined (see services/workflow_recipe_mining.py). It used
-    # to be a 5-minute polling loop, which meant every run waited minutes before
-    # it could be curated.
-    #
-    # This one startup pass is the part polling did that an event cannot: it
-    # back-fills history that finished while the server was down, or that
-    # predates the feature.
     if db_initialized:
-
-        async def _workflow_recipe_backfill() -> None:
-            from src.services.recipes.mining import mine_now
-
-            try:
-                n = await mine_now()
-                if n:
-                    system_logger.info(f"[WorkflowRecipes] Back-filled {n} recipe(s)")
-            except Exception as _re:
-                system_logger.error(f"[WorkflowRecipes] Back-fill error: {_re}")
-
-        import asyncio as _asyncio
-
-        _asyncio.create_task(_workflow_recipe_backfill())
+        asyncio.create_task(_workflow_recipe_backfill(system_logger))
         system_logger.info(
             "[WorkflowRecipes] Mining on run completion; back-filling history once"
         )
 
-    # ── Activate OTel App Telemetry if enabled in EngineConfig (system-level) ──
-    if db_initialized:
-        try:
-            async with async_session_factory() as session:
-                from src.repositories.engine_config_repository import (
-                    EngineConfigRepository,
-                )
 
-                repo = EngineConfigRepository(session)
-                if await repo.get_otel_app_telemetry_enabled():
-                    log_level = await repo.get_otel_app_telemetry_log_level()
-                    logger_manager.enable_otel_app_telemetry(
-                        enabled=True, log_level=log_level
-                    )
-        except Exception as e:
-            system_logger.warning(f"OTel App Telemetry activation skipped: {e}")
-
-    # ── Activate Lakebase session factory if Lakebase is the configured DB ──
-    # This swaps the global async_session_factory so that ALL existing callers
-    # (background tasks, services, tools) automatically use Lakebase.
-    if db_initialized and not installed_database:
-        try:
-            from src.db.database_router import (
-                get_lakebase_config_from_db,
-                is_lakebase_enabled,
+async def _activate_app_telemetry(
+    logger_manager: LoggerManager, system_logger: logging.Logger
+) -> None:
+    """Activate OTel App Telemetry if enabled in EngineConfig (system-level)."""
+    try:
+        async with async_session_factory() as session:
+            from src.repositories.engine_config_repository import (
+                EngineConfigRepository,
             )
 
-            if await is_lakebase_enabled():
-                config = await get_lakebase_config_from_db()
-                from src.db.lakebase_instance import lakebase_instance_from_config
-
-                instance_name = lakebase_instance_from_config(config)
-                from src.db.lakebase_session import LakebaseSessionFactory
-
-                lb_factory = LakebaseSessionFactory(instance_name)
-                await lb_factory.create_engine()
-                lb_session_factory = lb_factory._session_factory
-                if lb_session_factory is None:
-                    raise RuntimeError("Lakebase engine has no session factory")
-                async_session_factory.activate_lakebase(lb_session_factory)
-                from src.db.lakebase_state import mark_lakebase_activated
-
-                mark_lakebase_activated()
-                system_logger.info(
-                    f"Activated Lakebase session factory (instance: {instance_name})"
+            repo = EngineConfigRepository(session)
+            if await repo.get_otel_app_telemetry_enabled():
+                log_level = await repo.get_otel_app_telemetry_log_level()
+                logger_manager.enable_otel_app_telemetry(
+                    enabled=True, log_level=log_level
                 )
+    except Exception as e:
+        system_logger.warning(f"OTel App Telemetry activation skipped: {e}")
 
-                await _heal_activated_lakebase(lb_session_factory, system_logger)
-        except Exception as e:
-            system_logger.warning(f"Lakebase activation skipped: {e}")
 
+async def _activate_configured_lakebase(system_logger: logging.Logger) -> None:
+    """Activate the Lakebase session factory if Lakebase is the configured DB.
+
+    This swaps the global async_session_factory so that ALL existing callers
+    (background tasks, services, tools) automatically use Lakebase.
+    """
+    try:
+        from src.db.database_router import (
+            get_lakebase_config_from_db,
+            is_lakebase_enabled,
+        )
+
+        if await is_lakebase_enabled():
+            config = await get_lakebase_config_from_db()
+            from src.db.lakebase_instance import lakebase_instance_from_config
+
+            instance_name = lakebase_instance_from_config(config)
+            from src.db.lakebase_session import LakebaseSessionFactory
+
+            lb_factory = LakebaseSessionFactory(instance_name)
+            await lb_factory.create_engine()
+            lb_session_factory = lb_factory._session_factory
+            if lb_session_factory is None:
+                raise RuntimeError("Lakebase engine has no session factory")
+            async_session_factory.activate_lakebase(lb_session_factory)
+            from src.db.lakebase_state import mark_lakebase_activated
+
+            mark_lakebase_activated()
+            system_logger.info(
+                f"Activated Lakebase session factory (instance: {instance_name})"
+            )
+
+            await _heal_activated_lakebase(lb_session_factory, system_logger)
+    except Exception as e:
+        system_logger.warning(f"Lakebase activation skipped: {e}")
+
+
+async def _start_scheduler(system_logger: logging.Logger) -> Optional[SchedulerService]:
+    system_logger.info("Initializing scheduler...")
+    scheduler: Optional[SchedulerService] = None
+    try:
+        # The scheduler loop opens a routed session per tick; nothing it
+        # runs queries the session it is constructed with.
+        async with async_session_factory() as db:
+            scheduler = SchedulerService(db)
+            await scheduler.start_scheduler()
+        system_logger.info("Scheduler started successfully.")
+    except Exception as e:
+        system_logger.error(f"Failed to start scheduler: {e}")
+        # Don't raise here, let the application start without scheduler
+    return scheduler
+
+
+async def _event_triggers_enabled() -> bool:
+    """Read the admin toggle; default OFF, never raise."""
+    try:
+        from src.db.session import routed_scoped_session
+        from src.services.settings.engine import EngineConfigService
+
+        async with routed_scoped_session() as session:
+            return await EngineConfigService(session).get_event_triggers_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _trigger_queue_loop(
+    consumer: "TriggerQueueConsumerService", system_logger: logging.Logger
+) -> None:
+    await asyncio.sleep(_trigger_interval())  # let the app finish booting
+    ticks = 0
+    while True:
+        try:
+            if await _event_triggers_enabled():
+                await consumer.claim_and_dispatch(_trigger_batch())
+                ticks += 1
+                if ticks >= 12:  # housekeeping: crashed rows + retention
+                    await consumer.reclaim()
+                    await consumer.purge()
+                    ticks = 0
+        except Exception as _tq_err:  # noqa: BLE001
+            system_logger.error(f"[TriggerQueue] loop error: {_tq_err}")
+        await asyncio.sleep(_trigger_interval())
+
+
+def _start_trigger_consumer(app: FastAPI, system_logger: logging.Logger) -> None:
+    """Event-trigger queue consumer.
+
+    Consumes rows from the `triggerqueue` table and dispatches each as a
+    crew/flow run. The LOOP always starts, but each tick self-gates on the
+    `event_triggers_enabled` engine setting (default OFF, toggled in
+    Configuration) — so an admin can enable/disable the whole feature at runtime
+    without a restart, and nothing drains until they do. Claims use FOR UPDATE
+    SKIP LOCKED, so multiple app replicas are safe.
+    """
+    try:
+        from src.services.triggers import TriggerQueueConsumerService
+
+        consumer = TriggerQueueConsumerService()
+        # Keep a strong reference on app.state: the event loop holds only
+        # weak refs to tasks, so a bare create_task here can be garbage-
+        # collected and the queue silently stops draining. (The consumer
+        # guards its own dispatch tasks the same way.) Cancelled at
+        # shutdown, in _stop_trigger_queue.
+        app.state.trigger_queue_task = asyncio.create_task(
+            _trigger_queue_loop(consumer, system_logger)
+        )
+        system_logger.info(
+            "Event-trigger consumer loop started (gated on Configuration "
+            "setting; interval=%ss, batch=%s)",
+            _trigger_interval(),
+            _trigger_batch(),
+        )
+    except Exception as e:
+        system_logger.error(f"Failed to start event-trigger consumer: {e}")
+
+
+async def _start_hitl_timeout(system_logger: logging.Logger) -> bool:
+    """Start the HITL timeout service, which processes expired approvals."""
+    started = False
+    try:
+        from src.services.hitl.timeout import start_hitl_timeout_service
+
+        await start_hitl_timeout_service()
+        started = True
+        system_logger.info("HITL timeout service started successfully")
+    except Exception as e:
+        system_logger.error(f"Failed to start HITL timeout service: {e}")
+        # Don't raise - allow app to start without HITL timeout service
+    return started
+
+
+async def _start_database_services(
+    app: FastAPI,
+    state: _Startup,
+    logger_manager: LoggerManager,
+    system_logger: logging.Logger,
+) -> None:
+    """The startup steps that need an initialized database, in order."""
+    await _activate_app_telemetry(logger_manager, system_logger)
+    if not state.installed_database:
+        await _activate_configured_lakebase(system_logger)
     # Seeders run after DB initialization and the Lakebase swap above (see
     # _start_seeding for why that order matters).
-    if db_initialized:
-        await _start_seeding(
-            app,
-            installed_database=installed_database,
-            system_logger=system_logger,
-        )
-    else:
-        system_logger.warning("Skipping seeding as database is not initialized.")
+    await _start_seeding(
+        app,
+        installed_database=state.installed_database,
+        system_logger=system_logger,
+    )
+    state.scheduler = await _start_scheduler(system_logger)
+    _start_trigger_consumer(app, system_logger)
+    state.hitl_timeout_started = await _start_hitl_timeout(system_logger)
 
-    # Initialize scheduler on startup only if database is initialized
-    if db_initialized:
-        system_logger.info("Initializing scheduler...")
-        try:
-            # The scheduler loop opens a routed session per tick; nothing it
-            # runs queries the session it is constructed with.
-            async with async_session_factory() as db:
-                scheduler = SchedulerService(db)
-                await scheduler.start_scheduler()
-            system_logger.info("Scheduler started successfully.")
-        except Exception as e:
-            system_logger.error(f"Failed to start scheduler: {e}")
-            # Don't raise here, let the application start without scheduler
-    else:
-        system_logger.warning("Skipping scheduler initialization. Database not ready.")
 
-    # Event-trigger queue consumer. Consumes rows from the `triggerqueue` table
-    # and dispatches each as a crew/flow run. The LOOP always starts, but each
-    # tick self-gates on the `event_triggers_enabled` engine setting (default
-    # OFF, toggled in Configuration) — so an admin can enable/disable the whole
-    # feature at runtime without a restart, and nothing drains until they do.
-    # Claims use FOR UPDATE SKIP LOCKED, so multiple app replicas are safe.
-    if db_initialized:
-        try:
-            from src.services.triggers import TriggerQueueConsumerService
+def _start_broadcasts(state: _Startup, system_logger: logging.Logger) -> None:
+    """Start the trace and execution broadcast services for real-time SSE updates.
 
-            _trigger_consumer = TriggerQueueConsumerService()
-
-            async def _event_triggers_enabled() -> bool:
-                """Read the admin toggle; default OFF, never raise."""
-                try:
-                    from src.db.session import routed_scoped_session
-                    from src.services.settings.engine import EngineConfigService
-
-                    async with routed_scoped_session() as session:
-                        return await EngineConfigService(
-                            session
-                        ).get_event_triggers_enabled()
-                except Exception:  # noqa: BLE001
-                    return False
-
-            async def _trigger_queue_loop() -> None:
-                await asyncio.sleep(_trigger_interval())  # let the app finish booting
-                ticks = 0
-                while True:
-                    try:
-                        if await _event_triggers_enabled():
-                            await _trigger_consumer.claim_and_dispatch(_trigger_batch())
-                            ticks += 1
-                            if ticks >= 12:  # housekeeping: crashed rows + retention
-                                await _trigger_consumer.reclaim()
-                                await _trigger_consumer.purge()
-                                ticks = 0
-                    except Exception as _tq_err:  # noqa: BLE001
-                        system_logger.error(f"[TriggerQueue] loop error: {_tq_err}")
-                    await asyncio.sleep(_trigger_interval())
-
-            # Keep a strong reference on app.state: the event loop holds only
-            # weak refs to tasks, so a bare create_task here can be garbage-
-            # collected and the queue silently stops draining. (The consumer
-            # guards its own dispatch tasks the same way.) Cancelled at
-            # shutdown below.
-            app.state.trigger_queue_task = asyncio.create_task(_trigger_queue_loop())
-            system_logger.info(
-                "Event-trigger consumer loop started (gated on Configuration "
-                "setting; interval=%ss, batch=%s)",
-                _trigger_interval(),
-                _trigger_batch(),
-            )
-        except Exception as e:
-            system_logger.error(f"Failed to start event-trigger consumer: {e}")
-
-    # Start HITL timeout service for processing expired approvals
-    hitl_timeout_started = False
-    if db_initialized:
-        try:
-            from src.services.hitl.timeout import start_hitl_timeout_service
-
-            await start_hitl_timeout_service()
-            hitl_timeout_started = True
-            system_logger.info("HITL timeout service started successfully")
-        except Exception as e:
-            system_logger.error(f"Failed to start HITL timeout service: {e}")
-            # Don't raise - allow app to start without HITL timeout service
-
-    # Start trace broadcast service for real-time SSE updates
-    # This polls the database for new traces and broadcasts them to SSE clients
-    # Required because subprocess executions can't broadcast SSE directly
-    trace_broadcast_started = False
+    They poll the database for new traces and status changes and broadcast them
+    to SSE clients; required because subprocess executions can't broadcast SSE
+    directly. Neither failure stops the app starting.
+    """
     try:
         from src.services.trace import trace_broadcast_service
 
         trace_broadcast_service.start()
-        trace_broadcast_started = True
+        state.trace_broadcast_started = True
         system_logger.info("Trace broadcast service started successfully")
     except Exception as e:
         system_logger.error(f"Failed to start trace broadcast service: {e}")
-        # Don't raise - allow app to start without trace broadcast service
 
-    # Start execution broadcast service for real-time execution status updates
-    # This polls the database for status changes and broadcasts them to SSE clients
-    # Required because subprocess executions can't broadcast SSE directly
-    execution_broadcast_started = False
     try:
         from src.services.execution.broadcast import execution_broadcast_service
 
         execution_broadcast_service.start()
-        execution_broadcast_started = True
+        state.execution_broadcast_started = True
         system_logger.info("Execution broadcast service started successfully")
     except Exception as e:
         system_logger.error(f"Failed to start execution broadcast service: {e}")
-        # Don't raise - allow app to start without execution broadcast service
 
+
+async def _start_up(
+    app: FastAPI, logger_manager: LoggerManager, system_logger: logging.Logger
+) -> _Startup:
+    state = _Startup(installed_database=await _initialize_database(system_logger))
+    if _uses_local_sqlite(state.installed_database):
+        state.embedding_queue_started = _start_embedding_queue(system_logger)
+
+    state.db_initialized = await _database_is_ready(
+        state.installed_database, system_logger
+    )
+    if state.db_initialized:
+        await _on_database_ready(system_logger)
+
+    _start_sweeps(state.db_initialized, system_logger)
+
+    if state.db_initialized:
+        await _start_database_services(app, state, logger_manager, system_logger)
+    else:
+        system_logger.warning("Skipping seeding as database is not initialized.")
+        system_logger.warning("Skipping scheduler initialization. Database not ready.")
+
+    _start_broadcasts(state, system_logger)
+    return state
+
+
+async def _stop_trigger_queue(app: FastAPI, system_logger: logging.Logger) -> None:
+    """Stop the event-trigger consumer loop first: it must not claim new rows
+    while the executors are shutting down."""
+    _tq_task = getattr(app.state, "trigger_queue_task", None)
+    if _tq_task is not None:
+        _tq_task.cancel()
+        try:
+            await _tq_task
+        except asyncio.CancelledError:
+            pass  # the cancel above is what we asked for
+        except Exception:
+            system_logger.exception("Trigger queue task failed during shutdown")
+
+
+async def _clean_up_running_jobs(system_logger: logging.Logger) -> None:
+    system_logger.info("Application shutting down, cleaning up running jobs...")
+    try:
+        cleaned_jobs = await ExecutionCleanupService.cleanup_stale_jobs_on_startup()
+        if cleaned_jobs > 0:
+            system_logger.info(
+                f"Cleaned up {cleaned_jobs} running jobs during shutdown"
+            )
+    except Exception as e:
+        system_logger.error(f"Error cleaning up jobs during shutdown: {e}")
+
+
+async def _stop_services(state: _Startup, system_logger: logging.Logger) -> None:
+    """Stop the HITL timeout service, the embedding queue and the scheduler, if started."""
+    if state.hitl_timeout_started:
+        system_logger.info("Stopping HITL timeout service...")
+        try:
+            from src.services.hitl.timeout import stop_hitl_timeout_service
+
+            await stop_hitl_timeout_service()
+            system_logger.info("HITL timeout service stopped successfully.")
+        except Exception as e:
+            system_logger.error(f"Error stopping HITL timeout service: {e}")
+
+    if state.embedding_queue_started:
+        system_logger.info("Stopping embedding queue service...")
+        try:
+            from src.services.knowledge.embedding_queue import embedding_queue
+
+            # Flush any remaining items before stopping
+            await embedding_queue._flush_queue()
+            await embedding_queue.stop()
+            system_logger.info("Embedding queue service stopped successfully.")
+        except Exception as e:
+            system_logger.error(f"Error stopping embedding queue service: {e}")
+
+    if state.scheduler:
+        system_logger.info("Shutting down scheduler...")
+        try:
+            await state.scheduler.shutdown()
+            system_logger.info("Scheduler shut down successfully.")
+        except Exception as e:
+            system_logger.error(f"Error during scheduler shutdown: {e}")
+
+
+async def _shut_down(
+    state: _Startup, logger_manager: LoggerManager, system_logger: logging.Logger
+) -> None:
+    """Stop what startup started, in the order the writes need."""
+    # Clean up running jobs during shutdown
+    if state.db_initialized:
+        await _clean_up_running_jobs(system_logger)
+
+    # The broadcast pollers, if started; awaited before the engines close (_stop_runs).
+    cancelled_pollers = _stop_broadcast_pollers(
+        system_logger,
+        trace=state.trace_broadcast_started,
+        execution=state.execution_broadcast_started,
+    )
+    await _stop_services(state, system_logger)
+
+    # Stop the runs: children first, then their own writes, before the database closes.
+    await _stop_runs(system_logger, cancelled_pollers)
+
+    # Shutdown OTel App Telemetry provider (flush pending logs)
+    try:
+        logger_manager.shutdown_otel_app_telemetry()
+    except Exception as e:
+        system_logger.warning(f"Error during OTel App Telemetry shutdown: {e}")
+
+    # Dispose database engines before event loop shuts down to prevent asyncpg loop mismatch
+    await _release_shared_resources(system_logger)
+
+    system_logger.info("Application shutdown complete.")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """
+    Lifespan manager for the FastAPI application.
+
+    Handles startup and shutdown events for the application.
+    """
+    logger_manager, system_logger = _start_logging()
+    state = await _start_up(app, logger_manager, system_logger)
     system_logger.info("Application startup complete")
 
     try:
         yield
-
-        # Stop the event-trigger consumer loop first: it must not claim new
-        # rows while the executors below are shutting down.
-        _tq_task = getattr(app.state, "trigger_queue_task", None)
-        if _tq_task is not None:
-            _tq_task.cancel()
-            try:
-                await _tq_task
-            except asyncio.CancelledError:
-                pass  # the cancel above is what we asked for
-            except Exception:
-                system_logger.exception("Trigger queue task failed during shutdown")
+        await _stop_trigger_queue(app, system_logger)
     finally:
-        # Clean up running jobs during shutdown
-        if db_initialized:
-            system_logger.info("Application shutting down, cleaning up running jobs...")
-            try:
-                cleaned_jobs = (
-                    await ExecutionCleanupService.cleanup_stale_jobs_on_startup()
-                )
-                if cleaned_jobs > 0:
-                    system_logger.info(
-                        f"Cleaned up {cleaned_jobs} running jobs during shutdown"
-                    )
-            except Exception as e:
-                system_logger.error(f"Error cleaning up jobs during shutdown: {e}")
-
-        # The broadcast pollers, if started; awaited before the engines close (_stop_runs).
-        cancelled_pollers = _stop_broadcast_pollers(
-            system_logger,
-            trace="trace_broadcast_started" in locals() and trace_broadcast_started,
-            execution="execution_broadcast_started" in locals()
-            and execution_broadcast_started,
-        )
-
-        # Stop HITL timeout service if it was started
-        if "hitl_timeout_started" in locals() and hitl_timeout_started:
-            system_logger.info("Stopping HITL timeout service...")
-            try:
-                from src.services.hitl.timeout import stop_hitl_timeout_service
-
-                await stop_hitl_timeout_service()
-                system_logger.info("HITL timeout service stopped successfully.")
-            except Exception as e:
-                system_logger.error(f"Error stopping HITL timeout service: {e}")
-
-        # Stop embedding queue service if it was started
-        if "embedding_queue_started" in locals() and embedding_queue_started:
-            system_logger.info("Stopping embedding queue service...")
-            try:
-                from src.services.knowledge.embedding_queue import embedding_queue
-
-                # Flush any remaining items before stopping
-                await embedding_queue._flush_queue()
-                await embedding_queue.stop()
-                system_logger.info("Embedding queue service stopped successfully.")
-            except Exception as e:
-                system_logger.error(f"Error stopping embedding queue service: {e}")
-
-        # Shutdown scheduler if it was started
-        if scheduler:
-            system_logger.info("Shutting down scheduler...")
-            try:
-                await scheduler.shutdown()
-                system_logger.info("Scheduler shut down successfully.")
-            except Exception as e:
-                system_logger.error(f"Error during scheduler shutdown: {e}")
-
-        # Stop the runs: children first, then their own writes, before the database closes.
-        await _stop_runs(system_logger, cancelled_pollers)
-
-        # Shutdown OTel App Telemetry provider (flush pending logs)
-        try:
-            logger_manager.shutdown_otel_app_telemetry()
-        except Exception as e:
-            system_logger.warning(f"Error during OTel App Telemetry shutdown: {e}")
-
-        # Dispose database engines before event loop shuts down to prevent asyncpg loop mismatch
-        await _release_shared_resources(system_logger)
-
-        system_logger.info("Application shutdown complete.")
+        await _shut_down(state, logger_manager, system_logger)
 
 
 # Initialize FastAPI app

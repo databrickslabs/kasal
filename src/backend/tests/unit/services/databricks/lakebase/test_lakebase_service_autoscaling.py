@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from databricks.sdk.errors import NotFound
 
 # Ensure the backend src is on sys.path
 
@@ -297,7 +298,7 @@ async def test_get_instance_provisioned(service):
 async def test_get_instance_fallback_to_autoscaling(service):
     """get_instance falls back to autoscaling when provisioned not found."""
     mock_w = MagicMock()
-    mock_w.database.get_database_instance.side_effect = Exception("not found")
+    mock_w.database.get_database_instance.side_effect = NotFound("not found")
     service.get_workspace_client = AsyncMock(return_value=mock_w)
 
     autoscaling_info = {
@@ -316,7 +317,7 @@ async def test_get_instance_fallback_to_autoscaling(service):
 async def test_get_instance_not_found_anywhere(service):
     """get_instance returns NOT_FOUND when instance not in either backend."""
     mock_w = MagicMock()
-    mock_w.database.get_database_instance.side_effect = Exception("not found")
+    mock_w.database.get_database_instance.side_effect = NotFound("not found")
     service.get_workspace_client = AsyncMock(return_value=mock_w)
     service._get_autoscaling_project = AsyncMock(return_value=None)
 

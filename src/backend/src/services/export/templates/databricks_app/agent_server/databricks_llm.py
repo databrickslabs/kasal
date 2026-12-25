@@ -31,8 +31,8 @@ OTel retry spans (Phase 4 covers tracing). Token refresh IS here, via the
 long enough to outlive one is ordinary.
 
 Divergence risk is real and is why every rule above names its canonical source.
-When ``databricks_retry_llm.py`` changes, this file is what needs the matching
-change.
+When ``databricks_retry_llm.py`` or its helpers (``databricks_payload.py``,
+``databricks_errors.py``) change, this file is what needs the matching change.
 """
 
 from __future__ import annotations
@@ -49,12 +49,12 @@ from agent_server.kasal_runtime.core.llm.transport import (
 logger = logging.getLogger(__name__)
 
 # Stand-in content for a tool-call-only assistant message (Databricks rejects an
-# empty one). Canonical: databricks_retry_llm.TOOL_CALL_PLACEHOLDER.
+# empty one). Canonical: core/llm/transport/budget.TOOL_CALL_PLACEHOLDER.
 TOOL_CALL_PLACEHOLDER = "Calling tools."
 
 _CONTINUE = "Please continue with your response."
 
-# Canonical: DatabricksRetryLLM._is_rate_limit_error.
+# Canonical: databricks_errors.RATE_LIMIT_MARKERS.
 _RATE_LIMIT_TERMS = (
     "rate limit",
     "ratelimit",
@@ -64,7 +64,7 @@ _RATE_LIMIT_TERMS = (
     "rate_limit_exceeded",
 )
 
-# Canonical: DatabricksRetryLLM._is_retryable_error. Note the non-numeric ones —
+# Canonical: databricks_errors.RETRYABLE_MARKERS. Note the non-numeric ones —
 # Databricks capacity shedding reports TEMPORARILY_UNAVAILABLE with no status
 # code, and an upstream 5xx surfaces as a bare INTERNAL_ERROR payload.
 _RETRYABLE_TERMS = _RATE_LIMIT_TERMS + (
@@ -91,7 +91,7 @@ def sanitize_messages_for_databricks(messages: Any) -> Any:
     """Make a conversation acceptable to Databricks-served Claude endpoints.
 
     Mutates ``messages`` in place (callers may hold the same list) and returns
-    it. Canonical: ``DatabricksRetryLLM._sanitize_messages_for_databricks``.
+    it. Canonical: ``databricks_payload.sanitize_messages_for_databricks``.
     """
     if not messages or not isinstance(messages, list):
         return messages

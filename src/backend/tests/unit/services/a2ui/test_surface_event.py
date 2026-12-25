@@ -48,7 +48,9 @@ class TestEmission:
         }
 
         a2ui_runner._emit_surface_event(
-            "composed", surface=surface, query="build me a deck", started_at=None
+            "composed",
+            surface=surface,
+            labels=a2ui_runner._SurfaceLabels(query="build me a deck"),
         )
 
         (event,) = captured_events
@@ -59,7 +61,8 @@ class TestEmission:
 
     def test_labels_are_truncated_because_they_are_not_payloads(self, captured_events):
         a2ui_runner._emit_surface_event(
-            "no_rich_intent", query="q" * 500, purpose="p" * 500
+            "no_rich_intent",
+            labels=a2ui_runner._SurfaceLabels(query="q" * 500, purpose="p" * 500),
         )
 
         (event,) = captured_events
@@ -159,7 +162,12 @@ class TestEveryGateReportsItself:
         monkeypatch.setattr(a2ui_runner, "_resolve_config", _on)
         monkeypatch.setattr(a2ui_runner, "wants_rich_surface", lambda *a: False)
 
-        assert await a2ui_runner.compose_surface("hello there", query="hi") is None
+        assert (
+            await a2ui_runner.compose_surface(
+                "hello there", request=a2ui_runner.SurfaceRequest(query="hi")
+            )
+            is None
+        )
         (event,) = captured_events
         assert event.outcome == "no_rich_intent"
         assert "plain text" in event.reason
@@ -185,7 +193,12 @@ class TestEveryGateReportsItself:
             lambda *a, **k: _completed({"surfaceKind": "conversation"}),
         )
 
-        assert await a2ui_runner.compose_surface("just prose", query="tell me") is None
+        assert (
+            await a2ui_runner.compose_surface(
+                "just prose", request=a2ui_runner.SurfaceRequest(query="tell me")
+            )
+            is None
+        )
         assert [e.outcome for e in captured_events] == ["conversation_fallback"]
 
     @pytest.mark.asyncio
@@ -214,7 +227,12 @@ class TestEveryGateReportsItself:
             ),
         )
 
-        assert await a2ui_runner.compose_surface("prose", query="show me") is None
+        assert (
+            await a2ui_runner.compose_surface(
+                "prose", request=a2ui_runner.SurfaceRequest(query="show me")
+            )
+            is None
+        )
         (event,) = captured_events
         assert event.outcome == "no_data_component"
         assert event.surface_kind == "dashboard"
@@ -242,7 +260,9 @@ class TestEveryGateReportsItself:
             a2ui_runner.asyncio, "to_thread", lambda *a, **k: _completed(surface)
         )
 
-        result = await a2ui_runner.compose_surface("deck please", query="build a deck")
+        result = await a2ui_runner.compose_surface(
+            "deck please", request=a2ui_runner.SurfaceRequest(query="build a deck")
+        )
 
         assert result == surface
         (event,) = captured_events
@@ -285,7 +305,7 @@ class TestItBelongsToTheRunThatTriggeredIt:
         a2ui_runner._emit_surface_event(
             "composed",
             surface={"surfaceKind": "presentation", "components": [{}, {}]},
-            execution_id="job-42",
+            labels=a2ui_runner._SurfaceLabels(execution_id="job-42"),
         )
         await __import__("asyncio").sleep(0)  # let the scheduled task run
 
@@ -306,7 +326,9 @@ class TestItBelongsToTheRunThatTriggeredIt:
         monkeypatch.setattr("src.services.trace.writer.write_rows", _write)
 
         for outcome in ("no_text", "no_rich_intent", "disabled"):
-            a2ui_runner._emit_surface_event(outcome, execution_id="job-42")
+            a2ui_runner._emit_surface_event(
+                outcome, labels=a2ui_runner._SurfaceLabels(execution_id="job-42")
+            )
         await __import__("asyncio").sleep(0)
 
         assert rows == []
@@ -329,7 +351,9 @@ class TestItBelongsToTheRunThatTriggeredIt:
             "compose_failed",
             "composer_unavailable",
         ):
-            a2ui_runner._emit_surface_event(outcome, execution_id="job-42")
+            a2ui_runner._emit_surface_event(
+                outcome, labels=a2ui_runner._SurfaceLabels(execution_id="job-42")
+            )
         await __import__("asyncio").sleep(0)
 
         assert len(rows) == 5
@@ -345,7 +369,9 @@ class TestItBelongsToTheRunThatTriggeredIt:
 
         monkeypatch.setattr("src.services.trace.writer.write_rows", _write)
 
-        a2ui_runner._emit_surface_event("composed", execution_id=None)
+        a2ui_runner._emit_surface_event(
+            "composed", labels=a2ui_runner._SurfaceLabels(execution_id=None)
+        )
         await __import__("asyncio").sleep(0)
 
         assert called == []

@@ -96,7 +96,7 @@ export const useKnowledgeConfigStore = create<KnowledgeConfigState>()(
 
         // Only log if we found some configuration
         /* no-op: intentionally not logging to avoid console noise */
-      } catch (error) {
+      } catch {
         set({
           isMemoryBackendConfigured: false,
           isKnowledgeSourceEnabled: false,

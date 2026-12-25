@@ -23,7 +23,7 @@ def db_llm(app_bundle):
 
 
 class TestMessageSanitization:
-    """Canonical: DatabricksRetryLLM._sanitize_messages_for_databricks."""
+    """Canonical: databricks_payload.sanitize_messages_for_databricks."""
 
     def test_tool_call_only_assistant_message_gets_placeholder_content(self, db_llm):
         """Databricks-served Claude rejects an assistant turn with empty content

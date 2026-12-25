@@ -12,7 +12,6 @@ This script scans for:
 """
 
 import json
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
@@ -21,21 +20,6 @@ from databricks.sdk import WorkspaceClient
 
 DEFAULT_MAX_RESULTS = 100
 DEFAULT_MAX_SCHEMAS = 25
-
-
-def run_databricks_cli(args: List[str]) -> str:
-    """Run databricks CLI command and return output."""
-    try:
-        result = subprocess.run(
-            ["databricks"] + args,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout
-    except subprocess.CalledProcessError as e:
-        print(f"Error running databricks CLI: {e.stderr}", file=sys.stderr)
-        return ""
 
 
 def discover_uc_functions(

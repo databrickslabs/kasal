@@ -13,7 +13,28 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.chat.run_handlers import RunIdentity
 from src.services.chat.service import LightAgentService
+from src.services.chat.turn_setup import ChatTurn
+
+
+def _turn(agent_spec, config, log, *, group_id="g1", prompt="hi"):
+    """The chat turn ``_attach_memory`` reads: spec, config, workspace, prompt, log."""
+    return ChatTurn(
+        execution_id="exec-1",
+        config=config,
+        group_context=None,
+        log=log,
+        agent_spec=agent_spec,
+        prompt=prompt,
+        group_id=group_id,
+        slide_edit=False,
+        role=str(agent_spec.get("role") or "Assistant"),
+        trace_context=prompt,
+        turn_key="k",
+        group_email=None,
+        conversation_preamble="",
+    )
 
 
 def _config(session_id="sess-1", workspace_scope=True, model="m"):
@@ -103,14 +124,7 @@ async def test_attach_memory_returns_the_memory_it_built():
     logs = []
     with p_service, p_cfg, p_emb, p_mbc:
         memory = await LightAgentService()._attach_memory(
-            agent,
-            {"role": "Assistant"},
-            _config(),
-            None,
-            "g1",
-            "hi",
-            "exec-1",
-            logs.append,
+            agent, _turn({"role": "Assistant"}, _config(), logs.append)
         )
     assert memory is not None and memory not in (True, False)
     mem_service.configure_crew_memory_components.assert_called_once()
@@ -137,14 +151,7 @@ async def test_attach_memory_skipped_when_agent_memory_disabled():
     logs = []
     with p_service, p_cfg, p_emb, p_mbc:
         await LightAgentService()._attach_memory(
-            agent,
-            {"role": "Assistant", "memory": False},
-            _config(),
-            None,
-            "g1",
-            "hi",
-            "exec-1",
-            logs.append,
+            agent, _turn({"role": "Assistant", "memory": False}, _config(), logs.append)
         )
     assert agent.memory is None
     mem_service.fetch_memory_backend_config.assert_not_called()
@@ -160,14 +167,7 @@ async def test_attach_memory_noop_for_disabled_configuration():
     logs = []
     with p_service, p_cfg, p_emb, p_mbc:
         await LightAgentService()._attach_memory(
-            agent,
-            {"role": "Assistant"},
-            _config(),
-            None,
-            "g1",
-            "hi",
-            "exec-1",
-            logs.append,
+            agent, _turn({"role": "Assistant"}, _config(), logs.append)
         )
     assert agent.memory is None
     mem_service.create_unified_storage.assert_not_called()
@@ -187,14 +187,7 @@ async def test_attach_memory_best_effort_on_failure():
     with p_service, p_cfg, p_emb, p_mbc:
         # Must not raise.
         await LightAgentService()._attach_memory(
-            agent,
-            {"role": "Assistant"},
-            _config(),
-            None,
-            "g1",
-            "hi",
-            "exec-1",
-            logs.append,
+            agent, _turn({"role": "Assistant"}, _config(), logs.append)
         )
     assert agent.memory is None
 
@@ -497,10 +490,12 @@ def test_transport_llm_unwraps_crewai_adapter_for_streaming_and_events():
     assert LightAgentService._event_matches_run(
         event,
         source=transport,
-        agent=agent,
-        agent_id="agent-1",
-        role_lower="assistant",
-        agent_llm=resolved,
+        run=RunIdentity(
+            agent=agent,
+            agent_id="agent-1",
+            role_lower="assistant",
+            agent_llm=resolved,
+        ),
     )
 
 
@@ -533,10 +528,12 @@ def _match(
     return LightAgentService._event_matches_run(
         event,
         source,
-        agent=agent,
-        agent_id=agent_id,
-        role_lower=role_lower,
-        agent_llm=agent_llm,
+        RunIdentity(
+            agent=agent,
+            agent_id=agent_id,
+            role_lower=role_lower,
+            agent_llm=agent_llm,
+        ),
     )
 
 

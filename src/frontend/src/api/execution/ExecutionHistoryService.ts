@@ -95,7 +95,7 @@ export async function calculateDurationFromTraces(run: Run): Promise<string> {
     });
 
     return formattedDuration;
-  } catch (error) {
+  } catch {
     // On error, fallback to run timestamps
     return calculateDurationFromRunTimestamps(run);
   }
@@ -124,7 +124,7 @@ function calculateDurationFromRunTimestamps(run: Run): string {
     const endTime = parseAsUTC(run.completed_at);
     const durationMs = Math.max(0, endTime.getTime() - startTime.getTime());
     return formatDuration(durationMs);
-  } catch (error) {
+  } catch {
     return '-';
   }
 }
@@ -194,7 +194,7 @@ export class RunService {
 
     try {
       // Try accessing the API with a reasonable timeout
-      const _response = await apiClient.get('/executions', { 
+      await apiClient.get('/executions', { 
         params: { limit: 1 },
         timeout: 5000 // 5 second timeout for better reliability
       });
@@ -202,7 +202,7 @@ export class RunService {
       // If we get here, the API is definitely available
       this.apiAvailable = true;
       return true;
-    } catch (error) {
+    } catch {
       // One retry attempt before giving up
       try {
         await apiClient.get('/executions', {
@@ -211,7 +211,7 @@ export class RunService {
         });
         this.apiAvailable = true;
         return true;
-      } catch (retryError) {
+      } catch {
         this.apiAvailable = false;
         return false;
       }
@@ -250,7 +250,7 @@ export class RunService {
           if (parsedInputs.tasks_yaml) {
             tasksYamlData = parsedInputs.tasks_yaml;
           }
-        } catch (e) {
+        } catch {
           // Error parsing inputs, continue with null values
         }
       } 
@@ -279,7 +279,7 @@ export class RunService {
     
     // Try to extract YAML from any string field that might contain the data
     if ((!agentsYamlData || !tasksYamlData) && executionItem) {
-      for (const [_key, value] of Object.entries(executionItem)) {
+      for (const value of Object.values(executionItem)) {
         if (typeof value === 'string' && 
             value.includes('agents_yaml') && 
             value.includes('tasks_yaml')) {
@@ -291,7 +291,7 @@ export class RunService {
             if (!tasksYamlData && parsed.tasks_yaml) {
               tasksYamlData = parsed.tasks_yaml;
             }
-          } catch (e) {
+          } catch {
             // Error parsing, continue with current values
           }
         }
@@ -330,7 +330,7 @@ export class RunService {
         if (typeof parsed === 'object' && parsed !== null) {
           agents_yaml_object = parsed;
         }
-      } catch (e) {
+      } catch {
         // If parsing fails, leave it as empty object
       }
     }
@@ -344,7 +344,7 @@ export class RunService {
         if (typeof parsed === 'object' && parsed !== null) {
           tasks_yaml_object = parsed;
         }
-      } catch (e) {
+      } catch {
         // If parsing fails, leave it as empty object
       }
     }
@@ -366,7 +366,7 @@ export class RunService {
         try {
           const parsed = JSON.parse(executionItem.inputs);
           if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) parsedInputs = parsed;
-        } catch (e) {
+        } catch {
           parsedInputs = {};
         }
       } else {
@@ -446,7 +446,7 @@ export class RunService {
         }
       }
       return null;
-    } catch (error) {
+    } catch {
       return null;
     }
   }
@@ -535,7 +535,7 @@ export class RunService {
       };
 
       return emptyResponse;
-    } catch (error) {
+    } catch {
       return {
         runs: [],
         total: 0,
@@ -568,7 +568,7 @@ export class RunService {
         }
       }
       return null;
-    } catch (error) {
+    } catch {
       return null;
     }
   }
@@ -602,13 +602,13 @@ export class RunService {
             
             // Try to get the execution first to validate it exists
             try {
-              const _getResponse = await apiClient.get(`/executions/${runId}`);
+              await apiClient.get(`/executions/${runId}`);
               
               // Now try deleting from /executions/history endpoint with job_id
               // Some backends support this pattern for deletion
               const altResponse = await apiClient.delete(`/executions/history?job_id=${runId}`);
               return altResponse.data;
-            } catch (getError) {
+            } catch {
               // Continue to numeric ID fallback
             }
           } else {
@@ -633,7 +633,7 @@ export class RunService {
         throw new Error(`Could not find a valid way to delete run with job_id ${runId}`);
       }
       return null;
-    } catch (error) {
+    } catch {
       return null;
     }
   }

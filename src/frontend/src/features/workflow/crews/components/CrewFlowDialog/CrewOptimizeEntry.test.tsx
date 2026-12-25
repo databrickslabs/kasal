@@ -10,8 +10,9 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import { readCatalogDialogSource } from './catalogSource.testUtils';
 
-const dialogSrc = readFileSync(resolve(__dirname, 'CrewFlowDialog.tsx'), 'utf-8');
+const dialogSrc = readCatalogDialogSource();
 const actionsSrc = readFileSync(resolve(__dirname, 'CrewCatalogActions.tsx'), 'utf-8');
 
 describe('catalog optimize entry', () => {

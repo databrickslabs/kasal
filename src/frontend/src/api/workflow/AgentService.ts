@@ -16,7 +16,7 @@ export class AgentService {
       const response = await apiClient.get<Agent>(`/agents/${id}`);
       // Check knowledge sources and verify files still exist
       if (response.data && response.data.knowledge_sources && response.data.knowledge_sources.length > 0) {
-        await this.verifyKnowledgeSources(response.data.knowledge_sources);
+        await this.verifyKnowledgeSources();
       }
       return response.data;
     } catch (error) {
@@ -90,7 +90,7 @@ export class AgentService {
 
       // Verify knowledge sources before creating
       if (agentToCreate.knowledge_sources && agentToCreate.knowledge_sources.length > 0) {
-        await this.verifyKnowledgeSources(agentToCreate.knowledge_sources);
+        await this.verifyKnowledgeSources();
       }
 
       // Create a copy to ensure fileInfo is sent to the server
@@ -193,7 +193,7 @@ export class AgentService {
       
       // Verify knowledge sources before updating
       if (agent.knowledge_sources && agent.knowledge_sources.length > 0) {
-        await this.verifyKnowledgeSources(agent.knowledge_sources);
+        await this.verifyKnowledgeSources();
       }
 
       // Create a clone to avoid modifying the original object
@@ -226,7 +226,7 @@ export class AgentService {
         if (agent?.knowledge_sources?.length) {
           console.log(`[DEBUG] Agent ${agent.name} has ${agent.knowledge_sources.length} knowledge sources that will be cleaned up`);
         }
-      } catch (err) {
+      } catch {
         console.log('[DEBUG] Could not check knowledge sources before deletion');
       }
 
@@ -254,7 +254,7 @@ export class AgentService {
    * Verifies knowledge sources to ensure file information is current
    * @param sources The knowledge sources to verify
    */
-  private static async verifyKnowledgeSources(sources: KnowledgeSource[]): Promise<void> {
+  private static async verifyKnowledgeSources(): Promise<void> {
     // DISABLED: Local file verification is not allowed - knowledge files must be in Databricks volumes
     // Knowledge sources are now managed through Databricks volume uploads only
     console.log('Knowledge sources verification skipped - using Databricks volumes');

@@ -241,18 +241,6 @@ def rename_alias(text: str, old: str, new: str) -> str:
     return "".join(out)
 
 
-def replace_source_refs(text: str, names: Mapping[str, str]) -> str:
-    """``text`` with each ``source.<col>`` whose column is in ``names`` read as
-    ``source.<names[col]>``."""
-
-    def sub(m: re.Match[str]) -> str:
-        col = m.group(1) or m.group(2)
-        new = names.get(col)
-        return m.group(0) if new is None else f"source.{new}"
-
-    return _SOURCE_REF.sub(sub, text)
-
-
 def spell_source_refs(text: str, order: Iterable[str]) -> str:
     """``text`` with each ``source.<col>`` written as the union's own spelling of ``col``.
 

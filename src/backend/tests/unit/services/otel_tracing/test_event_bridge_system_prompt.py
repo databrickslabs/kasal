@@ -58,9 +58,10 @@ class TestSystemPromptCapture:
     def test_the_bridge_sets_a_system_prompt_attribute(self):
         import inspect
 
-        from src.services.otel_tracing import event_bridge
+        # The bridge writes its kasal.extra.* attributes through span_attributes.
+        from src.services.otel_tracing import span_attributes
 
-        source = inspect.getsource(event_bridge)
+        source = inspect.getsource(span_attributes)
         assert "kasal.extra.system_prompt" in source
         # Captured via the middle-eliding helper, not plain truncation.
         assert "_elide_middle(system_msgs[0]" in source

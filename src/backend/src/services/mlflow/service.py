@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from databricks.sdk.useragent import with_product
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,8 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.logger import LoggerManager
 from src.repositories.mlflow_repository import MLflowRepository
 from src.services.execution.run_records import RunRecordService
+from src.services.mlflow.run_links import (
+    auth_workspace,
+    evaluation_input_text,
+    evaluation_prediction_text,
+    run_trace_id,
+    trace_deeplink,
+)
 from src.services.prompt_optimization.gepa.reflection import DEFAULT_JUDGE_SAMPLES
 from src.services.settings.models import ModelConfigService
+from src.utils.auth_context import AuthContext
 from src.utils.databricks_app import DatabricksAppInstallation, is_databricks_app
 from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct
 from src.utils.user_context import GroupContext
@@ -19,6 +27,9 @@ with_product(
 )  # kasal_mlflow/0.1.0 User-Agent
 
 # Route MLflowService logs to system.log for user visibility
+if TYPE_CHECKING:
+    from src.services.mlflow.evaluation_runner import MLflowEvaluationRunner
+
 logger = LoggerManager.get_instance().system
 
 #: Built-in defaults for the Advanced MLflow settings (Configuration → MLflow).
@@ -666,7 +677,6 @@ class MLflowService:
             Dict with url, experiment_id, trace_id, workspace_url, workspace_id
         """
         import asyncio
-        from urllib.parse import urlencode
 
         from src.utils.databricks_auth import get_auth_context
 
@@ -676,7 +686,8 @@ class MLflowService:
         # turns into an href of "#", so clicking the MLflow Trace button did
         # nothing at all. A dev machine tracing to a local server has a perfectly
         # good link; it was simply never built.
-        if not await self._configured_workspace_url():
+        configured_url = await self._configured_workspace_url()
+        if not configured_url:
             trace_id = await self._trace_id_for(job_id)
             teamspace = await self._teamspace_name()
             return await asyncio.to_thread(
@@ -686,124 +697,47 @@ class MLflowService:
                 await self.configured_local_uri(),
             )
 
-        # Get workspace URL and ID from unified auth
-        workspace_url = ""
-        workspace_id = None
-        auth = None
-
+        workspace_url, workspace_id, auth = "", None, None
         try:
             auth = await get_auth_context(user_token=None)
-            if auth and auth.workspace_url:
-                workspace_url = auth.workspace_url.rstrip("/")
-                logger.info(
-                    f"[MLflowService] Using workspace URL from {auth.auth_method} auth: {workspace_url}"
-                )
-
-                # Extract workspace ID from URL if available
-                # Format: https://xxx.cloud.databricks.com or https://xxx.databricks.com
-                if ".databricks.com" in workspace_url:
-                    # Try to extract from URL
-                    parts = workspace_url.replace("https://", "").split(".")
-                    if parts:
-                        workspace_id = parts[0]
+            workspace_url, workspace_id = auth_workspace(auth)
         except Exception as e:
-            logger.warning(f"[MLflowService] Failed to get auth context: {e}")
+            logger.warning("[MLflowService] Failed to get auth context: %s", e)
+        # The auth chain can come back without a URL; the teamspace's stored
+        # configuration (read above, scoped to this group) still has one.
+        workspace_url = workspace_url or configured_url
 
-        # Fallback: try to read workspace URL from stored Databricks configuration
-        if not workspace_url:
-            try:
-                from src.services.databricks.workspace.service import DatabricksService
-
-                svc = DatabricksService(self.session)
-                cfg = await svc.get_databricks_config()
-                if cfg and getattr(cfg, "workspace_url", None):
-                    w = cfg.workspace_url.strip()
-                    if w and not w.startswith("http"):
-                        w = f"https://{w}"
-                    workspace_url = w.rstrip("/")
-            except Exception as e:
-                logger.warning(
-                    f"[MLflowService] Failed to get workspace URL from config: {e}"
-                )
-
-        # Resolve experiment id (crew execution traces) - run in thread to avoid blocking.
-        # Resolve the experiment NAME via the single authority (applies the -uc
-        # suffix on Databricks) so the deep link points at the SAME experiment
-        # traces land in — NOT the old hardcoded /Shared/kasal-crew-execution-traces
-        # fallback, which sent this button to the wrong experiment.
         execution = None
         if job_id:
             execution = await self.execution_service.get_run_by_job_id(
                 job_id, group_ids=[self.group_id]
             )
-        experiment_id = ""
-        if auth:
-            saved_name = getattr(execution, "mlflow_experiment_name", None)
-            exp_name = (
-                saved_name
-                if isinstance(saved_name, str) and saved_name
-                else await self.configured_crew_traces_experiment()
-            )
+        experiment_id = await self._trace_experiment_id(auth, execution)
+        return trace_deeplink(
+            workspace_url, workspace_id, experiment_id, run_trace_id(execution)
+        )
 
-            def _get_experiment_id(auth_context: Any, experiment_name: str) -> str:
-                import mlflow
+    async def _trace_experiment_id(
+        self, auth: Optional[AuthContext], execution: object
+    ) -> str:
+        """The id of the experiment the run's traces landed in, or "".
 
-                from src.services.mlflow.sp_auth import single_auth_env
-
-                try:
-                    # Scoped single-method auth (sp_auth; no env writes) so
-                    # MLflow's SDK client doesn't hit "oauth and pat".
-                    with single_auth_env(
-                        host=auth_context.workspace_url, token=auth_context.token
-                    ):
-                        mlflow.set_tracking_uri("databricks")
-                        exp = mlflow.get_experiment_by_name(experiment_name)
-                        return str(getattr(exp, "experiment_id", "")) if exp else ""
-                except Exception as e:
-                    logger.warning(f"[MLflowService] Failed to get experiment ID: {e}")
-                    return ""
-
-            experiment_id = await asyncio.to_thread(_get_experiment_id, auth, exp_name)
-        else:
+        The name comes from the run, else the single authority that applies the
+        -uc suffix on Databricks, so the link opens the experiment traces were
+        written to (not a hardcoded /Shared/kasal-crew-execution-traces).
+        """
+        if not auth:
             logger.warning(
                 "[MLflowService] No auth available, cannot resolve experiment ID"
             )
-
-        trace_id = getattr(execution, "mlflow_trace_id", None)
-        trace_id = (
-            str(trace_id) if isinstance(trace_id, (str, int)) and trace_id else None
+            return ""
+        saved_name = getattr(execution, "mlflow_experiment_name", None)
+        exp_name = (
+            saved_name
+            if isinstance(saved_name, str) and saved_name
+            else await self.configured_crew_traces_experiment()
         )
-
-        # Build URL
-        if not workspace_url:
-            return {
-                "url": None,
-                "experiment_id": experiment_id,
-                "trace_id": trace_id,
-                "workspace_url": None,
-                "workspace_id": workspace_id,
-                "message": "Workspace URL not configured; please configure Databricks credentials",
-            }
-
-        base = (
-            f"{workspace_url}/ml/experiments/{experiment_id}/traces"
-            if experiment_id
-            else f"{workspace_url}/ml/experiments"
-        )
-        params = {}
-        if workspace_id:
-            params["o"] = workspace_id
-        if trace_id:
-            params["selectedEvaluationId"] = trace_id
-        url = base + ("?" + urlencode(params) if params else "")
-
-        return {
-            "url": url,
-            "experiment_id": experiment_id,
-            "trace_id": trace_id,
-            "workspace_url": workspace_url,
-            "workspace_id": workspace_id,
-        }
+        return await asyncio.to_thread(_experiment_id_by_name, auth, exp_name)
 
     async def _resolve_judge_model(
         self, configured_judge_model: Optional[str] = None
@@ -906,92 +840,18 @@ class MLflowService:
         if not exec_obj:
             raise RuntimeError(f"No execution found for job_id={job_id}")
 
-        # Build inputs/predictions from execution record (fallback if traces are unavailable)
-        from json import dumps
-
-        inputs_obj: Dict[str, Any] = exec_obj.inputs or {}
-        # Prefer a single text field for inputs to enable relevance-style scorers
-        candidate_input_keys = [
-            "question",
-            "query",
-            "prompt",
-            "input",
-            "task",
-        ]
-        inputs_text = None
-        for k in candidate_input_keys:
-            val = inputs_obj.get(k) if isinstance(inputs_obj, dict) else None
-            if isinstance(val, str) and val.strip():
-                inputs_text = val.strip()
-                break
-        if inputs_text is None:
-            # Last resort: compact JSON dump
-            try:
-                inputs_text = dumps(inputs_obj, ensure_ascii=False)[:4000]
-            except Exception:
-                inputs_text = str(inputs_obj)[:4000]
-
-        prediction_text = None
-        try:
-            res = exec_obj.result
-            if isinstance(res, dict):
-                for key in ("content", "output", "result", "final_answer"):
-                    if key in res and isinstance(res[key], str) and res[key].strip():
-                        prediction_text = res[key]
-                        break
-                if prediction_text is None:
-                    prediction_text = dumps(res, ensure_ascii=False)[:4000]
-            elif isinstance(res, str):
-                prediction_text = res
-        except Exception:
-            prediction_text = None
-
-        import asyncio
-
-        # Run blocking MLflow 3.x evaluation code in a thread to keep API async/non-blocking
-        # Resolve judge model using the model configuration system
-        configured_judge = await self.configured_judge_model()
-        judge_model_route = await self._resolve_judge_model(configured_judge)
         from src.services.mlflow.evaluation_judges import (
             current_judge_route,
             resolve_judge_model,
         )
 
+        # Resolve judge model using the model configuration system
+        configured_judge = await self.configured_judge_model()
+        judge_model_route = await self._resolve_judge_model(configured_judge)
         judge_model = await resolve_judge_model(
             configured_judge, self.model_config_service
         )
-        judge_model_defaulted = judge_model_route.endswith(
-            "databricks-claude-sonnet-4-5"
-        )
-
-        # Get auth context for evaluation (will be passed to thread)
-        # IMPORTANT: Use PAT/SPN auth for MLflow evaluation (skip OBO) to avoid scope issues
-        # This matches the authentication strategy used in crew execution subprocess
-        auth_context = None
-        if judge_model_route.startswith("databricks/"):
-            from src.utils.databricks_auth import get_auth_context
-            from src.utils.user_context import UserContext
-
-            # CRITICAL: Set UserContext with group_id before calling get_auth_context()
-            # UserContext is thread-local (contextvars), so we must set it explicitly
-            # This ensures get_auth_context() can find the PAT token for this group
-            if self.group_id:
-                group_ctx = GroupContext(
-                    group_ids=[self.group_id],
-                    group_email=None,  # Not available in this context
-                    access_token=None,  # Not needed for PAT lookup
-                )
-                UserContext.set_group_context(group_ctx)
-                logger.info(
-                    f"[MLflowService] Set UserContext with group_id={self.group_id} for PAT lookup"
-                )
-
-            # Pass user_token=None to skip OBO and use PAT/SPN directly
-            auth_context = await get_auth_context(user_token=None)
-            if not auth_context:
-                raise RuntimeError(
-                    "Failed to configure authentication for MLflow evaluation"
-                )
+        auth_context = await self._evaluation_auth(judge_model_route)
 
         # Create evaluation runner with extracted parameters
         from src.services.mlflow.evaluation_runner import MLflowEvaluationRunner
@@ -999,10 +859,13 @@ class MLflowService:
         runner = MLflowEvaluationRunner(
             exec_obj=exec_obj,
             job_id=job_id,
-            inputs_text=inputs_text,
-            prediction_text=prediction_text,
+            # From the execution record: the fallback when traces are unavailable.
+            inputs_text=evaluation_input_text(exec_obj.inputs or {}),
+            prediction_text=evaluation_prediction_text(exec_obj.result),
             judge_model_route=judge_model_route,
-            judge_model_defaulted=judge_model_defaulted,
+            judge_model_defaulted=judge_model_route.endswith(
+                "databricks-claude-sonnet-4-5"
+            ),
             # Evaluate against the SAME experiment tracing/GEPA use — the
             # configured name (Configuration.tsx), not a hardcoded default.
             experiment_name=await self.configured_crew_traces_experiment(),
@@ -1013,48 +876,120 @@ class MLflowService:
 
         # Create evaluation run in background thread
         info = await asyncio.to_thread(runner.create_run, auth_context)
-        try:
-            if isinstance(info, dict):
-                logger.info(
-                    f"[MLflowService] MLflow evaluation run created for job_id={job_id}: "
-                    f"experiment_id={info.get('experiment_id')}, run_id={info.get('run_id')}"
-                )
-                run_id_bg = info.get("run_id")
-                if run_id_bg:
-                    # Fire-and-forget background evaluation metrics logging
-                    logger.info(
-                        f"[MLflowService] Scheduling background evaluation completion for run_id={run_id_bg}"
-                    )
-                    asyncio.create_task(
-                        asyncio.to_thread(
-                            runner.complete_evaluation, run_id_bg, auth_context
-                        )
-                    )
-        except Exception as exc:
-            logger.warning("[MLflowService] Evaluation not scheduled: %s", exc)
+        _schedule_evaluation_completion(runner, info, auth_context, job_id)
+        await self._store_evaluation_run_id(job_id, info)
+        return info
 
-        # Persist evaluation run ID in dedicated database field
+    async def _evaluation_auth(self, judge_model_route: str) -> Optional[AuthContext]:
+        """The auth a Databricks-served judge is called with; None for others.
+
+        PAT/SPN, never OBO, to avoid scope issues (as the crew subprocess does).
+        """
+        if not judge_model_route.startswith("databricks/"):
+            return None
+        from src.utils.databricks_auth import get_auth_context
+        from src.utils.user_context import UserContext
+
+        # UserContext is a contextvar: set the group explicitly so
+        # get_auth_context() finds this group's credential.
+        if self.group_id:
+            UserContext.set_group_context(
+                GroupContext(
+                    group_ids=[self.group_id], group_email=None, access_token=None
+                )
+            )
+            logger.info(
+                "[MLflowService] Set UserContext with group_id=%s for PAT lookup",
+                self.group_id,
+            )
+        auth_context = await get_auth_context(user_token=None)
+        if not auth_context:
+            raise RuntimeError(
+                "Failed to configure authentication for MLflow evaluation"
+            )
+        return auth_context
+
+    async def _store_evaluation_run_id(self, job_id: str, info: Dict[str, Any]) -> None:
+        """Record the evaluation run on the execution, so the UI can link to it."""
         try:
             from src.services.execution.status import ExecutionStatusService
 
             evaluation_run_id = info.get("run_id")
-            if evaluation_run_id:
-                success = await ExecutionStatusService.update_mlflow_evaluation_run_id(
-                    session=self.session,
-                    job_id=job_id,
-                    evaluation_run_id=evaluation_run_id,
-                )
-                if success:
-                    logger.info(
-                        f"[MLflowService] Successfully stored evaluation run ID {evaluation_run_id} for job_id={job_id}"
-                    )
-                else:
-                    logger.warning(
-                        f"[MLflowService] Failed to store evaluation run ID for job_id={job_id}"
-                    )
+            if not evaluation_run_id:
+                return
+            stored = await ExecutionStatusService.update_mlflow_evaluation_run_id(
+                session=self.session,
+                job_id=job_id,
+                evaluation_run_id=evaluation_run_id,
+            )
         except Exception as e:
             logger.warning(
-                f"[MLflowService] Failed to persist evaluation_run_id for job_id={job_id}: {e}"
+                "[MLflowService] Failed to persist evaluation_run_id for job_id=%s: %s",
+                job_id,
+                e,
+            )
+            return
+        if stored:
+            logger.info(
+                "[MLflowService] Stored evaluation run ID %s for job_id=%s",
+                evaluation_run_id,
+                job_id,
+            )
+        else:
+            logger.warning(
+                "[MLflowService] Failed to store evaluation run ID for job_id=%s",
+                job_id,
             )
 
-        return info
+
+#: Evaluations completing in the background. The loop keeps only a weak
+#: reference to a task, so an unreferenced one can be collected mid-run.
+_PENDING_EVALUATIONS: "set[asyncio.Task[None]]" = set()
+
+
+def _experiment_id_by_name(auth_context: AuthContext, experiment_name: str) -> str:
+    """The id of a Databricks MLflow experiment, or "" (blocking; run in a thread)."""
+    import mlflow
+
+    from src.services.mlflow.sp_auth import single_auth_env
+
+    try:
+        # Scoped single-method auth (sp_auth; no env writes) so MLflow's SDK
+        # client doesn't hit "oauth and pat".
+        with single_auth_env(host=auth_context.workspace_url, token=auth_context.token):
+            mlflow.set_tracking_uri("databricks")
+            exp = mlflow.get_experiment_by_name(experiment_name)
+            return str(getattr(exp, "experiment_id", "")) if exp else ""
+    except Exception as e:
+        logger.warning("[MLflowService] Failed to get experiment ID: %s", e)
+        return ""
+
+
+def _schedule_evaluation_completion(
+    runner: "MLflowEvaluationRunner",
+    info: Dict[str, Any],
+    auth_context: Optional[AuthContext],
+    job_id: str,
+) -> None:
+    """Log the evaluation's metrics in the background once its run exists."""
+    if not isinstance(info, dict):
+        return
+    logger.info(
+        "[MLflowService] MLflow evaluation run created for job_id=%s: "
+        "experiment_id=%s, run_id=%s",
+        job_id,
+        info.get("experiment_id"),
+        info.get("run_id"),
+    )
+    run_id = info.get("run_id")
+    if not run_id:
+        return
+    try:
+        task = asyncio.create_task(
+            asyncio.to_thread(runner.complete_evaluation, run_id, auth_context)
+        )
+    except RuntimeError as exc:  # no running loop
+        logger.warning("[MLflowService] Evaluation not scheduled: %s", exc)
+        return
+    _PENDING_EVALUATIONS.add(task)
+    task.add_done_callback(_PENDING_EVALUATIONS.discard)

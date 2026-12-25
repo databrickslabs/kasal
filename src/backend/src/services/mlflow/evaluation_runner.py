@@ -6,39 +6,32 @@ Extracted from MLflowService.trigger_evaluation() to reduce file complexity.
 
 This module contains:
 - MLflowEvaluationRunner: Main class for managing evaluation runs
-- Helper functions for dataset building, trace discovery, and scorer configuration
+- The record shaping lives in ``evaluation_records`` (pure helpers)
 """
 
 import contextlib
 import os
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from src.core.logger import LoggerManager
+from src.services.mlflow.evaluation_records import (
+    enriched_record,
+    has_request_json,
+    records_from_frame,
+    trace_row_record,
+)
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from src.services.prompt_optimization.builtin_judges.bridge import JudgeRoute
 
 logger = LoggerManager.get_instance().system
 
 
-def _find_text(d: dict, keys: List[str]) -> Optional[str]:
-    """The first non-blank string among ``keys`` of ``d``."""
-    for k in keys:
-        v = d.get(k)
-        if isinstance(v, str) and v.strip():
-            return v
-    return None
-
-
-def _find_list_or_str(d: dict, keys: List[str]) -> Optional[List[str]]:
-    """The first non-empty list (stringified) or non-blank string among ``keys``."""
-    for k in keys:
-        v = d.get(k)
-        if isinstance(v, list) and v:
-            return [str(x) for x in v]
-        if isinstance(v, str) and v.strip():
-            return [v]
-    return None
+def _metric_name(col: object) -> str:
+    """A metric key from a judge column name (slashes and spaces become underscores)."""
+    return str(col).replace("/", "_").replace(" ", "_").lower()
 
 
 class MLflowEvaluationRunner:
@@ -254,8 +247,6 @@ class MLflowEvaluationRunner:
         self, df: Any
     ) -> tuple[List[str], List[Dict[str, Any]]]:
         """Extract evaluation records from trace dataframe."""
-        import json as _json
-
         related_trace_ids: List[str] = []
         records: List[Dict[str, Any]] = []
 
@@ -279,57 +270,11 @@ class MLflowEvaluationRunner:
         # Build records from trace rows
         try:
             for _, r in df_sel.head(self.max_rows).iterrows():
-                attrs = (
-                    r.get("attributes", {})
-                    if isinstance(r.get("attributes", {}), dict)
-                    else {}
-                )
-
-                def _pick(keys: List[str]) -> Any:
-                    for kk in keys:
-                        v = attrs.get(kk) if isinstance(attrs, dict) else None
-                        if (v is None) and (kk in r):
-                            v = r[kk]
-                        if isinstance(v, (dict, list)):
-                            try:
-                                v = _json.dumps(v, ensure_ascii=False)
-                            except Exception:
-                                v = str(v)
-                        if isinstance(v, str) and v.strip():
-                            return v.strip()
-                    return None
-
-                msg = _pick(
-                    [
-                        "prompt",
-                        "question",
-                        "query",
-                        "input",
-                        "messages",
-                        "user_input",
-                        "task",
-                        "request",
-                    ]
-                )
-                pred = _pick(
-                    ["output", "response", "content", "answer", "final_answer", "text"]
-                )
-                ctx = _pick(
-                    ["contexts", "context", "retrieved_contexts", "docs", "documents"]
-                )
-                ref = _pick(["reference", "ground_truth", "expected_answer", "label"])
-
-                if msg is None and pred is None:
-                    continue
-
-                rec = {"messages": msg or "", "predictions": pred or ""}
-                if isinstance(ctx, str) and ctx.strip():
-                    rec["contexts"] = ctx
-                if isinstance(ref, str) and ref.strip():
-                    rec["references"] = ref
-                records.append(rec)
+                rec = trace_row_record(r)
+                if rec is not None:
+                    records.append(rec)
         except Exception as e:
-            logger.warning(f"[MLflowEvaluationRunner] Failed to extract records: {e}")
+            logger.warning("[MLflowEvaluationRunner] Failed to extract records: %s", e)
 
         return related_trace_ids, records
 
@@ -545,307 +490,17 @@ class MLflowEvaluationRunner:
                 ]
 
             eval_df = pd.DataFrame.from_records(records)
-
-            # Detect whether the constructed records include contexts/references
-            has_ctx_col = False
-            has_ref_col = False
-            try:
-                if "contexts" in eval_df.columns:
-                    try:
-                        has_ctx_col = bool(
-                            eval_df["contexts"]
-                            .astype(str)
-                            .str.strip()
-                            .astype(bool)
-                            .any()
-                        )
-                    except Exception:
-                        has_ctx_col = any(
-                            isinstance(v, str) and v.strip()
-                            for v in eval_df["contexts"].tolist()
-                        )
-                if "references" in eval_df.columns:
-                    try:
-                        has_ref_col = bool(
-                            eval_df["references"]
-                            .astype(str)
-                            .str.strip()
-                            .astype(bool)
-                            .any()
-                        )
-                    except Exception:
-                        has_ref_col = any(
-                            isinstance(v, str) and v.strip()
-                            for v in eval_df["references"].tolist()
-                        )
-            except Exception as exc:
-                logger.debug("Could not infer reference column: %s", exc)
+            has_ctx_col, has_ref_col = self._detect_extra_columns(eval_df)
 
             # Build scorers/metrics and run evaluate within the existing run
             try:
-                import mlflow as _ml
-
-                metrics_ns = getattr(_ml, "metrics", None)
-                (getattr(metrics_ns, "genai", None) if metrics_ns else None)
-
-                # Prepare evaluation data for mlflow.genai.evaluate
-                eval_data = []
-                try:
-                    # Try to fetch trace objects if we have trace IDs
-                    trace_objects = []
-                    if related_trace_ids:
-                        logger.info(
-                            f"[MLflowEvaluationRunner] Fetching trace objects for evaluation: {related_trace_ids}"
-                        )
-                        for trace_id in related_trace_ids:
-                            try:
-                                trace_obj = mlflow.get_trace(trace_id)
-                                if trace_obj:
-                                    trace_objects.append(trace_obj)
-                                    logger.debug(
-                                        f"[MLflowEvaluationRunner] Successfully fetched trace: {trace_id}"
-                                    )
-                            except Exception as e:
-                                logger.warning(
-                                    f"[MLflowEvaluationRunner] Failed to fetch trace {trace_id}: {e}"
-                                )
-
-                        # Attempt to extract contexts/query directly from trace request/response JSON
-                        try:
-                            import json as _json
-
-                            enriched_records = []
-                            for t in trace_objects:
-                                data = getattr(t, "data", None)
-                                req = (
-                                    getattr(data, "request", None)
-                                    if data is not None
-                                    else None
-                                )
-                                resp = (
-                                    getattr(data, "response", None)
-                                    if data is not None
-                                    else None
-                                )
-                                if isinstance(req, str) and req.strip():
-                                    try:
-                                        req_obj = _json.loads(req)
-                                    except Exception:
-                                        req_obj = {}
-                                else:
-                                    req_obj = {}
-                                if isinstance(resp, str) and resp.strip():
-                                    try:
-                                        resp_obj = _json.loads(resp)
-                                    except Exception:
-                                        resp_obj = {}
-                                else:
-                                    resp_obj = {}
-
-                                # Heuristics to extract query and contexts from request JSON
-                                inputs_obj = (
-                                    req_obj.get("inputs", {})
-                                    if isinstance(req_obj.get("inputs", {}), dict)
-                                    else {}
-                                )
-                                params_obj = (
-                                    req_obj.get("parameters", {})
-                                    if isinstance(req_obj.get("parameters", {}), dict)
-                                    else {}
-                                )
-                                top_ctx = (
-                                    _find_list_or_str(
-                                        req_obj,
-                                        [
-                                            "contexts",
-                                            "context",
-                                            "retrieved_contexts",
-                                            "docs",
-                                            "documents",
-                                        ],
-                                    )
-                                    or []
-                                )
-                                in_ctx = (
-                                    _find_list_or_str(
-                                        inputs_obj,
-                                        [
-                                            "contexts",
-                                            "context",
-                                            "retrieved_contexts",
-                                            "docs",
-                                            "documents",
-                                        ],
-                                    )
-                                    or []
-                                )
-                                p_ctx = (
-                                    _find_list_or_str(
-                                        params_obj,
-                                        [
-                                            "contexts",
-                                            "context",
-                                            "retrieved_contexts",
-                                            "docs",
-                                            "documents",
-                                        ],
-                                    )
-                                    or []
-                                )
-                                all_ctx = [
-                                    c
-                                    for c in (top_ctx + in_ctx + p_ctx)
-                                    if isinstance(c, str) and c.strip()
-                                ]
-
-                                # query
-                                query = (
-                                    _find_text(
-                                        inputs_obj,
-                                        [
-                                            "query",
-                                            "question",
-                                            "prompt",
-                                            "messages",
-                                            "input",
-                                            "user_input",
-                                            "task",
-                                        ],
-                                    )
-                                    or _find_text(
-                                        req_obj,
-                                        [
-                                            "query",
-                                            "question",
-                                            "prompt",
-                                            "messages",
-                                            "input",
-                                            "user_input",
-                                            "task",
-                                        ],
-                                    )
-                                    or _find_text(
-                                        params_obj, ["query", "question", "prompt"]
-                                    )
-                                    or ""
-                                )
-                                # response
-                                response = (
-                                    _find_text(
-                                        resp_obj,
-                                        [
-                                            "response",
-                                            "output",
-                                            "answer",
-                                            "final_answer",
-                                            "content",
-                                            "text",
-                                        ],
-                                    )
-                                    or ""
-                                )
-
-                                if query or response or all_ctx:
-                                    rec: Dict[str, Any] = {
-                                        "inputs": {"query": query},
-                                        "outputs": {"response": response},
-                                    }
-                                    if all_ctx:
-                                        rec["contexts"] = all_ctx
-                                    enriched_records.append(rec)
-
-                            if enriched_records:
-                                eval_data = enriched_records
-                                has_ctx_col = True
-                                logger.info(
-                                    f"[MLflowEvaluationRunner] Built {len(enriched_records)} enriched records from trace JSON"
-                                )
-                        except Exception as exc:
-                            logger.debug("Could not enrich trace JSON: %s", exc)
-
-                    # If we have trace objects, validate they contain request/response JSON strings
-                    if trace_objects and not eval_data:
-                        valid_traces = []
-                        try:
-                            for t in trace_objects:
-                                data = getattr(t, "data", None)
-                                req = (
-                                    getattr(data, "request", None)
-                                    if data is not None
-                                    else None
-                                )
-                                if isinstance(req, str) and req.strip():
-                                    valid_traces.append(t)
-                                else:
-                                    logger.debug(
-                                        "[MLflowEvaluationRunner] Skipping trace without request JSON"
-                                    )
-                        except Exception as exc:
-                            logger.debug("Could not validate trace: %s", exc)
-
-                        # Prefer record-based evaluation when enriched with contexts/references
-                        prefer_records = bool(has_ctx_col or has_ref_col)
-                        if valid_traces and not prefer_records:
-                            logger.info(
-                                f"[MLflowEvaluationRunner] Using trace-based evaluation with {len(valid_traces)} traces"
-                            )
-                            for trace_obj in valid_traces:
-                                eval_data.append({"trace": trace_obj})
-                        else:
-                            logger.info(
-                                "[MLflowEvaluationRunner] Using inputs/outputs/expectations format"
-                            )
-                            for _, r in eval_df.iterrows():
-                                inp = {}
-                                msg_val = r.get("messages", "")
-                                if msg_val:
-                                    inp["query"] = msg_val
-                                ctx_val = (
-                                    r.get("contexts")
-                                    if "contexts" in eval_df.columns
-                                    else None
-                                )
-                                out = {"response": r.get("predictions", "")}
-                                rec = {"inputs": inp, "outputs": out}
-                                if isinstance(ctx_val, str) and ctx_val.strip():
-                                    rec["contexts"] = [ctx_val]
-                                ref_val = (
-                                    r.get("references")
-                                    if "references" in eval_df.columns
-                                    else None
-                                )
-                                if isinstance(ref_val, str) and ref_val.strip():
-                                    rec["expectations"] = {
-                                        "expected_response": ref_val,
-                                        "expected_facts": [ref_val],
-                                    }
-                                eval_data.append(rec)
-
-                    if not eval_data:
-                        # Absolute fallback
-                        eval_data = [
-                            {
-                                "inputs": {"query": self.inputs_text or ""},
-                                "outputs": {"response": self.prediction_text or ""},
-                            }
-                        ]
-                except Exception as e:
-                    logger.warning(
-                        f"[MLflowEvaluationRunner] Error preparing evaluation data: {e}"
-                    )
-                    eval_data = [
-                        {
-                            "inputs": {"query": self.inputs_text or ""},
-                            "outputs": {"response": self.prediction_text or ""},
-                        }
-                    ]
+                eval_data, has_ctx_col = self._prepare_eval_data(
+                    related_trace_ids, eval_df, has_ctx_col, has_ref_col
+                )
 
                 # Built-in judges from the shared catalog (the one Optimize
                 # uses), called through LLMManager via the judge bridge.
-                from src.services.mlflow.evaluation_judges import (
-                    judge_scorers,
-                    judging,
-                )
+                from src.services.mlflow.evaluation_judges import judge_scorers
 
                 scorers = judge_scorers(
                     self.judge_model,
@@ -854,151 +509,292 @@ class MLflowEvaluationRunner:
                     has_context=has_ctx_col,
                 )
 
-                # Ensure we attach to the same run/environment safely
-                try:
-                    from mlflow.tracking import MlflowClient
-
-                    client = MlflowClient()
-                    _run = client.get_run(run_id)
-                    _exp = client.get_experiment(_run.info.experiment_id)
-                    if _exp and getattr(_exp, "name", None):
-                        try:
-                            mlflow.set_experiment(_exp.name)
-                        except Exception as exc:
-                            logger.debug("Could not set MLflow experiment: %s", exc)
-                except Exception as exc:
-                    logger.debug("Could not look up source run experiment: %s", exc)
-
-                try:
-                    ar = mlflow.active_run()
-                    if ar and cast(Any, getattr(ar, "info", object())).run_id != run_id:
-                        mlflow.end_run()
-                except Exception as exc:
-                    logger.debug("Could not end stale active run: %s", exc)
-
-                with contextlib.suppress(Exception):
-                    os.environ["MLFLOW_RUN_ID"] = run_id
+                self._attach_to_run(run_id)
 
                 with mlflow.start_run(run_id=run_id):
-                    # Use MLflow 3.x GenAI evaluation API
-                    try:
-                        import mlflow.genai
-
-                        logger.info(
-                            f"[MLflowEvaluationRunner] Running mlflow.genai.evaluate for job_id={self.job_id}"
-                        )
-
-                        eval_kwargs: Dict[str, Any] = {
-                            "data": eval_data,
-                            "scorers": scorers if scorers else [],
-                        }
-
-                        # Pre-evaluation debug
-                        try:
-                            list(eval_data[0].keys()) if eval_data else []
-                            from_types = (
-                                "trace"
-                                if (eval_data and "trace" in eval_data[0])
-                                else "records"
-                            )
-                            logger.info(
-                                f"[MLflowEvaluationRunner] Eval mode={from_types}, rows={len(eval_data)}"
-                            )
-                        except Exception as exc:
-                            logger.debug("Could not log eval mode summary: %s", exc)
-
-                        with judging(self.judge_route):
-                            eval_result = mlflow.genai.evaluate(**eval_kwargs)
-                        logger.info(
-                            "[MLflowEvaluationRunner] mlflow.genai.evaluate completed successfully"
-                        )
-
-                    except Exception as e:
-                        logger.error(
-                            f"[MLflowEvaluationRunner] mlflow.genai.evaluate failed: {e}"
-                        )
-                        raise
-
-                    # Persist aggregated judge metrics
-                    try:
-                        # Log scorer info
-                        try:
-
-                            mlflow.log_params(
-                                {
-                                    "genai_scorers": ",".join(
-                                        [type(s).__name__ for s in (scorers or [])]
-                                    )
-                                    or "",
-                                    "genai_judge_model": str(self.judge_model or ""),
-                                }
-                            )
-                        except Exception as exc:
-                            logger.debug("Could not log eval run params: %s", exc)
-
-                        # Log result table and compute means
-                        if eval_result is not None:
-                            tbl = None
-                            if hasattr(eval_result, "tables"):
-                                tbl = eval_result.tables.get("eval_results_table")
-                            if tbl is not None:
-                                import io
-
-                                import pandas as _pd
-
-                                csv_buf = io.StringIO()
-                                tbl.to_csv(csv_buf, index=False)
-                                mlflow.log_text(
-                                    csv_buf.getvalue(), artifact_file="eval_results.csv"
-                                )
-
-                                # Compute means for judge metric columns
-                                try:
-                                    df = (
-                                        tbl
-                                        if isinstance(tbl, _pd.DataFrame)
-                                        else _pd.DataFrame(tbl)
-                                    )
-                                    numeric_cols = [
-                                        c
-                                        for c in df.columns
-                                        if _pd.api.types.is_numeric_dtype(df[c])
-                                    ]
-                                    agg_logged = {}
-                                    for col in numeric_cols:
-                                        try:
-                                            mean_val = float(df[col].mean())
-                                            metric_name = (
-                                                str(col)
-                                                .replace("/", "_")
-                                                .replace(" ", "_")
-                                                .lower()
-                                            )
-                                            mlflow.log_metric(
-                                                f"{metric_name}_mean", mean_val
-                                            )
-                                            agg_logged[f"{metric_name}_mean"] = mean_val
-                                        except Exception as exc:
-                                            logger.debug("Skip metric %s: %s", col, exc)
-                                            continue
-                                    try:
-                                        if agg_logged:
-                                            logger.info(
-                                                f"[MLflowEvaluationRunner] Judge metrics (means): {agg_logged}"
-                                            )
-                                    except Exception as exc:
-                                        logger.debug("Judge summary failed: %s", exc)
-                                except Exception as _agg_e:
-                                    logger.warning(
-                                        f"[MLflowEvaluationRunner] Failed to aggregate metrics: {_agg_e}"
-                                    )
-                    except Exception as exc:
-                        logger.debug("Could not finish metric aggregation: %s", exc)
+                    eval_result = self._run_genai_evaluate(eval_data, scorers)
+                    self._log_evaluation_results(eval_result, scorers)
 
             except Exception as e:
                 logger.warning(
-                    f"[MLflowEvaluationRunner] Failed to complete evaluation: {e}"
+                    "[MLflowEvaluationRunner] Failed to complete evaluation: %s", e
                 )
 
         finally:
             self._restore_environment_vars(old_env, auth_ctx)
+
+    @staticmethod
+    def _column_has_content(eval_df: "pd.DataFrame", column: str) -> bool:
+        """Whether any row of ``column`` holds non-blank text."""
+        try:
+            return bool(eval_df[column].astype(str).str.strip().astype(bool).any())
+        except Exception:
+            return any(
+                isinstance(v, str) and v.strip() for v in eval_df[column].tolist()
+            )
+
+    def _detect_extra_columns(self, eval_df: "pd.DataFrame") -> Tuple[bool, bool]:
+        """Whether the dataset carries non-blank contexts and references."""
+        has_ctx_col = False
+        has_ref_col = False
+        try:
+            if "contexts" in eval_df.columns:
+                has_ctx_col = self._column_has_content(eval_df, "contexts")
+            if "references" in eval_df.columns:
+                has_ref_col = self._column_has_content(eval_df, "references")
+        except Exception as exc:
+            logger.debug("Could not infer reference column: %s", exc)
+        return has_ctx_col, has_ref_col
+
+    def _fallback_record(self) -> Dict[str, Any]:
+        """The single record built from the inputs and prediction text."""
+        return {
+            "inputs": {"query": self.inputs_text or ""},
+            "outputs": {"response": self.prediction_text or ""},
+        }
+
+    def _prepare_eval_data(
+        self,
+        related_trace_ids: List[str],
+        eval_df: "pd.DataFrame",
+        has_ctx_col: bool,
+        has_ref_col: bool,
+    ) -> Tuple[List[Dict[str, object]], bool]:
+        """The scorer's input rows, and whether they carry contexts.
+
+        Prefers the traces' request/response JSON (enriched records), then the
+        traces themselves, then the dataframe rows, and finally the single
+        inputs/prediction record.
+        """
+        try:
+            trace_objects = self._fetch_traces(related_trace_ids)
+            eval_data: List[Dict[str, object]] = self._enriched_records(trace_objects)
+            if eval_data:
+                has_ctx_col = True
+                logger.info(
+                    "[MLflowEvaluationRunner] Built %d enriched records from trace JSON",
+                    len(eval_data),
+                )
+            if trace_objects and not eval_data:
+                eval_data = self._trace_or_row_records(
+                    trace_objects, eval_df, has_ctx_col or has_ref_col
+                )
+            if not eval_data:
+                eval_data = [self._fallback_record()]
+        except Exception as e:
+            logger.warning(
+                "[MLflowEvaluationRunner] Error preparing evaluation data: %s", e
+            )
+            eval_data = [self._fallback_record()]
+        return eval_data, has_ctx_col
+
+    @staticmethod
+    def _fetch_traces(trace_ids: List[str]) -> List[object]:
+        """The trace objects for ``trace_ids`` that MLflow can return."""
+        import mlflow
+
+        trace_objects: List[object] = []
+        if trace_ids:
+            logger.info(
+                "[MLflowEvaluationRunner] Fetching trace objects for evaluation: %s",
+                trace_ids,
+            )
+        for trace_id in trace_ids:
+            try:
+                trace_obj = mlflow.get_trace(trace_id)
+                if trace_obj:
+                    trace_objects.append(trace_obj)
+                    logger.debug(
+                        "[MLflowEvaluationRunner] Successfully fetched trace: %s",
+                        trace_id,
+                    )
+            except Exception as e:
+                logger.warning(
+                    "[MLflowEvaluationRunner] Failed to fetch trace %s: %s", trace_id, e
+                )
+        return trace_objects
+
+    @staticmethod
+    def _enriched_records(trace_objects: Sequence[object]) -> List[Dict[str, object]]:
+        """Records read from the traces' request/response JSON. Empty when any
+        trace's JSON is not an object: the enrichment is dropped as a whole."""
+        records: List[Dict[str, object]] = []
+        try:
+            for t in trace_objects:
+                rec = enriched_record(t)
+                if rec is not None:
+                    records.append(rec)
+        except AttributeError as exc:
+            logger.debug("Could not enrich trace JSON: %s", exc)
+            return []
+        return records
+
+    @staticmethod
+    def _valid_request_traces(trace_objects: Sequence[object]) -> List[object]:
+        """The traces that carry request JSON (the others cannot be scored)."""
+        valid_traces: List[object] = []
+        try:
+            for t in trace_objects:
+                if has_request_json(t):
+                    valid_traces.append(t)
+                else:
+                    logger.debug(
+                        "[MLflowEvaluationRunner] Skipping trace without request JSON"
+                    )
+        except Exception as exc:
+            logger.debug("Could not validate trace: %s", exc)
+        return valid_traces
+
+    def _trace_or_row_records(
+        self,
+        trace_objects: Sequence[object],
+        eval_df: "pd.DataFrame",
+        prefer_records: bool,
+    ) -> List[Dict[str, object]]:
+        """Trace-based rows, unless record-based evaluation is preferred (the
+        dataset carries contexts or references) or no trace is scorable."""
+        valid_traces = self._valid_request_traces(trace_objects)
+        if valid_traces and not prefer_records:
+            logger.info(
+                "[MLflowEvaluationRunner] Using trace-based evaluation with %d traces",
+                len(valid_traces),
+            )
+            return [{"trace": t} for t in valid_traces]
+        logger.info("[MLflowEvaluationRunner] Using inputs/outputs/expectations format")
+        return records_from_frame(eval_df)
+
+    def _run_genai_evaluate(
+        self, eval_data: Sequence[Dict[str, object]], scorers: list
+    ) -> object:
+        """Run ``mlflow.genai.evaluate`` on the rows with the judge route in force."""
+        from src.services.mlflow.evaluation_judges import judging
+
+        try:
+            import mlflow.genai
+
+            logger.info(
+                "[MLflowEvaluationRunner] Running mlflow.genai.evaluate for job_id=%s",
+                self.job_id,
+            )
+
+            from_types = (
+                "trace" if (eval_data and "trace" in eval_data[0]) else "records"
+            )
+            logger.info(
+                "[MLflowEvaluationRunner] Eval mode=%s, rows=%d",
+                from_types,
+                len(eval_data),
+            )
+
+            with judging(self.judge_route):
+                eval_result = mlflow.genai.evaluate(
+                    data=eval_data, scorers=scorers if scorers else []
+                )
+            logger.info(
+                "[MLflowEvaluationRunner] mlflow.genai.evaluate completed successfully"
+            )
+
+        except Exception as e:
+            logger.error("[MLflowEvaluationRunner] mlflow.genai.evaluate failed: %s", e)
+            raise
+        return eval_result
+
+    @staticmethod
+    def _attach_to_run(run_id: str) -> None:
+        """Make ``run_id`` the active run, in its own experiment."""
+        import mlflow
+
+        # Ensure we attach to the same run/environment safely
+        try:
+            from mlflow.tracking import MlflowClient
+
+            client = MlflowClient()
+            _run = client.get_run(run_id)
+            _exp = client.get_experiment(_run.info.experiment_id)
+            if _exp and getattr(_exp, "name", None):
+                try:
+                    mlflow.set_experiment(_exp.name)
+                except Exception as exc:
+                    logger.debug("Could not set MLflow experiment: %s", exc)
+        except Exception as exc:
+            logger.debug("Could not look up source run experiment: %s", exc)
+
+        try:
+            ar = mlflow.active_run()
+            if ar and cast(Any, getattr(ar, "info", object())).run_id != run_id:
+                mlflow.end_run()
+        except Exception as exc:
+            logger.debug("Could not end stale active run: %s", exc)
+
+        with contextlib.suppress(Exception):
+            os.environ["MLFLOW_RUN_ID"] = run_id
+
+    def _log_evaluation_results(self, eval_result: object, scorers: list) -> None:
+        """Log the scorer parameters, the result table and the judge means."""
+        try:
+            self._log_judge_params(scorers)
+            if eval_result is not None:
+                tbl = None
+                if hasattr(eval_result, "tables"):
+                    tbl = eval_result.tables.get("eval_results_table")
+                if tbl is not None:
+                    self._log_results_table(tbl)
+        except Exception as exc:
+            logger.debug("Could not finish metric aggregation: %s", exc)
+
+    def _log_judge_params(self, scorers: list) -> None:
+        """Log which scorers ran and the judge model they called."""
+        import mlflow
+
+        try:
+            mlflow.log_params(
+                {
+                    "genai_scorers": ",".join(
+                        [type(s).__name__ for s in (scorers or [])]
+                    )
+                    or "",
+                    "genai_judge_model": str(self.judge_model or ""),
+                }
+            )
+        except Exception as exc:
+            logger.debug("Could not log eval run params: %s", exc)
+
+    def _log_results_table(self, tbl: "pd.DataFrame") -> None:
+        """Log the per-row results as a CSV artifact, then the judge means."""
+        import io
+
+        import mlflow
+
+        csv_buf = io.StringIO()
+        tbl.to_csv(csv_buf, index=False)
+        mlflow.log_text(csv_buf.getvalue(), artifact_file="eval_results.csv")
+        self._log_judge_means(tbl)
+
+    def _log_judge_means(self, tbl: "pd.DataFrame") -> None:
+        """Log the mean of every numeric judge column."""
+        import mlflow
+        import pandas as _pd
+
+        try:
+            df = tbl if isinstance(tbl, _pd.DataFrame) else _pd.DataFrame(tbl)
+            numeric_cols = [
+                c for c in df.columns if _pd.api.types.is_numeric_dtype(df[c])
+            ]
+            agg_logged: Dict[str, float] = {}
+            for col in numeric_cols:
+                try:
+                    mean_val = float(df[col].mean())
+                    metric_name = _metric_name(col)
+                    mlflow.log_metric(f"{metric_name}_mean", mean_val)
+                    agg_logged[f"{metric_name}_mean"] = mean_val
+                except Exception as exc:
+                    logger.debug("Skip metric %s: %s", col, exc)
+                    continue
+            if agg_logged:
+                logger.info(
+                    "[MLflowEvaluationRunner] Judge metrics (means): %s", agg_logged
+                )
+        except Exception as _agg_e:
+            logger.warning(
+                "[MLflowEvaluationRunner] Failed to aggregate metrics: %s", _agg_e
+            )

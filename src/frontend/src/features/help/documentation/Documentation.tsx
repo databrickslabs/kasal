@@ -161,7 +161,7 @@ const Documentation: React.FC = () => {
         window.requestAnimationFrame(() => {
           mermaid.run();
         });
-      } catch (e) {
+      } catch {
         // no-op: if mermaid fails, the raw code block will still be shown
       }
     }

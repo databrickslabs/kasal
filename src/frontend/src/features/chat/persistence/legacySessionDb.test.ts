@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { ChatMessage } from '../types/chat';
 
 // ---------------------------------------------------------------------------
 // In-memory mock of the `idb` package (openDB / IDBPDatabase).
@@ -178,14 +177,6 @@ beforeEach(async () => {
   deleteDBMock.mockClear();
   vi.resetModules();
   sessionDb = await import('./legacySessionDb');
-});
-
-const makeMsg = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
-  id: 'm1',
-  role: 'user',
-  content: 'hello',
-  timestamp: new Date('2023-01-01T00:00:00Z'),
-  ...overrides,
 });
 
 describe('initDb', () => {

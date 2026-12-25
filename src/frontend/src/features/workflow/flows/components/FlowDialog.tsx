@@ -17,7 +17,6 @@ import {
   Alert,
   TextField,
   InputAdornment,
-  useTheme
 } from '@mui/material';
 import { FlowService } from '../../../../api/workflow/FlowService';
 import { FlowResponse, FlowSelectionDialogProps } from '../../../../types/workflow/flow';
@@ -38,7 +37,6 @@ const FlowDialog: React.FC<FlowSelectionDialogProps> = ({ open, onClose, onFlowS
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const _theme = useTheme();
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {

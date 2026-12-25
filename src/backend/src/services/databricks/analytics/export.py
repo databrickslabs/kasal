@@ -605,55 +605,8 @@ class AnalyticsExportService:
 
         import httpx
 
-        from src.utils.databricks_auth import _databricks_auth
-
-        # ── workspace URL (already loaded by _load_config on app startup) ─────
-        workspace_url: Optional[str] = None
-        with contextlib.suppress(Exception):
-            if _databricks_auth._workspace_host:
-                workspace_url = _databricks_auth._workspace_host.rstrip("/")
-        if not workspace_url:
-            raise RuntimeError("No Databricks workspace URL configured")
-
-        # ── OBO → app SPN → local-dev env PAT → this workspace's DB key ───────
-        # Same order as databricks_auth.get_auth_context: a stored PAT is one
-        # person's privileges, so the app's service principal comes first when
-        # it is configured. The env PAT is honoured OUTSIDE Databricks Apps only:
-        # inside, the process env is shared by every workspace (see local_dev_pat).
-        from src.utils.databricks_auth import local_dev_pat, service_principal_token
-
-        token: Optional[str] = self._user_token
-        if not token:
-            token = await service_principal_token()
-        if not token:
-            token = local_dev_pat()
-        if not token:
-            try:
-                from src.db.session import routed_scoped_session
-                from src.services.settings.api_keys import ApiKeysService
-                from src.utils.user_context import UserContext
-
-                group_id: Optional[str] = None
-                with contextlib.suppress(Exception):
-                    ctx = UserContext.get_group_context()
-                    if ctx and hasattr(ctx, "primary_group_id"):
-                        group_id = ctx.primary_group_id
-                if group_id:
-                    async with routed_scoped_session() as session:
-                        svc = ApiKeysService(session, group_id=group_id)
-                        for key_name in ("DATABRICKS_TOKEN", "DATABRICKS_API_KEY"):
-                            api_key = await svc.find_by_name(key_name)
-                            if api_key and api_key.encrypted_value:
-                                from src.utils.encryption_utils import EncryptionUtils
-
-                                pat = EncryptionUtils.decrypt_value(
-                                    api_key.encrypted_value
-                                )
-                                if pat:
-                                    token = pat
-                                    break
-            except Exception as exc:
-                logger.warning("Could not load a workspace token for export: %s", exc)
+        workspace_url = _workspace_url()
+        token = await self._export_token()
 
         headers: Dict[str, str] = {"Content-Type": "application/json"}
         if token:
@@ -673,6 +626,29 @@ class AnalyticsExportService:
             resp.raise_for_status()
             space: Dict[str, Any] = resp.json()
             return space
+
+    async def _export_token(self) -> Optional[str]:
+        """The bearer token for the export: OBO → app SPN → local-dev env PAT →
+        this workspace's stored PAT.
+
+        Same order as databricks_auth.get_auth_context: a stored PAT is one
+        person's privileges, so the app's service principal comes first when
+        it is configured. The env PAT is honoured OUTSIDE Databricks Apps only:
+        inside, the process env is shared by every workspace (see local_dev_pat).
+        """
+        from src.utils.databricks_auth import local_dev_pat, service_principal_token
+
+        token: Optional[str] = self._user_token
+        if not token:
+            token = await service_principal_token()
+        if not token:
+            token = local_dev_pat()
+        if not token:
+            try:
+                token = await _workspace_stored_pat()
+            except Exception as exc:
+                logger.warning("Could not load a workspace token for export: %s", exc)
+        return token
 
     async def export_dashboard(self, dashboard_id: str) -> Dict[str, Any]:
         """
@@ -711,3 +687,43 @@ class AnalyticsExportService:
         result = await repo.list_dashboards(page_size=page_size)
         await repo.close()
         return result
+
+
+def _workspace_url() -> str:
+    """The workspace URL, already loaded by ``_load_config`` on app startup."""
+    from src.utils.databricks_auth import _databricks_auth
+
+    workspace_url: Optional[str] = None
+    with contextlib.suppress(Exception):
+        if _databricks_auth._workspace_host:
+            workspace_url = _databricks_auth._workspace_host.rstrip("/")
+    if not workspace_url:
+        raise RuntimeError("No Databricks workspace URL configured")
+    return workspace_url
+
+
+async def _workspace_stored_pat() -> Optional[str]:
+    """The current workspace's stored DATABRICKS_TOKEN / DATABRICKS_API_KEY, decrypted."""
+    from src.db.session import routed_scoped_session
+    from src.services.settings.api_keys import ApiKeysService
+    from src.utils.user_context import UserContext
+
+    group_id: Optional[str] = None
+    with contextlib.suppress(Exception):
+        ctx = UserContext.get_group_context()
+        if ctx and hasattr(ctx, "primary_group_id"):
+            group_id = ctx.primary_group_id
+    if not group_id:
+        return None
+    async with routed_scoped_session() as session:
+        svc = ApiKeysService(session, group_id=group_id)
+        for key_name in ("DATABRICKS_TOKEN", "DATABRICKS_API_KEY"):
+            api_key = await svc.find_by_name(key_name)
+            if not (api_key and api_key.encrypted_value):
+                continue
+            from src.utils.encryption_utils import EncryptionUtils
+
+            pat = EncryptionUtils.decrypt_value(api_key.encrypted_value)
+            if pat:
+                return str(pat)
+    return None

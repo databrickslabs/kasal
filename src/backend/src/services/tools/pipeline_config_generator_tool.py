@@ -60,7 +60,6 @@ from src.services.tools.pipeline_config_generator_utils.ucmv_handoff import (
     resolve_measure_allocations,
 )
 from src.services.tools.pipeline_config_generator_utils.warehouse_enrichment import (
-    call_llm_fact_join_map,
     detect_cross_fact_merge,
     enrich_fact_join_map_llm,
     enrich_filter_sets_from_warehouse,
@@ -1387,11 +1386,6 @@ class PipelineConfigGeneratorTool(BaseTool):
         return await enrich_fact_join_map_llm(
             config, involved_facts, warehouse_id, host_override
         )
-
-    @staticmethod
-    async def _call_llm_fact_join_map(facts_summary: list[dict]) -> object:
-        """See ``warehouse_enrichment.call_llm_fact_join_map``."""
-        return await call_llm_fact_join_map(facts_summary)
 
     @staticmethod
     def _import_generate_config() -> ModuleType:

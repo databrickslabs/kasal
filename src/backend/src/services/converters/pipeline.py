@@ -97,9 +97,6 @@ class ConversionPipeline:
         """
         if connector_type == ConnectorType.POWERBI:
             return PowerBIConnector(**connection_params)
-        # Add more connector types here as implemented
-        # elif connector_type == ConnectorType.TABLEAU:
-        #     return TableauConnector(**connection_params)
         else:
             raise ValueError(f"Unsupported connector type: {connector_type}")
 
@@ -471,13 +468,6 @@ class ConversionPipeline:
             except Exception as e:
                 self.logger.error(f"Failed to generate UC Metrics: {e}")
                 raise
-
-    # YAML export removed - use only DAX, SQL, or UC Metrics as output formats
-    # def _convert_to_yaml(self, definition: KPIDefinition, params: Dict[str, Any]) -> str:
-    #     """Convert to YAML format."""
-    #     from .common.transformers.yaml import YAMLKPIParser
-    #     parser = YAMLKPIParser()
-    #     return parser.export_to_yaml(definition)
 
 
 # Convenience functions for direct usage

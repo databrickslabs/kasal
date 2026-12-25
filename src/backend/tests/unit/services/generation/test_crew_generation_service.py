@@ -2294,9 +2294,9 @@ class TestProgressiveGeneration:
         with self._progressive_patches() as m:
             await self.service.create_crew_progressive(request, None, "gen-canvas")
 
-            kwargs = m["plan"].call_args.kwargs
-            assert kwargs["max_tasks"] == 6
-            assert kwargs["max_agents"] == 3
+            kwargs = m["plan"].call_args.args[3]
+            assert kwargs.caps.max_tasks == 6
+            assert kwargs.caps.max_agents == 3
 
     @pytest.mark.asyncio
     async def test_caps_are_upper_bounds_not_verb_lexicon_predictions(self):
@@ -2318,9 +2318,9 @@ class TestProgressiveGeneration:
         with self._progressive_patches() as m:
             await self.service.create_crew_progressive(request, None, "gen-lexicon")
 
-            kwargs = m["plan"].call_args.kwargs
-            assert kwargs["max_tasks"] == 6
-            assert kwargs["max_agents"] == 3
+            kwargs = m["plan"].call_args.args[3]
+            assert kwargs.caps.max_tasks == 6
+            assert kwargs.caps.max_agents == 3
 
     @pytest.mark.asyncio
     async def test_explicit_agent_and_task_counts_set_the_caps(self):
@@ -2334,12 +2334,12 @@ class TestProgressiveGeneration:
         with self._progressive_patches() as m:
             await self.service.create_crew_progressive(request, None, "gen-explicit")
 
-            kwargs = m["plan"].call_args.kwargs
-            assert kwargs["max_agents"] == 4
-            assert kwargs["max_tasks"] == 8
+            kwargs = m["plan"].call_args.args[3]
+            assert kwargs.caps.max_agents == 4
+            assert kwargs.caps.max_tasks == 8
             # An explicit count is a TARGET, not a ceiling — the planner is told
             # to hit it exactly instead of minimising agents.
-            assert kwargs["explicit_agents"] == 4
+            assert kwargs.caps.explicit_agents == 4
 
     @pytest.mark.asyncio
     async def test_spelled_out_agent_count_sets_the_cap(self):
@@ -2361,11 +2361,11 @@ class TestProgressiveGeneration:
         with self._progressive_patches() as m:
             await self.service.create_crew_progressive(request, None, "gen-spelled")
 
-            kwargs = m["plan"].call_args.kwargs
-            assert kwargs["max_agents"] == 4
-            assert kwargs["explicit_agents"] == 4
+            kwargs = m["plan"].call_args.args[3]
+            assert kwargs.caps.max_agents == 4
+            assert kwargs.caps.explicit_agents == 4
             # Every agent needs a task of its own or the orphan sweep drops it.
-            assert kwargs["max_tasks"] >= 4
+            assert kwargs.caps.max_tasks >= 4
 
     @pytest.mark.asyncio
     async def test_agent_count_above_default_task_ceiling_raises_tasks(self):
@@ -2380,9 +2380,9 @@ class TestProgressiveGeneration:
         with self._progressive_patches() as m:
             await self.service.create_crew_progressive(request, None, "gen-8")
 
-            kwargs = m["plan"].call_args.kwargs
-            assert kwargs["max_agents"] == 8
-            assert kwargs["max_tasks"] == 8
+            kwargs = m["plan"].call_args.args[3]
+            assert kwargs.caps.max_agents == 8
+            assert kwargs.caps.max_tasks == 8
 
     @pytest.mark.asyncio
     async def test_no_explicit_count_leaves_planner_free(self):
@@ -2397,10 +2397,10 @@ class TestProgressiveGeneration:
         with self._progressive_patches() as m:
             await self.service.create_crew_progressive(request, None, "gen-free")
 
-            kwargs = m["plan"].call_args.kwargs
-            assert kwargs["max_agents"] == 3
-            assert kwargs["max_tasks"] == 6
-            assert kwargs["explicit_agents"] is None
+            kwargs = m["plan"].call_args.args[3]
+            assert kwargs.caps.max_agents == 3
+            assert kwargs.caps.max_tasks == 6
+            assert kwargs.caps.explicit_agents is None
 
     @pytest.mark.asyncio
     async def test_chat_answer_mode_short_circuits_to_fast_path(self):

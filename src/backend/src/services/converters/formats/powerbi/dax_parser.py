@@ -20,6 +20,171 @@ from .dax_token import DaxToken
 
 logger = logging.getLogger(__name__)
 
+# Reserved words and functions the tokenizer reads as ``function`` tokens.
+_FUNCTIONS = frozenset(
+    {
+        "SUM",
+        "AVERAGE",
+        "COUNT",
+        "COUNTA",
+        "DISTINCTCOUNT",
+        "DISTINCTCOUNTNOBLANK",
+        "MIN",
+        "MAX",
+        "CALCULATE",
+        "FILTER",
+        "ALL",
+        "ALLEXCEPT",
+        "DIVIDE",
+        "IF",
+        "SWITCH",
+        "AND",
+        "OR",
+        "NOT",
+        "TRUE",
+        "FALSE",
+        "BLANK",
+        "FIRSTDATE",
+        "LASTDATE",
+        "YEAR",
+        "MONTH",
+        "DAY",
+        "EOMONTH",
+        "DATEDIFF",
+        "DATEADD",
+        "CONCATENATE",
+        "FORMAT",
+        "PERCENTILE.INC",
+        "PERCENTILE.EXC",
+        "STDEV.P",
+        "STDEV.S",
+        "KEEPFILTERS",
+        "ALLSELECTED",
+        "ISINSCOPE",
+        "PATHCONTAINS",
+        "CALCULATETABLE",
+        "GENERATE",
+        "REMOVEFILTERS",
+        "SUMX",
+        "AVERAGEX",
+        "COUNTX",
+        "COUNTAX",
+        "MINX",
+        "MAXX",
+    }
+)
+
+_OPERATORS = frozenset(
+    {
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        "<>",
+        "<",
+        ">",
+        "=",
+        "+",
+        "-",
+        "*",
+        "/",
+        "&&",
+        "||",
+        "&",
+    }
+)
+
+# Words that are an interval argument in a DATEDIFF call, and a function elsewhere.
+_INTERVAL_WORDS = frozenset(
+    {"DAY", "MONTH", "YEAR", "QUARTER", "WEEK", "HOUR", "MINUTE", "SECOND"}
+)
+
+# Token types written in a signature: as lower case, as is, or as a numbered placeholder.
+_LOWERED_TYPES = ("function", "operator", "comma")
+_PAREN_TYPES = ("open_paren", "close_paren")
+_VALUE_TYPES = ("table", "column", "measure", "string", "number", "interval", "word")
+
+
+class _TokenStream:
+    """The tokens read so far, and the parenthesis group the next one belongs to."""
+
+    def __init__(self) -> None:
+        self.tokens: List[DaxToken] = []
+        self.current_group = 0
+        self.group_stack = [0]  # Track nested groups
+        self.sequence = 0
+
+    def add(self, kind: str, value: str) -> None:
+        """Append a token in the current group."""
+        self.tokens.append(
+            DaxToken(
+                type=kind,
+                value=value,
+                group=self.current_group,
+                parent_group=self.group_stack[-2] if len(self.group_stack) > 1 else 0,
+                sequence=self.sequence,
+            )
+        )
+        self.sequence += 1
+
+    def open_group(self) -> None:
+        """An opening parenthesis: a new group, nested in the current one."""
+        self.current_group += 1
+        self.group_stack.append(self.current_group)
+        self.add("open_paren", "(")
+
+    def close_group(self) -> None:
+        """A closing parenthesis: back to the enclosing group."""
+        self.add("close_paren", ")")
+        if len(self.group_stack) > 1:
+            self.group_stack.pop()
+            self.current_group = self.group_stack[-1]
+
+
+def _bracket_kind(
+    bracketed: str, tokens: List[DaxToken], measures_list: List[str]
+) -> str:
+    """``measure`` or ``column`` for a ``[...]`` reference.
+
+    A known measure name is a measure; a bracket after a table name (or a plain word) is
+    that table's column; anything else is a measure reference.
+    """
+    if bracketed.strip("[]") in measures_list:
+        return "measure"
+    prev_idx = len(tokens) - 1
+    while prev_idx >= 0 and tokens[prev_idx].type in ["whitespace"]:
+        prev_idx -= 1
+    if prev_idx >= 0 and tokens[prev_idx].type in ["table", "word"]:
+        return "column"
+    return "measure"
+
+
+def _specific_signature(tokens: List[DaxToken]) -> str:
+    """The signature with the actual values (functions, operators and commas lower case)."""
+    specific_parts = []
+    for token in tokens:
+        if token.type in _LOWERED_TYPES:
+            specific_parts.append(token.value.lower())
+        elif token.type in _PAREN_TYPES or token.type in _VALUE_TYPES:
+            specific_parts.append(token.value)
+        # Skip whitespace
+    return " ".join(specific_parts)
+
+
+def _generic_signature(tokens: List[DaxToken]) -> str:
+    """The signature with a ``<<type:n>>`` placeholder per distinct value of each type."""
+    generic_parts = []
+    # Track the unique values of each type, for numbering
+    type_counters: Dict[str, Dict[str, int]] = {}
+    for token in tokens:
+        if token.type in _LOWERED_TYPES or token.type in _PAREN_TYPES:
+            generic_parts.append(token.value.lower())
+        elif token.type in _VALUE_TYPES:
+            numbers = type_counters.setdefault(token.type, {})
+            count = numbers.setdefault(token.value, len(numbers) + 1)
+            generic_parts.append(f"<<{token.type}:{count}>>")
+    return " ".join(generic_parts)
+
 
 class DAXExpressionParser:
     """
@@ -199,304 +364,94 @@ class DAXExpressionParser:
         """
         # Clean expression
         expr = self._clean_whitespace(expression)
-
-        # Reserved words and functions
-        FUNCTIONS = {
-            "SUM",
-            "AVERAGE",
-            "COUNT",
-            "COUNTA",
-            "DISTINCTCOUNT",
-            "DISTINCTCOUNTNOBLANK",
-            "MIN",
-            "MAX",
-            "CALCULATE",
-            "FILTER",
-            "ALL",
-            "ALLEXCEPT",
-            "DIVIDE",
-            "IF",
-            "SWITCH",
-            "AND",
-            "OR",
-            "NOT",
-            "TRUE",
-            "FALSE",
-            "BLANK",
-            "FIRSTDATE",
-            "LASTDATE",
-            "YEAR",
-            "MONTH",
-            "DAY",
-            "EOMONTH",
-            "DATEDIFF",
-            "DATEADD",
-            "CONCATENATE",
-            "FORMAT",
-            "PERCENTILE.INC",
-            "PERCENTILE.EXC",
-            "STDEV.P",
-            "STDEV.S",
-            "KEEPFILTERS",
-            "ALLSELECTED",
-            "ISINSCOPE",
-            "PATHCONTAINS",
-            "CALCULATETABLE",
-            "GENERATE",
-            "REMOVEFILTERS",
-            "SUMX",
-            "AVERAGEX",
-            "COUNTX",
-            "COUNTAX",
-            "MINX",
-            "MAXX",
-        }
-
-        OPERATORS = {
-            "==",
-            "!=",
-            "<=",
-            ">=",
-            "<>",
-            "<",
-            ">",
-            "=",
-            "+",
-            "-",
-            "*",
-            "/",
-            "&&",
-            "||",
-            "&",
-        }
-
-        tokens = []
+        stream = _TokenStream()
         i = 0
-        current_group = 0
-        group_stack = [0]  # Track nested groups
-        sequence = 0
-
         while i < len(expr):
-            char = expr[i]
-
-            # Skip whitespace
-            if char.isspace():
-                i += 1
-                continue
-
-            # Handle opening parenthesis
-            if char == "(":
-                current_group += 1
-                group_stack.append(current_group)
-                tokens.append(
-                    DaxToken(
-                        type="open_paren",
-                        value="(",
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i += 1
-                continue
-
-            # Handle closing parenthesis
-            if char == ")":
-                tokens.append(
-                    DaxToken(
-                        type="close_paren",
-                        value=")",
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                if len(group_stack) > 1:
-                    group_stack.pop()
-                    current_group = group_stack[-1]
-                i += 1
-                continue
-
-            # Handle comma
-            if char == ",":
-                tokens.append(
-                    DaxToken(
-                        type="comma",
-                        value=",",
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i += 1
-                continue
-
-            # Handle string literals
-            if char in ['"', "'"]:
-                string_value, new_i = self._extract_string(expr, i, char)
-                tokens.append(
-                    DaxToken(
-                        type="string",
-                        value=string_value,
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i = new_i
-                continue
-
-            # Handle brackets (table[column] or [measure])
-            if char == "[":
-                bracketed, new_i = self._extract_bracketed(expr, i)
-
-                # Determine if it's a measure reference or column reference
-                # Check if there's a table prefix before the bracket
-                is_measure = True
-                if tokens:
-                    # Look back for table name pattern (word followed by bracket)
-                    prev_idx = len(tokens) - 1
-                    while prev_idx >= 0 and tokens[prev_idx].type in ["whitespace"]:
-                        prev_idx -= 1
-                    if prev_idx >= 0:
-                        prev_token = tokens[prev_idx]
-                        # If previous token is a word/table, this is a column, not a measure
-                        if prev_token.type in ["table", "word"]:
-                            is_measure = False
-                        # If the bracketed value is in measures_list, it's definitely a measure
-                        elif bracketed.strip("[]") in measures_list:
-                            is_measure = True
-
-                # Also check if bracketed name is in measures list
-                clean_name = bracketed.strip("[]")
-                if clean_name in measures_list:
-                    is_measure = True
-                # If it looks like a column reference (has table prefix in tokens)
-                elif tokens and tokens[-1].type == "table":
-                    is_measure = False
-
-                token_type = ("measure" if is_measure else "column")  # fmt: skip # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-                tokens.append(
-                    DaxToken(
-                        type=token_type,
-                        value=bracketed,
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i = new_i
-                continue
-
-            # Handle numbers
-            if char.isdigit() or (
-                char == "." and i + 1 < len(expr) and expr[i + 1].isdigit()
-            ):
-                number, new_i = self._extract_number(expr, i)
-                tokens.append(
-                    DaxToken(
-                        type="number",
-                        value=number,
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i = new_i
-                continue
-
-            # Handle operators (check two-char operators first)
-            if i + 1 < len(expr):
-                two_char = expr[i : i + 2]
-                if two_char in OPERATORS:
-                    tokens.append(
-                        DaxToken(
-                            type="operator",
-                            value=two_char,
-                            group=current_group,
-                            parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                            sequence=sequence,
-                        )
-                    )
-                    sequence += 1
-                    i += 2
-                    continue
-
-            # Handle single-char operators
-            if char in OPERATORS:
-                operator, new_i = self._extract_operator(expr, i)
-                tokens.append(
-                    DaxToken(
-                        type="operator",
-                        value=operator,
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i = new_i
-                continue
-
-            # Handle words (functions, table names, etc.)
-            if char.isalpha() or char == "_":
-                word, new_i = self._extract_word(expr, i)
-                word_upper = word.upper()
-
-                # Check if it's a function
-                if word_upper in FUNCTIONS:
-                    token_type = "function"  # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-                # Check if it's followed by '[' (table name)
-                elif new_i < len(expr) and expr[new_i : new_i + 1].strip() == "[":
-                    token_type = "table"  # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-                # Check if it's a known measure name
-                elif word in measures_list:
-                    token_type = "measure"  # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-                # Check if it looks like an interval keyword
-                elif word_upper in [
-                    "DAY",
-                    "MONTH",
-                    "YEAR",
-                    "QUARTER",
-                    "WEEK",
-                    "HOUR",
-                    "MINUTE",
-                    "SECOND",
-                ]:
-                    # Check context - if in DATEDIFF, it's an interval
-                    if self._is_interval_context(tokens, current_group):
-                        token_type = "interval"  # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-                    else:
-                        token_type = "function"  # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-                else:
-                    token_type = "word"  # DAX lexer token kind, not a credential — nosemgrep: tmp.databricks.auth.hardcoded-secret-assignment
-
-                tokens.append(
-                    DaxToken(
-                        type=token_type,
-                        value=word,
-                        group=current_group,
-                        parent_group=group_stack[-2] if len(group_stack) > 1 else 0,
-                        sequence=sequence,
-                    )
-                )
-                sequence += 1
-                i = new_i
-                continue
-
-            # Unknown character - skip
-            i += 1
+            i = self._read_token(expr, i, stream, measures_list)
 
         # Post-processing: identify comparison groups
-        self._identify_comparison_groups(tokens)
+        self._identify_comparison_groups(stream.tokens)
 
-        return tokens
+        return stream.tokens
+
+    def _read_token(
+        self, expr: str, i: int, stream: _TokenStream, measures_list: List[str]
+    ) -> int:
+        """Read the token at ``i`` into ``stream``; the position after it."""
+        char = expr[i]
+        if char.isspace():
+            return i + 1
+        if char == "(":
+            stream.open_group()
+            return i + 1
+        if char == ")":
+            stream.close_group()
+            return i + 1
+        if char == ",":
+            stream.add("comma", ",")
+            return i + 1
+        return self._read_value_token(expr, i, stream, measures_list)
+
+    def _read_value_token(
+        self, expr: str, i: int, stream: _TokenStream, measures_list: List[str]
+    ) -> int:
+        """Read a string, reference, number, operator or word at ``i`` into ``stream``."""
+        char = expr[i]
+        if char in ['"', "'"]:
+            value, new_i = self._extract_string(expr, i, char)
+            stream.add("string", value)
+        elif char == "[":
+            # table[column] or [measure]
+            value, new_i = self._extract_bracketed(expr, i)
+            stream.add(_bracket_kind(value, stream.tokens, measures_list), value)
+        elif char.isdigit() or (
+            char == "." and i + 1 < len(expr) and expr[i + 1].isdigit()
+        ):
+            value, new_i = self._extract_number(expr, i)
+            stream.add("number", value)
+        elif i + 1 < len(expr) and expr[i : i + 2] in _OPERATORS:
+            # Two-char operators are checked first
+            stream.add("operator", expr[i : i + 2])
+            new_i = i + 2
+        elif char in _OPERATORS:
+            value, new_i = self._extract_operator(expr, i)
+            stream.add("operator", value)
+        elif char.isalpha() or char == "_":
+            # Words (functions, table names, etc.)
+            value, new_i = self._extract_word(expr, i)
+            followed_by_bracket = (
+                new_i < len(expr) and expr[new_i : new_i + 1].strip() == "["
+            )
+            stream.add(
+                self._word_kind(value, followed_by_bracket, stream, measures_list),
+                value,
+            )
+        else:
+            new_i = i + 1  # Unknown character - skip
+        return new_i
+
+    def _word_kind(
+        self,
+        word: str,
+        followed_by_bracket: bool,
+        stream: _TokenStream,
+        measures_list: List[str],
+    ) -> str:
+        """The token type of a word: a function, a table (before ``[``), a known measure,
+        a DATEDIFF interval, or a plain word."""
+        word_upper = word.upper()
+        if word_upper in _FUNCTIONS:
+            return "function"
+        if followed_by_bracket:
+            return "table"
+        if word in measures_list:
+            return "measure"
+        if word_upper in _INTERVAL_WORDS:
+            # Check context - if in DATEDIFF, it's an interval
+            if self._is_interval_context(stream.tokens, stream.current_group):
+                return "interval"
+            return "function"
+        return "word"
 
     def _generate_signature(self, tokens: List[DaxToken]) -> Tuple[str, str]:
         """
@@ -512,68 +467,7 @@ class DAXExpressionParser:
         """
         if not tokens:
             return ("", "")
-
-        # Build specific signature (lowercase with actual values)
-        specific_parts = []
-        for token in tokens:
-            if token.type in ["function", "operator", "comma"]:
-                specific_parts.append(token.value.lower())
-            elif token.type in ["open_paren", "close_paren"]:
-                specific_parts.append(token.value)
-            elif token.type in [
-                "table",
-                "column",
-                "measure",
-                "string",
-                "number",
-                "interval",
-                "word",
-            ]:
-                specific_parts.append(token.value)
-            # Skip whitespace
-
-        specific_signature = " ".join(specific_parts)
-
-        # Build generic signature with placeholders
-        generic_parts = []
-        type_counters: Dict[str, Dict[str, int]] = (
-            {}
-        )  # Track count of each type for numbering
-
-        for token in tokens:
-            if token.type in [
-                "function",
-                "operator",
-                "comma",
-                "open_paren",
-                "close_paren",
-            ]:
-                generic_parts.append(token.value.lower())
-            elif token.type in [
-                "table",
-                "column",
-                "measure",
-                "string",
-                "number",
-                "interval",
-                "word",
-            ]:
-                # Generate placeholder
-                if token.type not in type_counters:
-                    type_counters[token.type] = {}
-
-                # Track unique values for each type
-                if token.value not in type_counters[token.type]:
-                    count = len(type_counters[token.type]) + 1
-                    type_counters[token.type][token.value] = count
-
-                count = type_counters[token.type][token.value]
-                placeholder = f"<<{token.type}:{count}>>"
-                generic_parts.append(placeholder)
-
-        generic_signature = " ".join(generic_parts)
-
-        return (specific_signature, generic_signature)
+        return (_specific_signature(tokens), _generic_signature(tokens))
 
     def _clean_whitespace(self, expression: str) -> str:
         """

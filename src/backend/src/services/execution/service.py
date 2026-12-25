@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.exceptions import BadRequestError, KasalError
+from src.core.exceptions import KasalError
 from src.core.logger import LoggerManager
 from src.models.execution_history import ExecutionHistory
 from src.schemas.execution import (
@@ -39,9 +39,18 @@ from src.schemas.execution import (
     ExecutionNameGenerationRequest,
     ExecutionStatus,
 )
+from src.services.execution import (
+    run_dispatch,
+    run_launch,
+    run_reads,
+    run_resume,
+    run_stop,
+)
+from src.services.execution.config import run_freeze
 from src.services.execution.flow_name_inputs import extract_flow_name_inputs
 from src.services.execution.kasal_service import KasalExecutionService
-from src.services.execution.naming import ExecutionNameService, run_name_model
+from src.services.execution.naming import ExecutionNameService
+from src.services.execution.run_launch import derive_placeholder_run_name
 from src.services.execution.run_records import RunRecordService
 from src.services.execution.serialization import sanitize_for_database
 from src.services.execution.status import ExecutionStatusService
@@ -240,22 +249,9 @@ class ExecutionService(RunRecordService):
     ) -> str:
         """Instant, deterministic run name used until the LLM rename lands.
 
-        Prefers the first task's name/description, then the first agent role,
-        then a timestamped fallback — no model call, no DB roundtrip.
+        The rule itself lives in ``run_launch.derive_placeholder_run_name``.
         """
-        for cfg in (tasks_yaml or {}).values():
-            if not isinstance(cfg, dict):
-                continue
-            candidate = str(cfg.get("name") or cfg.get("description") or "").strip()
-            if candidate:
-                return " ".join(candidate.split()[:4])
-        for cfg in (agents_yaml or {}).values():
-            if not isinstance(cfg, dict):
-                continue
-            candidate = str(cfg.get("role") or cfg.get("name") or "").strip()
-            if candidate:
-                return " ".join(candidate.split()[:4]) + " Run"
-        return f"Execution-{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        return derive_placeholder_run_name(agents_yaml, tasks_yaml)
 
     @staticmethod
     async def _generate_run_name_async(
@@ -296,8 +292,11 @@ class ExecutionService(RunRecordService):
                 mem_entry["run_name"] = new_name
         except Exception as e:
             crew_logger.warning(
-                f"[ExecutionService] Deferred run-name generation failed for {execution_id} "
-                f"(placeholder name kept): {e}"
+                "[ExecutionService] Deferred run-name generation failed for %s "
+                "(placeholder name kept): %s",
+                execution_id,
+                e,
+                exc_info=True,
             )
 
     @staticmethod
@@ -332,168 +331,44 @@ class ExecutionService(RunRecordService):
             exec_logger = LoggerManager.get_instance().crew
 
         exec_logger.info(
-            f"[run_crew_execution] Starting {execution_type} execution for execution_id: {execution_id}"
+            "[run_crew_execution] Starting %s execution for execution_id: %s",
+            execution_type,
+            execution_id,
         )
 
         try:
             # Execution is already created with RUNNING status, no need to update to PREPARING
             exec_logger.info(
-                f"[run_crew_execution] Execution {execution_id} already has RUNNING status from creation"
+                "[run_crew_execution] Execution %s already has RUNNING status from creation",
+                execution_id,
             )
 
             # Create an instance of KasalExecutionService
             crew_execution_service = KasalExecutionService()
-
-            # Process different execution types
-            if execution_type.lower() == "flow":
-                exec_logger.info(
-                    "[run_crew_execution] This is a FLOW execution - delegating to KasalExecutionService"
-                )
-
-                # Convert config to dictionary
-                execution_config = {}
-                if hasattr(config, "model_dump"):
-                    try:
-                        execution_config = config.model_dump()
-                    except Exception as dump_error:
-                        exec_logger.warning(
-                            f"[run_crew_execution] Error calling model_dump() on config: {dump_error}"
-                        )
-                        # Create minimal config manually if model_dump() fails
-                        # Include checkpoint resume parameters
-                        for attr in [
-                            "nodes",
-                            "edges",
-                            "flow_config",
-                            "model",
-                            "inputs",
-                            "resume_from_flow_uuid",
-                            "resume_from_execution_id",
-                            "resume_from_crew_sequence",
-                            "session_id",
-                            "user_message",
-                            "approval_decision",
-                        ]:
-                            if hasattr(config, attr):
-                                execution_config[attr] = getattr(config, attr)
-                else:
-                    # Create config dictionary manually
-                    # Include checkpoint resume parameters
-                    for attr in [
-                        "nodes",
-                        "edges",
-                        "flow_config",
-                        "model",
-                        "inputs",
-                        "resume_from_flow_uuid",
-                        "resume_from_execution_id",
-                        "resume_from_crew_sequence",
-                        # The conversation this run belongs to. A flow derives
-                        # its checkpoint lineage from it, so turn 2 continues
-                        # turn 1 instead of starting a new one — and the user's
-                        # line is what that turn appends to the history.
-                        "session_id",
-                        "user_message",
-                        # A HITL decision on a resume run.
-                        "approval_decision",
-                    ]:
-                        if hasattr(config, attr):
-                            execution_config[attr] = getattr(config, attr)
-
-                # Extract flow_id from config
-                flow_id = None
-                if hasattr(config, "flow_id") and config.flow_id:
-                    flow_id = config.flow_id
-                    exec_logger.info(
-                        f"[run_crew_execution] Found flow_id in direct attribute: {flow_id}"
-                    )
-                elif (
-                    hasattr(config, "inputs")
-                    and config.inputs
-                    and isinstance(config.inputs, dict)
-                    and "flow_id" in config.inputs
-                ):
-                    flow_id = config.inputs["flow_id"]
-                    exec_logger.info(
-                        f"[run_crew_execution] Found flow_id in inputs dict: {flow_id}"
-                    )
-
-                # Sanitize the config for database
-                sanitized_config = ExecutionService.sanitize_for_database(
-                    execution_config
-                )
-
-                # Delegate flow execution to KasalExecutionService
-                result = await crew_execution_service.run_flow_execution(
-                    flow_id=str(flow_id) if flow_id else None,
-                    nodes=sanitized_config.get("nodes"),
-                    edges=sanitized_config.get("edges"),
-                    job_id=execution_id,
-                    config=sanitized_config,
-                    group_context=group_context,
-                )
-                exec_logger.info(
-                    f"[run_crew_execution] Flow execution initiated: {result}"
-                )
-                return result
-
-            # For crew executions, use the proper method from KasalExecutionService
-            elif execution_type.lower() == "crew":
-                exec_logger.debug(
-                    "[run_crew_execution] This is a CREW execution - delegating to KasalExecutionService"
-                )
-
-                # NOTE: Databricks authentication is now handled via get_auth_context() in databricks_auth.py
-                # No need to set up environment variables here - each component uses unified auth
-
-                exec_logger.debug(
-                    f"[run_crew_execution] Calling crew_execution_service.run_crew_execution for job_id: {execution_id}"
-                )
-                # This call should handle PREPARING/RUNNING updates internally
-                result = await crew_execution_service.run_crew_execution(
-                    execution_id=execution_id,
-                    config=config,
-                    group_context=group_context,
-                    session=session,
-                )
-                exec_logger.info(
-                    f"[run_crew_execution] Successfully initiated crew execution via KasalExecutionService for job_id: {execution_id}. Result: {result}"
-                )
-                return result  # Return result from run_crew_execution
-
-            # Light "chat" mode: run a SINGLE agent via Agent.kickoff_async (no crew,
-            # no tasks/process). Reuses the same RUNNING row + status/SSE plumbing.
-            elif execution_type.lower() == "agent":
-                exec_logger.info(
-                    f"[run_crew_execution] This is a LIGHT AGENT execution - delegating to KasalExecutionService for job_id: {execution_id}"
-                )
-                result = await crew_execution_service.run_light_agent_execution(
-                    execution_id=execution_id,
-                    config=config,
-                    group_context=group_context,
-                    session=session,
-                )
-                exec_logger.info(
-                    f"[run_crew_execution] Light agent execution finished for job_id: {execution_id}. Result: {result}"
-                )
-                return result
-            else:
-                # CrewConfig rejects any other value with a 422; this is for a
-                # caller that builds the config in code. It used to start a
-                # stub that marked the run COMPLETED with a made-up result.
-                raise BadRequestError(
-                    detail=f"Unsupported execution_type '{execution_type}'"
-                )
+            # The engine is chosen by execution_type (see run_dispatch).
+            return await run_dispatch.dispatch_run(
+                crew_execution_service,
+                execution_id,
+                config,
+                execution_type,
+                group_context,
+                session,
+                exec_logger,
+            )
 
         except Exception as e:
-            exec_logger.error(
-                f"[run_crew_execution] Error during initiation of {execution_type} execution {execution_id}: {str(e)}",
-                exc_info=True,
+            exec_logger.exception(
+                "[run_crew_execution] Error during initiation of %s execution %s: %s",
+                execution_type,
+                execution_id,
+                str(e),
             )
             # Attempt to update status to FAILED using ExecutionStatusService
             try:
                 exec_logger.error(
-                    f"[run_crew_execution] Attempting to update status to FAILED for execution_id: {execution_id} due to error."
+                    "[run_crew_execution] Attempting to update status to FAILED for "
+                    "execution_id: %s due to error.",
+                    execution_id,
                 )
                 await ExecutionStatusService.update_status(
                     job_id=execution_id,
@@ -501,11 +376,16 @@ class ExecutionService(RunRecordService):
                     message=f"Failed during initiation: {str(e)}",
                 )
                 exec_logger.info(
-                    f"[run_crew_execution] Successfully updated status to FAILED for execution_id: {execution_id}."
+                    "[run_crew_execution] Successfully updated status to FAILED for "
+                    "execution_id: %s.",
+                    execution_id,
                 )
             except Exception as update_err:
                 exec_logger.critical(
-                    f"[run_crew_execution] CRITICAL: Failed to update status to FAILED for execution_id: {execution_id} after initiation error: {update_err}",
+                    "[run_crew_execution] CRITICAL: Failed to update status to FAILED "
+                    "for execution_id: %s after initiation error: %s",
+                    execution_id,
+                    update_err,
                     exc_info=True,
                 )
 
@@ -563,7 +443,7 @@ class ExecutionService(RunRecordService):
                     )
 
         except Exception as e:
-            exec_logger.error(f"Error updating execution status: {str(e)}")
+            exec_logger.exception("Error updating execution status: %s", e)
 
     async def list_executions(
         self,
@@ -589,70 +469,15 @@ class ExecutionService(RunRecordService):
         Returns:
             List of execution data dictionaries
         """
-        try:
-            from src.repositories.execution_repository import ExecutionRepository
-            from src.services.execution.listing import (
-                full_row,
-                summary_row,
-                unpersisted_memory_rows,
-            )
-
-            if self.session:
-                repo = ExecutionRepository(self.session)
-                if include_payload:
-                    runs, _ = await repo.get_execution_history(
-                        limit=limit,
-                        offset=offset,
-                        group_ids=group_ids,
-                        user_email=user_email,
-                    )
-                    db_executions = [
-                        full_row(run, self._mask_inputs_sensitive_data) for run in runs
-                    ]
-                else:
-                    rows = await repo.get_execution_summaries(
-                        limit=limit,
-                        offset=offset,
-                        group_ids=group_ids,
-                        user_email=user_email,
-                    )
-                    db_executions = [summary_row(row) for row in rows]
-                logger.debug(
-                    "[list_executions] %d executions for group_ids=%s "
-                    "(include_payload=%s)",
-                    len(db_executions),
-                    group_ids,
-                    include_payload,
-                )
-            else:
-                logger.error("[list_executions] No database session available")
-                db_executions = []
-
-            memory_executions = await unpersisted_memory_rows(
-                self.session,
-                ExecutionService.executions,
-                db_executions,
-                group_ids,
-                user_email,
-                include_payload,
-            )
-            results = db_executions + memory_executions
-
-            logger.debug(
-                "Returning %d total executions (%d from DB, %d from memory)",
-                len(results),
-                len(db_executions),
-                len(memory_executions),
-            )
-            return results
-
-        except Exception as e:
-            logger.exception(
-                "Database connection failed while listing executions: %s", e
-            )
-
-            # CRITICAL: Re-raise the exception so we can see what's happening
-            raise
+        return await run_reads.list_runs(
+            self.session,
+            self.executions,
+            group_ids,
+            user_email,
+            limit,
+            offset,
+            include_payload,
+        )
 
     async def get_execution_status(
         self, execution_id: str, group_ids: Optional[List[str]] = None
@@ -667,132 +492,9 @@ class ExecutionService(RunRecordService):
         Returns:
             Dictionary with execution status information or None if not found
         """
-        try:
-            # Use ExecutionHistoryRepository to get execution with group filtering
-            from src.repositories.execution_history_repository import (
-                ExecutionHistoryRepository,
-            )
-
-            # Create repository with session if available
-            if self.session:
-                repository = ExecutionHistoryRepository(self.session)
-                # Slim scalar-only probe first: the vast majority of poll ticks
-                # observe an in-flight run, where nobody needs the result blob —
-                # the full row (result/inputs JSON) is fetched only once the
-                # status is terminal.
-                execution = await repository.get_execution_summary_by_job_id(
-                    execution_id, group_ids=group_ids
-                )
-            else:
-                # Log error if no session available
-                exec_logger.error(
-                    "No database session available for getting execution status"
-                )
-                return None
-
-            if not execution:
-                # DB miss — before declaring a 404, fall back to the in-memory
-                # registry. A just-created run can be polled before its row is
-                # committed (the parent INSERT now commits on a separate isolated
-                # connection), and a still-running run whose row was lost can keep
-                # being observed here while it lives in this process. Honour group
-                # scoping so this never reveals a run from another workspace.
-                in_memory = ExecutionService.executions.get(execution_id)
-                if in_memory and (
-                    not group_ids or in_memory.get("group_id") in group_ids
-                ):
-                    exec_logger.debug(
-                        "Execution %s absent from DB; serving in-memory state (%s).",
-                        execution_id,
-                        in_memory.get("status"),
-                    )
-                    return {
-                        "execution_id": execution_id,
-                        "status": in_memory.get("status"),
-                        "created_at": in_memory.get("created_at"),
-                        "completed_at": None,
-                        "result": None,
-                        "run_name": in_memory.get("run_name"),
-                        "error": None,
-                        "execution_type": None,
-                        "mlflow_trace_id": None,
-                        "mlflow_experiment_name": None,
-                        "mlflow_evaluation_run_id": None,
-                    }
-                exec_logger.warning("Execution %s not found in database.", execution_id)
-                return None
-
-            # Only terminal statuses carry a result the caller can use; fetch
-            # the full row (with the JSON blobs) just for those. In-flight
-            # statuses answer straight from the slim probe with result=None —
-            # the same value they returned before, without dragging a completed
-            # prior payload through the driver on every 2s poll.
-            in_flight = {
-                "PENDING",
-                "PREPARING",
-                "RUNNING",
-                "WAITING_FOR_APPROVAL",
-                "STOPPING",
-            }
-            result_value = None
-            full_row: Any = None  # ExecutionHistory; getattr-guarded below
-            if (execution.status or "").upper() not in in_flight:
-                full_row = await repository.get_execution_by_job_id(
-                    execution_id, group_ids=group_ids
-                )
-                if full_row is not None:
-                    result_value = full_row.result
-
-            return {
-                "execution_id": execution_id,
-                "status": execution.status,
-                "created_at": execution.created_at,
-                "completed_at": execution.completed_at,
-                "result": result_value,
-                # Completed-run actions need the saved definition and exact
-                # configuration. The terminal lookup already loaded this row;
-                # keep running-status polls free of configuration blobs.
-                "crew_id": (
-                    str(full_row.crew_id)
-                    if getattr(full_row, "crew_id", None)
-                    else None
-                ),
-                "flow_id": (
-                    str(full_row.flow_id)
-                    if getattr(full_row, "flow_id", None)
-                    else None
-                ),
-                "inputs": (
-                    self._mask_inputs_sensitive_data(full_row.inputs)
-                    if getattr(full_row, "inputs", None)
-                    else None
-                ),
-                "run_name": execution.run_name,
-                "error": execution.error,
-                "trigger_type": getattr(execution, "trigger_type", None),
-                # Lets the trace poller skip task-states for chat runs.
-                "execution_type": execution.execution_type,
-                # Which runtime ran it. Decided once at creation and stamped on
-                # the row; read back here so a finished run can SAY what ran it
-                # — it was recorded from the start and surfaced nowhere.
-                #
-                # getattr: the column is added by the startup self-heal, and a
-                # status read must not fail on a row object that predates it.
-                # Status is on the hot path of every poll; a missing label is a
-                # smaller failure than a run that cannot report its state.
-                "harness": getattr(execution, "harness", None),
-                # MLflow integration fields
-                "mlflow_trace_id": execution.mlflow_trace_id,
-                "mlflow_experiment_name": execution.mlflow_experiment_name,
-                "mlflow_evaluation_run_id": execution.mlflow_evaluation_run_id,
-            }
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 — a status read answers None; the error is logged
-            exec_logger.exception(
-                "Error getting execution status for %s: %s", execution_id, e
-            )
-            return None
+        return await run_reads.read_status(
+            self.session, self.executions, execution_id, group_ids
+        )
 
     async def get_execution_status_detail(
         self, execution_id: str, group_ids: Optional[List[str]] = None
@@ -807,54 +509,7 @@ class ExecutionService(RunRecordService):
         Returns:
             Dictionary with execution status, stop info, and task progress, or None
         """
-        try:
-            from src.repositories.execution_history_repository import (
-                ExecutionHistoryRepository,
-            )
-
-            if not self.session:
-                exec_logger.error(
-                    "No database session available for getting execution status detail"
-                )
-                return None
-
-            repository = ExecutionHistoryRepository(self.session)
-            execution = await repository.get_execution_by_job_id(
-                execution_id, group_ids=group_ids
-            )
-
-            if not execution:
-                return None
-
-            progress = None
-            if execution.status in ["RUNNING", "STOPPING"]:
-                tasks = await repository.get_task_statuses_by_job_id(execution_id)
-
-                if tasks:
-                    completed = [t for t in tasks if t.status == "completed"]
-                    running = [t for t in tasks if t.status == "running"]
-                    progress = {
-                        "total_tasks": len(tasks),
-                        "completed_tasks": len(completed),
-                        "running_tasks": len(running),
-                        "current_task": running[0].task_id if running else None,
-                    }
-
-            return {
-                "execution_id": execution_id,
-                "status": execution.status,
-                "is_stopping": getattr(execution, "is_stopping", False),
-                "stopped_at": getattr(execution, "stopped_at", None),
-                "stop_reason": getattr(execution, "stop_reason", None),
-                "progress": progress,
-            }
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 — a status read answers None; the error is logged
-            exec_logger.exception(
-                "Error getting execution status detail for %s: %s", execution_id, e
-            )
-            return None
+        return await run_reads.read_status_detail(self.session, execution_id, group_ids)
 
     async def create_execution(
         self,
@@ -873,20 +528,13 @@ class ExecutionService(RunRecordService):
         Returns:
             Dictionary with execution details
         """
-        # Use consistent logger instance defined at the module level
-        # Choose logger based on execution type
+        # Choose the logger by execution type: flow runs log to the flow logger.
         execution_type = (
             config.execution_type
             if hasattr(config, "execution_type") and config.execution_type
             else "crew"
         )
-        if execution_type.lower() == "flow":
-            logger = LoggerManager.get_instance().flow
-            # Also update exec_logger for backward compatibility with existing code
-            exec_logger = LoggerManager.get_instance().flow
-        else:
-            logger = crew_logger
-            exec_logger = crew_logger
+        logger = run_launch.launch_logger(execution_type)
 
         logger.debug(
             "[ExecutionService.create_execution] Received request to create execution."
@@ -902,422 +550,103 @@ class ExecutionService(RunRecordService):
                 execution_id, getattr(group_context, "primary_group_id", None)
             )
 
-            # Freeze the config first ("auto" becomes one enabled model, saved
-            # agent settings are snapshot): history and worker see only this.
-            from src.services.execution.config import run_freeze
-
-            auto = await run_freeze.freeze(config, self.session, group_context)
-            model = await run_name_model(
-                config, self.session, getattr(group_context, "primary_group_id", None)
-            )
-            # Ensure agents_yaml and tasks_yaml are dictionaries
-            agents_yaml = (
-                config.agents_yaml if isinstance(config.agents_yaml, dict) else {}
-            )
-            tasks_yaml = (
-                config.tasks_yaml if isinstance(config.tasks_yaml, dict) else {}
+            plan = await run_launch.prepare_run(
+                config,
+                execution_type=execution_type,
+                execution_id=execution_id,
+                # Typed for the flow authorization; the request session may be None
+                # in a non-request caller, and prepare_run handles that the same way.
+                session=cast(AsyncSession, self.session),
+                group_context=group_context,
             )
 
-            # For flow executions, extract agents and tasks from flow nodes if agents_yaml/tasks_yaml are empty
-            # This is needed because flows store agent/task data in nodes, not in agents_yaml/tasks_yaml
-            if execution_type == "flow" and not agents_yaml and not tasks_yaml:
-                logger.info(
-                    "[ExecutionService.create_execution] Flow execution detected with empty agents_yaml/tasks_yaml - extracting from nodes"
-                )
-                agents_yaml, tasks_yaml = self._extract_agents_tasks_from_flow_config(
-                    config
-                )
-                logger.info(
-                    f"[ExecutionService.create_execution] Extracted {len(agents_yaml)} agents and {len(tasks_yaml)} tasks from flow config for name generation"
-                )
-
-            # Ensure GroupContext is available in UserContext for authentication
-            # This is critical for both OBO (user_token) and PAT (group_id) authentication
-            if group_context:
-                from src.utils.user_context import UserContext
-
-                UserContext.set_group_context(group_context)
-                logger.info(
-                    f"[ExecutionService.create_execution] Set GroupContext for execution name generation: primary_group_id={group_context.primary_group_id}, has_access_token={bool(group_context.access_token)}"
-                )
-
-                # Also set user_token if available for OBO authentication
-                if group_context.access_token:
-                    UserContext.set_user_token(group_context.access_token)
-                    logger.info(
-                        "[ExecutionService.create_execution] Set user_token for OBO authentication"
-                    )
-
-            # Start with an instant deterministic placeholder name. The LLM
-            # naming call (a full model roundtrip — seconds on reasoning models)
-            # used to be awaited here, delaying time-to-first-answer of EVERY
-            # run; it now happens off the critical path (see the rename task
-            # scheduled after the DB record exists) and simply renames the run.
-            run_name = ExecutionService._derive_placeholder_run_name(
-                agents_yaml, tasks_yaml
-            )
-            logger.debug(
-                f"[ExecutionService.create_execution] Placeholder run_name: {run_name} for execution_id: {execution_id}"
-            )
-
-            # Add run_name to config inputs for crew consistency
-            config.inputs = config.inputs or {}
-            config.inputs["run_name"] = run_name
-
-            # A crew with no agent or no task can only fail: refuse it before
-            # a RUNNING row exists (it used to answer 200, then go FAILED).
-            if execution_type == "crew" and not (agents_yaml and tasks_yaml):
-                raise BadRequestError(
-                    "A crew run needs at least one agent and one task "
-                    "(agents_yaml, tasks_yaml)"
-                )
-            flow_id = None
-
-            if execution_type == "flow":
-                logger.info(
-                    f"[ExecutionService.create_execution] Creating flow execution for execution_id: {execution_id}"
-                )
-
-                # Check if flow_id is directly available in config
-                if hasattr(config, "flow_id") and config.flow_id:
-                    flow_id = config.flow_id
-                    logger.info(
-                        f"[ExecutionService.create_execution] Using flow_id from config: {flow_id}"
-                    )
-                # Also try to get flow_id from inputs
-                elif config.inputs and "flow_id" in config.inputs:
-                    flow_id = config.inputs.get("flow_id")
-                    logger.info(
-                        f"[ExecutionService.create_execution] Using flow_id from inputs: {flow_id}"
-                    )
-
-                # If no flow_id is provided, check if nodes/edges are provided for ad-hoc execution
-                # This allows "test before save" workflow from the canvas
-                if not flow_id:
-                    # Check if nodes and edges are provided in config for ad-hoc execution
-                    has_nodes = (
-                        hasattr(config, "nodes")
-                        and config.nodes is not None
-                        and len(config.nodes) > 0
-                    )
-
-                    if has_nodes:
-                        # Ad-hoc flow execution with nodes from canvas (no database save required)
-                        # Edges may be empty for single-crew flows - that's valid
-                        edge_count = len(config.edges) if config.edges else 0
-                        exec_logger.info(
-                            f"[ExecutionService.create_execution] No flow_id provided, but nodes ({len(cast(list, config.nodes))}) and edges ({edge_count}) present - allowing ad-hoc flow execution"
-                        )
-                    else:
-                        raise BadRequestError(
-                            "Either flow_id or nodes must be provided for flow execution"
-                        )
-
-                if flow_id:
-                    from src.services.flow_builder.flow_service import FlowService
-
-                    # Resolve authorization before persisting inputs or queuing work.
-                    flow_session = cast(AsyncSession, self.session)  # router-injected
-                    await FlowService(flow_session).get_flow_for_execution(
-                        flow_id, group_context, allow_unsaved=bool(config.nodes)
-                    )
-
-            # Create database entry
-            inputs = {
-                "agents_yaml": config.agents_yaml,
-                "tasks_yaml": config.tasks_yaml,
-                "inputs": config.inputs,
-                "reasoning": (
-                    config.reasoning if hasattr(config, "reasoning") else False
+            # Create database entry. The stored inputs are masked before they are
+            # written: a secret must never reach the database in plaintext.
+            created_at = datetime.utcnow()  # naive UTC, like the column default
+            sanitized_inputs = run_launch.stored_inputs(
+                run_launch.build_run_inputs(
+                    config, execution_type, plan.flow_id, execution_id, logger
                 ),
-                "model": config.model,
-                "execution_type": execution_type,
-                "schema_detection_enabled": config.schema_detection_enabled,
-            }
-
-            # For flow executions, make sure to include nodes and edges in the inputs
-            if execution_type == "flow":
-                # Make sure we have nodes and edges for flow execution
-                if hasattr(config, "nodes") and config.nodes:
-                    inputs["nodes"] = config.nodes
-                    logger.info(
-                        f"[ExecutionService.create_execution] Added {len(config.nodes)} nodes to flow execution"
-                    )
-                elif not flow_id:
-                    # Only warn about missing nodes if we don't have a flow_id
-                    logger.warning(
-                        f"[ExecutionService.create_execution] No nodes provided for flow execution {execution_id} and no flow_id present, this will cause an error"
-                    )
-                else:
-                    logger.info(
-                        f"[ExecutionService.create_execution] No nodes provided for flow execution {execution_id}, but flow_id {flow_id} is present. Nodes will be loaded from the database."
-                    )
-
-                if hasattr(config, "edges") and config.edges:
-                    inputs["edges"] = config.edges
-                    logger.info(
-                        f"[ExecutionService.create_execution] Added {len(config.edges)} edges to flow execution"
-                    )
-
-                # Add flow configuration if available
-                if hasattr(config, "flow_config") and config.flow_config:
-                    inputs["flow_config"] = config.flow_config
-                    logger.info(
-                        "[ExecutionService.create_execution] Added flow_config to flow execution"
-                    )
-
-            # Add flow_id to inputs if it exists
-            if flow_id:
-                inputs["flow_id"] = flow_id
-                # Also set it directly on the config's inputs dictionary
-                if not config.inputs:
-                    config.inputs = {}
-                config.inputs["flow_id"] = str(flow_id)
-                logger.info(
-                    f"[ExecutionService.create_execution] Added flow_id {flow_id} to config.inputs"
-                )
-
-            # SECURITY: Mask sensitive fields (client_secret, password, token, etc.) BEFORE storing to database
-            # This ensures secrets are never persisted in plaintext
-            masked_inputs = self._mask_inputs_sensitive_data(inputs)
-            logger.info(
-                "[ExecutionService.create_execution] Masked sensitive fields in inputs before database storage"
+                logger,
             )
-
-            # Sanitize inputs to ensure all values are JSON serializable
-            sanitized_inputs = ExecutionService.sanitize_for_database(masked_inputs)
-
-            # Create execution data with RUNNING status for immediate visibility
-            execution_data: Dict[str, Any] = {
-                "job_id": execution_id,
-                "status": ExecutionStatus.RUNNING.value,  # Start with RUNNING status for immediate visibility
-                "inputs": sanitized_inputs,
-                # ExecutionHistory.planning stays as a historical-record column but is
-                # no longer populated from the request — Kasal has no planner, so the
-                # column default (False) applies to every new row.
-                "run_name": run_name,
-                "created_at": datetime.utcnow(),  # naive UTC, like the column default
-                "execution_type": (
-                    execution_type.lower() if execution_type else "crew"
-                ),  # Track execution type
-            }
-
-            # The harness this run asked for, if it named one. Recorded here so
-            # everything downstream keeps working unchanged: the row is the
-            # source of truth, the subprocess inherits it, and a resume reuses
-            # it. A run naming none leaves the key absent, and `_fill_harness`
-            # falls back to the configured default — which is what a scheduled
-            # or API-triggered run gets, having no picker.
-            requested = getattr(config, "harness", None)
-            if requested:
-                from src.services.execution.harnesses import coerce
-
-                chosen = coerce(requested)
-                if chosen is None:
-                    logger.warning(
-                        "[ExecutionService.create_execution] Ignoring unknown "
-                        "harness %r for %s; using the configured default",
-                        requested,
-                        execution_id,
-                    )
-                else:
-                    execution_data["harness"] = chosen.value
-                    logger.info(
-                        "[ExecutionService.create_execution] %s runs on the %s "
-                        "harness (named by the run)",
-                        execution_id,
-                        chosen.value,
-                    )
-
-            # Add flow_id for flow executions (flow_id is already a UUID object)
-            if execution_type == "flow" and flow_id:
-                import uuid as uuid_module
-
-                # Ensure flow_id is a UUID object for the database
-                execution_data["flow_id"] = (
-                    uuid_module.UUID(flow_id) if isinstance(flow_id, str) else flow_id
-                )
-                logger.info(
-                    f"[ExecutionService.create_execution] Setting flow_id {flow_id} in execution_data for flow execution"
-                )
-
-            # The saved crew this run was built from, which a resume rebuilds from
-            # (unless trigger_type is "chat", resume_config.py). Only a crew of the
-            # run's workspace is linked; any other or malformed id records None.
-            crew_id = getattr(config, "crew_id", None)
-            if execution_type != "flow" and crew_id:
-                from src.services.catalog.run_lookup import crew_id_to_record
-
-                execution_data["crew_id"] = await crew_id_to_record(
-                    self.session, crew_id, group_context
-                )
-            if getattr(config, "trigger_type", None):
-                execution_data["trigger_type"] = config.trigger_type
-
-            # A flow resume creates a new execution; stamping the same link the
-            # crew path uses gives one resume chain shape for both, so the run
-            # detail view has one way to ask "what was this resumed from?".
-            resumed_from = getattr(config, "resume_from_execution_id", None)
-            if resumed_from:
-                try:
-                    execution_data["resumed_from_execution_id"] = int(resumed_from)
-                except (TypeError, ValueError):
-                    # The field is typed int, but the flow API has historically
-                    # accepted a job_id string here; resolve it rather than
-                    # dropping the link.
-                    from src.repositories.execution_history_repository import (
-                        ExecutionHistoryRepository,
-                    )
-
-                    if self.session:
-                        source = await ExecutionHistoryRepository(
-                            self.session
-                        ).get_execution_by_job_id(str(resumed_from))
-                        if source:
-                            execution_data["resumed_from_execution_id"] = source.id
+            execution_data = await run_launch.build_execution_record(
+                config,
+                run_launch.NewRun(
+                    execution_id=execution_id,
+                    execution_type=execution_type,
+                    run_name=plan.run_name,
+                    sanitized_inputs=sanitized_inputs,
+                    flow_id=plan.flow_id,
+                    created_at=created_at,
+                ),
+                self.session,
+                group_context,
+            )
 
             logger.debug(
-                f"[ExecutionService.create_execution] Attempting to create DB record for execution_id: {execution_id} with status RUNNING, execution_type: {execution_type}"
+                "[ExecutionService.create_execution] Attempting to create DB record for "
+                "execution_id: %s with status RUNNING, execution_type: %s",
+                execution_id,
+                execution_type,
             )
-
-            # Use ExecutionStatusService to create the execution
+            # Looked up here, at call time, as it always was for this write.
             from src.services.execution.status import ExecutionStatusService
 
             success = await ExecutionStatusService.create_execution(
                 execution_data, group_context=group_context
             )
-
             if not success:
                 raise ValueError(
                     f"Failed to create execution record for {execution_id}"
                 )
 
             logger.info(
-                f"[ExecutionService.create_execution] Successfully created DB record for execution_id: {execution_id} with status RUNNING"
+                "[ExecutionService.create_execution] Successfully created DB record for "
+                "execution_id: %s with status RUNNING",
+                execution_id,
             )
-            run_freeze.record(auto, execution_id, group_context)
+            run_freeze.record(plan.auto, execution_id, group_context)
 
-            # Add to in-memory storage with RUNNING status. Carry the group so a
-            # status lookup that falls back to this entry (see get_execution_status)
-            # can enforce the same tenant scoping the DB query would.
+            # Add to in-memory storage with RUNNING status. Carry the group so a status
+            # lookup that falls back to this entry (see get_execution_status) can enforce
+            # the same tenant scoping the DB query would.
             ExecutionService.add_execution_to_memory(
                 execution_id=execution_id,
                 status=ExecutionStatus.RUNNING.value,
-                run_name=run_name,
-                created_at=datetime.utcnow(),  # naive UTC, like the column default
+                run_name=plan.run_name,
+                created_at=created_at,
                 group_id=group_context.primary_group_id if group_context else None,
                 group_email=group_context.group_email if group_context else None,
             )
             logger.debug(
-                f"[ExecutionService.create_execution] Added execution_id: {execution_id} to in-memory store with status RUNNING"
+                "[ExecutionService.create_execution] Added execution_id: %s to in-memory "
+                "store with status RUNNING",
+                execution_id,
             )
 
             # Fire-and-forget the LLM rename now that the record exists. The task
-            # keeps the request's contextvars (group id / OBO token). It does NOT
-            # reuse the request's DB session: routed_scoped_session only reuses the
-            # request session for the task that OWNS it, and a create_task child
-            # has a different current_task(), so the rename's model-config read
-            # routes its own fresh session — no explicit detach needed.
+            # keeps the request's contextvars (group id / OBO token). It does NOT reuse
+            # the request's DB session: routed_scoped_session only reuses the request
+            # session for the task that OWNS it, and a create_task child has a different
+            # current_task(), so the rename's model-config read routes its own fresh
+            # session — no explicit detach needed.
             asyncio.create_task(
                 ExecutionService._generate_run_name_async(
-                    execution_id, agents_yaml, tasks_yaml, model, group_context
+                    execution_id,
+                    plan.agents_yaml,
+                    plan.tasks_yaml,
+                    plan.model,
+                    group_context,
                 )
             )
 
-            # Start execution in background
-            logger.info(
-                f"[ExecutionService.create_execution] Preparing to launch background task for execution_id: {execution_id}..."
+            self._schedule_run(
+                background_tasks, execution_id, config, execution_type, group_context
             )
-
-            if background_tasks:
-
-                async def run_execution_task() -> None:
-                    # Use context-aware logger based on execution type
-                    task_logger = (
-                        LoggerManager.get_instance().flow
-                        if execution_type.lower() == "flow"
-                        else LoggerManager.get_instance().crew
-                    )
-                    task_logger.info(
-                        f"[run_execution_task] Background task started for execution_id: {execution_id}"
-                    )
-                    try:
-                        task_logger.debug(
-                            f"[run_execution_task] Calling ExecutionService.run_crew_execution for execution_id: {execution_id}"
-                        )
-                        await ExecutionService.run_crew_execution(
-                            execution_id=execution_id,
-                            config=config,
-                            execution_type=execution_type,
-                            group_context=group_context,
-                            # A BackgroundTask runs in the request's task, with the
-                            # request session still OPEN: None goes through
-                            # routed_scoped_session, which reuses it, and the router
-                            # commits the run's writes when the request ends.
-                            session=None,
-                        )
-                        task_logger.info(
-                            f"[run_execution_task] ExecutionService.run_crew_execution completed for execution_id: {execution_id}"
-                        )
-                    except Exception as task_error:
-                        # This catches errors that escape run_crew_execution (e.g., if it re-raises)
-                        task_logger.error(
-                            f"[run_execution_task] Error escaped from ExecutionService.run_crew_execution for execution_id: {execution_id}: {str(task_error)}",
-                            exc_info=True,
-                        )
-                        # Fallback: Attempt to update status if the status update in run_crew_execution failed
-                        task_logger.error(
-                            f"[run_execution_task] Fallback: Attempting to update status to FAILED for execution_id: {execution_id} due to escaped task error."
-                        )
-                        try:
-                            await ExecutionStatusService.update_status(
-                                job_id=execution_id,
-                                status="failed",
-                                message=f"Execution failed due to error: {str(task_error)}",
-                            )
-                            task_logger.info(
-                                f"[run_execution_task] Fallback: Successfully committed FAILED status for {execution_id} due to escaped task error."
-                            )
-                        except Exception as status_ex:
-                            task_logger.error(
-                                f"[run_execution_task] Fallback: Failed to update status for {execution_id}: {status_ex}"
-                            )
-                    task_logger.info(
-                        f"[run_execution_task] Background task finished for execution_id: {execution_id}"
-                    )
-
-                background_tasks.add_task(run_execution_task)
-                logger.info(
-                    f"[ExecutionService.create_execution] Added run_execution_task to FastAPI BackgroundTasks for execution_id: {execution_id}"
-                )
-            else:
-                # Fallback using asyncio.create_task
-                logger.warning(
-                    f"[ExecutionService.create_execution] FastAPI BackgroundTasks not available for {execution_id}, using asyncio.create_task."
-                )
-                task = asyncio.create_task(
-                    ExecutionService._run_in_background(
-                        execution_id=execution_id,
-                        config=config,
-                        execution_type=execution_type,
-                        group_context=group_context,
-                        # None, not self.session: a spawned task must route its
-                        # own session, never reuse the request's connection.
-                        session=None,
-                    )
-                )
-                # Store the task reference so we can cancel it later
-                if execution_id in ExecutionService.executions:
-                    ExecutionService.executions[execution_id]["task"] = task
-                    logger.debug(
-                        f"[ExecutionService.create_execution] Stored asyncio task reference for {execution_id}"
-                    )
-                logger.info(
-                    f"[ExecutionService.create_execution] Launched _run_in_background task via asyncio for execution_id: {execution_id}"
-                )
-
             logger.info(
-                f"[ExecutionService.create_execution] Execution {execution_id} launch initiated. Returning initial response."
+                "[ExecutionService.create_execution] Execution %s launch initiated. "
+                "Returning initial response.",
+                execution_id,
             )
 
             # Return execution details immediately after DB creation and task launch
@@ -1325,9 +654,9 @@ class ExecutionService(RunRecordService):
 
             return ExecutionCreateResponse(  # Use Pydantic model for response
                 execution_id=execution_id,
-                status=ExecutionStatus.RUNNING.value,  # Return RUNNING status for immediate visibility
-                run_name=run_name,
-                model_selection=auto.to_response() if auto else None,
+                status=ExecutionStatus.RUNNING.value,  # RUNNING for immediate visibility
+                run_name=plan.run_name,
+                model_selection=plan.auto.to_response() if plan.auto else None,
             ).model_dump()  # Return as dict
 
         except KasalError:
@@ -1339,6 +668,125 @@ class ExecutionService(RunRecordService):
             raise KasalError(
                 f"Failed to create execution {execution_id}; see the server log."
             ) from e
+
+    def _schedule_run(
+        self,
+        background_tasks: Optional[Any],
+        execution_id: str,
+        config: CrewConfig,
+        execution_type: str,
+        group_context: Optional[GroupContext],
+    ) -> None:
+        """Start the run's worker: a FastAPI background task, else an asyncio task."""
+        logger = run_launch.launch_logger(execution_type)
+        if background_tasks:
+
+            async def run_execution_task() -> None:
+                # Use context-aware logger based on execution type
+                task_logger = (
+                    LoggerManager.get_instance().flow
+                    if execution_type.lower() == "flow"
+                    else LoggerManager.get_instance().crew
+                )
+                task_logger.info(
+                    "[run_execution_task] Background task started for execution_id: %s",
+                    execution_id,
+                )
+                try:
+                    task_logger.debug(
+                        "[run_execution_task] Calling ExecutionService.run_crew_execution "
+                        "for execution_id: %s",
+                        execution_id,
+                    )
+                    await ExecutionService.run_crew_execution(
+                        execution_id=execution_id,
+                        config=config,
+                        execution_type=execution_type,
+                        group_context=group_context,
+                        # A BackgroundTask runs in the request's task, with the
+                        # request session still OPEN: None goes through
+                        # routed_scoped_session, which reuses it, and the router
+                        # commits the run's writes when the request ends.
+                        session=None,
+                    )
+                    task_logger.info(
+                        "[run_execution_task] ExecutionService.run_crew_execution completed "
+                        "for execution_id: %s",
+                        execution_id,
+                    )
+                except Exception as task_error:
+                    # This catches errors that escape run_crew_execution (e.g., if it re-raises)
+                    task_logger.exception(
+                        "[run_execution_task] Error escaped from "
+                        "ExecutionService.run_crew_execution for execution_id: %s: %s",
+                        execution_id,
+                        str(task_error),
+                    )
+                    # Fallback: Attempt to update status if the status update in run_crew_execution failed
+                    task_logger.error(
+                        "[run_execution_task] Fallback: Attempting to update status to FAILED "
+                        "for execution_id: %s due to escaped task error.",
+                        execution_id,
+                    )
+                    try:
+                        await ExecutionStatusService.update_status(
+                            job_id=execution_id,
+                            status="failed",
+                            message=f"Execution failed due to error: {str(task_error)}",
+                        )
+                        task_logger.info(
+                            "[run_execution_task] Fallback: Successfully committed FAILED status "
+                            "for %s due to escaped task error.",
+                            execution_id,
+                        )
+                    except Exception as status_ex:
+                        task_logger.exception(
+                            "[run_execution_task] Fallback: Failed to update status for %s: %s",
+                            execution_id,
+                            status_ex,
+                        )
+                task_logger.info(
+                    "[run_execution_task] Background task finished for execution_id: %s",
+                    execution_id,
+                )
+
+            background_tasks.add_task(run_execution_task)
+            logger.info(
+                "[ExecutionService.create_execution] Added run_execution_task to FastAPI "
+                "BackgroundTasks for execution_id: %s",
+                execution_id,
+            )
+            return
+
+        # Fallback using asyncio.create_task
+        logger.warning(
+            "[ExecutionService.create_execution] FastAPI BackgroundTasks not available "
+            "for %s, using asyncio.create_task.",
+            execution_id,
+        )
+        task = asyncio.create_task(
+            ExecutionService._run_in_background(
+                execution_id=execution_id,
+                config=config,
+                execution_type=execution_type,
+                group_context=group_context,
+                # None, not self.session: a spawned task must route its
+                # own session, never reuse the request's connection.
+                session=None,
+            )
+        )
+        # Store the task reference so we can cancel it later
+        if execution_id in ExecutionService.executions:
+            ExecutionService.executions[execution_id]["task"] = task
+            logger.debug(
+                "[ExecutionService.create_execution] Stored asyncio task reference for %s",
+                execution_id,
+            )
+        logger.info(
+            "[ExecutionService.create_execution] Launched _run_in_background task via "
+            "asyncio for execution_id: %s",
+            execution_id,
+        )
 
     @staticmethod
     async def _run_in_background(
@@ -1413,6 +861,8 @@ class ExecutionService(RunRecordService):
         audit trail; and token cost could not be attributed per attempt, which
         makes budgets unenforceable across a resume.
 
+        The rebuild, the checks and the writes are in ``run_resume.prepare_resume``.
+
         Args:
             execution_id: job_id of the execution to resume
             group_context: Group context for tenant isolation
@@ -1427,169 +877,43 @@ class ExecutionService(RunRecordService):
             ValueError: If the execution is missing, not resumable, or has no
                 stored configuration to resume from
         """
-        from src.repositories.execution_history_repository import (
-            ExecutionHistoryRepository,
+        plan = await run_resume.prepare_resume(
+            self.session, execution_id, group_context, from_unit
         )
-        from src.services.catalog.run_lookup import scope_to_run
-        from src.services.execution.checkpointing import (
-            lifecycle,
-            normalize,
-            ordered_units,
-            store,
-        )
-        from src.services.execution.checkpointing.resume_config import (
-            build_crew_resume_config,
-            build_flow_resume_config,
-        )
-
-        if not self.session:
-            raise ValueError("resume_execution requires a database session")
-
-        group_ids = group_context.group_ids if group_context else None
-        repo = ExecutionHistoryRepository(self.session)
-        source = await repo.get_execution_by_job_id(execution_id, group_ids=group_ids)
-        if not source:
-            raise ValueError(f"Execution {execution_id} not found")
-        # Rebuilt and filed in the source run's own workspace from here on.
-        group_context = scope_to_run(group_context, source)
-
-        execution_type = (source.execution_type or "crew").lower()
-        if execution_type not in ("crew", "flow"):
-            # The chat path is a single in-process agent turn with nothing to
-            # resume; see services/execution/checkpointing/__init__.py.
-            raise ValueError(
-                f"Execution {execution_id} is type '{execution_type}', which "
-                f"has no checkpointing"
-            )
-
-        blocker = lifecycle.resumable_blocker(source.status, source.checkpoint_status)
-        if blocker and not lifecycle.is_resumable_execution(source.status):
-            # A missing checkpoint is not fatal — the run simply starts over —
-            # but a non-terminal execution is: resuming one would race the
-            # process still writing to it.
-            raise ValueError(f"Execution {execution_id} cannot be resumed: {blocker}")
-
-        stored_inputs = source.inputs or {}
-        record = normalize(source.checkpoint_data)
-
-        # The two paths restart in completely different ways — a flow rebuilds
-        # from nodes/edges/flow_config and replays completed CREWS, a crew from
-        # agents_yaml/tasks_yaml and replays completed TASKS — which is why
-        # each has its own builder. (Running one through the other's config was
-        # a 409 on every flow resume, because a flow has no agents_yaml.)
-        #
-        # Both prefer the SAVED definition over the stored snapshot, so a
-        # resume picks up edits made since the original run; see
-        # checkpointing/resume_config.py.
-        if execution_type == "flow":
-            config, restored_units, resume_inputs = await build_flow_resume_config(
-                self.session, source, stored_inputs, record, from_unit, group_context
-            )
-        else:
-            config, restored_units, resume_inputs = await build_crew_resume_config(
-                self.session, source, stored_inputs, record, from_unit, group_context
-            )
-
-        new_execution_id = str(uuid.uuid4())
-        run_name = source.run_name
-
-        crew_logger.info(
-            f"[resume_execution] Resuming {execution_id} as {new_execution_id} "
-            f"(source status: {source.status}, restored units: {restored_units})"
-        )
-
-        execution_data: Dict[str, Any] = {
-            "job_id": new_execution_id,
-            "status": ExecutionStatus.RUNNING.value,
-            # The definition that will actually RUN (the rebuilt one when there
-            # was a saved crew/flow). The old snapshot here would describe work
-            # the run did not do, and send a second resume back to stale text.
-            "inputs": ExecutionService.sanitize_for_database(
-                self._mask_inputs_sensitive_data(resume_inputs)
-            ),
-            "run_name": run_name,
-            "created_at": datetime.utcnow(),
-            "execution_type": execution_type,
-            "resumed_from_execution_id": source.id,
-        }
-        if source.flow_id:
-            execution_data["flow_id"] = source.flow_id
-        if source.flow_uuid:
-            execution_data["flow_uuid"] = source.flow_uuid
-        # Carry the crew link down the resume chain, so a SECOND resume still
-        # rebuilds from the saved crew instead of freezing at the first one.
-        if getattr(source, "crew_id", None):
-            execution_data["crew_id"] = source.crew_id
-        # A chat run, and each resume of it, resumes from its snapshot.
-        if getattr(source, "trigger_type", None) == "chat":
-            execution_data["trigger_type"] = "chat"
-
-        created = await ExecutionStatusService.create_execution(
-            execution_data, group_context=group_context
-        )
-        if not created:
-            raise ValueError(
-                f"Failed to create resumed execution record for {execution_id}"
-            )
-
-        # Seed the new run's checkpoint from the restored prefix, so a SECOND
-        # crash resumes from everything already done rather than only from what
-        # this attempt manages to redo.
-        if record and restored_units:
-            seeded_units = ordered_units(record)[:restored_units]
-            await store.write_record(
-                self.session,
-                new_execution_id,
-                {
-                    **record,
-                    "units": {unit["key"]: unit for unit in seeded_units},
-                    # The SOURCE's unit count does not describe this run — the
-                    # definition may have gained or lost tasks since, and the
-                    # engine appends synthetic ones in some configurations.
-                    # Cleared so the recorder's own count wins on first write
-                    # rather than the seed advertising a number that was never
-                    # true here (it is what made the log read "6 -> 7").
-                    "unit_count": None,
-                },
-                checkpoint_status=lifecycle.CheckpointStatus.ACTIVE,
-            )
-
-        # The source is now spent: it stays FAILED, but its checkpoint must stop
-        # offering itself so the same crash cannot be resumed twice in parallel.
-        await lifecycle.mark_resumed(self.session, execution_id, group_ids=group_ids)
-        await self.session.commit()
 
         # In-memory entry: prepare_and_run_crew reads run_name from here, and
         # status fallbacks enforce group scoping on it.
         ExecutionService.add_execution_to_memory(
-            execution_id=new_execution_id,
+            execution_id=plan.new_execution_id,
             status=ExecutionStatus.RUNNING.value,
-            run_name=run_name,
+            run_name=plan.run_name,
             created_at=datetime.utcnow(),
-            group_id=group_context.primary_group_id if group_context else None,
-            group_email=group_context.group_email if group_context else None,
+            group_id=(
+                plan.group_context.primary_group_id if plan.group_context else None
+            ),
+            group_email=plan.group_context.group_email if plan.group_context else None,
         )
 
         task = asyncio.create_task(
             ExecutionService._run_in_background(
-                execution_id=new_execution_id,
-                config=config,
-                execution_type=execution_type,
-                group_context=group_context,
+                execution_id=plan.new_execution_id,
+                config=plan.config,
+                execution_type=plan.execution_type,
+                group_context=plan.group_context,
                 # None, not self.session: a spawned task must route its own
                 # session, never reuse the request's connection.
                 session=None,
             )
         )
-        if new_execution_id in ExecutionService.executions:
-            ExecutionService.executions[new_execution_id]["task"] = task
+        if plan.new_execution_id in ExecutionService.executions:
+            ExecutionService.executions[plan.new_execution_id]["task"] = task
 
         return {
-            "execution_id": new_execution_id,
+            "execution_id": plan.new_execution_id,
             "resumed_from": execution_id,
             "status": ExecutionStatus.RUNNING.value,
-            "run_name": run_name,
-            "restored_tasks": restored_units,
+            "run_name": plan.run_name,
+            "restored_tasks": plan.restored_units,
         }
 
     async def generate_execution_name(
@@ -1630,240 +954,15 @@ class ExecutionService(RunRecordService):
         Returns:
             Dict with stop status and partial results if available
         """
-
-        from src.models.execution_status import ExecutionStatus
-        from src.repositories.execution_history_repository import (
-            ExecutionHistoryRepository,
+        return await run_stop.stop_run(
+            self.executions,
+            execution_id,
+            stop_type,
+            reason,
+            requested_by,
+            preserve_partial_results,
+            db,
         )
-
-        crew_logger.info("[STOP] ========== STOP EXECUTION CALLED ==========")
-        crew_logger.info(
-            f"[STOP] execution_id: {execution_id}, stop_type: {stop_type}, reason: {reason}"
-        )
-
-        partial_results = None
-        try:
-            # Update execution status to STOPPING
-            if db:
-                history_repo = ExecutionHistoryRepository(db)
-
-                # First set the is_stopping flag and status to STOPPING
-                await history_repo.mark_stopping(execution_id, reason, requested_by)
-                await db.commit()
-
-                # Get current execution state for partial results
-                execution = await history_repo.get_execution_by_job_id(execution_id)
-
-                if preserve_partial_results and execution:
-                    partial_results = execution.result
-
-            # Check if execution is in our active executions dictionary
-            if execution_id in self.executions:
-                execution_info = self.executions[execution_id]
-
-                # For force stop, cancel the asyncio task if it exists
-                if stop_type == "force" and "task" in execution_info:
-                    task = execution_info["task"]
-                    if not task.done():
-                        task.cancel()
-                        crew_logger.info(
-                            f"Force cancelled task for execution {execution_id}"
-                        )
-
-                # For graceful stop, set a flag that the execution should check
-                if stop_type == "graceful":
-                    execution_info["stop_requested"] = True
-                    crew_logger.info(
-                        f"Graceful stop requested for execution {execution_id}"
-                    )
-
-            # Try to stop using ProcessFlowExecutor first (for flow-based executions)
-            crew_logger.info(
-                f"[STOP] Attempting to stop execution {execution_id} via ProcessFlowExecutor"
-            )
-            flow_terminated = False
-            try:
-                from src.services.flow_builder.process_executor import (
-                    process_flow_executor,
-                )
-
-                # Try to terminate the flow process
-                flow_terminated = await process_flow_executor.terminate_execution(
-                    execution_id, graceful=(stop_type == "graceful")
-                )
-                if flow_terminated:
-                    crew_logger.info(
-                        f"[STOP] Successfully terminated flow process for execution {execution_id}"
-                    )
-                else:
-                    crew_logger.info(
-                        f"[STOP] Execution {execution_id} not found in ProcessFlowExecutor tracking - checking this server's own subprocesses"
-                    )
-                    # Only this server's descendants whose KASAL_EXECUTION_ID
-                    # equals the id exactly; an empty id matches nothing. Never
-                    # a command-line substring (an empty id is in every one).
-                    from src.services.execution.process_tree import (
-                        terminate_owned_processes,
-                    )
-
-                    killed_count = await asyncio.to_thread(
-                        terminate_owned_processes,
-                        execution_id,
-                        graceful=(stop_type == "graceful"),
-                    )
-                    if killed_count > 0:
-                        crew_logger.info(
-                            f"[STOP] Terminated {killed_count} owned processes for {execution_id}"
-                        )
-                        flow_terminated = True
-                    else:
-                        crew_logger.info(
-                            f"[STOP] No owned processes found for {execution_id}"
-                        )
-
-            except Exception as flow_error:
-                crew_logger.info(
-                    f"[STOP] Could not stop via ProcessFlowExecutor: {flow_error}"
-                )
-
-            # Try to stop using ProcessCrewExecutor (for crew-based executions)
-            crew_logger.info(
-                f"[STOP] Attempting to stop execution {execution_id} via ProcessCrewExecutor"
-            )
-            process_terminated = False
-            try:
-                from src.services.agent_builder.process_executor import (
-                    process_crew_executor,
-                )
-
-                # Try to terminate the process
-                process_terminated = await process_crew_executor.terminate_execution(
-                    execution_id
-                )
-                if process_terminated:
-                    crew_logger.info(
-                        f"[STOP] Successfully terminated crew process for execution {execution_id}"
-                    )
-                else:
-                    crew_logger.info(
-                        f"[STOP] Execution {execution_id} not found in ProcessCrewExecutor (may be thread-based)"
-                    )
-
-            except Exception as process_error:
-                crew_logger.info(
-                    f"[STOP] Could not stop via ProcessCrewExecutor: {process_error}"
-                )
-
-            # If not process-based (neither flow nor crew), try the thread-based crew_executor
-            if not flow_terminated and not process_terminated:
-                try:
-                    from src.core.execution_stop import (
-                        request_stop as request_cooperative_stop,
-                    )
-                    from src.services.execution.thread_executor import crew_executor
-
-                    # Chat light agents register a cooperative stop event but
-                    # are unknown to the thread executor — set the event either
-                    # way so the transport round loop ends the run mid-flight.
-                    cooperative = request_cooperative_stop(execution_id)
-                    # Request cooperative stop through the executor
-                    stop_requested = (
-                        crew_executor.request_stop(execution_id) or cooperative
-                    )
-                    if stop_requested:
-                        crew_logger.info(
-                            f"Stop requested for execution {execution_id} via CrewExecutor"
-                        )
-
-                        # For force stop, also cancel the asyncio task if it exists
-                        if (
-                            stop_type == "force"
-                            and execution_id in self.executions
-                            and "task" in self.executions[execution_id]
-                        ):
-                            task = self.executions[execution_id]["task"]
-                            if not task.done():
-                                task.cancel()
-                                crew_logger.info(
-                                    f"Force cancelled asyncio task for execution {execution_id}"
-                                )
-
-                                # Wait briefly for cancellation
-                                try:
-                                    await asyncio.wait_for(
-                                        asyncio.shield(task), timeout=2.0
-                                    )
-                                except (asyncio.CancelledError, asyncio.TimeoutError):
-                                    crew_logger.info(
-                                        f"Task cancellation completed for {execution_id}"
-                                    )
-                    else:
-                        crew_logger.warning(
-                            f"Execution {execution_id} not found in CrewExecutor"
-                        )
-
-                except Exception as executor_error:
-                    crew_logger.warning(
-                        f"Could not stop via CrewExecutor: {executor_error}"
-                    )
-
-            # Also try to cancel via KasalEngineService
-            try:
-                from src.services.execution.engine_service import KasalEngineService
-
-                crew_service = KasalEngineService()
-                cancelled = await crew_service.cancel_execution(execution_id)
-                if cancelled:
-                    crew_logger.info(
-                        f"Successfully cancelled execution {execution_id} via KasalEngineService"
-                    )
-            except Exception as cancel_error:
-                crew_logger.warning(
-                    f"Could not cancel via KasalEngineService: {cancel_error}"
-                )
-
-            # Remove from active executions to stop tracking it
-            if execution_id in self.executions:
-                del self.executions[execution_id]
-                crew_logger.info(
-                    f"Removed {execution_id} from active executions tracking"
-                )
-
-            # Log that we've attempted to stop the execution threads
-            crew_logger.info(
-                f"Execution {execution_id} stop initiated. ThreadManager attempted to stop related threads. "
-                "Note: CrewAI does not natively support cancellation, but threads have been targeted for termination."
-            )
-
-            # Final update to mark as STOPPED
-            if db:
-                await ExecutionHistoryRepository(db).mark_stopped(
-                    execution_id,
-                    partial_results if preserve_partial_results else None,
-                )
-                await db.commit()
-
-            return {
-                "execution_id": execution_id,
-                "status": ExecutionStatus.STOPPED.value,
-                "message": f"Execution {stop_type} stopped successfully",
-                "partial_results": partial_results,
-            }
-
-        except Exception as e:
-            crew_logger.error(f"Error stopping execution {execution_id}: {str(e)}")
-
-            # Try to update status to indicate stop failed
-            if db:
-                try:
-                    await ExecutionHistoryRepository(db).mark_stop_failed(
-                        execution_id, f"Failed to stop: {str(e)}"
-                    )
-                    await db.commit()
-                except Exception as mark_err:
-                    logger.warning("Could not record stop failure: %s", mark_err)
-
-            raise Exception(f"Failed to stop execution: {str(e)}")
 
 
 # Flush the in-memory execution registry whenever the active database is swapped

@@ -6,7 +6,7 @@ import logging
 import re
 from collections.abc import Mapping
 
-from src.utils.sql_compose import SQL, Identifier
+from src.utils.sql_compose import SQL, Identifier, Literal
 
 from .constants import RE_DAX_DIM_REF
 from .data_classes import TableInfo
@@ -42,6 +42,14 @@ def _key_columns(fact_info: TableInfo) -> list[str]:
     """The fact's columns a join may key on: its GROUP BY columns, and the calculated columns
     translated into its source view (``calc_view_columns``)."""
     return [*fact_info.group_by_columns, *fact_info.calc_view_columns]
+
+
+def _keys_on(jk: dict, keys: list[str]) -> bool:
+    """Whether a dimension's join key, or one of its alternative keys, is in ``keys``."""
+    join_key = jk.get("join_key", "")
+    if join_key and join_key in keys:
+        return True
+    return any(k in keys for k in jk.get("alt_join_keys", []))
 
 
 _RE_SAFE_ALIAS = re.compile(r"^[a-zA-Z_]\w*$")
@@ -205,123 +213,121 @@ class JoinDetector:
         inner_dim_joins: bool = False,
     ) -> list[dict]:
         """Detect required dimension joins for a fact table based on DAX references."""
-        referenced_dims: set[str] = set()
-        for m in measures:
-            dax = m.get("dax_expression", "")
-            for match in RE_DAX_DIM_REF.finditer(dax):
-                table_ref = match.group(1)
-                if table_ref in self._join_key_map:
-                    referenced_dims.add(table_ref)
-
-        # Also add dims where the join_key matches a GROUP BY column
-        # (these are natural joins even without DAX references)
-        for dim_name, jk_check in self._join_key_map.items():
-            if dim_name in referenced_dims:
-                continue
-            jk_key = jk_check.get("join_key", "")
-            if jk_key and jk_key in _key_columns(fact_info):
-                referenced_dims.add(dim_name)
-            else:
-                for alt_k in jk_check.get("alt_join_keys", []):
-                    if alt_k in _key_columns(fact_info):
-                        referenced_dims.add(dim_name)
-                        break
-
         joins: list[dict] = []
-        for dim_name in sorted(referenced_dims):
+        for dim_name in sorted(self._referenced_dims(measures, fact_info)):
             jk = self._join_key_map[dim_name]
-            dim_table_info = self.mquery_tables.get(dim_name)
-            source = ""
-            if dim_table_info and dim_table_info.source_table:
-                source = dim_table_info.source_table
-            else:
-                # Fallback: check fact table's dim_source_tables (from MQuery LEFT JOINs)
-                alias = jk.get("alias", dim_name.lower())
-                for fact_alias, fact_src in fact_info.dim_source_tables.items():
-                    if (
-                        fact_alias.lower() == alias
-                        or dim_name.lower() in fact_alias.lower()
-                    ):
-                        source = fact_src
-                        break
-            # join_key_map[dim].source_table is filled during config-gen
-            # enrichment, which resolves parametric sources using the model's
-            # expressions the generation-time parser may lack. Prefer it whenever
-            # what we resolved above is empty or a `main.default.*` placeholder,
-            # so the join points at the real table instead of a stub.
-            jk_source = jk.get("source_table", "")
-            if _is_placeholder_source(source) and not _is_placeholder_source(jk_source):
-                source = jk_source
-            elif not source:
-                source = jk_source
-            if source and "." not in source and "(" not in source:
-                # A bare name (an Excel sheet, "Sheet1") is no table: use the standard
-                # placeholder, where the PBI-only ingestion task loads the table.
-                source = "{catalog}.{schema}." + to_snake_case(dim_name)
-            if not source and self._read_mode:
-                # The source layer binds this placeholder to the table's view; if it
-                # has none, the deploy heal removes the join and reports it.
-                source = "{catalog}.{schema}." + to_snake_case(dim_name)
+            source = self._dim_source(dim_name, jk, fact_info)
             if not source:
                 self._record_dropped(fact_table_key, dim_name, measures)
                 continue
-
             alias = jk["alias"]
-            join_key = jk["join_key"]
-            dim_key = jk.get("dim_key", join_key)
-
-            has_key = join_key in _key_columns(fact_info) or (
-                not fact_info.group_by_columns and join_key in fact_info.full_sql
+            join_on = self._dim_join_on(jk, fact_info)
+            if join_on is None:
+                continue
+            if any(j["name"] == alias for j in joins):
+                # Another table with this alias is joined already (C_Dim_Plant and
+                # Dim_Plant are both dim_plant): a view joins an alias once, and the
+                # dimensions must be one table's, so the first one stays.
+                logger.info(
+                    "[JoinDetector] %s: %s not joined, it shares the alias %s",
+                    fact_table_key,
+                    dim_name,
+                    alias,
+                )
+                continue
+            joins.append(
+                self._dim_join_entry(dim_name, jk, source, join_on, inner_dim_joins)
             )
+        return joins
 
+    def _referenced_dims(self, measures: list[dict], fact_info: TableInfo) -> set[str]:
+        """The dimensions a measure's DAX names, plus each whose join key (or an
+        alternative key) is a key column of the fact: a natural join."""
+        referenced = {
+            match.group(1)
+            for m in measures
+            for match in RE_DAX_DIM_REF.finditer(m.get("dax_expression", ""))
+            if match.group(1) in self._join_key_map
+        }
+        keys = _key_columns(fact_info)
+        for dim_name, jk in self._join_key_map.items():
+            if dim_name not in referenced and _keys_on(jk, keys):
+                referenced.add(dim_name)
+        return referenced
+
+    def _mquery_source(self, dim_name: str, jk: dict, fact_info: TableInfo) -> str:
+        """The dimension's table as the M queries name it: its own source, or the
+        one the fact's M LEFT JOINs under a matching alias."""
+        dim_table_info = self.mquery_tables.get(dim_name)
+        if dim_table_info and dim_table_info.source_table:
+            return dim_table_info.source_table
+        alias = jk.get("alias", dim_name.lower())
+        for fact_alias, fact_src in fact_info.dim_source_tables.items():
+            if fact_alias.lower() == alias or dim_name.lower() in fact_alias.lower():
+                return fact_src
+        return ""
+
+    def _dim_source(self, dim_name: str, jk: dict, fact_info: TableInfo) -> str:
+        """The table a dimension join reads, or "" when there is none."""
+        source = self._mquery_source(dim_name, jk, fact_info)
+        # join_key_map[dim].source_table is filled during config-gen
+        # enrichment, which resolves parametric sources using the model's
+        # expressions the generation-time parser may lack. Prefer it whenever
+        # what we resolved above is empty or a `main.default.*` placeholder,
+        # so the join points at the real table instead of a stub.
+        jk_source = jk.get("source_table", "")
+        if _is_placeholder_source(source) and not _is_placeholder_source(jk_source):
+            source = jk_source
+        elif not source:
+            source = jk_source
+        # The standard placeholder stands in for a bare name (an Excel sheet,
+        # "Sheet1": the PBI-only ingestion task loads the table there) and, in read
+        # mode, for no source at all (the source layer binds it to the table's
+        # view; with none, the deploy heal removes the join and reports it).
+        bare = bool(source) and "." not in source and "(" not in source
+        if bare or (not source and self._read_mode):
+            return "{catalog}.{schema}." + to_snake_case(dim_name)
+        return source
+
+    def _dim_join_on(self, jk: dict, fact_info: TableInfo) -> str | None:
+        """The ON clause of a dimension join, or None when the fact lacks its key."""
+        join_key = jk["join_key"]
+        keys = _key_columns(fact_info)
+        if join_key in keys or (
+            not fact_info.group_by_columns and join_key in fact_info.full_sql
+        ):
             # P4b: zero-pad the fact-side key when the dim key is a fixed-width
             # code and the fact carries the unpadded form (classic SAP
             # co_code_bw(3) → comp_code(4)). Config-driven — the pad length is a
             # data fact the tool can't infer, but once given it generates exactly
             # the LPAD the customer otherwise hand-writes.
             fact_key_sql = self._padded_key_sql("source", join_key, jk)
-            join_on = f"{fact_key_sql} = {alias}.{dim_key}"
+            return f"{fact_key_sql} = {jk['alias']}.{jk.get('dim_key', join_key)}"
+        alt_keys = jk.get("alt_join_keys", [])
+        alt_join_on = jk.get("alt_join_on")
+        if not (alt_keys and isinstance(alt_join_on, str) and alt_join_on):
+            return None
+        return alt_join_on if all(k in keys for k in alt_keys) else None
 
-            if not has_key:
-                alt_keys = jk.get("alt_join_keys", [])
-                alt_join_on = jk.get("alt_join_on")
-                if (
-                    alt_keys
-                    and alt_join_on
-                    and all(k in _key_columns(fact_info) for k in alt_keys)
-                ):
-                    has_key = True
-                    join_on = alt_join_on
-
-            if has_key:
-                # P4a: dedup a non-unique dim on its key via a QUALIFY subquery
-                # source, so the join can't fan out rows. Opt-in (per-dim
-                # `dedup_dim` flag or global `dedup_dim_joins`) because whether a
-                # dim is non-unique is a data fact; when flagged we generate the
-                # SELECT DISTINCT … QUALIFY ROW_NUMBER() = 1 the GT hand-wrote.
-                join_source = self._maybe_dedup_source(source, dim_key, jk)
-                join_entry = {
-                    "name": alias,
-                    "source": join_source,
-                    "join_on": join_on,
-                    "_pbi_table": dim_name,
-                }
-                if inner_dim_joins:
-                    join_entry["join_type"] = "inner"
-                if any(j["name"] == alias for j in joins):
-                    # Another table with this alias is joined already (C_Dim_Plant and
-                    # Dim_Plant are both dim_plant): a view joins an alias once, and the
-                    # dimensions must be one table's, so the first one stays.
-                    logger.info(
-                        "[JoinDetector] %s: %s not joined, it shares the alias %s",
-                        fact_table_key,
-                        dim_name,
-                        alias,
-                    )
-                    continue
-                joins.append(join_entry)
-
-        return joins
+    def _dim_join_entry(
+        self, dim_name: str, jk: dict, source: str, join_on: str, inner: bool
+    ) -> dict:
+        """One dimension join of the view."""
+        # P4a: dedup a non-unique dim on its key via a QUALIFY subquery
+        # source, so the join can't fan out rows. Opt-in (per-dim
+        # `dedup_dim` flag or global `dedup_dim_joins`) because whether a
+        # dim is non-unique is a data fact; when flagged we generate the
+        # SELECT DISTINCT … QUALIFY ROW_NUMBER() = 1 the GT hand-wrote.
+        dim_key = jk.get("dim_key", jk["join_key"])
+        entry = {
+            "name": jk["alias"],
+            "source": self._maybe_dedup_source(source, dim_key, jk),
+            "join_on": join_on,
+            "_pbi_table": dim_name,
+        }
+        if inner:
+            entry["join_type"] = "inner"
+        return entry
 
     def _padded_key_sql(self, prefix: str, join_key: str, jk: dict) -> str:
         """Build the fact-side join-key expression, applying LPAD when the dim
@@ -331,8 +337,10 @@ class JoinDetector:
         pad = jk.get("pad_key")
         base = f"{prefix}.{join_key}"
         if isinstance(pad, dict) and pad.get("len"):
-            char = str(pad.get("char", "0"))[:1] or "0"
-            return f"LPAD({base}, {int(pad['len'])}, '{char}')"
+            # One configured character, as a literal a quote cannot end.
+            char = str(pad.get("char", "0")).replace("\x00", "")[:1] or "0"
+            pad_char = Literal(char).render("databricks")
+            return f"LPAD({base}, {int(pad['len'])}, {pad_char})"
         return base
 
     def _maybe_dedup_source(self, source: str, dim_key: str, jk: dict) -> str:
@@ -690,47 +698,51 @@ class JoinDetector:
         """Get extra dimensions from joined dimension tables. In read mode every configured
         column reads the real column of the joined source view it names, and is left out when
         the view has none (``source_columns``, the constructor's)."""
-        dims = []
+        dims: list[dict] = []
         raw = {k: t.source_table for k, t in self.mquery_tables.items()}
         for j in joins:
             alias = j["name"]
             # Several tables can share the alias (C_Dim_Plant and Dim_Plant): the
             # dimensions are the ones of the table this join reads (shared_join_aliases).
             table = join_table(j, self._join_key_map, raw)
-            for dim_name, jk in self._join_key_map.items():
-                if jk["alias"] == alias and dim_name == table:
-                    real = list(self._source_columns.get(dim_name) or [])
-                    left_out = 0
-                    for col_spec in jk["dim_columns"]:
-                        if isinstance(col_spec, dict):
-                            dim_name_str = col_spec["name"]
-                            dim_expr = f"{alias}.{col_spec['expr']}"
-                        else:
-                            dim_name_str = col_spec
-                            column = _real_column(col_spec, real) if real else col_spec
-                            if column is None:
-                                left_out += 1
-                                gone = self.left_out_columns.setdefault(dim_name, [])
-                                if col_spec not in gone:
-                                    gone.append(col_spec)
-                                continue
-                            dim_expr = f"{alias}.{column}"
-                        dims.append(
-                            {
-                                "name": dim_name_str,
-                                "expr": dim_expr,
-                                "comment": f"{col_to_readable(dim_name_str)} from {dim_name}",
-                            }
-                        )
-                    if left_out:
-                        logger.info(
-                            "[JoinDetector] %s: %d configured dimension(s) not in its source "
-                            "view; left out",
-                            dim_name,
-                            left_out,
-                        )
-                    break
+            jk = self._join_key_map.get(table) if table else None
+            if table and jk is not None and jk["alias"] == alias:
+                dims.extend(self._table_dims(table, jk, alias))
         return self._fold_calendar_period_dims(dims)
+
+    def _table_dims(self, dim_name: str, jk: dict, alias: str) -> list[dict]:
+        """The configured dimensions of one joined table; in read mode, a column
+        its source view lacks is left out and recorded in ``left_out_columns``."""
+        real = list(self._source_columns.get(dim_name) or [])
+        dims: list[dict] = []
+        left_out = 0
+        for col_spec in jk["dim_columns"]:
+            if isinstance(col_spec, dict):
+                name, expr = col_spec["name"], f"{alias}.{col_spec['expr']}"
+            else:
+                column = _real_column(col_spec, real) if real else col_spec
+                if column is None:
+                    left_out += 1
+                    gone = self.left_out_columns.setdefault(dim_name, [])
+                    if col_spec not in gone:
+                        gone.append(col_spec)
+                    continue
+                name, expr = col_spec, f"{alias}.{column}"
+            dims.append(
+                {
+                    "name": name,
+                    "expr": expr,
+                    "comment": f"{col_to_readable(name)} from {dim_name}",
+                }
+            )
+        if left_out:
+            logger.info(
+                "[JoinDetector] %s: %d configured dimension(s) not in its source "
+                "view; left out",
+                dim_name,
+                left_out,
+            )
+        return dims
 
     def fold_period_dimensions(self, dims: list[dict]) -> list[dict]:
         """``_fold_calendar_period_dims`` for dimensions added after the joins are final

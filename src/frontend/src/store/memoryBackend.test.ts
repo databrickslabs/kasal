@@ -1,4 +1,4 @@
-import { vi, Mock, beforeEach, afterEach, describe, it, test, expect } from 'vitest';
+import { vi, Mock, beforeEach, describe, it, expect } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useMemoryBackendStore, useMemoryBackendConfig, useMemoryBackendType, useDatabricksConfig } from './memoryBackend';
 import { MemoryBackendService } from '../api/memory/MemoryBackendService';
@@ -6,7 +6,6 @@ import {
   MemoryBackendType, 
   DEFAULT_MEMORY_BACKEND_CONFIG, 
   DEFAULT_DATABRICKS_CONFIG,
-  DatabricksMemoryConfig 
 } from '../types/config/memoryBackend';
 
 // Mock the MemoryBackendService

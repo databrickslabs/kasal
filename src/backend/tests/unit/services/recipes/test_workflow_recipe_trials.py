@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from src.models.workflow_recipe_trial import ARM_CONTROL, ARM_EXEMPLAR, ARM_NONE
+from src.services.generation.crew.progressive_state import PlanInput
 from src.services.recipes.recipes import (
     ExemplarDecision,
     WorkflowRecipeService,
@@ -433,7 +434,10 @@ class TestProgressivePathIsWired:
             request = SimpleNamespace(prompt="write about Khalil Gibran", model="m")
             try:
                 await service._generate_crew_plan(
-                    request, None, "m", exemplars="\n\nPREVIOUSLY SUCCESSFUL CREWS"
+                    request,
+                    None,
+                    "m",
+                    PlanInput(exemplars="\n\nPREVIOUSLY SUCCESSFUL CREWS"),
                 )
             except Exception:
                 # The plan may reject an empty agent list downstream; the prompt

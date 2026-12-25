@@ -13,23 +13,20 @@ from .dax_whole_call import (
     filtered_iterator,
     sumx_of_column,
 )
-from .context_removal import translate_ref
 from .data_classes import TranslateFn, TranslationResult
 from .translation_sentinels import is_sentinel, split_sentinel
 from .placeholder_sql import usable_resolutions
 from .dax_var_chain import divide_alternate
 from .sql_division import divide_or_reason
-from .dax_condition_sql import (
-    DaxConditionMixin,
-    _sql_in_list,
-    _sql_str_literal,
-    split_top_level_args,
+from .dax_condition_sql import DaxConditionMixin, _sql_str_literal
+from .dax_measure_refs import (
+    DaxMeasureRefMixin,
+    _outer_calculate_filters,
+    divide_call_bounds,
 )
 from .dax_preclean import preclean_dax, unwrap_keepfilters
-from .dax_filtered_iterator_sums import (
-    match_filtered_iterator_sum,
-    translate_filtered_iterator_sum,
-)
+from .dax_filtered_iterator_sums import match_filtered_iterator_sum
+from .dax_sumx_filters import DaxSumxFilterMixin
 from .dax_sumx_terms import match_sumx_terms, translate_sumx_terms
 from .dax_scalar_converters import DaxScalarConvertersMixin
 from .filter_reach import (
@@ -38,37 +35,46 @@ from .filter_reach import (
     filter_reach,
     model_mentions,
 )
-from .join_detector import _sanitize_alias
 from .sql_measure_sanitizer import sanitize_measure_name
 from .utils import to_snake_case
 
 
+def _display_artifact_reason(dax: str, dax_up: str) -> str | None:
+    """Why a measure is a display artifact with nothing to aggregate (a blank guard, a
+    placeholder, a filter-state test), or None. ``dax_up`` is ``dax`` upper-cased."""
+    if (
+        "ISBLANK" in dax_up
+        and "BLANK()" in dax_up
+        and "SUMX" not in dax_up
+        and "SUM(" not in dax_up
+    ):
+        return "ISBLANK+BLANK guard (no aggregation)"
+    if dax.strip() in ("Not available", ""):
+        return "DAX expression not available"
+    dax_no_comments = "\n".join(
+        item_value
+        for item_value in dax.split("\n")
+        if not item_value.strip().startswith("//")
+    )
+    if dax_no_comments.strip().upper() in ("BLANK()", "BLANK"):
+        return "BLANK() placeholder"
+    if re.search(r"\bISFILTERED\s*\(", dax, re.IGNORECASE):
+        return "ISFILTERED (PBI-specific)"
+    return None
 
 
-def _outer_calculate_filters(text: str) -> tuple[str, str]:
-    """``CALCULATE(<body>, <f1>, ...)`` as ``("CALCULATE(<body>)", "<f1>, ...")``; the text
-    unchanged with "" when it is not one CALCULATE call with filter arguments after the body.
+class DaxTranslator(
+    DaxConditionMixin,
+    DaxScalarConvertersMixin,
+    DaxSumxFilterMixin,
+    DaxMeasureRefMixin,
+):
+    """Pattern-based DAX→SQL translator with ordered registry.
+
+    The pattern families live in mixins: filtered SUMX (``dax_sumx_filters``), measure
+    references (``dax_measure_refs``), scalar/date converters (``dax_scalar_converters``)
+    and FILTER conditions (``dax_condition_sql``).
     """
-    head = re.match(r"\s*CALCULATE\s*\(", text, re.IGNORECASE)
-    if not head:
-        return text, ""
-    depth, pos = 1, head.end()
-    while pos < len(text) and depth:
-        if text[pos] == "(":
-            depth += 1
-        elif text[pos] == ")":
-            depth -= 1
-        pos += 1
-    if depth or text[pos:].strip():
-        return text, ""
-    args = split_top_level_args(text[head.end() : pos - 1])
-    if len(args) < 2:
-        return text, ""
-    return f"CALCULATE({args[0]})", ", ".join(args[1:])
-
-
-class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
-    """Pattern-based DAX→SQL translator with ordered registry."""
 
     def __init__(self, config: dict | None = None):
         cfg = config or {}
@@ -474,29 +480,10 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
                 # Contains business logic — don't reject, let other patterns try
                 return None
             return {"reason": "Color/conditional formatting measure (display-only)"}
-        if (
-            "ISBLANK" in dax_up
-            and "BLANK()" in dax_up
-            and "SUMX" not in dax_up
-            and "SUM(" not in dax_up
-        ):
-            return {"reason": "ISBLANK+BLANK guard (no aggregation)"}
-        if dax.strip() in ("Not available", ""):
-            return {"reason": "DAX expression not available"}
-        dax_no_comments = "\n".join(
-            item_value
-            for item_value in dax.split("\n")
-            if not item_value.strip().startswith("//")
-        )
-        if dax_no_comments.strip().upper() in ("BLANK()", "BLANK"):
-            return {"reason": "BLANK() placeholder"}
-        if re.search(r"\bISFILTERED\s*\(", dax, re.IGNORECASE):
-            return {"reason": "ISFILTERED (PBI-specific)"}
-        if "SELECTEDVALUE" in dax_up and "SWITCH" in dax_up:
-            return {"reason": "SELECTEDVALUE+SWITCH (parameterized)"}
-        if "SELECTEDVALUE" in dax_up:
-            return {"reason": "SELECTEDVALUE (requires slicer context)"}
-        return None
+        reason = _display_artifact_reason(dax, dax_up)
+        if reason:
+            return {"reason": reason}
+        return self._match_selectedvalue_switch(dax, name)
 
     def _match_simple_sum(self, dax: str, name: str) -> dict | None:
         cleaned = self._strip_var_block(dax)
@@ -603,79 +590,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         cond = f'source.{match["filter_col"]} = {val}'
         return f'{spark}(CASE WHEN {cond} THEN source.{match["agg_col"]} END)', ""
 
-    def _match_calc_sumx_vars_divide(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        cleaned = self._strip_return(cleaned)
-        ret_match = re.search(r"(?:return\s+)?DIVIDE\s*\(", cleaned, re.IGNORECASE)
-        if not ret_match:
-            return None
-        parts = self._extract_calc_sumx_assignments(cleaned)
-        if not parts:
-            return None
-        divide_text = cleaned[ret_match.start() :]
-        divide_text = re.sub(
-            r"^return\s+", "", divide_text, flags=re.IGNORECASE
-        ).strip()
-        return {"parts": parts, "divide_text": divide_text}
-
-    def _match_calculate_sumx_filter_inner(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        cleaned = self._strip_return(cleaned)
-        if "DIVIDE(" in cleaned.upper():
-            return None
-        parts = self._extract_calc_sumx_assignments(cleaned)
-        if not parts:
-            m = re.search(
-                r"CALCULATE\s*\(\s*SUMX\s*\(\s*FILTER\s*\(\s*(\w+)\s*,\s*(.*?)\s*\)\s*,\s*(\w+)\[(\w+)\]\s*\)\s*\)",
-                cleaned,
-                re.IGNORECASE | re.DOTALL,
-            )
-            if m:
-                parts = [
-                    {
-                        "var": None,
-                        "table": m.group(1),
-                        "column": m.group(4),
-                        "condition": m.group(2),
-                        "filter_table": m.group(1),
-                    }
-                ]
-            else:
-                return None
-        ret_match = re.search(
-            r"return\s+(.+?)(?:\s*//.*)?$", cleaned, re.IGNORECASE | re.DOTALL
-        )
-        ret_expr = (
-            ret_match.group(1).strip()
-            if ret_match
-            else (parts[0]["var"] if len(parts) == 1 else None)
-        )
-        return {"parts": parts, "return_expr": ret_expr}
-
-    def _match_calculate_sumx_filter_outer(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        cleaned = self._strip_return(cleaned)
-        if "DIVIDE(" in cleaned.upper():
-            return None
-        parts = self._extract_calc_sumx_assignments(cleaned)
-        if not parts:
-            return None
-        ret_match = re.search(
-            r"return\s+(.+?)(?:\s*//.*)?$", cleaned, re.IGNORECASE | re.DOTALL
-        )
-        ret_expr = (
-            ret_match.group(1).strip()
-            if ret_match
-            else (parts[0]["var"] if len(parts) == 1 else None)
-        )
-        return {"parts": parts, "return_expr": ret_expr}
-
-    def _match_sumx_filter(self, dax: str, name: str) -> dict | None:
-        part = filtered_iterator(self._strip_return(self._strip_var_block(dax)), "SUMX")
-        if part is None:
-            return None
-        return {"parts": [{"var": None, **part}], "return_expr": None}
-
     def _match_countx_filter(self, dax: str, name: str) -> dict | None:
         return filtered_iterator(
             self._strip_return(self._strip_var_block(dax)), "COUNTX|COUNTAX"
@@ -748,40 +662,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         if m:
             return {"table": m.group(1), "column": m.group(2)}
         return None
-
-    def _match_calculate_measure_ref(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        cleaned = self._strip_return(cleaned)
-        if "DIVIDE(" in cleaned.upper() or "DIVIDE (" in cleaned.upper():
-            return None
-        refs = self._find_calculate_measure_refs(cleaned)
-        if not refs:
-            return None
-        return {"cleaned": cleaned, "refs": refs}
-
-    def _match_divide_calculate_measure_ref(self, dax: str, name: str) -> dict | None:
-        cleaned = self._strip_var_block(dax)
-        cleaned = self._strip_return(cleaned)
-        up = cleaned.upper()
-        if "DIVIDE(" not in up and "DIVIDE (" not in up:
-            return None
-        # CALCULATE(DIVIDE(...), <filters>): the outer filters apply to every measure the
-        # DIVIDE reads, so they are added to each reference and taken off the wrapper.
-        cleaned, outer = _outer_calculate_filters(cleaned)
-        if outer and not self._keepfilters_accepted(outer, self._view_key):
-            return None  # an outer filter on a model dimension: not translated
-        refs = self._find_calculate_measure_refs(cleaned)
-        if not refs:
-            return None
-        if outer:
-            refs = [
-                {
-                    **r,
-                    "filter_text": ", ".join(p for p in (r["filter_text"], outer) if p),
-                }
-                for r in refs
-            ]
-        return {"cleaned": cleaned, "refs": refs}
 
     def _match_divide(self, dax: str, name: str) -> dict | None:
         cleaned = self._strip_var_block(dax)
@@ -868,17 +748,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
     ) -> tuple[str | None, str]:
         return translate_sumx_terms(match, table_key)
 
-    def _translate_filtered_iterator_sum(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        """Each term by the single filtered-SUMX rule, combined as DAX adds."""
-        return translate_filtered_iterator_sum(
-            match,
-            lambda part: self._translate_sumx_parts(
-                {"parts": [{"var": None, **part}], "return_expr": None}, dax, table_key
-            ),
-        )
-
     def _translate_simple_sumx(
         self, match: dict, dax: str, table_key: str
     ) -> tuple[str | None, str]:
@@ -917,183 +786,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         col = match["column"]
         return f"COUNT(DISTINCT source.{col})", ""
 
-    def _translate_calculate_measure_ref(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        refs = match["refs"]
-        if len(refs) == 1:
-            r = refs[0]
-            extra = self._parse_calculate_filters(r["filter_text"], table_key)
-            if extra is None:
-                return translate_ref(self, r, table_key)
-            sql = self._resolve_measure_ref(r["ref_name"], extra)
-            return (sql, "") if sql else (None, f'Cannot resolve [{r["ref_name"]}]')
-        result = match["cleaned"]
-        for r in reversed(refs):
-            extra = self._parse_calculate_filters(r["filter_text"], table_key)
-            if extra is None:
-                return None, f'Untranslatable CALCULATE filter: {r["filter_text"]}'
-            sql = self._resolve_measure_ref(r["ref_name"], extra)
-            if not sql:
-                return None, f'Cannot resolve [{r["ref_name"]}]'
-            result = result[: r["start"]] + f"({sql})" + result[r["end"] :]
-        result = self._cleanup_resolved_text(result)
-        return (result, "") if result else (None, "Could not finalize expression")
-
-    def _translate_divide_calculate_measure_ref(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        cleaned = match["cleaned"]
-        refs = match["refs"]
-        result = cleaned
-        for r in reversed(refs):
-            extra = self._parse_calculate_filters(r["filter_text"], table_key)
-            if extra is None:
-                return None, f'Untranslatable CALCULATE filter: {r["filter_text"]}'
-            sql = self._resolve_measure_ref(r["ref_name"], extra)
-            if not sql:
-                return None, f'Cannot resolve [{r["ref_name"]}]'
-            result = result[: r["start"]] + f"({sql})" + result[r["end"] :]
-        # Split `var NAME = VALUE ... var NAME2 = VALUE2 ... return EXPR` into a
-        # var map + the return expression. Must work whether the vars are on
-        # separate lines OR collapsed onto one line (they are single-line after
-        # measure-ref substitution above) — a line-based split captures only the
-        # first var and drops the rest, collapsing num==denom on ratios.
-        var_map: dict[str, str] = {}
-        # Tokenize on `var <name> =` and `return` boundaries across the whole text.
-        boundary = re.compile(r"\bvar\s+(\w+)\s*=\s*|\breturn\b", re.IGNORECASE)
-        marks = list(boundary.finditer(result))
-        expr = ""
-        if marks:
-            for i, mk in enumerate(marks):
-                seg_start = mk.end()
-                seg_end = marks[i + 1].start() if i + 1 < len(marks) else len(result)
-                segment = result[seg_start:seg_end].strip()
-                if mk.group(1):  # a `var NAME =` boundary
-                    if segment:
-                        var_map[mk.group(1)] = segment
-                else:  # the `return` boundary
-                    expr = segment
-            if not expr:
-                # No explicit return — the last var IS the result (rare).
-                expr = list(var_map.values())[-1] if var_map else result.strip()
-        else:
-            expr = result.strip()
-        for vn in sorted(var_map.keys(), key=len, reverse=True):
-            expr = re.sub(rf"\b{re.escape(vn)}\b", var_map[vn], expr)
-        expr = self._strip_bare_calculate(expr)
-        inner = self._extract_divide_args(expr)
-        if not inner:
-            return None, "Could not extract DIVIDE args after resolution"
-        num_sql, den_sql = inner
-        final, reason = divide_or_reason(
-            num_sql.strip(), den_sql.strip(), divide_alternate(expr)
-        )
-        return (self._resolve_remaining_dax(final), "") if final else (None, reason)
-
-    def _translate_sumx_parts(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        parts = match["parts"]
-        return_expr = match.get("return_expr")
-        if len(parts) == 1 and (
-            return_expr is None
-            or return_expr == parts[0]["var"]
-            or parts[0]["var"] is None
-        ):
-            p = parts[0]
-            alias, col_map = self._resolve_table_alias(p["table"], table_key)
-            physical_col = _sanitize_alias(col_map.get(p["column"], p["column"]))
-            filter_parts = []
-            filter_sql = self._build_filter_clause(p, table_key, dax)
-            if filter_sql:
-                filter_parts.append(filter_sql)
-            elif p.get("condition"):
-                # Filter condition exists in DAX but could not be translated
-                return None, f"Untranslatable FILTER condition: {p['condition']}"
-            self._extend_with_implicit_filters(filter_parts, alias)
-            combined = " AND ".join(filter_parts) if filter_parts else None
-            if combined:
-                return f"SUM({alias}.{physical_col}) FILTER (WHERE {combined})", ""  # identifiers validated; filters escaped or pipeline-config SQL — nosemgrep: tmp.databricks.sql-injection.fstring-where  # fmt: skip
-            return f"SUM({alias}.{physical_col})", ""
-        var_map = {}
-        for p in parts:
-            var_name = p["var"]
-            if var_name is None:
-                continue
-            alias, col_map = self._resolve_table_alias(p["table"], table_key)
-            physical_col = _sanitize_alias(col_map.get(p["column"], p["column"]))
-            filter_parts = []
-            filter_sql = self._build_filter_clause(p, table_key, dax)
-            if filter_sql:
-                filter_parts.append(filter_sql)
-            elif p.get("condition"):
-                return None, f"Untranslatable FILTER condition: {p['condition']}"
-            self._extend_with_implicit_filters(filter_parts, alias)
-            combined = " AND ".join(filter_parts) if filter_parts else None
-            if combined:
-                var_map[var_name] = (
-                    f"SUM({alias}.{physical_col}) FILTER (WHERE {combined})"  # identifiers validated; filters escaped or pipeline-config SQL — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                )
-            else:
-                var_map[var_name] = f"SUM({alias}.{physical_col})"
-        if return_expr and var_map:
-            sql = return_expr
-            for var_name in sorted(var_map.keys(), key=len, reverse=True):
-                sql = re.sub(
-                    rf"\b{re.escape(var_name)}\b", f"({var_map[var_name]})", sql
-                )
-            return sql.strip(), ""
-        return None, "Complex multi-part SUMX expression"
-
-    def _translate_calc_sumx_vars_divide(
-        self, match: dict, dax: str, table_key: str
-    ) -> tuple[str | None, str]:
-        parts = match["parts"]
-        divide_text = match["divide_text"]
-        var_map: dict[str, str] = {}
-        for p in parts:
-            alias, col_map = self._resolve_table_alias(p["table"], table_key)
-            physical_col = _sanitize_alias(col_map.get(p["column"], p["column"]))
-            filter_parts = []
-            inner_filter = self._build_filter_clause(p, table_key, dax)
-            if inner_filter:
-                filter_parts.append(inner_filter)
-            elif p.get("condition"):
-                return None, f"Untranslatable FILTER condition: {p['condition']}"
-            outer_cond = p.get("outer_filter_condition")
-            outer_table = p.get("outer_filter_table")
-            if outer_cond and outer_table:
-                outer_filter = self._build_filter_clause(
-                    {"condition": outer_cond, "filter_table": outer_table},
-                    table_key,
-                    dax,
-                )
-                if outer_filter:
-                    filter_parts.append(outer_filter)
-                elif outer_cond:
-                    return None, f"Untranslatable outer FILTER condition: {outer_cond}"
-            self._extend_with_implicit_filters(filter_parts, alias)
-            combined_filter = " AND ".join(filter_parts) if filter_parts else None
-            if combined_filter:
-                var_map[p["var"]] = (
-                    f"SUM({alias}.{physical_col}) FILTER (WHERE {combined_filter})"  # identifiers validated; filters escaped or pipeline-config SQL — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                )
-            else:
-                var_map[p["var"]] = f"SUM({alias}.{physical_col})"
-        inner = self._extract_divide_args(divide_text)
-        if inner is None:
-            return None, "Could not parse DIVIDE arguments"
-        num_expr, den_expr = inner
-        num_sql = self._substitute_vars(num_expr.strip(), var_map)
-        den_sql = self._substitute_vars(den_expr.strip(), var_map)
-        if num_sql and den_sql:
-            final, reason = divide_or_reason(
-                num_sql, den_sql, divide_alternate(divide_text)
-            )
-            return (self._resolve_remaining_dax(final), "") if final else (None, reason)
-        return None, "DIVIDE references variables not found"
-
     def _translate_divide(
         self, match: dict, dax: str, table_key: str
     ) -> tuple[str | None, str]:
@@ -1109,120 +801,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         return None, "DIVIDE sub-expression not translatable"
 
     # ── Helpers ──────────────────────────────────────────────────────────
-
-    def _extract_calc_sumx_assignments(self, cleaned: str) -> list[dict] | None:
-        parts = []
-        for m in re.finditer(
-            r"(?:var\s+)?(\w+)\s*=\s*CALCULATE\s*\(\s*SUMX\s*\(\s*FILTER\s*\("
-            r"\s*(\w+)\s*,\s*(.*?)\s*\)\s*,\s*(\w+)\[(\w+)\]\s*\)"
-            r"(?:\s*,\s*FILTER\s*\(\s*(\w+)\s*,\s*(.*?)\s*\)\s*)?\)",
-            cleaned,
-            re.IGNORECASE | re.DOTALL,
-        ):
-            part = {
-                "var": m.group(1),
-                "table": m.group(2),
-                "column": m.group(5),
-                "condition": m.group(3),
-                "filter_table": m.group(2),
-            }
-            if m.group(6) and m.group(7):
-                part["outer_filter_table"] = m.group(6)
-                part["outer_filter_condition"] = m.group(7)
-            parts.append(part)
-        return parts or None
-
-    def _resolve_table_alias(self, table_ref: str, table_key: str) -> tuple[str, dict]:
-        """Resolve DAX table reference to SQL alias and column map."""
-        if table_ref == table_key or table_ref not in self._fact_join_map_cfg:
-            # Same-fact reference → alias 'source', remapping physical column names
-            # to the source SELECT's output aliases (e.g. kbi_value → value) so
-            # SUM(source.col) references a column the source actually exposes.
-            return "source", self._source_col_map
-        fj = self._fact_join_map_cfg[table_ref]
-        alias = _sanitize_alias(fj.get("alias", table_ref.lower()))
-        col_map = fj.get("column_map", {})
-        return alias, col_map
-
-    def _build_filter_clause(self, part: dict, table_key: str, dax: str) -> str:
-        """Build SQL FILTER clause from a parsed SUMX part.
-
-        Handles variable references, CWC_Filter=1 patterns, cross-table facts,
-        qualified dim refs, and generic conditions.
-        """
-        condition = part.get("condition", "")
-        filter_table = part.get("filter_table", "")
-        if not condition:
-            return ""
-
-        # Variable reference: Table[col] in varName (the WHOLE condition, so no
-        # other conjunct is dropped)
-        var_ref_match = re.fullmatch(
-            r"\s*(\w+)\[(\w+)\]\s+in\s+(\w+)\s*", condition, re.IGNORECASE
-        )
-        if var_ref_match:
-            dim_table = var_ref_match.group(1)
-            dim_col = var_ref_match.group(2)
-            var_name = var_ref_match.group(3)
-            values = self._resolve_var_filter_set(var_name, dax)
-            if values:
-                alias, phys_col = self._resolve_filter_alias(dim_table, dim_col)
-                in_list = _sql_in_list(values)
-                return f"{alias}.{phys_col} IN ({in_list})"
-
-        # Check for CWC_Filter=1 pattern (only if CWC_FILTER filter set is configured)
-        if self.filter_sets.get("CWC_FILTER"):
-            cwc_match = re.fullmatch(
-                r"\s*\(?\s*(\w+)\[CWC_Filter\]\s*=\s*1\s*\)?\s*",
-                condition,
-                re.IGNORECASE,
-            )
-            if cwc_match:
-                dim_table = cwc_match.group(1)
-                alias = self._dim_table_to_alias(dim_table)
-                cwc_values = self.filter_sets["CWC_FILTER"]
-                in_list = _sql_in_list(cwc_values)
-                return f"{alias}.{self._cwc_filter_column} IN ({in_list})"
-
-        # Cross-table fact filter
-        if filter_table and filter_table in self._fact_join_map_cfg:
-            return self._dax_condition_to_sql_cross_table(condition, filter_table)
-
-        # Qualified dim reference (different table than the fact)
-        if filter_table and filter_table.lower() != table_key.lower():
-            return self._dax_condition_to_sql_qualified(
-                condition, filter_table, table_key
-            )
-
-        return self._dax_condition_to_sql(condition, table_key)
-
-    def _resolve_var_filter_set(self, var_name: str, dax: str) -> list[str] | None:
-        """Resolve a variable reference to a list of filter values."""
-        m = re.search(
-            rf"var\s+{re.escape(var_name)}\s*=\s*\{{([^}}]+)\}}",
-            dax,
-            re.IGNORECASE,
-        )
-        if m:
-            vals = re.findall(r'"([^"]*)"', m.group(1))
-            if vals:
-                return vals
-        # Check named filter sets
-        for set_name, values in self.filter_sets.items():
-            if isinstance(values, list) and var_name.lower() == set_name.lower():
-                return values
-        return None
-
-    def _extend_with_implicit_filters(self, filter_parts: list, alias: str) -> None:
-        """Add MQuery implicit filters for a fact join alias."""
-        safe_alias = _sanitize_alias(alias)
-        for fj in self._fact_joins:
-            if fj.get("name") == safe_alias:
-                fj_cfg = fj.get("_fact_join_config", {})
-                for impl in fj_cfg.get("implicit_filters", []):
-                    impl_sql = impl.format(alias=safe_alias)
-                    if impl_sql not in " AND ".join(filter_parts):
-                        filter_parts.append(impl_sql)
 
     @staticmethod
     def _preclean_dax(dax: str) -> str:
@@ -1243,19 +821,7 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         if not m:
             return None
         start = m.end()
-        depth = 1
-        pos = start
-        commas: list[int] = []
-        while pos < len(text) and depth > 0:
-            if text[pos] == "(":
-                depth += 1
-            elif text[pos] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            elif text[pos] == "," and depth == 1:
-                commas.append(pos)
-            pos += 1
+        pos, commas = divide_call_bounds(text, start)
         if not commas:
             return None
         num = text[start : commas[0]].strip()
@@ -1264,20 +830,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         den_end = commas[1] if len(commas) >= 2 else pos
         den = text[commas[0] + 1 : den_end].strip()
         return num, den
-
-    @staticmethod
-    def _substitute_vars(expr: str, var_map: dict[str, str]) -> str | None:
-        """Substitute variable names with their SQL equivalents."""
-        result = expr
-        for var_name in sorted(var_map.keys(), key=len, reverse=True):
-            result = re.sub(rf"\b{re.escape(var_name)}\b", var_map[var_name], result)
-        if (
-            re.search(r"\b[a-z]\d?\b", result)
-            and "source." not in result
-            and "SUM(" not in result
-        ):
-            return None
-        return result
 
     @staticmethod
     def _strip_var_block(dax: str) -> str:
@@ -1295,80 +847,6 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
         """Strip trailing RETURN keyword."""
         return re.sub(r"\breturn\s*$", "", text, flags=re.IGNORECASE).strip()
 
-    # Slicer-scalar date-window pickers used as scaffolding (var std = CALCULATE
-    # ([F_Start_date]) …). They are NOT real measure-refs — treating them as such
-    # makes the measure-ref matchers claim a var-chain measure and then fail on
-    # "Cannot resolve [F_Start_date]", dropping measures (e.g. the fact_pe002
-    # EPL/CIP join-alias DIVIDE ratios) that the var-chain LLM path handles fine.
-    _SCAFFOLD_REFS = re.compile(r"^(?:F|PY)_(?:START|END)_DATE$", re.IGNORECASE)
-
-    def _find_calculate_measure_refs(self, text: str) -> list[dict]:
-        """Find CALCULATE([MeasureRef], filter) patterns in text.
-
-        Scaffolding date-picker refs (``[F_Start_date]`` etc.) are skipped — they
-        are display-window scalars, not measures to resolve.
-        """
-        refs = []
-        for m in re.finditer(r"CALCULATE\s*\(\s*\[([^\]]+)\]", text, re.IGNORECASE):
-            ref_name = m.group(1)
-            if self._SCAFFOLD_REFS.match(ref_name.strip()):
-                continue  # skip slicer-scalar date-window scaffolding
-            calc_start = m.start()
-            paren_start = text.index("(", m.start()) + 1
-            depth = 1
-            pos = paren_start
-            while pos < len(text) and depth > 0:
-                if text[pos] == "(":
-                    depth += 1
-                elif text[pos] == ")":
-                    depth -= 1
-                pos += 1
-            calc_end = pos
-            inner = text[paren_start : calc_end - 1]
-            bracket_end = inner.index("]") + 1
-            filter_text = inner[bracket_end:].strip()
-            if filter_text.startswith(","):
-                filter_text = filter_text[1:].strip()
-            refs.append(
-                {
-                    "ref_name": ref_name,
-                    "filter_text": filter_text,
-                    "start": calc_start,
-                    "end": calc_end,
-                }
-            )
-        return refs
-
-    def _parse_calculate_filters(
-        self, filter_text: str, table_key: str
-    ) -> list[str] | None:
-        """Parse CALCULATE filter arguments into SQL conditions.
-
-        ``None`` when any filter argument cannot be translated in full: the
-        measure is then a gap, never the same measure with a filter missing.
-        """
-        if not filter_text:
-            return []
-        conditions = []
-        for part in split_top_level_args(filter_text):
-            part = part.strip()
-            if not part:
-                continue
-            if part.upper().startswith("ALL("):
-                # Removing filter context is not a row filter: the measure is not the same
-                # measure with the filter left out (see sql_measure_sanitizer, 1c).
-                return None
-            fm = re.match(
-                r"FILTER\s*\(\s*(\w+)\s*,\s*(.+)\s*\)\s*$",
-                part,
-                re.IGNORECASE | re.DOTALL,
-            )
-            cond = self._dax_condition_to_sql(fm.group(2) if fm else part, table_key)
-            if not cond:
-                return None
-            conditions.append(cond)
-        return conditions
-
     def _keepfilters_accepted(self, predicate: str, table_key: str) -> bool:
         """Whether a KEEPFILTERS predicate may be unwrapped: it reads the fact's own columns,
         or only tables the model does not describe. A predicate on a model dimension stays
@@ -1383,106 +861,3 @@ class DaxTranslator(DaxConditionMixin, DaxScalarConvertersMixin):
             for end in ("from_table", "to_table")
         }
         return not others & (related | {k.lower() for k in self._dim_alias_map})
-
-    def _resolve_measure_ref(
-        self, ref_name: str, extra_filters: list[str]
-    ) -> str | None:
-        """Resolve a [MeasureRef] to SQL using known resolutions."""
-        resolution = self._measure_resolutions.get(ref_name)
-        if not resolution:
-            return None
-        base_expr: str = resolution.get("base_expr", "")
-        base_filters = list(resolution.get("base_filters", []))
-        all_filters = base_filters + extra_filters
-        if all_filters:
-            return f"{base_expr} FILTER (WHERE {' AND '.join(all_filters)})"  # joins resolved predicates (escaped literals) — nosemgrep: tmp.databricks.sql-injection.fstring-where
-        return base_expr
-
-    @staticmethod
-    def _strip_bare_calculate(text: str) -> str:
-        while True:
-            m = re.search(r"CALCULATE\s*\(\s*(?!\[)", text, re.IGNORECASE)
-            if not m:
-                break
-            start = text.index("(", m.start()) + 1
-            depth = 1
-            pos = start
-            while pos < len(text) and depth > 0:
-                if text[pos] == "(":
-                    depth += 1
-                elif text[pos] == ")":
-                    depth -= 1
-                pos += 1
-            inner = text[start : pos - 1]
-            text = text[: m.start()] + inner + text[pos:]
-        return text
-
-    def _resolve_remaining_dax(self, sql: str) -> str:
-        """Post-process SQL to resolve bare [MeasureRef] and remaining DIVIDE()."""
-
-        def _resolve_ref(m: re.Match[str]) -> str:
-            ref_name = m.group(1)
-            resolution = self._measure_resolutions.get(ref_name)
-            if resolution:
-                base: str = resolution["base_expr"]
-                filters = resolution.get("base_filters", [])
-                if filters:
-                    return f"{base} FILTER (WHERE {' AND '.join(filters)})"  # joins resolved predicates (escaped literals) — nosemgrep: tmp.databricks.sql-injection.fstring-where
-                return base
-            return f"1 /* UNRESOLVED: [{ref_name.replace('*/', '* /').replace('/*', '/ *')}] */"
-
-        sql = re.sub(r"(?<!\w)\[([^\]]+)\]", _resolve_ref, sql)
-        for _ in range(5):
-            m = re.search(r"DIVIDE\s*\(", sql, re.IGNORECASE)
-            if not m:
-                break
-            start = m.end()
-            depth = 1
-            pos = start
-            comma_pos = None
-            while pos < len(sql) and depth > 0:
-                if sql[pos] == "(":
-                    depth += 1
-                elif sql[pos] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                elif sql[pos] == "," and depth == 1 and comma_pos is None:
-                    comma_pos = pos
-                pos += 1
-            if comma_pos is not None:
-                # DIVIDE(a, b[, alt]): the alternate result is kept (sql_division), not
-                # folded into the denominator. A non-constant one leaves the DIVIDE as it
-                # is, and the guards refuse the measure.
-                args = split_top_level_args(sql[start:pos])
-                if len(args) > 3:
-                    break
-                replacement, _reason = divide_or_reason(
-                    args[0].strip(),
-                    args[1].strip(),
-                    args[2].strip() if len(args) == 3 else None,
-                )
-                if replacement is None:
-                    break
-                sql = sql[: m.start()] + replacement + sql[pos + 1 :]
-        return sql
-
-    @staticmethod
-    def _cleanup_resolved_text(text: str) -> str | None:
-        lines = text.split("\n")
-        out: list[str] = []
-        for line in lines:
-            s = line.strip()
-            if re.match(r"^var\s+", s, re.IGNORECASE):
-                continue
-            if s.lower().startswith("return "):
-                s = s[7:]
-            s = re.sub(
-                r"^if\s*\(\s*ISBLANK\s*\(\s*\w+\s*\)\s*,\s*0\s*,\s*(\w+)\s*\)\s*$",
-                "",
-                s,
-                flags=re.IGNORECASE,
-            )
-            if s:
-                out.append(s)
-        return " ".join(out).strip() or None

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { CrewResponse } from '../types/workflow/crew';
 import { CrewTask } from '../types/workflow/crewPlan';
-import { Action, Listener, StartingPoint as _FlowStartingPoint, WizardStep, FlowEdgeFormData } from '../types/workflow/flow';
+import { Action, Listener, WizardStep, FlowEdgeFormData } from '../types/workflow/flow';
 import { CrewService } from '../api/workflow/CrewService';
 
 interface FlowWizardState {
@@ -262,10 +262,7 @@ export const useFlowWizardStore = create<FlowWizardState>((set, get) => ({
   },
 
   handleDeleteAction: (taskId) => {
-    const updatedActions = get().actions.filter(action => {
-      const task = get().tasks.find(t => t.id === taskId);
-      return task && task.id !== taskId;
-    });
+    const updatedActions = get().actions.filter(action => action.taskId !== taskId);
     set({ actions: updatedActions });
   },
 

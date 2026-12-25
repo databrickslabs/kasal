@@ -19,17 +19,15 @@ self-contained export):
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-logger = logging.getLogger(__name__)
+from .json_extract import extract_json, json_error_of
 
-# Caller-injected LLM: takes a list of {"role","content"} messages, returns text.
-LLMCall = Callable[[List[Dict[str, str]]], str]
+logger = logging.getLogger(__name__)
 
 #: The most answer text the composer will send to a model. The composer's user
 #: message is the WHOLE answer, so a multi-megabyte deliverable became a
@@ -37,6 +35,9 @@ LLMCall = Callable[[List[Dict[str, str]]], str]
 #: characters (about 50k tokens) covers any answer a layout can be drawn from;
 #: a larger one stays readable as markdown and no model is called.
 MAX_COMPOSER_INPUT_CHARS = 200_000
+
+# Caller-injected LLM: takes a list of {"role","content"} messages, returns text.
+LLMCall = Callable[[List[Dict[str, str]]], str]
 
 
 class ComposeStream:
@@ -247,6 +248,51 @@ def guidance_for(directives: Dict[str, Any], query: str) -> str:
     return default.strip() if isinstance(default, str) and default.strip() else ""
 
 
+def _select_catalog(cfg: dict, default_catalog: dict) -> dict:
+    """``select``: everything except ``disabled_components`` (see resolve_catalog)."""
+    # Everything is enabled by default and `disabled_components` names the
+    # exceptions, so a workspace AUTOMATICALLY gains new components as A2UI
+    # grows. Storing the exclusions rather than the inclusions is the whole
+    # difference from a hand-written catalog snapshot.
+    disabled = cfg.get("disabled_components")
+    if isinstance(disabled, str):
+        try:
+            disabled = json.loads(disabled)
+        except (ValueError, TypeError):
+            disabled = None
+    if not isinstance(disabled, (list, tuple, set)) or not disabled:
+        return default_catalog
+    off = {str(x) for x in disabled}
+    keep = [k for k in (default_catalog.get("components") or {}) if k not in off]
+    # Never hand back an empty catalog: the composer cannot emit anything and
+    # every surface silently degrades to plain text. A config that disabled
+    # everything is a mistake, not an instruction.
+    return subset_catalog(default_catalog, keep) if keep else default_catalog
+
+
+def _custom_catalog(cfg: dict, default_catalog: dict) -> dict:
+    """``custom``: the admin's pasted catalog_json, when it is a usable catalog."""
+    raw = (cfg.get("catalog_json") or "").strip()
+    if not raw:
+        return default_catalog
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        return default_catalog
+    # A catalog's ``components`` is a DICT of name -> spec (the shape
+    # ``a2ui_system_prompt`` iterates with ``.items()``). Guard on that exact
+    # shape, not merely "truthy": a saved SURFACE is also a dict with a
+    # ``components`` key, but there it is a LIST of component INSTANCES. A non-dict
+    # (or empty) ``components`` is not a usable catalog; fall back.
+    components = parsed.get("components") if isinstance(parsed, dict) else None
+    if not (isinstance(components, dict) and components):
+        return default_catalog
+    if not parsed.get("surfaceKinds"):
+        parsed["surfaceKinds"] = default_catalog.get("surfaceKinds", [])
+    result: dict = parsed
+    return result
+
+
 def resolve_catalog(
     cfg: Dict[str, Any], default_catalog: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -266,175 +312,13 @@ def resolve_catalog(
     if cfg.get("id") is None:
         return default_catalog
     ctype = (cfg.get("catalog_type") or "full").lower()
-    # "select" — the admin ticked components off in the UI. Everything is enabled
-    # by default and `disabled_components` names the exceptions, so a workspace
-    # AUTOMATICALLY gains new components as A2UI grows. Hand-written catalog JSON
-    # cannot do that: it is a frozen snapshot, so anything added later is invisible
-    # to the composer until someone re-pastes it. Storing the exclusions rather
-    # than the inclusions is the whole difference.
     if ctype == "select":
-        disabled = cfg.get("disabled_components")
-        if isinstance(disabled, str):
-            try:
-                disabled = json.loads(disabled)
-            except (ValueError, TypeError):
-                disabled = None
-        if not isinstance(disabled, (list, tuple, set)) or not disabled:
-            return default_catalog
-        off = {str(x) for x in disabled}
-        keep = [k for k in (default_catalog.get("components") or {}) if k not in off]
-        # Never hand back an empty catalog: the composer cannot emit anything and
-        # every surface silently degrades to plain text. A config that disabled
-        # everything is a mistake, not an instruction.
-        return subset_catalog(default_catalog, keep) if keep else default_catalog
+        return _select_catalog(cfg, default_catalog)
     if ctype == "custom":
-        raw = (cfg.get("catalog_json") or "").strip()
-        if raw:
-            try:
-                parsed = json.loads(raw)
-                # A catalog's ``components`` is a DICT of name -> spec (the shape
-                # ``a2ui_system_prompt`` iterates with ``.items()``). Guard on that
-                # exact shape, not merely "truthy": a saved SURFACE is also a dict
-                # with a ``components`` key, but there it is a LIST of component
-                # INSTANCES. One got pasted into a workspace's custom catalog_json,
-                # passed the old truthy check, and every rich surface for that
-                # workspace 500'd inside the prompt build ("'list' object has no
-                # attribute 'items'") — swallowed by compose's broad except, so the
-                # deck silently fell back to plain text on every model. A non-dict
-                # (or empty) ``components`` is not a usable catalog; fall back.
-                components = (
-                    parsed.get("components") if isinstance(parsed, dict) else None
-                )
-                if isinstance(components, dict) and components:
-                    if not parsed.get("surfaceKinds"):
-                        parsed["surfaceKinds"] = default_catalog.get("surfaceKinds", [])
-                    result: dict[str, Any] = parsed
-                    return result
-            except (ValueError, TypeError):
-                pass
-        return default_catalog
+        return _custom_catalog(cfg, default_catalog)
     if ctype == "minimal":
         return subset_catalog(default_catalog, MINIMAL_COMPONENTS)
     return default_catalog  # "basic" and anything unknown → full bundled catalog
-
-
-def _repair_brackets(s: str) -> str:
-    """Close what the model left open, in the right order.
-
-    A composer reply for a deeply nested surface (a mind map's children of
-    children) sometimes closes an OBJECT while an ARRAY is still open — ``}``
-    where ``]`` belonged — and a truncated reply stops mid-structure. Both
-    make ``json.loads`` fail one character from the end of an otherwise
-    complete surface. This walks the text string-aware, inserts the closer a
-    mismatched bracket implies, drops stray closers, and closes whatever is
-    still open at the end.
-    """
-    out: List[str] = []
-    stack: List[str] = []
-    in_str = False
-    escaped = False
-    for ch in s:
-        if in_str:
-            out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-            out.append(ch)
-        elif ch in "{[":
-            stack.append(ch)
-            out.append(ch)
-        elif ch in "}]":
-            if not stack:
-                continue  # stray closer
-            want = "}" if stack[-1] == "{" else "]"
-            while stack and ch != want:
-                out.append(want)
-                stack.pop()
-                want = "}" if stack and stack[-1] == "{" else "]"
-            if stack:
-                out.append(ch)
-                stack.pop()
-        else:
-            out.append(ch)
-    if in_str:
-        out.append('"')
-    while stack:
-        out.append("}" if stack.pop() == "{" else "]")
-    return "".join(out)
-
-
-def _candidate_json(raw: str) -> Optional[str]:
-    """The first {...} block of a reply (fences stripped), balanced or not."""
-    if not raw:
-        return None
-    s = raw.strip()
-    if s.startswith("```"):
-        # ```json\n{...}\n```  ->  {...}
-        s = s.split("```", 2)[1] if s.count("```") >= 2 else s.strip("`")
-        if s.lower().startswith("json"):
-            s = s[4:]
-    start = s.find("{")
-    if start == -1:
-        return None
-    depth = 0
-    in_str = False
-    escaped = False
-    for i in range(start, len(s)):
-        ch = s[i]
-        if in_str:  # braces inside a string value are text, not structure
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return s[start : i + 1]
-    return s[start:]  # unbalanced: the reply was cut off
-
-
-def json_error_of(raw: str) -> str:
-    """Why a reply is not JSON, in the parser's words with context — for the
-    correction prompt. A model fixes "Expecting ',' at char 1482 near …" far
-    more reliably than "that was not valid"."""
-    cand = _candidate_json(raw)
-    if not cand:
-        return "no JSON object found"
-    try:
-        json.loads(cand)
-        return "the JSON parsed but did not describe a valid surface"
-    except json.JSONDecodeError as e:
-        near = cand[max(0, e.pos - 40) : e.pos + 20].replace("\n", " ")
-        return f"{e.msg} at char {e.pos} near: …{near}…"
-    except Exception as e:  # noqa: BLE001
-        return str(e)[:160]
-
-
-def extract_json(raw: str) -> Optional[Dict[str, Any]]:
-    """Tolerant parse: strip ``` fences, take the first balanced {...} block,
-    and repair mismatched or missing closing brackets before giving up."""
-    cand = _candidate_json(raw)
-    if not cand:
-        return None
-    for text in (cand, _repair_brackets(cand)):
-        with contextlib.suppress(Exception):  # an unparseable candidate: try the next
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                return parsed
-    return None
 
 
 def validate_surface(payload: Any, catalog: Dict[str, Any]) -> bool:
@@ -529,6 +413,27 @@ def normalize_tables(payload: dict) -> dict:
     return payload
 
 
+def _quiz_item_ok(q: object) -> bool:
+    """One quiz question is usable: a stem, 3+ distinct options, a valid answer index."""
+    if not isinstance(q, dict) or not str(q.get("question") or "").strip():
+        return False
+    opts = q.get("options")
+    if not isinstance(opts, list):
+        return False
+    texts = [str(o).strip() for o in opts if str(o).strip()]
+    # need >= 3 non-empty, DISTINCT options (4 is the asked-for norm)
+    if len(texts) < 3 or len(set(texts)) != len(texts):
+        return False
+    ans: Any = q.get("answer")
+    if isinstance(ans, bool):
+        return False
+    try:
+        ans_i = int(ans)
+    except (TypeError, ValueError):
+        return False
+    return 0 <= ans_i < len(opts)
+
+
 def quiz_needs_work(payload: Any) -> bool:
     """True when a quiz surface is low quality — the model returned a *description*
     of a quiz, too few real questions, or malformed items (bad option lists / answer
@@ -547,29 +452,7 @@ def quiz_needs_work(payload: Any) -> bool:
     questions = _deref(quiz.get("questions"), payload.get("dataModel") or {})
     if not isinstance(questions, list) or not questions:
         return True
-
-    def ok(q: Any) -> bool:
-        if not isinstance(q, dict):
-            return False
-        if not str(q.get("question") or "").strip():
-            return False
-        opts = q.get("options")
-        if not isinstance(opts, list):
-            return False
-        texts = [str(o).strip() for o in opts if str(o).strip()]
-        # need >= 3 non-empty, DISTINCT options (4 is the asked-for norm)
-        if len(texts) < 3 or len(set(texts)) != len(texts):
-            return False
-        ans: Any = q.get("answer")
-        if isinstance(ans, bool):
-            return False
-        try:
-            ans_i = int(ans)
-        except (TypeError, ValueError):
-            return False
-        return 0 <= ans_i < len(opts)
-
-    valid = [q for q in questions if ok(q)]
+    valid = [q for q in questions if _quiz_item_ok(q)]
     if len(valid) < 3:
         return True
     return (len(questions) - len(valid)) * 2 >= len(questions)
@@ -911,6 +794,32 @@ def wants_rich_surface(text: str, query: str) -> bool:
     return any(k in intent for k in RICH_INTENT)
 
 
+def _skip_composer(text: str, query: str, purpose: str) -> bool:
+    """True when the answer gets a markdown surface with no composer call.
+
+    The intent signal is the user's request AND the agent goal / crew purpose —
+    exactly what wants_rich_surface documents its ``query`` arg to be, and what the
+    host (compose_surface) already checked before shipping the skeleton. Passing
+    ``query`` alone re-decided it on a narrower signal and DISAGREED whenever the
+    rich intent lived in the purpose: the host shipped a deck shell, then the
+    composer bailed to markdown before any LLM call. Fold the purpose in so the two
+    gates agree.
+    """
+    if not wants_rich_surface(text, f"{query}\n{purpose}"):
+        return True
+    if len(text) > MAX_COMPOSER_INPUT_CHARS:
+        # Too large to be a layout's input: no model call, and the answer is
+        # still shown in full as markdown.
+        logger.info(
+            "[a2ui] answer is %d characters, over the composer limit of %d; "
+            "no surface is composed",
+            len(text),
+            MAX_COMPOSER_INPUT_CHARS,
+        )
+        return True
+    return False
+
+
 def compose_a2ui(
     output_text: str,
     purpose: str = "",
@@ -962,26 +871,8 @@ def compose_a2ui(
     if not catalog:
         return _done(markdown_surface(text))
     # Cheap path: only spend a composer LLM call when a genuinely rich surface is
-    # likely. The intent signal is the user's request AND the agent goal / crew
-    # purpose — exactly what wants_rich_surface documents its `query` arg to be,
-    # and what the host (compose_surface) already checked before shipping the
-    # skeleton. Passing `query` alone here re-decided it on a narrower signal and
-    # DISAGREED whenever the rich intent lived in the purpose (a research/report
-    # crew whose chat prompt has no rich keyword): the host shipped a deck shell,
-    # then this bailed to markdown BEFORE any LLM call — retracting the shell to
-    # plain text on every model, strong ones included. Fold the purpose in so the
-    # two gates agree.
-    if not wants_rich_surface(text, f"{query}\n{purpose}"):
-        return _done(markdown_surface(text))
-    if len(text) > MAX_COMPOSER_INPUT_CHARS:
-        # Too large to be a layout's input: no model call, and the answer is
-        # still shown in full as markdown.
-        logger.info(
-            "[a2ui] answer is %d characters, over the composer limit of %d; "
-            "no surface is composed",
-            len(text),
-            MAX_COMPOSER_INPUT_CHARS,
-        )
+    # likely, and the answer is small enough to be a layout's input.
+    if _skip_composer(text, query, purpose):
         return _done(markdown_surface(text))
     try:
         user_content = text

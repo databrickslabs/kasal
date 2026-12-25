@@ -5,8 +5,6 @@ src/api/database_management_router.py that are not covered by existing smoke tes
 Covers:
 - migrate_to_lakebase_stream (event_generator: happy path, no-endpoint auto-detect,
   failed migration, exceptions, cancellation)
-- debug_permissions in DEBUG_MODE=False (returns 404)
-- debug_headers in DEBUG_MODE=False (returns 404)
 - export/import/list_backups: service failure paths
 - list_backups: non-system-admin returns 403
 - test_lakebase_connection: missing instance_name returns 400
@@ -19,8 +17,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.api.database_management_router import (
-    debug_headers,
-    debug_permissions,
     export_database,
     get_database_info,
     import_database,
@@ -57,44 +53,6 @@ class RegularCtx:
 
 
 # ---------------------------------------------------------------------------
-# debug_permissions / debug_headers: DEBUG_MODE=False returns 404
-# ---------------------------------------------------------------------------
-
-
-class TestDebugEndpointsWhenNotDebug:
-    @pytest.mark.asyncio
-    async def test_debug_permissions_returns_404_when_not_debug(self):
-        from fastapi import HTTPException
-
-        from src.config.settings import settings as app_settings
-
-        original = app_settings.DEBUG_MODE
-        app_settings.DEBUG_MODE = False
-        try:
-            with pytest.raises(HTTPException) as exc_info:
-                await debug_permissions(
-                    session=AsyncMock(), group_context=SysAdminCtx()
-                )
-            assert exc_info.value.status_code == 404
-        finally:
-            app_settings.DEBUG_MODE = original
-
-    @pytest.mark.asyncio
-    async def test_debug_headers_returns_404_when_not_debug(self):
-        from fastapi import HTTPException
-
-        from src.config.settings import settings as app_settings
-
-        original = app_settings.DEBUG_MODE
-        app_settings.DEBUG_MODE = False
-        try:
-            req = SimpleNamespace(headers={})
-            with pytest.raises(HTTPException) as exc_info:
-                await debug_headers(request=req, group_context=SysAdminCtx())
-            assert exc_info.value.status_code == 404
-        finally:
-            app_settings.DEBUG_MODE = original
-
 
 # ---------------------------------------------------------------------------
 # export / import / list_backups — service failure paths

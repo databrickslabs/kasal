@@ -4,7 +4,6 @@
 import { useContext, useState } from 'react'
 import type { NodeProps } from '../types'
 import { Check, ChevronLeft, ChevronRight, Lightbulb, RotateCcw, RotateCw, Shuffle, Trophy, X } from 'lucide-react'
-import { Card } from '../ui/card'
 import { Button } from '../ui/button'
 import { DeckThemeContext } from '../lib/deckThemes'
 import { cn } from '../lib/utils'

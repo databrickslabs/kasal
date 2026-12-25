@@ -99,9 +99,6 @@ class TestReferencedFilterViolation:
             is None
         )
 
-    def test_with_names_keeps_the_measure_sql(self):
-        assert KNOWN.with_names(["x"]).measure_sql == {"Lost Time": LOST_TIME_SQL}
-
     def test_the_llm_answer_is_rejected_with_the_reason(self):
         m = _measure(WRAPPED)
         _apply_parsed(

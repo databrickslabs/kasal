@@ -808,6 +808,51 @@ class TestAttachToolsTraceContext:
         service.attach_tools_trace_context(mock_crew, {})
 
 
+class TestAttachToolsTraceContextValues:
+    """What the attached context says, and that one refusing tool skips only itself."""
+
+    def test_every_tool_gets_the_runs_context(self):
+        service = CrewMemoryService({"execution_id": "job_1", "group_id": "grp"})
+
+        class Tool:
+            pass
+
+        agent_tool, task_tool = Tool(), Tool()
+        crew = MagicMock()
+        crew.agents = [MagicMock(tools=[agent_tool], role="R"), MagicMock(tools=[])]
+        crew.tasks = [MagicMock(tools=[task_tool], description="T")]
+
+        service.attach_tools_trace_context(crew, {})
+
+        expected = {
+            "job_id": "job_1",
+            "group_context": {"primary_group_id": "grp"},
+            "execution_id": "job_1",
+        }
+        assert agent_tool.trace_context == expected
+        assert task_tool.trace_context == expected
+
+    def test_a_tool_refusing_the_attribute_does_not_stop_the_rest(self):
+        service = CrewMemoryService({"run_name": "run_9"})
+
+        class Refuses:
+            def __setattr__(self, name, value):
+                raise ValueError("no extra fields")
+
+        class Tool:
+            pass
+
+        ok = Tool()
+        crew = MagicMock()
+        crew.agents = [MagicMock(tools=[Refuses(), ok], role="R")]
+        crew.tasks = []
+
+        service.attach_tools_trace_context(crew, {})
+
+        assert ok.trace_context["job_id"] == "run_9"
+        assert ok.trace_context["group_context"] == {"primary_group_id": "default"}
+
+
 # NOTE: attach_execution_trace_context moved to the shared common package; its
 # tests live in tests/unit/engines/kasal/common/test_trace_context.py.
 

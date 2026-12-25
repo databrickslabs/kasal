@@ -27,6 +27,7 @@ Targets remaining uncovered lines:
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from databricks.sdk.errors import NotFound
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -282,7 +283,7 @@ class TestGetInstanceErrorPropagation:
         """Non-NotFound error from autoscaling falls through to outer try/except."""
         svc = _make_service()
         mock_w = MagicMock()
-        mock_w.database.get_database_instance.side_effect = Exception(
+        mock_w.database.get_database_instance.side_effect = NotFound(
             "provisioned not found"
         )
         svc.connection_service.get_workspace_client = AsyncMock(return_value=mock_w)

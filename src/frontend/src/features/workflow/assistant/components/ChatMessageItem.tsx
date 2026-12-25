@@ -298,7 +298,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message, onOpe
             <code>{JSON.stringify(jsonContent, null, 2)}</code>
           </Box>
         );
-      } catch (e) {
+      } catch {
         // Not JSON: the final answer markdown renders as plain content on the
         // chat's default background — no border, no card chrome.
         return (
@@ -352,7 +352,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({ message, onOpe
             <code>{JSON.stringify(jsonContent, null, 2)}</code>
           </Box>
         );
-      } catch (e) {
+      } catch {
         // Not JSON, render as regular content
       }
     }

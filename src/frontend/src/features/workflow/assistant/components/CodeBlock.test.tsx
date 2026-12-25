@@ -21,9 +21,8 @@ vi.mock('../utils/textProcessing', () => ({
 
 // Mock prism-react-renderer Highlight with a simple pass-through
 vi.mock('prism-react-renderer', () => ({
-  Highlight: ({ code, language, children }: {
+  Highlight: ({ code, children }: {
     code: string;
-    language: string;
     theme: unknown;
     children: (args: {
       style: React.CSSProperties;

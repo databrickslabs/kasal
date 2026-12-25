@@ -14,7 +14,6 @@ const {
   mockApiClient,
   mockUpdateConfig,
   mockMBService,
-  mockValidateIndex,
   capturedProps,
 } = vi.hoisted(() => ({
   mockApiClient: {
@@ -31,7 +30,6 @@ const {
     initializeLakebaseTables: vi.fn().mockResolvedValue({ success: true, message: 'Tables created' }),
     saveDefaultConfig: vi.fn().mockResolvedValue({ success: true, backend_id: 'b1', message: 'ok' }),
   },
-  mockValidateIndex: vi.fn().mockReturnValue(true),
   capturedProps: { current: {} as Record<string, Record<string, unknown>> },
 }));
 
@@ -240,8 +238,6 @@ function makeAxios404(): AxiosError {
 // ---------------------------------------------------------------------------
 
 describe('MemoryConfiguration', () => {
-  let confirmSpy: ReturnType<typeof vi.spyOn>;
-  let alertSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
     // Drain any still-pending async work from the previous test (e.g. a late
@@ -253,8 +249,8 @@ describe('MemoryConfiguration', () => {
     }
     vi.clearAllMocks();
     capturedProps.current = {};
-    confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.spyOn(window, 'alert').mockImplementation(() => {});
 
     // Default mocks: no existing config
     mockApiClient.get.mockImplementation((url: string) => {
@@ -1297,69 +1293,6 @@ describe('MemoryConfiguration', () => {
   // =======================================================================
 
   describe('Coverage completion', () => {
-    /**
-     * Build a Databricks config where verify-resources succeeds on the FIRST
-     * call (initial load) but returns success:false on every subsequent call.
-     * This lets a post-edit savedConfig keep an endpoint whose name is no longer
-     * present in the (now-stale) verifiedResources, so the useEffect that maps
-     * endpoint statuses takes the NOT_FOUND else-branches.
-     */
-    function setupVerifyOnceThenFail() {
-      let verifyCalls = 0;
-      mockApiClient.get.mockImplementation((url: string) => {
-        if (url === '/memory-backend/configs/default') {
-          return Promise.resolve({
-            data: {
-              id: 'db-1', backend_type: 'databricks',
-              databricks_config: {
-                workspace_url: 'https://test.databricks.com',
-                catalog: 'ml', schema: 'agents',
-                endpoint_name: 'mem-ep', document_endpoint_name: 'doc-ep',
-                memory_index: 'ml.agents.mem', document_index: 'ml.agents.doc',
-              },
-            },
-          });
-        }
-        if (url === '/databricks/environment') return Promise.resolve({ data: { databricks_host: 'https://test.databricks.com' } });
-        if (url === '/memory-backend/databricks/verify-resources') {
-          verifyCalls += 1;
-          if (verifyCalls === 1) {
-            return Promise.resolve({
-              data: {
-                success: true,
-                resources: {
-                  endpoints: {
-                    'mem-ep': { name: 'mem-ep', state: 'ONLINE', ready: true },
-                    'doc-ep': { name: 'doc-ep', state: 'ONLINE', ready: true },
-                  },
-                  indexes: {
-                    'ml.agents.mem': { name: 'ml.agents.mem' },
-                    'ml.agents.doc': { name: 'ml.agents.doc' },
-                  },
-                },
-              },
-            });
-          }
-          // Subsequent verifications report failure so no removal happens and
-          // verifiedResources keeps the original (now-stale) endpoint set.
-          return Promise.resolve({ data: { success: false } });
-        }
-        if (url === '/memory-backend/databricks/index-info') {
-          return Promise.resolve({ data: { success: true, doc_count: 0, status: 'ONLINE', ready: true, index_type: 'DELTA_SYNC' } });
-        }
-        if (url.startsWith('/memory-backend/configs/')) {
-          return Promise.resolve({ data: { id: 'db-1', databricks_config: { embedding_dimension: 1024 } } });
-        }
-        if (url === '/database-management/lakebase/instances') return Promise.resolve(paginatedInstances([]));
-        return Promise.resolve({ data: {} });
-      });
-    }
-
-
-
-
-
-
     it('Initialize Tables shows error when the service reports failure', async () => {
       setupLakebaseMocks();
       mockMBService.initializeLakebaseTables.mockResolvedValueOnce({ success: false, message: 'pgvector not enabled' });

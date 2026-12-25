@@ -6,9 +6,7 @@
  */
 import { useContext, useMemo } from 'react'
 import type { NodeProps } from '../types'
-import { RotateCw } from 'lucide-react'
 import { DeckThemeContext, seriesFromAccent } from '../lib/deckThemes'
-import type { DeckTheme } from '../lib/deckThemes'
 import { asArr, asNum, asStr } from './values'
 
 // ---- Graph (node-link diagram) -------------------------------------------

@@ -66,7 +66,7 @@ const PreviewPanel: React.FC<PreviewPanelProps> = ({ content, onClose, chatColla
   const [downloading, setDownloading] = useState(false);
   // The single top-toolbar download is a menu: PDF.
   const [downloadAnchor, setDownloadAnchor] = useState<HTMLElement | null>(null);
-  const a2uiThemes = useA2uiThemes();
+  useA2uiThemes();
   // The run's timeline lives in the CHAT, on the left. The pane is where a
   // clicked step's content opens — showing the timeline here as well put the
   // same list on both halves of the screen.
@@ -149,7 +149,7 @@ const PreviewPanel: React.FC<PreviewPanelProps> = ({ content, onClose, chatColla
   // Name the file after the deliverable's title; fall back to its kind
   // (dashboard, quiz, document, …) so a downloaded dashboard isn't "kasal-app".
   const baseName = content.title || uiSurface?.surfaceKind || 'kasal-app';
-  const runDownload = async (kind: 'pdf') => {
+  const runDownload = async () => {
     setDownloadAnchor(null);
     if (!uiSurface || downloading) return;
     setDownloading(true);
@@ -327,7 +327,7 @@ const PreviewPanel: React.FC<PreviewPanelProps> = ({ content, onClose, chatColla
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => runDownload('pdf')}
+                    onClick={() => runDownload()}
                     className="block w-full text-left px-3 py-1.5 text-sm transition-colors hover:bg-[var(--bg-rail-hover)]"
                     style={{ color: 'var(--text-primary)' }}
                   >
@@ -447,7 +447,7 @@ const PreviewPanel: React.FC<PreviewPanelProps> = ({ content, onClose, chatColla
                 key={`ui-${index ?? 0}-${displayData.length}`}
                 surface={uiSurface}
                 hideDownloads={hideSurfaceDownloads}
-                onDownloadPdf={() => void runDownload('pdf')}
+                onDownloadPdf={() => void runDownload()}
                 fit
               />
             </div>
@@ -461,7 +461,7 @@ const PreviewPanel: React.FC<PreviewPanelProps> = ({ content, onClose, chatColla
                 key={`ui-${index ?? 0}-${displayData.length}`}
                 surface={uiSurface}
                 hideDownloads={hideSurfaceDownloads}
-                onDownloadPdf={() => void runDownload('pdf')}
+                onDownloadPdf={() => void runDownload()}
               />
             </div>
           )

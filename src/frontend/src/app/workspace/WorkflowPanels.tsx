@@ -8,9 +8,6 @@ import { useFlowConfigStore } from '../../store/flowConfig';
 interface WorkflowPanelsProps {
   areFlowsVisible: boolean;
   showRunHistory: boolean;
-  executionHistoryHeight?: number;
-  panelPosition: number;
-  isDraggingPanel: boolean;
   isDarkMode: boolean;
   // Crew canvas state (from tabs)
   nodes: Node[];
@@ -31,7 +28,6 @@ interface WorkflowPanelsProps {
   onPaneContextMenu: (event: React.MouseEvent) => void;
   onCrewFlowInit: (instance: ReactFlowInstance) => void;
   onFlowFlowInit: (instance: ReactFlowInstance) => void;
-  onPanelDragStart: (e: React.MouseEvent) => void;
   // FitView handler
   handleUIAwareFitView: () => void;
   // Runtime features props
@@ -48,9 +44,6 @@ interface WorkflowPanelsProps {
 const WorkflowPanels: React.FC<WorkflowPanelsProps> = ({
   areFlowsVisible,
   showRunHistory,
-  executionHistoryHeight = 0,
-  panelPosition,
-  isDraggingPanel,
   isDarkMode,
   // Crew canvas state
   nodes,
@@ -71,7 +64,6 @@ const WorkflowPanels: React.FC<WorkflowPanelsProps> = ({
   onPaneContextMenu,
   onCrewFlowInit,
   onFlowFlowInit,
-  onPanelDragStart,
   handleUIAwareFitView,
   reasoningEnabled,
   setReasoningEnabled,
@@ -115,8 +107,6 @@ const WorkflowPanels: React.FC<WorkflowPanelsProps> = ({
             onSelectionChange={onSelectionChange}
             onPaneContextMenu={onPaneContextMenu}
             onInit={onFlowFlowInit}
-            showRunHistory={showRunHistory}
-            executionHistoryHeight={executionHistoryHeight}
           />
         </Box>
       </Box>

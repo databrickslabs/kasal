@@ -54,7 +54,7 @@ export const useToolHandlers = ({
           };
           
           return await AgentService.updateAgentFull(agentId, updatedAgent);
-        } catch (error) {
+        } catch {
           return null;
         }
       });

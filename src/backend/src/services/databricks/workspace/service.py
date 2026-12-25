@@ -1,16 +1,23 @@
 import logging
 import os
-from typing import Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.exceptions import ForbiddenError, KasalError
+from src.core.exceptions import KasalError
 from src.models.databricks_config import DatabricksConfig
 from src.repositories.databricks_config_repository import DatabricksConfigRepository
 from src.schemas.databricks_config import (
     DatabricksConfigCreate,
     DatabricksConfigResponse,
+)
+from src.services.databricks.workspace.connection_check import (
+    config_problem,
+    foreign_host_problem,
+    https_base_url,
+    not_connected,
+    response_status,
 )
 from src.services.databricks.workspace.host_guard import (
     assert_host_is_configured_workspace,
@@ -18,6 +25,9 @@ from src.services.databricks.workspace.host_guard import (
 )
 from src.utils.databricks_app import DatabricksAppInstallation, LakebaseAppResource
 from src.utils.telemetry import KasalProduct, get_user_agent_header
+
+if TYPE_CHECKING:
+    from src.utils.auth_context import AuthContext
 
 logger = logging.getLogger(__name__)
 
@@ -625,36 +635,14 @@ class DatabricksService:
         config = await self.repository.get_active_config(group_id=self.group_id)
 
         if not config:
-            return {
-                "status": "error",
-                "message": "Databricks configuration not found",
-                "connected": False,
-            }
+            return not_connected("Databricks configuration not found")
+        problem = config_problem(config)
+        if problem is not None:
+            return problem
+        return await self._test_connection(config)
 
-        if not config.is_enabled:
-            return {
-                "status": "disabled",
-                "message": "Databricks integration is disabled",
-                "connected": False,
-            }
-
-        # Check required fields for Databricks integration
-        # workspace_url can fall back to DATABRICKS_HOST environment variable
-        required_fields = ["warehouse_id", "catalog", "schema"]
-        missing_fields = []
-
-        for field in required_fields:
-            value = getattr(config, field, None)
-            if not value:
-                missing_fields.append(field)
-
-        if missing_fields:
-            return {
-                "status": "error",
-                "message": f"Missing required fields: {', '.join(missing_fields)}",
-                "connected": False,
-            }
-
+    async def _test_connection(self, config: DatabricksConfig) -> Dict[str, object]:
+        """Test a complete configuration: list the workspace's SQL warehouses with it."""
         # All required fields are present, now test actual connection
         try:
             # Prepare the workspace URL - fall back to environment variable if not in config
@@ -663,120 +651,73 @@ class DatabricksService:
             )
 
             if not workspace_url:
-                return {
-                    "status": "error",
-                    "message": "workspace_url not configured and DATABRICKS_HOST environment variable not set",
-                    "connected": False,
-                }
-            if not workspace_url.startswith("https://"):
-                workspace_url = f"https://{workspace_url}"
-            if workspace_url.endswith("/"):
-                workspace_url = workspace_url[:-1]
-
-            # Try to list warehouses as a connection test
-            test_url = f"{workspace_url}/api/2.0/sql/warehouses"
-
-            # Get authentication using unified auth system
-            try:
-                from src.utils.databricks_auth import get_auth_context
-
-                # Use unified authentication system (supports OBO, OAuth, and PAT).
-                # Pass the user token so OBO is attempted (skipped when None).
-                auth = await get_auth_context(user_token=self._user_token)
-                if not auth:
-                    return {
-                        "status": "error",
-                        "message": "No authentication credentials available",
-                        "connected": False,
-                    }
-
-                headers = auth.get_headers()
-                if not headers:
-                    return {
-                        "status": "error",
-                        "message": "No authentication credentials available (PAT or OAuth)",
-                        "connected": False,
-                    }
-                headers.update(
-                    get_user_agent_header(KasalProduct.CONNECTION_TEST)
-                )  # Kasal User-Agent
-
-            except Exception as e:
-                logger.error(f"Failed to get authentication context: {e}")
-                return {
-                    "status": "error",
-                    "message": f"Authentication error: {str(e)}",
-                    "connected": False,
-                }
-
-            if not headers or not auth:
-                return {
-                    "status": "error",
-                    "message": "No authentication credentials available (PAT or OAuth)",
-                    "connected": False,
-                }
-
-            # The credential is only valid on (and only ever sent to) the auth
-            # context's workspace (audit N1).
-            try:
-                assert_host_is_configured_workspace(
-                    workspace_url,
-                    (auth.workspace_url,),
-                    subject="Configured workspace URL",
+                return not_connected(
+                    "workspace_url not configured and DATABRICKS_HOST environment variable not set"
                 )
-            except ForbiddenError as e:
-                return {"status": "error", "message": e.detail, "connected": False}
-
-            # Make the actual API call to test connection
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(test_url, headers=headers)
-
-            if response.status_code == 200:
-                return {
-                    "status": "success",
-                    "message": "Successfully connected to Databricks",
-                    "connected": True,
-                    "config": {
-                        "workspace_url": workspace_url,
-                        "warehouse_id": config.warehouse_id,
-                        "catalog": config.catalog,
-                        "schema": config.schema,
-                    },
-                }
-            elif response.status_code == 401:
-                return {
-                    "status": "error",
-                    "message": "Authentication failed - invalid credentials",
-                    "connected": False,
-                }
-            elif response.status_code == 403:
-                return {
-                    "status": "error",
-                    "message": "Access forbidden - check permissions",
-                    "connected": False,
-                }
-            else:
-                return {
-                    "status": "error",
-                    "message": f"Connection failed with status {response.status_code}: {response.text}",
-                    "connected": False,
-                }
+            workspace_url = https_base_url(workspace_url)
+            return await self._list_warehouses(config, workspace_url)
 
         except httpx.ConnectError:
-            return {
-                "status": "error",
-                "message": f"Failed to connect to {workspace_url} - check workspace URL",
-                "connected": False,
-            }
+            return not_connected(
+                f"Failed to connect to {workspace_url} - check workspace URL"
+            )
         except httpx.TimeoutException:
-            return {
-                "status": "error",
-                "message": "Connection timeout - check network and workspace URL",
-                "connected": False,
-            }
+            return not_connected("Connection timeout - check network and workspace URL")
         except Exception as e:
-            return {
-                "status": "error",
-                "message": f"Connection test failed: {str(e)}",
-                "connected": False,
-            }
+            return not_connected(f"Connection test failed: {str(e)}")
+
+    async def _list_warehouses(
+        self, config: DatabricksConfig, workspace_url: str
+    ) -> Dict[str, object]:
+        """The connection test itself: list the SQL warehouses with this run's credential."""
+        # Try to list warehouses as a connection test
+        test_url = f"{workspace_url}/api/2.0/sql/warehouses"
+
+        credentials = await self._connection_test_credentials()
+        if isinstance(credentials, dict):
+            return credentials
+        auth, headers = credentials
+
+        problem = foreign_host_problem(workspace_url, auth.workspace_url)
+        if problem is not None:
+            return problem
+
+        # Make the actual API call to test connection
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(test_url, headers=headers)
+
+        return response_status(response, workspace_url, config)
+
+    async def _connection_test_credentials(
+        self,
+    ) -> Union[Tuple["AuthContext", Dict[str, str]], Dict[str, object]]:
+        """The credential and headers of the connection test, or the check's answer
+        when there are none."""
+        # Get authentication using unified auth system
+        try:
+            from src.utils.databricks_auth import get_auth_context
+
+            # Use unified authentication system (supports OBO, OAuth, and PAT).
+            # Pass the user token so OBO is attempted (skipped when None).
+            auth = await get_auth_context(user_token=self._user_token)
+            if not auth:
+                return not_connected("No authentication credentials available")
+
+            headers = auth.get_headers()
+            if not headers:
+                return not_connected(
+                    "No authentication credentials available (PAT or OAuth)"
+                )
+            headers.update(
+                get_user_agent_header(KasalProduct.CONNECTION_TEST)
+            )  # Kasal User-Agent
+
+        except Exception as e:
+            logger.error(f"Failed to get authentication context: {e}")
+            return not_connected(f"Authentication error: {str(e)}")
+
+        if not headers or not auth:
+            return not_connected(
+                "No authentication credentials available (PAT or OAuth)"
+            )
+        return auth, headers

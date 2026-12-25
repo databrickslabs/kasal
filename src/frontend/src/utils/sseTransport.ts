@@ -79,11 +79,6 @@ export function resolveSseEnabled(): boolean {
 
 export const SSE_ENABLED: boolean = resolveSseEnabled();
 
-/** The reason the gate resolved as it did. Exported for diagnostics/tests. */
-export function sseTransportReason(): string {
-  return resolvedReason;
-}
-
 // Which transport is live is otherwise invisible: polling and SSE produce the
 // same chat, so a session silently running on the fallback looks identical to
 // one on SSE until you go counting requests in a HAR. One line at startup makes

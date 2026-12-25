@@ -50,23 +50,35 @@ const deckInMessage = () => {
   return m ? titles(m.content) : null;
 };
 
-describe('DeckStudio', () => {
-  afterEach(() => vi.restoreAllMocks());
-  beforeEach(() => {
-    useThemeStore.setState({ isDarkMode: false });
-    refineSlide.mockReset();
-    resetModelsStoreForTests();
-    useAppStore.setState({ selectedModel: 'chat-model' });
-    vi.mocked(fetchEnabledModels).mockResolvedValue([
-      { key: 'chat-model', name: 'Chat model' },
-      { key: 'edit-model', name: 'Editing model' },
-    ] as Awaited<ReturnType<typeof fetchEnabledModels>>);
-    useSessionStore.setState({
-      messages: [{ id: 'm1', role: 'assistant', content: 'Deck:\n```html\n' + DECK + '\n```', timestamp: new Date() } as never],
-      currentSessionId: 'owner',
-    } as never);
-  });
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+};
+const submitSlide = (number: number, instruction = 'Improve this slide') => {
+  fireEvent.click(screen.getByLabelText(`Select slide ${number}`));
+  fireEvent.change(screen.getByLabelText('Slide instruction'), { target: { value: instruction } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+};
 
+afterEach(() => vi.restoreAllMocks());
+beforeEach(() => {
+  useThemeStore.setState({ isDarkMode: false });
+  refineSlide.mockReset();
+  resetModelsStoreForTests();
+  useAppStore.setState({ selectedModel: 'chat-model' });
+  vi.mocked(fetchEnabledModels).mockResolvedValue([
+    { key: 'chat-model', name: 'Chat model' },
+    { key: 'edit-model', name: 'Editing model' },
+  ] as Awaited<ReturnType<typeof fetchEnabledModels>>);
+  useSessionStore.setState({
+    messages: [{ id: 'm1', role: 'assistant', content: 'Deck:\n```html\n' + DECK + '\n```', timestamp: new Date() } as never],
+    currentSessionId: 'owner',
+  } as never);
+});
+
+describe('DeckStudio — edit model and effort', () => {
   it('chooses an edit-local model and keeps picker keys from navigating slides', async () => {
     const close = vi.fn();
     refineSlide.mockResolvedValue({ section: slide('Updated') });
@@ -115,7 +127,9 @@ describe('DeckStudio', () => {
     expect(effort).toHaveValue('high');
     expect(useChatEffortStore.getState().settings).toEqual(DEFAULT_EFFORT);
   });
+});
 
+describe('DeckStudio — model fallbacks, rail and Done', () => {
   it('allows the workspace default when writing a new slide', async () => {
     refineSlide.mockResolvedValue({ section: slide('New') });
     render(<DeckStudio code={DECK} messageId="m1" onClose={() => {}} />);
@@ -157,7 +171,9 @@ describe('DeckStudio', () => {
     expect(done).toHaveTextContent(/^Done$/);
     expect(done.querySelector('svg')).toBeNull();
   });
+});
 
+describe('DeckStudio — reopening during runs', () => {
   it('reattaches to running edits after closing and reopening, including parallel saves', async () => {
     const runs = [deferred<{ section: string; job_id: string }>(), deferred<{ section: string; job_id: string }>()];
     refineSlide.mockImplementation((_request, started) => {
@@ -197,7 +213,9 @@ describe('DeckStudio', () => {
     fireEvent.click(screen.getByLabelText('Move slide 1 down'));
     expect(deckInMessage()).toEqual(['Two', 'Updated while closed', 'Three']);
   });
+});
 
+describe('DeckStudio — save queue across mounts and hidden failures', () => {
   it('shares the pending save queue across editor mounts in builder mode', async () => {
     const save = deferred<void>();
     const onDeckChange = vi.fn().mockReturnValueOnce(save.promise).mockResolvedValue(undefined);
@@ -236,7 +254,9 @@ describe('DeckStudio', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Provider unavailable');
     expect(screen.getByLabelText('Slide instruction')).toBeEnabled();
   });
+});
 
+describe('DeckStudio — keyboard focus and rail scrolling', () => {
   it('scrolls the thumbnail rail to keep keyboard selection visible without moving focus', () => {
     render(<DeckStudio code={DECK} messageId="m1" onClose={() => {}} />);
     const rail = screen.getByRole('list', { name: 'Slides' });
@@ -282,7 +302,9 @@ describe('DeckStudio', () => {
     await act(async () => runs[0].resolve({ section: slide('Updated cover') }));
     expect(screen.getByLabelText('Slide instruction')).toHaveFocus();
   });
+});
 
+describe('DeckStudio — download, theme and drag reorder', () => {
   it('downloads the presentation as HTML', () => {
     render(<DeckStudio code={DECK} messageId="m1" onClose={() => {}} />);
     fireEvent.click(screen.getByTitle('Download'));
@@ -328,7 +350,9 @@ describe('DeckStudio', () => {
     fireEvent.drop(screen.getByLabelText('Select slide 3'), { dataTransfer: transfer });
     expect(deckInMessage()).toEqual(['Two', 'Cover', 'Three']);
   });
+});
 
+describe('DeckStudio — arrow-button reorder', () => {
   it('moves slides with the arrow buttons, preserves selection, and supports undo', async () => {
     render(<DeckStudio code={DECK} messageId="m1" onClose={() => {}} />);
     expect(screen.getByLabelText('Move slide 1 up')).toBeDisabled();
@@ -358,7 +382,9 @@ describe('DeckStudio', () => {
     fireEvent.click(screen.getByLabelText('Move slide 2 up'));
     expect(deckInMessage()).toEqual(['Two', 'Updated', 'Three']);
   });
+});
 
+describe('DeckStudio — HTML import and slide selection', () => {
   it('imports a standalone HTML presentation through the existing save path', async () => {
     const onDeckChange = vi.fn().mockResolvedValue(undefined);
     const imported = [slide('Imported cover'), slide('Imported detail')].join('\n');
@@ -404,7 +430,9 @@ describe('DeckStudio', () => {
     fireEvent.keyDown(bar, { key: 'ArrowRight' });
     expect(screen.getByRole('listitem', { name: 'Slide 2' })).toHaveAttribute('aria-current', 'true');
   });
+});
 
+describe('DeckStudio — refining a slide', () => {
   it('an instruction sends ONLY the selected slide, swaps the answer in place, writes back, and undoes', async () => {
     refineSlide.mockResolvedValue({ section: slide('Two!'), model: 'm', attempts: 1, job_id: 'j' });
     render(<DeckStudio code={DECK} messageId="m1" initialIndex={1} onClose={() => {}} />);
@@ -449,7 +477,9 @@ describe('DeckStudio', () => {
     ]));
     expect(deckInMessage()).toEqual(['Cover', 'Two', 'Three']);
   });
+});
 
+describe('DeckStudio — session activity and unchanged replies', () => {
   it('keeps the activity in the originating session after the studio closes', async () => {
     useSessionStore.setState({ currentSessionId: 'owner' });
     const post = vi.spyOn(useSessionStore.getState(), 'addMessageToTargetSession').mockReturnValue('edit-step');
@@ -493,7 +523,9 @@ describe('DeckStudio', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('did not return a slide'));
     expect(deckInMessage()).toEqual(['Cover', 'Two', 'Three']);
   });
+});
 
+describe('DeckStudio — structural edits and presenting', () => {
   it('structural edits are instant: delete, duplicate, add-between, reorder', async () => {
     refineSlide.mockResolvedValue({ section: slide('New'), model: 'm', attempts: 1 });
     render(<DeckStudio code={DECK} messageId="m1" onClose={() => {}} />);
@@ -537,19 +569,9 @@ describe('DeckStudio', () => {
     fireEvent.keyDown(document.activeElement || document.body, { key: 'ArrowLeft', bubbles: true });
     expect(screen.getByText('Slide 2')).toBeInTheDocument();
   });
+});
 
-  const deferred = <T,>() => {
-    let resolve!: (value: T) => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
-    return { promise, resolve, reject };
-  };
-  const submitSlide = (number: number, instruction = 'Improve this slide') => {
-    fireEvent.click(screen.getByLabelText(`Select slide ${number}`));
-    fireEvent.change(screen.getByLabelText('Slide instruction'), { target: { value: instruction } });
-    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-  };
-
+describe('DeckStudio — parallel edits', () => {
   it.each([[0, 1], [1, 0]])('merges parallel edits completing in order %s then %s, preserving focus and undo', async (first, second) => {
     const runs = [deferred<{ section: string; job_id: string }>(), deferred<{ section: string; job_id: string }>()];
     refineSlide.mockReturnValueOnce(runs[0].promise).mockReturnValueOnce(runs[1].promise);
@@ -587,7 +609,9 @@ describe('DeckStudio', () => {
     fireEvent.click(screen.getByTitle(`Undo: Refined slide ${first + 1}`));
     expect(deckInMessage()).toEqual(['Cover', 'Two', 'Three']);
   });
+});
 
+describe('DeckStudio — overlapping saves', () => {
   it('queues overlapping saves and rebases the second save onto the first saved deck', async () => {
     const runs = [deferred<{ section: string }>(), deferred<{ section: string }>()];
     const saves = [deferred<void>(), deferred<void>()];
@@ -632,7 +656,9 @@ describe('DeckStudio', () => {
     expect(screen.getByLabelText('Slide instruction')).toBeEnabled();
     expect(screen.getByText('3 slides · 1 edit')).toBeInTheDocument();
   });
+});
 
+describe('DeckStudio — stale results and closing', () => {
   it('rejects a stale result if the target changed externally during generation', async () => {
     const run = deferred<{ section: string }>();
     const onDeckChange = vi.fn().mockResolvedValue(undefined);

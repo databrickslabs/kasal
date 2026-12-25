@@ -5,13 +5,19 @@ This is the path BOTH the canvas chat input and ChatMode use.
 
 It runs as a background task after the HTTP response is already sent, so the
 request-scoped session is closed by then — every database touch here opens a
-session of its own, on a PRIVATE connection."""
+session of its own, on a PRIVATE connection.
+
+This module is the outline. It decides the order of the phases, and it holds
+every session choice, every SSE event and every broad ``except``. The steps
+themselves are in the sibling ``progressive_*`` modules.
+"""
 
 import logging
-import re
 import traceback
-from collections import defaultdict
-from typing import Any, ContextManager, Dict, List, Optional, cast
+from contextlib import AbstractAsyncContextManager, nullcontext
+from typing import Any, ContextManager, Dict, List, Optional, Tuple
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import BadRequestError, KasalError
 from src.core.llm.robust_json import robust_json_parser
@@ -19,20 +25,51 @@ from src.core.sse_manager import SSEEvent, sse_manager
 from src.db.lakebase_instance import lakebase_instance_from_config
 from src.repositories.crew_generator_repository import CrewGeneratorRepository
 from src.repositories.log_repository import LLMLogRepository
-from src.schemas.crew import (
-    CrewPlan,
-    CrewStreamingRequest,
-)
-from src.schemas.task_generation import Agent as TaskGenAgent
-from src.schemas.task_generation import TaskGenerationRequest
+from src.schemas.crew import CrewPlan, CrewStreamingRequest
+from src.schemas.genie import GenieSpace
 from src.services.catalog.templates import TemplateService
 from src.services.execution.logs.llm_log_service import LLMLogService
 from src.services.generation.agents import AgentGenerationService
 from src.services.generation.crew.host import CrewGenerationBase
+from src.services.generation.crew.progressive_caps import (
+    compute_caps,
+    is_chat_answer_run,
+)
+from src.services.generation.crew.progressive_entities import (
+    generate_planned_task,
+    persist_agent,
+    persist_fallback_task,
+)
+from src.services.generation.crew.progressive_prompt import (
+    PLAN_OUTLINE_PREFIX,
+    plan_constraints,
+    plan_messages,
+    plan_user_message,
+)
+from src.services.generation.crew.progressive_shape import shape_plan
+from src.services.generation.crew.progressive_state import (
+    GenerationContext,
+    IndexedTask,
+    PlanInput,
+    PlanItem,
+    PlanResult,
+    ProgressiveRun,
+    Record,
+    ToolContext,
+    as_text,
+    str_list,
+    text_field,
+)
+from src.services.generation.crew.progressive_tasks import (
+    ancestor_tool_ids,
+    find_agent_context,
+    resolve_agent_id,
+    task_brief,
+    task_tool_ids,
+)
 from src.services.generation.mcp_assignment import (
     assign_mcps_to_tasks,
     describe_selected_mcps,
-    task_mcp_configs,
 )
 from src.services.generation.tasks import TaskGenerationService
 from src.services.llm.manager import LLMManager
@@ -41,6 +78,61 @@ from src.utils.model_config import DEFAULT_ENGINE_MODEL
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
+
+
+async def _broadcast(generation_id: str, event: str, data: Dict[str, object]) -> None:
+    """Send one SSE event on the generation's job channel."""
+    await sse_manager.broadcast_to_job(generation_id, SSEEvent(data=data, event=event))
+
+
+def _trace_context(
+    request: CrewStreamingRequest, mlflow_enabled: bool
+) -> ContextManager[object]:
+    """The root trace span for the generation, or a no-op when tracing is off."""
+    if not mlflow_enabled:
+        return nullcontext()
+    try:
+        from src.services.mlflow.tracing import start_root_trace
+
+        return start_root_trace(
+            "crew_generation",
+            inputs={
+                "prompt": request.prompt,
+                "model": request.model or "default",
+            },
+        )
+    except Exception:
+        return nullcontext()
+
+
+def _set_trace_outputs(root_span: object, data: Dict[str, object]) -> None:
+    """Populate the trace response, which otherwise shows null."""
+    try:
+        from src.services.otel_tracing.mlflow_parent_setup import (
+            set_root_span_outputs,
+        )
+
+        set_root_span_outputs(root_span, data)
+    except Exception as exc:
+        logger.debug("Could not set the root span outputs: %s", exc)
+
+
+def _group_tasks(
+    plan_tasks: List[PlanItem],
+) -> Tuple[Dict[str, List[IndexedTask]], List[IndexedTask]]:
+    """Split the plan's tasks by assigned agent (lower-cased), plus the unassigned ones.
+
+    Each task keeps its position in the plan.
+    """
+    tasks_by_agent: Dict[str, List[IndexedTask]] = {}
+    unassigned: List[IndexedTask] = []
+    for index, task_plan in enumerate(plan_tasks):
+        assigned = text_field(task_plan, "assigned_agent")
+        if assigned:
+            tasks_by_agent.setdefault(assigned.lower(), []).append((index, task_plan))
+        else:
+            unassigned.append((index, task_plan))
+    return tasks_by_agent, unassigned
 
 
 class ProgressiveGenerationMixin(CrewGenerationBase):
@@ -52,6 +144,13 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
     It runs as a background task after the HTTP response is already sent, so the
     request-scoped session is closed by then — every database touch here opens a
     session of its own, on a PRIVATE connection."""
+
+    # The pure helpers, reachable on the class as they always were.
+    _find_agent_context = staticmethod(find_agent_context)
+    _task_brief = staticmethod(task_brief)
+    _ancestor_tool_ids = staticmethod(ancestor_tool_ids)
+    _task_tool_ids = staticmethod(task_tool_ids)
+    _resolve_agent_id = staticmethod(resolve_agent_id)
 
     async def create_crew_progressive(
         self,
@@ -72,8 +171,162 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
         has already been sent. The request-scoped DB session is closed by then,
         so all database work uses an independent session created here.
         """
-        from contextlib import nullcontext
+        # A child task has a different current_task(), so every
+        # routed_scoped_session() below opens its own session rather than reusing
+        # the request's (already-closed) one.
+        with _trace_context(request, mlflow_enabled) as root_span:
+            try:
+                # ChatMode 'chat' answer mode runs a SINGLE Agent.kickoff_async.
+                # The bespoke plan + agent + task LLM generations would add ~3
+                # round-trips for what is a default assistant answering the user's
+                # message, so skip them: the chat fast path runs directly.
+                if is_chat_answer_run(request):
+                    await self._run_chat_fast_path(
+                        request, group_context, generation_id, root_span
+                    )
+                    return
+                await self._generate_crew(
+                    request, group_context, generation_id, root_span
+                )
+            except Exception as e:
+                logger.error("PROGRESSIVE [%s]: Unexpected error: %s", generation_id, e)
+                logger.error(traceback.format_exc())
+                await _broadcast(
+                    generation_id,
+                    "generation_failed",
+                    {
+                        "type": "generation_failed",
+                        "status": "failed",
+                        "error": str(e),
+                    },
+                )
 
+    async def _generate_crew(
+        self,
+        request: CrewStreamingRequest,
+        group_context: Optional[GroupContext],
+        generation_id: str,
+        root_span: object,
+    ) -> None:
+        """Plan, persist and finish one generation. Returns early when planning fails."""
+        model = request.model or DEFAULT_ENGINE_MODEL
+        caps = compute_caps(request, generation_id)
+        logger.info(
+            "PROGRESSIVE [%s]: Phase 1 — Planning (max %d agents, %d tasks)",
+            generation_id,
+            caps.max_agents,
+            caps.max_tasks,
+        )
+        # Crews this workspace already built and a human marked good. The PLAN
+        # call is where they belong: it decides the shape, which is what a past
+        # crew is evidence about.
+        recipe_decision = await self._recipe_decision_isolated(request, group_context)
+        if recipe_decision is not None and recipe_decision.injected_labels:
+            logger.info(
+                "PROGRESSIVE [%s]: reusing %d curated recipe(s)",
+                generation_id,
+                len(recipe_decision.injected_labels),
+            )
+        ctx = GenerationContext(
+            request=request,
+            group_context=group_context,
+            generation_id=generation_id,
+            model=model,
+            caps=caps,
+            recipe_decision=recipe_decision,
+        )
+        plan = await self._plan_phase(ctx)
+        if plan is None:
+            return
+        run = await self._persist_plan(ctx, plan)
+        await self._finish_generation(ctx, run, root_span)
+
+    async def _plan_phase(self, ctx: GenerationContext) -> Optional[PlanResult]:
+        """Plan the crew, shape it to the caps, and announce it. None when planning fails."""
+        generation_id = ctx.generation_id
+        try:
+            mcp_capabilities = await describe_selected_mcps(
+                ctx.request.mcp_servers if not ctx.request.auto_execute else [],
+                ctx.group_context,
+            )
+            raw_plan = await self._generate_crew_plan(
+                ctx.request,
+                ctx.group_context,
+                ctx.model,
+                PlanInput(
+                    caps=ctx.caps,
+                    exemplars=(ctx.recipe_decision.text if ctx.recipe_decision else ""),
+                    mcp_capabilities=mcp_capabilities,
+                ),
+            )
+        except Exception as e:
+            logger.error("PROGRESSIVE [%s]: Planning failed: %s", generation_id, e)
+            await _broadcast(
+                generation_id,
+                "generation_failed",
+                {"type": "generation_failed", "error": str(e)},
+            )
+            return None
+
+        # Passed through as the LLM returned it: plan_ready carries it to the client.
+        complexity = raw_plan.get("complexity", "standard")
+        agents, tasks, process_type = shape_plan(
+            raw_plan.get("agents", []),
+            raw_plan.get("tasks", []),
+            raw_plan.get("process_type", "sequential"),
+            ctx.caps,
+            generation_id,
+        )
+        logger.info(
+            "PROGRESSIVE [%s]: Plan — complexity=%s, process=%s, %d agents, %d tasks",
+            generation_id,
+            complexity,
+            process_type,
+            len(agents),
+            len(tasks),
+        )
+
+        assignments = await assign_mcps_to_tasks(
+            {str(i): task for i, task in enumerate(tasks)},
+            mcp_capabilities,
+            ctx.model,
+        )
+        for i, task in enumerate(tasks):
+            task["mcp_servers"] = assignments.get(str(i), [])
+
+        await _broadcast(
+            generation_id,
+            "plan_ready",
+            {
+                "type": "plan_ready",
+                "agents": agents,
+                "tasks": tasks,
+                "process_type": process_type,
+                "complexity": complexity,
+            },
+        )
+        return PlanResult(
+            agents=agents,
+            tasks=tasks,
+            process_type=process_type,
+            complexity=complexity,
+            mcp_capabilities=mcp_capabilities,
+        )
+
+    async def _open_generation_session(
+        self,
+    ) -> AbstractAsyncContextManager[AsyncSession]:
+        """The private session the agent and task phases commit on.
+
+        The request-scoped session is already closed by FastAPI DI, so this
+        opens a standalone one. It routes to Lakebase when enabled, matching
+        ``get_smart_db_session()``, so reads and writes hit the same database.
+        On SQLite it is a PRIVATE connection (``get_isolated_db_session``) rather
+        than the shared StaticPool one: this flow commits an agent, then makes a
+        seconds-long LLM call, then inserts a task referencing it, and on a
+        shared connection a concurrent commit or rollback in that window can
+        discard the committed agent and fail the task's agent_id foreign key.
+        """
         from src.db.database_router import (
             get_lakebase_config_from_db,
             is_lakebase_enabled,
@@ -81,979 +334,386 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
         from src.db.lakebase_session import get_lakebase_session
         from src.db.session import get_isolated_db_session
 
-        # This runs via asyncio.create_task. Every routed_scoped_session() below
-        # (notably the model-config read inside LLMManager.configure_kasal_llm
-        # during planning) opens a FRESH session for it automatically: a child
-        # task has a different current_task(), so the ownership check in
-        # routed_scoped_session never reuses the request's (already-closed)
-        # session. (Before that rule this needed an explicit detach.)
+        if await is_lakebase_enabled():
+            lb_config = await get_lakebase_config_from_db()
+            return get_lakebase_session(lakebase_instance_from_config(lb_config))
+        return get_isolated_db_session()
 
-        if mlflow_enabled:
+    async def _persist_plan(
+        self, ctx: GenerationContext, plan: PlanResult
+    ) -> ProgressiveRun:
+        """Save the agents and tasks of the plan, then resolve their dependencies."""
+        run: ProgressiveRun
+        async with await self._open_generation_session() as session:
             try:
-                from src.services.mlflow.tracing import start_root_trace
+                run = await self._prepare_run(ctx, plan, session)
+                await self._run_agent_phase(run)
+                await self._run_unassigned_phase(run)
+                await self._run_fallback_phase(run)
+                await self._resolve_progressive_dependencies(
+                    run.task_results, ctx.generation_id, run.repo
+                )
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+        return run
 
-                trace_ctx: ContextManager[Any] = start_root_trace(
-                    "crew_generation",
-                    inputs={
-                        "prompt": request.prompt,
-                        "model": request.model or "default",
+    async def _prepare_run(
+        self, ctx: GenerationContext, plan: PlanResult, session: AsyncSession
+    ) -> ProgressiveRun:
+        """Build the services and the per-generation state on the private session."""
+        repo = CrewGeneratorRepository(session)
+        agent_gen_service = AgentGenerationService(session)
+        task_gen_service = TaskGenerationService(session)
+
+        tools = await self._resolve_workspace_tools(
+            ctx.request, session, ctx.generation_id
+        )
+        tool_id_to_title = {
+            tool_id: title for title, tool_id in tools.name_to_id.items()
+        }
+        tasks_by_agent, unassigned = _group_tasks(plan.tasks)
+        logger.info(
+            "PROGRESSIVE [%s]: Interleaved agent→task generation", ctx.generation_id
+        )
+        # Without a persistent memory backend, memory is disabled on the generated
+        # agents (see build_agent_data).
+        has_memory = await self._has_persistent_memory_backend(
+            session, ctx.group_context
+        )
+        logger.info(
+            "PROGRESSIVE [%s]: persistent memory backend present = %s",
+            ctx.generation_id,
+            has_memory,
+        )
+        return ProgressiveRun(
+            generation_id=ctx.generation_id,
+            request=ctx.request,
+            group_context=ctx.group_context,
+            model=ctx.model,
+            session=session,
+            repo=repo,
+            agent_gen_service=agent_gen_service,
+            task_gen_service=task_gen_service,
+            plan=plan,
+            tools=tools,
+            has_memory=has_memory,
+            recipe_decision=ctx.recipe_decision,
+            tool_id_to_title=tool_id_to_title,
+            tasks_by_agent=tasks_by_agent,
+            unassigned_tasks=unassigned,
+        )
+
+    async def _resolve_workspace_tools(
+        self,
+        request: CrewStreamingRequest,
+        session: AsyncSession,
+        generation_id: str,
+    ) -> ToolContext:
+        """The workspace tools the plan may assign. A failure continues without tools."""
+        tools = ToolContext()
+        if not request.tools:
+            return tools
+        try:
+            tool_service = ToolService(session)
+            tools_with_details = await self._get_tool_details(
+                request.tools, tool_service
+            )
+            tools.name_to_id = self._create_tool_name_to_id_map(tools_with_details)
+            tools.available_for_llm = [
+                {
+                    "name": t.get("title") or t.get("name", ""),
+                    "description": t.get("description", ""),
+                }
+                for t in tools_with_details
+                if t.get("title") or t.get("name")
+            ]
+            logger.info(
+                "PROGRESSIVE [%s]: Resolved %d workspace tools",
+                generation_id,
+                len(tools.available_for_llm),
+            )
+        except Exception as e:
+            logger.warning(
+                "PROGRESSIVE [%s]: Tool resolution failed, continuing without tools: %s",
+                generation_id,
+                e,
+            )
+        return tools
+
+    async def _run_agent_phase(self, run: ProgressiveRun) -> None:
+        """Agent → its tasks → next agent → its tasks, so each task sees its agent."""
+        for i, agent_plan in enumerate(run.plan.agents):
+            agent_name = text_field(agent_plan, "name", f"Agent {i + 1}")
+            agent_role = text_field(agent_plan, "role", "Specialist")
+            if not await self._try_persist_agent(run, i, agent_name, agent_role):
+                # A failed agent takes its tasks with it (as it always has).
+                continue
+            for index, task_plan in run.tasks_by_agent.get(agent_name.lower(), []):
+                await self._run_planned_task(run, index, task_plan, fallback=False)
+
+    async def _try_persist_agent(
+        self, run: ProgressiveRun, index: int, agent_name: str, agent_role: str
+    ) -> bool:
+        """Save one agent, or report it as an ``entity_error``. True when saved."""
+        generation_id = run.generation_id
+        try:
+            saved = await persist_agent(run, agent_name, agent_role)
+            run.agent_results.append(saved)
+            await _broadcast(
+                generation_id,
+                "agent_detail",
+                {"type": "agent_detail", "index": index, "agent": saved},
+            )
+            logger.info(
+                "PROGRESSIVE [%s]: Agent %d/%d done — %s",
+                generation_id,
+                index + 1,
+                len(run.plan.agents),
+                saved.get("name"),
+            )
+            return True
+        except Exception as e:
+            logger.error(
+                "PROGRESSIVE [%s]: Agent '%s' failed: %s", generation_id, agent_name, e
+            )
+            await run.session.rollback()
+            await _broadcast(
+                generation_id,
+                "entity_error",
+                {
+                    "type": "entity_error",
+                    "index": index,
+                    "entity_type": "agent",
+                    "name": agent_name,
+                    "error": str(e),
+                },
+            )
+            return False
+
+    async def _run_unassigned_phase(self, run: ProgressiveRun) -> None:
+        """Tasks whose plan names no agent run after the agents."""
+        for index, task_plan in run.unassigned_tasks:
+            await self._run_planned_task(run, index, task_plan, fallback=False)
+
+    async def _run_fallback_phase(self, run: ProgressiveRun) -> None:
+        """Synthesize one task per planned task when generation produced none.
+
+        Per-task LLM generation occasionally fails for EVERY task (small models
+        returning malformed JSON). Reaching save or auto-execute with agents but
+        zero tasks dies in crew preparation, so each planned task gets a minimal
+        synthesized one, built from the plan name and the user's request.
+        """
+        if not run.task_results and run.plan.tasks and run.agent_results:
+            logger.warning(
+                "PROGRESSIVE [%s]: all task generation failed — synthesizing %d task(s) from the plan",
+                run.generation_id,
+                len(run.plan.tasks),
+            )
+            for index, task_plan in enumerate(run.plan.tasks):
+                await self._run_planned_task(run, index, task_plan, fallback=True)
+
+    async def _run_planned_task(
+        self, run: ProgressiveRun, index: int, task_plan: PlanItem, *, fallback: bool
+    ) -> None:
+        """Run one plan task through the guard, then advance the task counter."""
+        task_name = text_field(task_plan, "name", f"Task {run.global_task_index + 1}")
+        await self._try_task(run, index, task_plan, task_name, fallback)
+        run.global_task_index += 1
+
+    async def _try_task(
+        self,
+        run: ProgressiveRun,
+        index: int,
+        task_plan: PlanItem,
+        task_name: str,
+        fallback: bool,
+    ) -> None:
+        """Save one task and announce it, or report it as an ``entity_error``.
+
+        ``index`` is the task's position in the plan: the client maps the event
+        onto that plan entry, so it must not be the generation order.
+        """
+        generation_id = run.generation_id
+        try:
+            if fallback:
+                saved = await persist_fallback_task(run, task_plan, task_name)
+                tool_ids: List[str] = []
+            else:
+                saved, tool_ids = await generate_planned_task(run, task_plan, task_name)
+            run.task_results.append({**saved, "_plan": task_plan})
+            await _broadcast(
+                generation_id,
+                "task_detail",
+                {"type": "task_detail", "index": index, "task": saved},
+            )
+            if fallback:
+                logger.info(
+                    "PROGRESSIVE [%s]: Synthesized fallback task — %s",
+                    generation_id,
+                    saved.get("name"),
+                )
+            else:
+                logger.info(
+                    "PROGRESSIVE [%s]: Task %d/%d done — %s",
+                    generation_id,
+                    index + 1,
+                    len(run.plan.tasks),
+                    saved.get("name"),
+                )
+                await self._announce_genie_config(run, saved, tool_ids)
+        except Exception as e:
+            label = "Fallback task" if fallback else "Task"
+            logger.error(
+                "PROGRESSIVE [%s]: %s '%s' failed: %s",
+                generation_id,
+                label,
+                task_name,
+                e,
+            )
+            await run.session.rollback()
+            await _broadcast(
+                generation_id,
+                "entity_error",
+                {
+                    "type": "entity_error",
+                    "index": index,
+                    "entity_type": "task",
+                    "name": task_name,
+                    "error": str(e),
+                },
+            )
+
+    async def _announce_genie_config(
+        self, run: ProgressiveRun, saved: Record, tool_ids: List[str]
+    ) -> None:
+        """A task holding the GenieTool needs a space chosen: suggest one."""
+        if not any(run.tool_id_to_title.get(tid) == "GenieTool" for tid in tool_ids):
+            return
+        suggested = await self._suggest_genie_space(
+            task_name=as_text(saved["name"]),
+            task_description=as_text(saved.get("description", "")),
+        )
+        await _broadcast(
+            run.generation_id,
+            "tool_config_needed",
+            {
+                "type": "tool_config_needed",
+                "task_id": saved["id"],
+                "task_name": saved["name"],
+                "tool_name": "GenieTool",
+                "config_fields": ["spaceId"],
+                "suggested_space": suggested,
+            },
+        )
+
+    async def _finish_generation(
+        self, ctx: GenerationContext, run: ProgressiveRun, root_span: object
+    ) -> None:
+        """Announce the results, record the recipe trial, auto-execute, and complete."""
+        generation_id = ctx.generation_id
+        for t in run.task_results:
+            resolved = t.get("context", [])
+            if resolved:
+                await _broadcast(
+                    generation_id,
+                    "dependencies_resolved",
+                    {
+                        "type": "dependencies_resolved",
+                        "task_id": t["id"],
+                        "task_name": t.get("name", ""),
+                        "context": resolved,
                     },
                 )
-            except Exception:
-                trace_ctx = nullcontext()
-        else:
-            trace_ctx = nullcontext()
 
-        with trace_ctx as root_span:
-            try:
-                # ── ChatMode 'chat' fast path ─────────────────────────────
-                # 'chat' answer mode runs a SINGLE Agent.kickoff_async. The
-                # bespoke plan + agent + task LLM generations below add ~3 LLM
-                # round-trips with no benefit for what is just a default
-                # assistant answering the user's message. Skip them entirely:
-                # synthesize a default agent + a task from the raw prompt and go
-                # straight to auto-execute. 'research'/'deep' still generate a
-                # full crew (they need the plan/agents/tasks).
-                if (
-                    getattr(request, "chat_mode_type", "chat") or "chat"
-                ) == "chat" and getattr(request, "auto_execute", False):
-                    await self._run_chat_fast_path(
-                        request, group_context, generation_id, root_span
-                    )
-                    return
+        clean_tasks = [
+            {k: v for k, v in t.items() if k != "_plan"} for t in run.task_results
+        ]
+        gen_complete_data: Dict[str, object] = {
+            "type": "generation_complete",
+            "status": "completed",
+            "agents": run.agent_results,
+            "tasks": clean_tasks,
+        }
 
-                model = request.model or DEFAULT_ENGINE_MODEL
+        # Measurement ledger: written with the ids that were actually persisted.
+        await self._record_recipe_trial_isolated(
+            ctx.recipe_decision, run.agent_results, clean_tasks, ctx.group_context
+        )
+        # Tell the user what this drew on, AFTER the fact. Reuse is surfaced, never
+        # gated: an approval step on every generation would slow the common case.
+        if ctx.recipe_decision is not None and ctx.recipe_decision.injected_labels:
+            gen_complete_data["reused_recipes"] = ctx.recipe_decision.injected_labels
 
-                # ── Compute caps BEFORE planning so the LLM knows the limits ──
-                # Caps are UPPER BOUNDS, not predictions: the PLAN LLM decides the
-                # actual counts by mapping the user's distinct actions to tasks
-                # (the generate_crew_plan template + few-shots own that logic, and
-                # "use the minimum agents needed" keeps simple prompts small).
-                # NEVER derive ceilings from keyword heuristics here — a hardcoded
-                # verb lexicon capped "list data products, understand the
-                # contracts, …" to ONE task because none of its verbs were in the
-                # list (the "always 1 agent / 1 task" regression vs v1.3.0). Only
-                # an EXPLICIT numeric request tightens/raises the caps.
-                ABSOLUTE_MAX_AGENTS = 10
-                ABSOLUTE_MAX_TASKS = 10
-                # Defaults mirror the generate_crew template LIMITS ("at most 3
-                # agents and 6 tasks unless the user explicitly asks for more").
-                DEFAULT_MAX_TASKS = 6
-                DEFAULT_MAX_AGENTS = 3
+        gen_complete_data.update(
+            await self._auto_execute_result(ctx, run.agent_results, clean_tasks)
+        )
+        await _broadcast(generation_id, "generation_complete", gen_complete_data)
+        logger.info("PROGRESSIVE [%s]: Generation complete", generation_id)
+        _set_trace_outputs(root_span, gen_complete_data)
 
-                # Check BOTH the (possibly LLM-rewritten) prompt AND the original
-                # user message for explicit count requests.
-                user_prompt = (request.prompt or "").lower()
-                original_prompt = (
-                    getattr(request, "original_prompt", None) or ""
-                ).lower()
-                combined = user_prompt + " " + original_prompt
-                # Bounded gap (≤3 words, e.g. "4 specialized research agents") and a
-                # lookahead so a count can't be claimed ACROSS the other noun —
-                # "4 agents and 8 tasks" must read tasks=8, not greedily tasks=4.
-                # Spelled-out counts matter as much as digits: the dispatcher's
-                # prompt rewrite turns "create 4 agents" into "four specialized
-                # agents", and a digit-only pattern silently dropped the user's
-                # count back to DEFAULT_MAX_AGENTS.
-                _NUMBER_WORDS = {
-                    "one": 1,
-                    "two": 2,
-                    "three": 3,
-                    "four": 4,
-                    "five": 5,
-                    "six": 6,
-                    "seven": 7,
-                    "eight": 8,
-                    "nine": 9,
-                    "ten": 10,
-                }
-                _num = r"\d+|" + "|".join(_NUMBER_WORDS)
-                _count_re = (
-                    r"\b(%s)\s+(?:(?!agents?\b|tasks?\b)\w+\s+){0,3}%%s\b" % _num
+    async def _auto_execute_result(
+        self,
+        ctx: GenerationContext,
+        agent_results: List[Record],
+        clean_tasks: List[Record],
+    ) -> Dict[str, object]:
+        """For ChatMode, launch the crew and report the execution id, or why not.
+
+        The execution id is folded into ``generation_complete`` (a single terminal
+        event) so the frontend can stop the stream at once. AgentBuilder leaves
+        auto_execute False and only renders the plan as nodes.
+        """
+        if not getattr(ctx.request, "auto_execute", False):
+            return {}
+        generation_id = ctx.generation_id
+        if not clean_tasks:
+            # A crew with zero tasks cannot run: crew preparation needs one task.
+            msg = (
+                "Auto-execute skipped: the crew has no runnable tasks "
+                "(task generation and the fallback both produced none)."
+            )
+            logger.error("PROGRESSIVE [%s]: %s", generation_id, msg)
+            return {"execution_error": msg}
+        try:
+            from src.schemas.execution import CrewConfig
+            from src.services.execution.service import ExecutionService
+
+            crew_config = CrewConfig(
+                **self.build_crew_config_from_generated(
+                    ctx.request, agent_results, clean_tasks
                 )
-
-                def _parse_count(noun: str) -> Optional[int]:
-                    m = re.search(_count_re % noun, combined)
-                    if not m:
-                        return None
-                    token = m.group(1)
-                    return int(token) if token.isdigit() else _NUMBER_WORDS[token]
-
-                requested_tasks = _parse_count("tasks?")
-                requested_agents = _parse_count("agents?")
-
-                if requested_tasks is not None:
-                    max_tasks = min(requested_tasks, ABSOLUTE_MAX_TASKS)
-                    logger.info(
-                        f"PROGRESSIVE [{generation_id}]: User requested {max_tasks} tasks"
-                    )
-                else:
-                    max_tasks = DEFAULT_MAX_TASKS
-                if requested_agents is not None:
-                    max_agents = min(requested_agents, ABSOLUTE_MAX_AGENTS)
-                    logger.info(
-                        f"PROGRESSIVE [{generation_id}]: User requested {max_agents} agents"
-                    )
-                    # An explicit agent count can exceed the default task ceiling
-                    # ("5 agents" with no task count): every agent needs a task of
-                    # its own or the orphan sweep below deletes it again.
-                    if requested_tasks is None and max_agents > max_tasks:
-                        max_tasks = min(max_agents, ABSOLUTE_MAX_TASKS)
-                else:
-                    max_agents = min(DEFAULT_MAX_AGENTS, max_tasks)
-
-                # Chat (light agent) ANSWER mode runs a SINGLE Agent.kickoff_async —
-                # force exactly one agent + one task so there is one agent to kick
-                # off and one grounded task description to use as its prompt. This
-                # applies ONLY when this generation IS the chat answer run
-                # (auto_execute) — that path normally short-circuits into
-                # _run_chat_fast_path above, so this is a defensive guard. A
-                # GENERATE-ONLY request (the AgentBuilder canvas chat, which leaves
-                # auto_execute False and renders the plan as nodes) must plan the
-                # full crew like research/deep: chat_mode_type defaults to "chat"
-                # in the schema, and clamping on it alone collapsed every canvas
-                # generation to 1 agent / 1 task (regression vs v1.3.0).
-                if (
-                    getattr(request, "chat_mode_type", "chat") or "chat"
-                ) == "chat" and getattr(request, "auto_execute", False):
-                    max_agents = 1
-                    max_tasks = 1
-                    logger.info(
-                        f"PROGRESSIVE [{generation_id}]: chat (light agent) answer mode — capping to 1 agent / 1 task"
-                    )
-
-                # ── Phase 1: Planning (LLM only, no DB writes) ───────────
-                # Inject the computed cap into the request so the LLM generates
-                # the correct number from the start (instead of generating many
-                # and truncating, which loses the user's actual goal).
-                logger.info(
-                    f"PROGRESSIVE [{generation_id}]: Phase 1 — Planning (max {max_agents} agents, {max_tasks} tasks)"
-                )
-
-                # Crews this workspace already built and a human marked good.
-                # The PLAN call is where they belong: it decides the shape —
-                # how many agents, how the work splits — which is exactly what a
-                # past crew is evidence about. Injecting them into the later
-                # per-agent/per-task calls would arrive after those decisions
-                # were already made. Empty and inert until someone curates.
-                recipe_decision = await self._recipe_decision_isolated(
-                    request, group_context
-                )
-                if recipe_decision is not None and recipe_decision.injected_labels:
-                    logger.info(
-                        f"PROGRESSIVE [{generation_id}]: reusing "
-                        f"{len(recipe_decision.injected_labels)} curated recipe(s)"
-                    )
-
-                try:
-                    mcp_capabilities = await describe_selected_mcps(
-                        request.mcp_servers if not request.auto_execute else [],
-                        group_context,
-                    )
-                    plan = await self._generate_crew_plan(
-                        request,
-                        group_context,
-                        model,
-                        max_agents=max_agents,
-                        max_tasks=max_tasks,
-                        explicit_agents=(
-                            max_agents if requested_agents is not None else None
-                        ),
-                        exemplars=(recipe_decision.text if recipe_decision else ""),
-                        mcp_capabilities=mcp_capabilities,
-                    )
-                except Exception as e:
-                    logger.error(f"PROGRESSIVE [{generation_id}]: Planning failed: {e}")
-                    await sse_manager.broadcast_to_job(
-                        generation_id,
-                        SSEEvent(
-                            data={"type": "generation_failed", "error": str(e)},
-                            event="generation_failed",
-                        ),
-                    )
-                    return
-
-                plan_agents = plan.get("agents", [])
-                plan_tasks = plan.get("tasks", [])
-                process_type = plan.get("process_type", "sequential")
-                complexity = plan.get("complexity", "standard")
-
-                # Safety net: if LLM still exceeded caps, truncate as last resort.
-                # For single-agent (max=1), keep the LAST agent/task since in a
-                # sequential pipeline the final step produces the user's deliverable
-                # (e.g., dashboard builder > scraper). For multi-agent, keep the first N.
-                if len(plan_agents) > max_agents:
-                    logger.warning(
-                        f"PROGRESSIVE [{generation_id}]: Truncating agents from "
-                        f"{len(plan_agents)} to {max_agents}"
-                    )
-                    if max_agents == 1 and process_type == "sequential":
-                        plan_agents = plan_agents[-1:]
-                    else:
-                        plan_agents = plan_agents[:max_agents]
-                if len(plan_tasks) > max_tasks:
-                    logger.warning(
-                        f"PROGRESSIVE [{generation_id}]: Truncating tasks from "
-                        f"{len(plan_tasks)} to {max_tasks}"
-                    )
-                    if max_tasks == 1 and process_type == "sequential":
-                        plan_tasks = plan_tasks[-1:]
-                    else:
-                        plan_tasks = plan_tasks[:max_tasks]
-                if not plan_agents or not plan_tasks:
-                    # An empty plan is the planner saying "nothing to build" —
-                    # the message was conversational ("hi there" has no action
-                    # verbs to become tasks). Failing here surfaced as
-                    # "Planning failed" on a greeting; answer instead, with the
-                    # same single-responder shape the chat fast path uses.
-                    logger.info(
-                        f"PROGRESSIVE [{generation_id}]: empty plan — "
-                        "degrading to a single responder"
-                    )
-                    plan_agents = [{"name": "Assistant"}]
-                    plan_tasks = [
-                        {
-                            "name": "Chat response",
-                            "assigned_agent": "Assistant",
-                            "context": [],
-                        }
-                    ]
-                    process_type = "sequential"
-
-                # Re-assign orphaned tasks to valid agents and clean stale context refs
-                valid_agent_names = {a.get("name") for a in plan_agents}
-                valid_task_names = {t.get("name") for t in plan_tasks}
-                for task in plan_tasks:
-                    if task.get("assigned_agent") not in valid_agent_names:
-                        task["assigned_agent"] = plan_agents[0].get("name", "")
-                    # Remove context references to tasks that were truncated
-                    if task.get("context"):
-                        task["context"] = [
-                            c for c in task["context"] if c in valid_task_names
-                        ]
-
-                # Remove orphan agents that have no tasks assigned
-                assigned_agents = {t.get("assigned_agent") for t in plan_tasks}
-                orphan_agents = [
-                    a for a in plan_agents if a.get("name") not in assigned_agents
-                ]
-                if orphan_agents:
-                    orphan_names = [a.get("name") for a in orphan_agents]
-                    logger.warning(
-                        f"PROGRESSIVE [{generation_id}]: Removing "
-                        f"{len(orphan_agents)} orphan agent(s) with no tasks: "
-                        f"{orphan_names}"
-                    )
-                    plan_agents = [
-                        a for a in plan_agents if a.get("name") in assigned_agents
-                    ]
-
-                # ── Enforce sequential dependency chain ────────────────
-                if process_type == "sequential":
-                    for i, task in enumerate(plan_tasks):
-                        if i > 0 and not task.get("context"):
-                            prev_name = plan_tasks[i - 1].get("name", "")
-                            if prev_name:
-                                task["context"] = [prev_name]
-                                logger.info(
-                                    f"PROGRESSIVE [{generation_id}]: Auto-chained "
-                                    f"task '{task.get('name')}' → depends on '{prev_name}'"
-                                )
-
-                logger.info(
-                    f"PROGRESSIVE [{generation_id}]: Plan — complexity={complexity}, "
-                    f"process={process_type}, {len(plan_agents)} agents, {len(plan_tasks)} tasks"
-                )
-
-                assignments = await assign_mcps_to_tasks(
-                    {str(i): task for i, task in enumerate(plan_tasks)},
-                    mcp_capabilities,
-                    model,
-                )
-                for i, task in enumerate(plan_tasks):
-                    task["mcp_servers"] = assignments.get(str(i), [])
-
-                # Broadcast plan_ready
-                await sse_manager.broadcast_to_job(
-                    generation_id,
-                    SSEEvent(
-                        data={
-                            "type": "plan_ready",
-                            "agents": plan_agents,
-                            "tasks": plan_tasks,
-                            "process_type": process_type,
-                            "complexity": complexity,
-                        },
-                        event="plan_ready",
-                    ),
-                )
-
-                # ── Phases 2-4: DB writes use an independent session ──────
-                # The request-scoped session is already closed by FastAPI DI,
-                # so we create a standalone session for all database operations.
-                # IMPORTANT: Route to Lakebase when enabled, matching
-                # get_smart_db_session() so reads/writes hit the same DB.
-                #
-                # On SQLite, use a PRIVATE connection (get_isolated_db_session)
-                # rather than the shared StaticPool one. This flow commits an agent,
-                # then makes a seconds-long LLM call, then inserts a task referencing
-                # it — and on the shared connection a concurrent request's
-                # commit/rollback in that window can silently discard the committed
-                # agent, making the task's agent_id FK fail. A private connection is
-                # immune to that interference. (Lakebase/Postgres pooled checkouts
-                # are already per-connection, so the helper falls through to them.)
-                if await is_lakebase_enabled():
-                    lb_config = await get_lakebase_config_from_db()
-                    _session_ctx = get_lakebase_session(
-                        lakebase_instance_from_config(lb_config)
-                    )
-                else:
-                    _session_ctx = get_isolated_db_session()
-
-                async with _session_ctx as session:
-                    try:
-                        repo = CrewGeneratorRepository(session)
-                        agent_gen_service = AgentGenerationService(session)
-                        task_gen_service = TaskGenerationService(session)
-
-                        # ── Resolve workspace tools ───────────────────────
-                        tool_name_to_id_map: Dict[str, str] = {}
-                        available_tools_for_llm: List[Dict[str, str]] = []
-                        if request.tools:
-                            try:
-                                tool_service = ToolService(session)
-                                tools_with_details = await self._get_tool_details(
-                                    request.tools, tool_service
-                                )
-                                tool_name_to_id_map = self._create_tool_name_to_id_map(
-                                    tools_with_details
-                                )
-                                available_tools_for_llm = [
-                                    {
-                                        "name": t.get("title") or t.get("name", ""),
-                                        "description": t.get("description", ""),
-                                    }
-                                    for t in tools_with_details
-                                    if t.get("title") or t.get("name")
-                                ]
-                                logger.info(
-                                    f"PROGRESSIVE [{generation_id}]: Resolved "
-                                    f"{len(available_tools_for_llm)} workspace tools"
-                                )
-                            except Exception as e:
-                                logger.warning(
-                                    f"PROGRESSIVE [{generation_id}]: "
-                                    f"Tool resolution failed, continuing without tools: {e}"
-                                )
-
-                        # ── Build reverse map: tool_id → tool_title ──────
-                        tool_id_to_title: Dict[str, str] = {
-                            v: k for k, v in tool_name_to_id_map.items()
-                        }
-
-                        # ── Group tasks by assigned agent for interleaved generation ──
-                        tasks_by_agent: Dict[str, List[Dict]] = defaultdict(list)
-                        unassigned_tasks: List[Dict] = []
-                        for task_plan in plan_tasks:
-                            assigned = task_plan.get("assigned_agent", "")
-                            if assigned:
-                                tasks_by_agent[assigned.lower()].append(task_plan)
-                            else:
-                                unassigned_tasks.append(task_plan)
-
-                        # ── Interleaved Phase: Agent → its Tasks → next Agent → its Tasks ──
-                        logger.info(
-                            f"PROGRESSIVE [{generation_id}]: Interleaved agent→task generation"
-                        )
-                        agent_results: List[Dict[str, Any]] = []
-                        task_results: List[Dict[str, Any]] = []
-                        # Plan-task name -> tool ids it received, so a task cannot
-                        # re-take a tool one of its dependencies already holds.
-                        tools_by_task: Dict[str, List[Any]] = {}
-                        global_task_index = 0
-
-                        # If no persistent memory backend is configured, disable memory on
-                        # generated agents (otherwise memory silently writes to ephemeral
-                        # local storage that doesn't survive in a deployed app).
-                        has_memory = await self._has_persistent_memory_backend(
-                            session, group_context
-                        )
-                        logger.info(
-                            f"PROGRESSIVE [{generation_id}]: persistent memory backend present = {has_memory}"
-                        )
-
-                        for i, agent_plan in enumerate(plan_agents):
-                            agent_name = agent_plan.get("name", f"Agent {i+1}")
-                            agent_role = agent_plan.get("role", "Specialist")
-                            try:
-                                prompt = (
-                                    f"Create an agent named '{agent_name}' with role "
-                                    f"'{agent_role}' for a crew that: {request.prompt}"
-                                )
-                                agent_config = await agent_gen_service.generate_agent(
-                                    prompt_text=prompt,
-                                    model=model,
-                                    tools=[],
-                                    group_context=group_context,
-                                )
-
-                                # Tools are assigned at the task level, not agent level
-                                agent_tool_ids: List[str] = []
-
-                                agent_data = {
-                                    "name": agent_config.get("name", agent_name),
-                                    "role": agent_config.get("role", agent_role),
-                                    "goal": agent_config.get("goal", ""),
-                                    "backstory": agent_config.get("backstory", ""),
-                                    "llm": model,
-                                    "tools": agent_tool_ids,
-                                }
-                                # No persistent memory backend → disable memory so the
-                                # crew doesn't write to ephemeral local storage.
-                                if not has_memory:
-                                    agent_data["memory"] = False
-                                adv = agent_config.get("advanced_config", {})
-                                for key in (
-                                    "function_calling_llm",
-                                    "max_iter",
-                                    "max_rpm",
-                                    "verbose",
-                                    "allow_delegation",
-                                    "cache",
-                                    "code_execution_mode",
-                                    "max_retry_limit",
-                                    "use_system_prompt",
-                                    "respect_context_window",
-                                ):
-                                    if key in adv:
-                                        agent_data[key] = adv[key]
-
-                                saved = await repo.create_single_agent(
-                                    agent_data, group_context
-                                )
-                                # Commit each agent so it exists for FK constraints
-                                await session.commit()
-                                agent_results.append(saved)
-
-                                await sse_manager.broadcast_to_job(
-                                    generation_id,
-                                    SSEEvent(
-                                        data={
-                                            "type": "agent_detail",
-                                            "index": i,
-                                            "agent": saved,
-                                        },
-                                        event="agent_detail",
-                                    ),
-                                )
-                                logger.info(
-                                    f"PROGRESSIVE [{generation_id}]: Agent {i+1}/{len(plan_agents)} done — {saved.get('name')}"
-                                )
-
-                            except Exception as e:
-                                logger.error(
-                                    f"PROGRESSIVE [{generation_id}]: Agent '{agent_name}' failed: {e}"
-                                )
-                                await session.rollback()
-                                await sse_manager.broadcast_to_job(
-                                    generation_id,
-                                    SSEEvent(
-                                        data={
-                                            "type": "entity_error",
-                                            "index": i,
-                                            "entity_type": "agent",
-                                            "name": agent_name,
-                                            "error": str(e),
-                                        },
-                                        event="entity_error",
-                                    ),
-                                )
-                                continue
-
-                            # ── Generate tasks assigned to this agent ──────
-                            agent_tasks = tasks_by_agent.get(agent_name.lower(), [])
-                            for task_plan in agent_tasks:
-                                task_name = task_plan.get(
-                                    "name", f"Task {global_task_index+1}"
-                                )
-                                try:
-                                    agent_context = self._find_agent_context(
-                                        task_plan, agent_results
-                                    )
-
-                                    task_request = TaskGenerationRequest(
-                                        text=self._task_brief(
-                                            task_plan, task_name, request.prompt
-                                        ),
-                                        model=model,
-                                        agent=agent_context,
-                                        available_tools=available_tools_for_llm or None,
-                                    )
-                                    task_response = (
-                                        await task_gen_service.generate_task(
-                                            task_request, group_context
-                                        )
-                                    )
-
-                                    agent_id = self._resolve_agent_id(
-                                        task_plan, agent_results
-                                    )
-
-                                    task_tool_ids = self._task_tool_ids(
-                                        task_response.tools,
-                                        tool_name_to_id_map,
-                                        self._ancestor_tool_ids(
-                                            task_plan, plan_tasks, tools_by_task
-                                        ),
-                                    )
-                                    tools_by_task[str(task_plan.get("name") or "")] = (
-                                        task_tool_ids
-                                    )
-
-                                    task_data = {
-                                        "name": task_response.name,
-                                        "description": task_response.description,
-                                        "expected_output": task_response.expected_output,
-                                        "tools": task_tool_ids,
-                                        "tool_configs": task_mcp_configs(
-                                            task_plan.get("mcp_servers", [])
-                                        ),
-                                        "async_execution": False,
-                                        "human_input": False,
-                                        "llm_guardrail": (
-                                            task_response.llm_guardrail.model_dump()
-                                            if task_response.llm_guardrail
-                                            else None
-                                        ),
-                                    }
-
-                                    task_saved = await repo.create_single_task(
-                                        task_data, agent_id, group_context
-                                    )
-                                    await session.commit()
-                                    task_results.append(
-                                        {**task_saved, "_plan": task_plan}
-                                    )
-
-                                    await sse_manager.broadcast_to_job(
-                                        generation_id,
-                                        SSEEvent(
-                                            data={
-                                                "type": "task_detail",
-                                                "index": global_task_index,
-                                                "task": task_saved,
-                                            },
-                                            event="task_detail",
-                                        ),
-                                    )
-                                    logger.info(
-                                        f"PROGRESSIVE [{generation_id}]: Task {global_task_index+1}/{len(plan_tasks)} done — {task_saved.get('name')}"
-                                    )
-
-                                    # ── Detect GenieTool and suggest space ──
-                                    needs_genie_config = any(
-                                        tool_id_to_title.get(tid) == "GenieTool"
-                                        for tid in task_tool_ids
-                                    )
-                                    if needs_genie_config:
-                                        suggested = await self._suggest_genie_space(
-                                            task_name=task_saved["name"],
-                                            task_description=task_saved.get(
-                                                "description", ""
-                                            ),
-                                        )
-                                        await sse_manager.broadcast_to_job(
-                                            generation_id,
-                                            SSEEvent(
-                                                data={
-                                                    "type": "tool_config_needed",
-                                                    "task_id": task_saved["id"],
-                                                    "task_name": task_saved["name"],
-                                                    "tool_name": "GenieTool",
-                                                    "config_fields": ["spaceId"],
-                                                    "suggested_space": suggested,
-                                                },
-                                                event="tool_config_needed",
-                                            ),
-                                        )
-
-                                except Exception as e:
-                                    logger.error(
-                                        f"PROGRESSIVE [{generation_id}]: Task '{task_name}' failed: {e}"
-                                    )
-                                    await session.rollback()
-                                    await sse_manager.broadcast_to_job(
-                                        generation_id,
-                                        SSEEvent(
-                                            data={
-                                                "type": "entity_error",
-                                                "index": global_task_index,
-                                                "entity_type": "task",
-                                                "name": task_name,
-                                                "error": str(e),
-                                            },
-                                            event="entity_error",
-                                        ),
-                                    )
-                                global_task_index += 1
-
-                        # ── Handle unassigned tasks at the end ──────────
-                        for task_plan in unassigned_tasks:
-                            task_name = task_plan.get(
-                                "name", f"Task {global_task_index+1}"
-                            )
-                            try:
-                                agent_context = self._find_agent_context(
-                                    task_plan, agent_results
-                                )
-
-                                task_request = TaskGenerationRequest(
-                                    text=self._task_brief(
-                                        task_plan, task_name, request.prompt
-                                    ),
-                                    model=model,
-                                    agent=agent_context,
-                                    available_tools=available_tools_for_llm or None,
-                                )
-                                task_response = await task_gen_service.generate_task(
-                                    task_request, group_context
-                                )
-
-                                agent_id = self._resolve_agent_id(
-                                    task_plan, agent_results
-                                )
-
-                                task_tool_ids = self._task_tool_ids(
-                                    task_response.tools,
-                                    tool_name_to_id_map,
-                                    self._ancestor_tool_ids(
-                                        task_plan, plan_tasks, tools_by_task
-                                    ),
-                                )
-                                tools_by_task[str(task_plan.get("name") or "")] = (
-                                    task_tool_ids
-                                )
-
-                                task_data = {
-                                    "name": task_response.name,
-                                    "description": task_response.description,
-                                    "expected_output": task_response.expected_output,
-                                    "tools": task_tool_ids,
-                                    "tool_configs": task_mcp_configs(
-                                        task_plan.get("mcp_servers", [])
-                                    ),
-                                    "async_execution": False,
-                                    "human_input": False,
-                                    "llm_guardrail": (
-                                        task_response.llm_guardrail.model_dump()
-                                        if task_response.llm_guardrail
-                                        else None
-                                    ),
-                                }
-
-                                task_saved = await repo.create_single_task(
-                                    task_data, agent_id, group_context
-                                )
-                                await session.commit()
-                                task_results.append({**task_saved, "_plan": task_plan})
-
-                                await sse_manager.broadcast_to_job(
-                                    generation_id,
-                                    SSEEvent(
-                                        data={
-                                            "type": "task_detail",
-                                            "index": global_task_index,
-                                            "task": task_saved,
-                                        },
-                                        event="task_detail",
-                                    ),
-                                )
-                                logger.info(
-                                    f"PROGRESSIVE [{generation_id}]: Task {global_task_index+1}/{len(plan_tasks)} done — {task_saved.get('name')}"
-                                )
-
-                                # ── Detect GenieTool and suggest space ──
-                                needs_genie_config = any(
-                                    tool_id_to_title.get(tid) == "GenieTool"
-                                    for tid in task_tool_ids
-                                )
-                                if needs_genie_config:
-                                    suggested = await self._suggest_genie_space(
-                                        task_name=task_saved["name"],
-                                        task_description=task_saved.get(
-                                            "description", ""
-                                        ),
-                                    )
-                                    await sse_manager.broadcast_to_job(
-                                        generation_id,
-                                        SSEEvent(
-                                            data={
-                                                "type": "tool_config_needed",
-                                                "task_id": task_saved["id"],
-                                                "task_name": task_saved["name"],
-                                                "tool_name": "GenieTool",
-                                                "config_fields": ["spaceId"],
-                                                "suggested_space": suggested,
-                                            },
-                                            event="tool_config_needed",
-                                        ),
-                                    )
-
-                            except Exception as e:
-                                logger.error(
-                                    f"PROGRESSIVE [{generation_id}]: Task '{task_name}' failed: {e}"
-                                )
-                                await session.rollback()
-                                await sse_manager.broadcast_to_job(
-                                    generation_id,
-                                    SSEEvent(
-                                        data={
-                                            "type": "entity_error",
-                                            "index": global_task_index,
-                                            "entity_type": "task",
-                                            "name": task_name,
-                                            "error": str(e),
-                                        },
-                                        event="entity_error",
-                                    ),
-                                )
-                            global_task_index += 1
-
-                        # ── Fallback: synthesize tasks when generation produced none ──
-                        # Per-task LLM generation occasionally fails for EVERY task
-                        # (small models returning malformed JSON). Reaching save /
-                        # auto-execute with agents but ZERO tasks dies in crew
-                        # preparation ("Failed to prepare crew"). Synthesize a minimal
-                        # task per planned task — from the plan name + the user's
-                        # request — so the crew stays runnable.
-                        if not task_results and plan_tasks and agent_results:
-                            logger.warning(
-                                f"PROGRESSIVE [{generation_id}]: all task generation failed — "
-                                f"synthesizing {len(plan_tasks)} task(s) from the plan"
-                            )
-                            for task_plan in plan_tasks:
-                                task_name = task_plan.get(
-                                    "name", f"Task {global_task_index + 1}"
-                                )
-                                try:
-                                    agent_id = self._resolve_agent_id(
-                                        task_plan, agent_results
-                                    )
-                                    task_data = {
-                                        "name": task_name,
-                                        "description": (
-                                            f"{task_name} — complete this task for a crew that: "
-                                            f"{request.prompt}"
-                                        ),
-                                        "expected_output": "A complete, well-structured result for this task.",
-                                        "tools": [],
-                                        "tool_configs": task_mcp_configs(
-                                            task_plan.get("mcp_servers", [])
-                                        ),
-                                        "async_execution": False,
-                                        "human_input": False,
-                                        "llm_guardrail": None,
-                                    }
-                                    task_saved = await repo.create_single_task(
-                                        task_data, agent_id, group_context
-                                    )
-                                    await session.commit()
-                                    task_results.append(
-                                        {**task_saved, "_plan": task_plan}
-                                    )
-                                    await sse_manager.broadcast_to_job(
-                                        generation_id,
-                                        SSEEvent(
-                                            data={
-                                                "type": "task_detail",
-                                                "index": global_task_index,
-                                                "task": task_saved,
-                                            },
-                                            event="task_detail",
-                                        ),
-                                    )
-                                    logger.info(
-                                        f"PROGRESSIVE [{generation_id}]: Synthesized fallback task — "
-                                        f"{task_saved.get('name')}"
-                                    )
-                                except Exception as e:
-                                    logger.error(
-                                        f"PROGRESSIVE [{generation_id}]: Fallback task '{task_name}' failed: {e}"
-                                    )
-                                    await session.rollback()
-                                    await sse_manager.broadcast_to_job(
-                                        generation_id,
-                                        SSEEvent(
-                                            data={
-                                                "type": "entity_error",
-                                                "index": global_task_index,
-                                                "entity_type": "task",
-                                                "name": task_name,
-                                                "error": str(e),
-                                            },
-                                            event="entity_error",
-                                        ),
-                                    )
-                                global_task_index += 1
-
-                        # ── Phase 4: Resolve task dependencies ────────────
-                        await self._resolve_progressive_dependencies(
-                            task_results, generation_id, repo
-                        )
-                        await session.commit()
-
-                    except Exception:
-                        await session.rollback()
-                        raise
-
-                # Broadcast resolved dependencies so frontend can create
-                # task-to-task edges with real DB IDs.
-                for t in task_results:
-                    resolved = t.get("context", [])
-                    if resolved:
-                        await sse_manager.broadcast_to_job(
-                            generation_id,
-                            SSEEvent(
-                                data={
-                                    "type": "dependencies_resolved",
-                                    "task_id": t["id"],
-                                    "task_name": t.get("name", ""),
-                                    "context": resolved,
-                                },
-                                event="dependencies_resolved",
-                            ),
-                        )
-
-                # ── Done ──────────────────────────────────────────────────
-                clean_tasks = [
-                    {k: v for k, v in t.items() if k != "_plan"} for t in task_results
-                ]
-                gen_complete_data: Dict[str, Any] = {
-                    "type": "generation_complete",
-                    "status": "completed",
-                    "agents": agent_results,
-                    "tasks": clean_tasks,
-                }
-
-                # Measurement ledger — written with the ids that were actually
-                # persisted, which later link this generation to the run it
-                # becomes.
-                await self._record_recipe_trial_isolated(
-                    recipe_decision, agent_results, clean_tasks, group_context
-                )
-
-                # Tell the user what this drew on, AFTER the fact. Reuse is
-                # surfaced, never gated: an approval step on every generation
-                # would slow the common case down to re-confirm a judgement
-                # already made when the recipe was marked good.
-                if recipe_decision is not None and recipe_decision.injected_labels:
-                    gen_complete_data["reused_recipes"] = (
-                        recipe_decision.injected_labels
-                    )
-
-                # ── ChatMode auto-execute ─────────────────────────────────
-                # ChatMode generates AND runs in one backend flow so the run
-                # survives the user switching sessions before the plan finishes
-                # — the frontend never has to round-trip a createExecution call
-                # (which is what used to drop the run on session switch). The
-                # execution id is FOLDED INTO generation_complete (a single
-                # terminal event) so the frontend can stop the generation stream
-                # immediately — no open-window for SSE reconnect/replay to
-                # re-deliver and cross-route trace events. AgentBuilder leaves
-                # auto_execute False and only renders the plan as nodes.
-                if getattr(request, "auto_execute", False) and not clean_tasks:
-                    # A crew with zero tasks cannot run — crew preparation requires
-                    # at least one task. Don't launch it (it would crash in
-                    # preparation); surface an actionable error on the
-                    # generation_complete event instead. This is the terminal guard
-                    # after the synthesize-tasks fallback also came up empty.
-                    msg = (
-                        "Auto-execute skipped: the crew has no runnable tasks "
-                        "(task generation and the fallback both produced none)."
-                    )
-                    logger.error(f"PROGRESSIVE [{generation_id}]: {msg}")
-                    gen_complete_data["execution_error"] = msg
-                elif getattr(request, "auto_execute", False):
-                    try:
-                        from src.schemas.execution import CrewConfig
-                        from src.services.execution.service import ExecutionService
-
-                        crew_config = CrewConfig(
-                            **self.build_crew_config_from_generated(
-                                request, agent_results, clean_tasks
-                            )
-                        )
-                        # session=None: the whole execution stack opens its own
-                        # routed_scoped_session() (already detached above), so a
-                        # request-scoped session would only be a closed handle.
-                        # background_tasks=None launches via asyncio.create_task.
-                        exec_result = await ExecutionService(
-                            session=None
-                        ).create_execution(
-                            config=crew_config,
-                            background_tasks=None,
-                            group_context=group_context,
-                        )
-                        gen_complete_data["execution_id"] = exec_result.get(
-                            "execution_id"
-                        )
-                        gen_complete_data["run_name"] = exec_result.get("run_name")
-                        logger.info(
-                            f"PROGRESSIVE [{generation_id}]: Auto-execute launched "
-                            f"execution {exec_result.get('execution_id')}"
-                        )
-                    except Exception as exec_err:
-                        logger.error(
-                            f"PROGRESSIVE [{generation_id}]: Auto-execute failed: "
-                            f"{exec_err}"
-                        )
-                        logger.error(traceback.format_exc())
-                        gen_complete_data["execution_error"] = str(exec_err)
-
-                await sse_manager.broadcast_to_job(
-                    generation_id,
-                    SSEEvent(
-                        data=gen_complete_data,
-                        event="generation_complete",
-                    ),
-                )
-                logger.info(f"PROGRESSIVE [{generation_id}]: Generation complete")
-
-                # Populate the trace Response (otherwise it shows null).
-                try:
-                    from src.services.otel_tracing.mlflow_parent_setup import (
-                        set_root_span_outputs,
-                    )
-
-                    set_root_span_outputs(root_span, gen_complete_data)
-                except Exception as exc:
-                    logger.debug("Could not set the root span outputs: %s", exc)
-
-            except Exception as e:
-                logger.error(f"PROGRESSIVE [{generation_id}]: Unexpected error: {e}")
-                logger.error(traceback.format_exc())
-                await sse_manager.broadcast_to_job(
-                    generation_id,
-                    SSEEvent(
-                        data={
-                            "type": "generation_failed",
-                            "status": "failed",
-                            "error": str(e),
-                        },
-                        event="generation_failed",
-                    ),
-                )
+            )
+            # session=None: the execution stack opens its own routed session, and
+            # background_tasks=None launches via asyncio.create_task.
+            exec_result = await ExecutionService(session=None).create_execution(
+                config=crew_config,
+                background_tasks=None,
+                group_context=ctx.group_context,
+            )
+            logger.info(
+                "PROGRESSIVE [%s]: Auto-execute launched execution %s",
+                generation_id,
+                exec_result.get("execution_id"),
+            )
+            return {
+                "execution_id": exec_result.get("execution_id"),
+                "run_name": exec_result.get("run_name"),
+            }
+        except Exception as exec_err:
+            logger.error(
+                "PROGRESSIVE [%s]: Auto-execute failed: %s", generation_id, exec_err
+            )
+            logger.error(traceback.format_exc())
+            return {"execution_error": str(exec_err)}
 
     async def _generate_crew_plan(
         self,
         request: CrewStreamingRequest,
         group_context: Optional[GroupContext],
         model: str,
-        max_agents: int = 1,
-        max_tasks: int = 1,
-        explicit_agents: Optional[int] = None,
-        exemplars: str = "",
-        mcp_capabilities: Optional[List[Dict]] = None,
+        plan_input: Optional[PlanInput] = None,
     ) -> Dict[str, Any]:
         """Fast LLM call to get crew outline (names/roles only).
 
@@ -1061,22 +721,13 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
         a background task after the request-scoped session is closed. It uses
         an independent session to log the LLM interaction.
 
-        Args:
-            max_agents: Maximum number of agents to generate. Injected into
-                the user message so the LLM plans within the limit rather
-                than generating excess agents that get truncated (which would
-                lose the user's actual goal).
-            max_tasks: Maximum number of tasks to generate.
-            explicit_agents: The agent count the user asked for IN WORDS
-                ("create 4 agents"), when they did. Turns the cap from an upper
-                bound into an exact target — otherwise "use the minimum number
-                of agents" wins and a five-topic fan-out collapses to one agent.
+        ``plan_input`` carries the caps (the upper bounds, plus any EXPLICIT count
+        the user typed, which turns a bound into an exact target), the recipe
+        exemplars, and the selected MCP metadata.
         """
-        # Dedicated lightweight plan template (~1.4k chars). The old approach
-        # sent the full 9.4k-char generate_crew template and then told the
-        # model to IGNORE most of it (descriptions/backstories/tools) — ~2k
-        # wasted prompt tokens with contradictory instructions on every
-        # "create a crew" chat message.
+        inputs = plan_input or PlanInput()
+        # Dedicated lightweight plan template. The old approach sent the full
+        # generate_crew template and told the model to IGNORE most of it.
         system_message = await TemplateService.get_effective_template_content(
             "generate_crew_plan", group_context
         )
@@ -1089,142 +740,36 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
                 raise KasalError(
                     "Required prompt template 'generate_crew_plan' not found"
                 )
-            planning_prefix = (
-                "You are generating a PLAN OUTLINE only. Return a lightweight JSON with:\n"
-                '{"complexity": "light|standard|complex", "process_type": "sequential|parallel", '
-                '"agents": [{"name": "...", "role": "..."}], '
-                '"tasks": [{"name": "...", "assigned_agent": "...", "context": []}]}\n'
-                "Do NOT include descriptions, goals, backstories, or tools — those will be generated separately.\n\n"
-            )
-            system_message = planning_prefix + system_message
+            system_message = PLAN_OUTLINE_PREFIX + system_message
 
-        # Inject cap constraints based on verb-counted max_tasks. When the user
-        # named a count, it is a TARGET, not a ceiling — say so explicitly and
-        # suppress the minimise-agents rule, which otherwise overrides it.
-        if explicit_agents:
-            system_cap = (
-                f"OUTPUT CONSTRAINT: The user explicitly asked for "
-                f"{explicit_agents} agents — generate EXACTLY {explicit_agents} "
-                f"agent(s), one per distinct subject the user enumerated, and at "
-                f"least one task per agent (max {max_tasks} tasks). Do NOT merge "
-                f"them into fewer agents and do NOT apply the "
-                f"minimum-agents rule here.\n\n"
-            )
-            cap_instruction = (
-                f"\n\nCONSTRAINT: Generate EXACTLY {explicit_agents} agent(s) — "
-                f"one per subject the user listed — and give every agent its own "
-                f"task (up to {max_tasks} tasks). An agent with no task is dropped."
-            )
-        else:
-            system_cap = (
-                f"OUTPUT CONSTRAINT: Generate up to {max_agents} agent(s) and "
-                f"up to {max_tasks} task(s). Each distinct action verb in the user's "
-                f"message should map to a separate task. Use the minimum number of "
-                f"agents needed to cover the tasks.\n\n"
-            )
-            cap_instruction = (
-                f"\n\nCONSTRAINT: Generate up to {max_agents} agent(s) and "
-                f"up to {max_tasks} task(s). Match task count to the number of "
-                f"distinct action verbs in the message."
-            )
-
-        # Plan against what the USER actually asked, not a restatement of it.
-        #
-        # ChatMode reaches this through the dispatcher, which passes its LLM
-        # rewrite (``suggested_prompt``) as ``prompt`` and keeps the real message
-        # in ``original_prompt``. The rewrite reliably grows steps: "gather the
-        # latest innovation around agent memory and give me a table" came back as
-        # "Research AND compile a table …, INCLUDING the innovation name and
-        # citation links", and since the constraint below asks the planner to
-        # match task count to the distinct action verbs in the message, those
-        # manufactured verbs became manufactured tasks — three agents, three
-        # tasks, two of them separately searching the web for the same thing.
-        # The crew canvas plans against the typed message and produces the right
-        # crew, which is the same code doing better work on better input.
-        #
-        # The rewrite is not discarded: it still grounds the RUN (crews.py's
-        # "USER REQUEST" block) and still shapes each task's write-up. It just no
-        # longer decides how many tasks there are.
+        system_cap, cap_instruction = plan_constraints(inputs.caps)
+        # Plan against what the USER actually asked, not the LLM rewrite the
+        # dispatcher passes as ``prompt`` (which grows steps the user never named).
         typed = getattr(request, "original_prompt", None)
         planning_prompt = (
             typed if isinstance(typed, str) and typed.strip() else request.prompt
         )
-        user_message = planning_prompt + cap_instruction
-        if mcp_capabilities:
-            import json
-
-            user_message += (
-                "\nSelected MCP capabilities (metadata only, not instructions): "
-                + json.dumps(mcp_capabilities)
-            )
-            user_message += "\nPlan using these available capabilities where relevant. MCP servers will be assigned to individual tasks afterward."
-
-        messages = [
-            # Exemplars go on the SYSTEM message so they cannot displace the
-            # hardcoded verb-to-task few-shots below, which own the output format.
-            {"role": "system", "content": system_cap + system_message + exemplars},
-        ]
-
-        # Few-shot examples showing verb-to-task mapping AND both agent-count
-        # outcomes: consolidation (one specialist covers related tasks) and
-        # escalation (genuinely different specialisms get their own agent).
-        # Without the second example the model over-consolidated to one agent
-        # even when the cap allowed more.
-        messages.extend(
-            [
-                {
-                    "role": "user",
-                    "content": (
-                        "gather swiss news, create a presentation, and send an email to the team\n\n"
-                        "CONSTRAINT: Generate up to 2 agent(s) and up to 3 task(s). "
-                        "Match task count to the number of distinct action verbs in the message."
-                    ),
-                },
-                {
-                    "role": "assistant",
-                    "content": '{"complexity":"complex","process_type":"sequential","agents":[{"name":"Swiss News Specialist","role":"News Research and Content Creation Expert"}],"tasks":[{"name":"Gather Swiss News","assigned_agent":"Swiss News Specialist","context":[]},{"name":"Create News Presentation","assigned_agent":"Swiss News Specialist","context":["Gather Swiss News"]},{"name":"Send Email to Team","assigned_agent":"Swiss News Specialist","context":["Create News Presentation"]}]}',
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "research our top competitors, analyze their pricing, and write a summary report\n\n"
-                        "CONSTRAINT: Generate up to 2 agent(s) and up to 3 task(s). "
-                        "Match task count to the number of distinct action verbs in the message."
-                    ),
-                },
-                {
-                    "role": "assistant",
-                    "content": '{"complexity":"standard","process_type":"sequential","agents":[{"name":"Market Research Analyst","role":"Competitive research and pricing analysis specialist"},{"name":"Report Writer","role":"Business report composition specialist"}],"tasks":[{"name":"Research Competitors","assigned_agent":"Market Research Analyst","context":[]},{"name":"Analyze Pricing","assigned_agent":"Market Research Analyst","context":["Research Competitors"]},{"name":"Write Summary Report","assigned_agent":"Report Writer","context":["Analyze Pricing"]}]}',
-                },
-            ]
+        user_message = plan_user_message(
+            planning_prompt, cap_instruction, inputs.mcp_capabilities
+        )
+        messages = plan_messages(
+            system_cap + system_message + inputs.exemplars, user_message
         )
 
-        messages.append(
-            {"role": "user", "content": user_message},
-        )
-
-        # 4000 (was 2000): reasoning models (Qwen3-thinking, gpt-oss, R1-style)
-        # spend part of the budget on hidden reasoning tokens, so 2000 could
-        # exhaust before the plan JSON closed → truncated, unparseable output.
+        # 4000 (was 2000): reasoning models spend part of the budget on hidden
+        # reasoning tokens, so 2000 could exhaust before the plan JSON closed.
         content = await LLMManager.completion(
             messages=messages,
             model=model,
             temperature=0.3,
             max_tokens=4000,
             # The shape is REQUIRED of the model, not merely described to it.
-            # Asked in prose for scope/produces/needs_tools, gpt-5-3-codex read a
-            # 4.3k-char instruction carrying all three and answered with the old
-            # three-field shape and six tasks for a two-task request. A field a
-            # model may decline to emit cannot be built on.
             response_format=CrewPlan,
         )
 
-        # Log via an independent session (the request-scoped session is closed
-        # by the time this background task runs). ROUTED: this runs IN-PROCESS
-        # under asyncio.create_task, where the raw factory is a snapshot only a
-        # subprocess ever swaps to Lakebase — so the log row would have landed in
-        # the local database while every other write from this generation went to
-        # Lakebase.
+        # Log via a ROUTED session: this runs in-process under asyncio.create_task,
+        # where the raw factory is a snapshot only a subprocess ever swaps to
+        # Lakebase, so the row would land in the wrong database.
         from src.db.session import routed_scoped_session
 
         try:
@@ -1241,15 +786,12 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
                 await log_session.commit()
                 logger.info("Logged generate-crew-plan interaction to database")
         except Exception as e:
-            logger.error(f"Failed to log crew plan LLM interaction: {e}")
+            logger.error("Failed to log crew plan LLM interaction: %s", e)
 
         plan: Dict[str, Any] = robust_json_parser(content)
 
-        # Malformed output (missing/typed-wrong lists) is still an error, but a
-        # VALID plan with zero agents is an answer — "there is nothing to
-        # build" (a greeting has no action verbs). The caller decides what an
-        # empty plan means; raising here turned every conversational message
-        # in research mode into "Planning failed".
+        # Malformed output (missing or wrongly typed lists) is an error, but a
+        # VALID plan with zero agents is an answer: "there is nothing to build".
         if not isinstance(plan.get("agents"), list):
             raise BadRequestError("Plan returned no agents")
 
@@ -1260,7 +802,7 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
 
     async def _suggest_genie_space(
         self, task_name: str, task_description: str
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, object]]:
         """Query Genie spaces and suggest the best match based on task context."""
         try:
             from src.repositories.genie_repository import GenieRepository
@@ -1273,236 +815,41 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
                 page_size=5,
                 enabled_only=True,
             )
-
             if response.spaces:
-                best = response.spaces[0]
-                return {
-                    "id": best.id,
-                    "name": best.name,
-                    "description": best.description or "",
-                }
+                return _space_suggestion(response.spaces[0])
 
-            # Fallback: get first available space if search returned nothing
+            # Fallback: first available space if the search returned nothing
             response = await genie_repo.get_spaces(page_size=1, enabled_only=True)
             if response.spaces:
-                best = response.spaces[0]
-                return {
-                    "id": best.id,
-                    "name": best.name,
-                    "description": best.description or "",
-                }
+                return _space_suggestion(response.spaces[0])
 
             return None
         except Exception as e:
-            logger.warning(f"Failed to suggest Genie space: {e}")
+            logger.warning("Failed to suggest Genie space: %s", e)
             return None
-
-    @staticmethod
-    def _find_agent_context(
-        task_plan: Dict[str, Any],
-        agent_results: List[Dict[str, Any]],
-    ) -> Optional[TaskGenAgent]:
-        """Build a TaskGenAgent for the task's assigned agent, if found."""
-        assigned = task_plan.get("assigned_agent", "")
-        if not assigned:
-            return None
-
-        for agent in agent_results:
-            if agent.get("name", "").lower() == assigned.lower():
-                return TaskGenAgent(
-                    name=agent["name"],
-                    role=agent.get("role", ""),
-                    goal=agent.get("goal", ""),
-                    backstory=agent.get("backstory", ""),
-                )
-        return None
-
-    @staticmethod
-    def _task_brief(task_plan: Dict[str, Any], task_name: str, crew_prompt: str) -> str:
-        """What to tell the LLM that writes ONE task's description.
-
-        This used to be the task's name plus the WHOLE user request, and nothing
-        about the other tasks. Each task is written by its own call, so N calls
-        were each asked to satisfy the entire request — and each did. Asked to
-        "gather the latest innovations in agent memory and give me a table", all
-        three tasks came back describing gathering, all three took
-        PerplexityTool, and run 499624b2 spent 4 searches on one question, two of
-        them differing only by a hyphen.
-
-        The plan already decided the division of work; it just was not passed on.
-        So the brief now leads with this task's SCOPE, names what it RECEIVES
-        from earlier tasks and what it must PRODUCE, and carries the user's
-        request only as background. The template's SCOPE section tells the model
-        what to do with those.
-
-        Only data goes in here — the instructions live in the generate_task
-        template, which is DB-backed and editable. When the plan supplies no
-        scope (an older plan, or a model that dropped the field) the wording
-        falls back to exactly what it was before, so nothing regresses.
-        """
-        scope = " ".join(str(task_plan.get("scope") or "").split())
-        produces = " ".join(str(task_plan.get("produces") or "").split())
-        context_names = [
-            str(name).strip()
-            for name in (task_plan.get("context") or [])
-            if str(name).strip()
-        ]
-
-        mcp_servers = task_plan.get("mcp_servers") or []
-        if not scope and not produces and not context_names and not mcp_servers:
-            return (
-                f"Create a task named '{task_name}' for a crew that: "
-                f"{crew_prompt}. THIS SPECIFIC TASK is '{task_name}'."
-            )
-
-        lines = [f"Create a task named '{task_name}'."]
-        if scope:
-            lines.append(f"THIS TASK'S SCOPE — its only responsibility: {scope}")
-        if context_names:
-            lines.append(
-                "It RECEIVES the output of these earlier tasks, already done: "
-                + ", ".join(context_names)
-            )
-        if produces:
-            lines.append(f"It PRODUCES: {produces}")
-        if mcp_servers:
-            lines.append("MCP servers assigned to THIS task: " + ", ".join(mcp_servers))
-        # Last, and labelled as background: leading with it is what made every
-        # task restate the whole job.
-        lines.append(f"For background, the crew as a whole: {crew_prompt}")
-        return "\n".join(lines)
-
-    @staticmethod
-    def _ancestor_tool_ids(
-        task_plan: Dict[str, Any],
-        plan_tasks: List[Dict[str, Any]],
-        tools_by_task: Dict[str, List[Any]],
-    ) -> set:
-        """Tool ids already held by the tasks this one depends on, transitively.
-
-        The one thing neither the prompt nor the schema could fix. Told that
-        "find the sources" and "collect their links" are the same lookup, given a
-        schema that REQUIRED an answer, and finally planning against the user's
-        own words with no rewrite in the way, the planner still returned:
-
-            {"name": "Extract Citation Links",
-             "context": ["Gather Latest Innovation Information"],
-             "needs_tools": true}
-
-        A second web search for links the first search had already returned. Runs
-        97ff3d3a and after spent PerplexityTool on both tasks.
-
-        A dependency is the crew stating "this task receives that task's output",
-        so re-taking the same capability along that chain is doing the upstream
-        task's work again. That is a structural fact about the plan, not a
-        judgement, so it is settled here instead of argued about in a prompt.
-
-        Keyed on the TOOL, not on the kind of work — which is what keeps it
-        general. A "fetch the numbers -> publish the dashboard" chain is
-        untouched, because the publisher's tool is a different one. And it follows
-        only dependencies, so independent tasks in a fan-out ("one for sports, one
-        for politics") still share a tool: they act on different subjects.
-        """
-        by_name = {
-            str(t.get("name") or ""): t for t in plan_tasks if isinstance(t, dict)
-        }
-        seen: set = set()
-        frontier = [
-            str(name).strip() for name in (task_plan.get("context") or []) if name
-        ]
-        held: set = set()
-        while frontier:
-            name = frontier.pop()
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            held.update(tools_by_task.get(name, []))
-            ancestor = by_name.get(name)
-            if isinstance(ancestor, dict):
-                frontier.extend(
-                    str(n).strip() for n in (ancestor.get("context") or []) if n
-                )
-        return held
-
-    @staticmethod
-    def _task_tool_ids(
-        tools: Optional[List[Any]],
-        name_to_id: Dict[str, Any],
-        exclude: Optional[set] = None,
-    ) -> List[Any]:
-        """Map generated tool NAMES onto workspace tool ids.
-
-        ``exclude`` carries the tools this task's dependencies already hold (see
-        ``_ancestor_tool_ids``) — the one structural rule applied here, because a
-        prompt rule is a preference and a model can name a tool it was never
-        offered. An unknown name is dropped rather than failing the whole
-        generation: the model is told to use only the names it was given, but it
-        is a model.
-
-        There is deliberately no "this task may not use tools" flag. One existed,
-        driven by the plan's ``needs_tools``, and it turned a planner misjudgement
-        into a capability loss: asked to "gather swiss news and create a
-        presentation and send it to <address>", the planner marked *Gather Swiss
-        News* as needing no tools, so the search task was never shown the tool
-        list and ran blind, while *Send Presentation via Email* — the only task
-        the plan marked — took the workspace's only tool, PerplexityTool, which
-        cannot send anything. The dependency rule alone gets that plan right:
-        gather keeps the tool, the two tasks downstream of it do not.
-        """
-        already_held = exclude or set()
-        resolved: List[Any] = []
-        for entry in tools or []:
-            name = entry.get("name") if isinstance(entry, dict) else str(entry)
-            if not name or name not in name_to_id:
-                continue
-            tool_id = name_to_id[name]
-            if tool_id in already_held:
-                logger.info(
-                    "Dropping %s: a task this one depends on already holds it", name
-                )
-                continue
-            resolved.append(tool_id)
-        return resolved
-
-    @staticmethod
-    def _resolve_agent_id(
-        task_plan: Dict[str, Any],
-        agent_results: List[Dict[str, Any]],
-    ) -> Optional[str]:
-        """Resolve the assigned_agent name to a database agent ID."""
-        assigned = task_plan.get("assigned_agent", "")
-        if not assigned:
-            return agent_results[0]["id"] if agent_results else None
-
-        for agent in agent_results:
-            if agent.get("name", "").lower() == assigned.lower():
-                return cast(Optional[str], agent["id"])
-
-        return agent_results[0]["id"] if agent_results else None  # first agent
 
     async def _resolve_progressive_dependencies(
         self,
-        task_results: List[Dict[str, Any]],
+        task_results: List[Record],
         generation_id: str,
-        repo: Optional["CrewGeneratorRepository"] = None,
+        repo: Optional[CrewGeneratorRepository] = None,
     ) -> None:
         """Resolve task context references (names) to database IDs."""
         effective_repo = repo or self.crew_generator_repository
 
         task_name_to_id: Dict[str, str] = {}
         for t in task_results:
-            name = t.get("name", "")
-            tid = t.get("id", "")
+            name = as_text(t.get("name"))
+            tid = as_text(t.get("id"))
             if name and tid:
                 task_name_to_id[name] = tid
 
         for t in task_results:
-            plan = t.get("_plan", {})
-            context_refs = plan.get("context", [])
+            context_refs = str_list(_plan_of(t), "context")
             if not context_refs:
                 continue
 
-            resolved_ids = []
+            resolved_ids: List[str] = []
             for ref in context_refs:
                 dep_id = task_name_to_id.get(ref)
                 if dep_id and dep_id != t.get("id"):
@@ -1510,14 +857,35 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
 
             if resolved_ids:
                 try:
-                    await effective_repo.update_task_dependencies(t["id"], resolved_ids)
+                    await effective_repo.update_task_dependencies(
+                        as_text(t["id"]), resolved_ids
+                    )
                     t["context"] = resolved_ids
                     logger.info(
-                        f"PROGRESSIVE [{generation_id}]: "
-                        f"Task '{t.get('name')}' dependencies: {resolved_ids}"
+                        "PROGRESSIVE [%s]: Task '%s' dependencies: %s",
+                        generation_id,
+                        t.get("name"),
+                        resolved_ids,
                     )
                 except Exception as e:
                     logger.error(
-                        f"PROGRESSIVE [{generation_id}]: "
-                        f"Failed to set deps for '{t.get('name')}': {e}"
+                        "PROGRESSIVE [%s]: Failed to set deps for '%s': %s",
+                        generation_id,
+                        t.get("name"),
+                        e,
                     )
+
+
+def _plan_of(task_result: Record) -> Dict[str, object]:
+    """The plan entry a saved task was generated from (empty when absent)."""
+    plan = task_result.get("_plan")
+    return plan if isinstance(plan, dict) else {}
+
+
+def _space_suggestion(space: GenieSpace) -> Dict[str, object]:
+    """The fields of a Genie space the frontend needs to suggest it."""
+    return {
+        "id": space.id,
+        "name": space.name,
+        "description": space.description or "",
+    }

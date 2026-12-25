@@ -39,6 +39,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from src.models.log import LLMLog
 from src.repositories.prompt_optimization_run_repository import (
     PromptOptimizationRunRepository,
 )
@@ -326,30 +327,12 @@ class PromptOptimizationService(
             if not rows:
                 break
             for row in rows:
-                if row.created_at and row.created_at < cutoff:
-                    continue
-                if row.status != "success" or not row.prompt:
-                    continue
-                text = extract(row.prompt) if extract else row.prompt.strip()
-                if not text:
-                    continue
-                # Data hygiene — the log contains rows that are not real user
-                # requests and would put an unfixable floor under the objective:
-                # slash commands (intercepted client-side, and outside the
-                # template's intent enum) and system error strings.
-                if text.startswith("/"):
-                    continue
-                if "failed:" in text[:80].lower() or len(text) > 4000:
-                    continue
-                key = text.lower()
-                if not text or key in seen:
-                    continue
-                seen.add(key)
-                examples.append(text)
-                if len(examples) >= max_examples:
-                    break
+                text = _example_text(row, cutoff, extract)
+                if text is not None and text.lower() not in seen:
+                    seen.add(text.lower())
+                    examples.append(text)
             page += 1
-        return examples
+        return examples[:max_examples]
 
     async def _rubric_with_feedback(
         self, rubric: str, crew: Any, group_context: Optional[GroupContext]
@@ -796,3 +779,21 @@ class PromptOptimizationService(
     # ---------------------------------------------------------------- apply
 
     # --------------------------------------------------------------- revert
+
+
+def _example_text(
+    row: LLMLog, cutoff: datetime, extract: Optional[Callable[[str], Optional[str]]]
+) -> Optional[str]:
+    """The user request a successful log row carries, or None. Slash commands
+    (intercepted client-side, outside the intent enum) and system error strings
+    are not requests: they would put an unfixable floor under the objective."""
+    if row.created_at and row.created_at < cutoff:
+        return None
+    if row.status != "success" or not row.prompt:
+        return None
+    text = extract(row.prompt) if extract else row.prompt.strip()
+    if not text or text.startswith("/"):
+        return None
+    if "failed:" in text[:80].lower() or len(text) > 4000:
+        return None
+    return text

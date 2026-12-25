@@ -38,10 +38,10 @@ interface UpdatedConditionData {
 const ConditionFlowNode: React.FC<{ data: ConditionFlowNodeData; id: string }> = ({ data, id }) => {
   const { setNodes, setEdges, getNodes } = useReactFlow();
   const [isEditing, setIsEditing] = useState(false);
-  const [_conditionType, _setConditionType] = useState<'and' | 'or' | 'router'>(data.conditionType || 'and');
+  useState<'and' | 'or' | 'router'>(data.conditionType || 'and');
   const [availableNodes, setAvailableNodes] = useState<{ id: string; label: string }[]>([]);
-  const [_availableCrews, setAvailableCrews] = useState<{ id: string; name: string }[]>([]);
-  const [_availableTasks, setAvailableTasks] = useState<{ id: string; name: string }[]>([]);
+  const [, setAvailableCrews] = useState<{ id: string; name: string }[]>([]);
+  const [, setAvailableTasks] = useState<{ id: string; name: string }[]>([]);
   
   // Fetch available crews and tasks when edit dialog opens
   useEffect(() => {

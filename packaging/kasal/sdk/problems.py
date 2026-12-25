@@ -22,14 +22,6 @@ class Problem:
         return f"{self.run}: {'' if self.blocking else 'warning: '}{self.message}"
 
 
-def _block(run: str, message: str) -> Problem:
-    return Problem(run, message, True)
-
-
-def _warn(run: str, message: str) -> Problem:
-    return Problem(run, message, False)
-
-
 def block(run: str, message: str) -> Problem:
     return Problem(run, message, True)
 

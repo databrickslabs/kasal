@@ -208,7 +208,11 @@ def test_compose_surface_drops_text_only_document(monkeypatch):
         "components": [{"id": "root", "component": "Text", "text": "overview prose"}],
     }
     _stub_compose_surface(monkeypatch, text_only)
-    out = _run(R.compose_surface("overview prose", query="usage analytics"))
+    out = _run(
+        R.compose_surface(
+            "overview prose", request=R.SurfaceRequest(query="usage analytics")
+        )
+    )
     assert out is None
 
 
@@ -223,7 +227,11 @@ def test_compose_surface_keeps_dashboard_with_chart(monkeypatch):
         ],
     }
     _stub_compose_surface(monkeypatch, with_chart)
-    out = _run(R.compose_surface("here is a chart", query="usage analytics"))
+    out = _run(
+        R.compose_surface(
+            "here is a chart", request=R.SurfaceRequest(query="usage analytics")
+        )
+    )
     assert out is with_chart
 
 
@@ -236,7 +244,11 @@ def test_compose_surface_keeps_document_rooted_on_album(monkeypatch):
         "components": [{"id": "al", "component": "Album", "items": {"path": "/pics"}}],
     }
     _stub_compose_surface(monkeypatch, album)
-    out = _run(R.compose_surface("here are 10 photos", query="ferrari photo album"))
+    out = _run(
+        R.compose_surface(
+            "here are 10 photos", request=R.SurfaceRequest(query="ferrari photo album")
+        )
+    )
     assert out is album
 
 
@@ -249,7 +261,9 @@ def test_compose_surface_keeps_text_only_presentation(monkeypatch):
         "components": [{"id": "d", "component": "SlideDeck", "children": []}],
     }
     _stub_compose_surface(monkeypatch, deck)
-    out = _run(R.compose_surface("slides", query="make a deck"))
+    out = _run(
+        R.compose_surface("slides", request=R.SurfaceRequest(query="make a deck"))
+    )
     assert out is deck
 
 

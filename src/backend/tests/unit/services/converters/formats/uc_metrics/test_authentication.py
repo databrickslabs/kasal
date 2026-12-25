@@ -95,13 +95,12 @@ class TestGetAccessToken:
         with pytest.raises(ValueError, match="No credentials available"):
             svc.get_access_token()
 
-    def test_raises_when_use_database_not_implemented(self):
-        svc = DatabricksAuthService(
-            workspace_url="https://example.databricks.com",
-            use_database=True,
-        )
-        with pytest.raises(NotImplementedError):
+    def test_no_credentials_error_lists_only_real_options(self):
+        """The database-credentials stub always raised; the error no longer offers it."""
+        svc = DatabricksAuthService(workspace_url="https://example.databricks.com")
+        with pytest.raises(ValueError, match="No credentials available") as err:
             svc.get_access_token()
+        assert "database" not in str(err.value).lower()
 
 
 class TestAcquireTokenWithServicePrincipal:

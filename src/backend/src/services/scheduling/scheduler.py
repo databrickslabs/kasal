@@ -3,7 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Dict, Optional, Set
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,14 +26,10 @@ from src.schemas.schedule import (
     ScheduleUpdate,
     ToggleResponse,
 )
-from src.schemas.scheduler import (
-    SchedulerJobCreate,
-    SchedulerJobResponse,
-    SchedulerJobUpdate,
-)
 from src.services.execution.kasal_service import JobStatus, KasalExecutionService
 from src.services.execution.service import ExecutionService
 from src.services.execution.stored_inputs import mask_run_inputs
+from src.services.scheduling.jobs import SchedulerJobsMixin, first_agent_llm
 from src.services.scheduling.retire import retire_schedule
 from src.services.scheduling.saved_targets import (
     SavedTargetGone,
@@ -42,7 +38,7 @@ from src.services.scheduling.saved_targets import (
     schedule_timezone,
     use_saved_target,
 )
-from src.utils.cron_utils import calculate_next_run_from_last, ensure_utc
+from src.utils.cron_utils import calculate_next_run_from_last
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
 from src.utils.user_context import GroupContext, UserContext
 
@@ -53,30 +49,7 @@ logger_manager = LoggerManager.get_instance()
 DB_PATH = str(settings.DATABASE_URI).replace("sqlite:///", "")
 
 
-def _job_response(
-    schedule: Schedule, description: Optional[str]
-) -> SchedulerJobResponse:
-    """A schedule row in the shape of the /schedules/jobs API."""
-    return SchedulerJobResponse(
-        id=schedule.id,
-        name=schedule.name,
-        description=description,
-        schedule=schedule.cron_expression,
-        enabled=schedule.is_active,
-        job_data={
-            "agents": schedule.agents_yaml,
-            "tasks": schedule.tasks_yaml,
-            "inputs": schedule.inputs,
-            "model": schedule.model,
-        },
-        created_at=schedule.created_at,
-        updated_at=schedule.updated_at,
-        last_run_at=schedule.last_run_at,
-        next_run_at=schedule.next_run_at,
-    )
-
-
-class SchedulerService:
+class SchedulerService(SchedulerJobsMixin):
     """
     Service for scheduler operations.
     Acts as an intermediary between the API router and the repository.
@@ -174,22 +147,8 @@ class SchedulerService:
                     detail=f"Execution with ID {schedule_data.execution_id} not found"
                 )
 
-            # Parse the inputs from execution
             inputs = execution.inputs if execution.inputs else {}
-
-            # Determine execution type from the execution record
-            execution_type = getattr(execution, "execution_type", None) or inputs.get(
-                "execution_type", "crew"
-            )
-            # A chat turn runs as execution_type "agent", but its stored inputs
-            # are crew-shaped (agents_yaml + tasks_yaml for the one assistant),
-            # and the schedule trigger dispatches crew or flow. Schedule it as
-            # the crew it re-runs as.
-            if execution_type == "agent":
-                execution_type = "crew"
-
-            # Try to get model from inputs first, then from agent configs
-            model = inputs.get("model")
+            execution_type = _schedulable_type(execution, inputs)
 
             # Create base schedule dictionary
             schedule_dict = {
@@ -211,12 +170,10 @@ class SchedulerService:
             schedule_dict.update(target)
             agents_yaml = target.get("agents_yaml") or {}
 
-            # Extract model from first agent's llm configuration if not in inputs
+            # The run's model, else (for a crew) its first agent's llm.
+            model = inputs.get("model")
             if not model and execution_type != "flow":
-                for agent_config in agents_yaml.values():
-                    if isinstance(agent_config, dict) and agent_config.get("llm"):
-                        model = agent_config["llm"]
-                        break
+                model = first_agent_llm(agents_yaml)
 
             logger_manager.scheduler.info(
                 "Creating %s schedule from execution %s: crew_id=%s, flow_id=%s, "
@@ -228,10 +185,7 @@ class SchedulerService:
                 len(agents_yaml),
             )
 
-            # Fallback to default model if no model found
-            if not model:
-                model = DEFAULT_ENGINE_MODEL
-            schedule_dict["model"] = model
+            schedule_dict["model"] = model or DEFAULT_ENGINE_MODEL
 
             # Add group context if provided
             if group_context:
@@ -585,60 +539,17 @@ class SchedulerService:
                 auto = await run_freeze.resolve(config, session, group_context)
                 model = config.model or DEFAULT_ENGINE_MODEL
 
-                # Generate run name based on execution type
-                execution_service = ExecutionService()
-                if execution_type == "flow":
-                    # For flows, generate a name based on flow configuration
-                    run_name = f"Scheduled Flow {job_id[:8]}"
-                    logger_manager.scheduler.info(
-                        f"Running scheduled flow job {job_id} for schedule {schedule_id}"
-                    )
-                else:
-                    # For crews, use the name generation service
-                    request = ExecutionNameGenerationRequest(
-                        agents_yaml=config.agents_yaml or {},
-                        tasks_yaml=config.tasks_yaml or {},
-                        model=model,
-                    )
-                    response = await execution_service.generate_execution_name(
-                        request, group_context
-                    )
-                    run_name = response.get("name", f"Scheduled Run {job_id[:8]}")
-                    logger_manager.scheduler.info(
-                        f"Running scheduled crew job {job_id} for schedule {schedule_id}"
-                    )
-
-                # The run's record. It is masked below by the rule every launch
-                # path shares; the run itself is handed ``config``.
-                config_dict: Dict[str, object] = {
-                    "agents_yaml": config.agents_yaml or {},
-                    "tasks_yaml": config.tasks_yaml or {},
-                    "inputs": config.inputs or {},
-                    "model": config.model,
-                    "execution_type": execution_type,
-                }
-
-                # Add flow-specific fields if flow execution
-                if execution_type == "flow":
-                    if config.flow_id:
-                        config_dict["flow_id"] = str(config.flow_id)
-                    if config.nodes:
-                        config_dict["nodes"] = config.nodes
-                    if config.edges:
-                        config_dict["edges"] = config.edges
-                    if config.flow_config:
-                        config_dict["flow_config"] = config.flow_config
-
+                run_name = await _run_name(
+                    config, execution_type, model, job_id, group_context
+                )
+                logger_manager.scheduler.info(
+                    "Running scheduled %s job %s for schedule %s",
+                    execution_type,
+                    job_id,
+                    schedule_id,
+                )
                 # Naive UTC, like every other executionhistory timestamp
-                if (
-                    hasattr(execution_time, "tzinfo")
-                    and execution_time.tzinfo is not None
-                ):
-                    execution_time_naive = execution_time.astimezone(
-                        timezone.utc
-                    ).replace(tzinfo=None)
-                else:
-                    execution_time_naive = execution_time
+                execution_time_naive = _naive_utc(execution_time)
 
                 # Runs belong to ExecutionService, so it builds the row — this used
                 # to construct the model and call its repository directly.
@@ -650,7 +561,9 @@ class SchedulerService:
                     session,
                     job_id=job_id,
                     run_name=run_name,
-                    inputs=mask_run_inputs(config_dict),
+                    # The run's record, masked by the rule every launch path
+                    # shares; the run itself is handed ``config``.
+                    inputs=mask_run_inputs(_run_record_config(config, execution_type)),
                     execution_type=execution_type,
                     group_id=schedule.group_id,
                     group_email=schedule.created_by_email,
@@ -697,18 +610,25 @@ class SchedulerService:
 
         except Exception as job_error:
             logger_manager.scheduler.error(
-                f"Error running job for schedule {schedule_id}: {job_error}"
+                "Error running job for schedule %s: %s", schedule_id, job_error
             )
-            try:
-                # Update schedule even if job fails
-                async for error_session in get_smart_db_session():
-                    repo = ScheduleRepository(error_session)
-                    await repo.update_after_execution(schedule_id, execution_time)
-                    await error_session.commit()
-            except Exception as update_error:
-                logger_manager.scheduler.error(
-                    f"Error updating schedule {schedule_id} after job failure: {update_error}"
-                )
+            await self._record_failed_attempt(schedule_id, execution_time)
+
+    async def _record_failed_attempt(
+        self, schedule_id: int, execution_time: datetime
+    ) -> None:
+        """Mark the schedule as run even though its job failed, so it moves on."""
+        try:
+            async with asynccontextmanager(get_smart_db_session)() as session:
+                repo = ScheduleRepository(session)
+                await repo.update_after_execution(schedule_id, execution_time)
+                await session.commit()
+        except Exception as update_error:
+            logger_manager.scheduler.error(
+                "Error updating schedule %s after job failure: %s",
+                schedule_id,
+                update_error,
+            )
 
     async def _retire_quietly(
         self, schedule: Schedule, reason: str, when: datetime
@@ -735,174 +655,104 @@ class SchedulerService:
 
         while True:
             try:
-                # Clean up completed tasks
                 self._running_tasks = {
                     task for task in self._running_tasks if not task.done()
                 }
-
-                # Get current time
                 now_utc = datetime.now(timezone.utc)
-                now_local = datetime.now().astimezone()
                 logger_manager.scheduler.debug(
-                    f"Checking for due schedules at {now_local} (local) / {now_utc} (UTC)"
+                    "Checking for due schedules at %s (UTC); %d running",
+                    now_utc,
+                    len(self._running_tasks),
                 )
-                logger_manager.scheduler.debug(
-                    f"Currently running tasks: {len(self._running_tasks)}"
-                )
-
                 # Find due schedules. Same router as the write above, or the
                 # poller reads a table nothing is updating and no schedule ever
-                # appears due.
+                # appears due. Only the DUE ones: this runs every minute, and
+                # listing every tenant's schedules into the log each tick was a
+                # full-table read for a debug line.
                 async for session in get_smart_db_session():
                     repo = ScheduleRepository(session)
-                    # Convert timezone-aware now_utc to timezone-naive for database comparison
+                    # Timezone-naive for the database comparison
                     due_schedules = await repo.find_due_schedules(
                         now_utc.replace(tzinfo=None)
                     )
-                    all_schedules = await repo.find_all()
-
-                    # Log status of all schedules
-                    logger_manager.scheduler.debug("Current schedules status:")
-                    for schedule in all_schedules:
-                        # Handle timezone-naive datetimes from database
-                        next_run: Optional[datetime]
-                        last_run: Optional[datetime]
-                        if schedule.next_run_at and schedule.next_run_at.tzinfo is None:
-                            next_run = schedule.next_run_at.replace(tzinfo=timezone.utc)
-                        else:
-                            next_run = ensure_utc(schedule.next_run_at)
-
-                        if schedule.last_run_at and schedule.last_run_at.tzinfo is None:
-                            last_run = schedule.last_run_at.replace(tzinfo=timezone.utc)
-                        else:
-                            last_run = ensure_utc(schedule.last_run_at)
-
-                        is_due = (
-                            schedule.is_active
-                            and next_run is not None
-                            and next_run <= now_utc
-                        )
-
-                        next_run_local = next_run.astimezone() if next_run else None
-                        last_run_local = last_run.astimezone() if last_run else None
-
+                    if due_schedules:
                         logger_manager.scheduler.info(
-                            f"Schedule {schedule.id} - {schedule.name}:"
-                            f" active={schedule.is_active},"
-                            f" next_run={next_run_local} (local) / {next_run} (UTC),"
-                            f" last_run={last_run_local} (local) / {last_run} (UTC),"
-                            f" cron={schedule.cron_expression},"
-                            f" model={schedule.model},"
-                            f" is_due={is_due}"
-                            f" (now={now_local} local / {now_utc} UTC)"
+                            "Found %d schedules due to run", len(due_schedules)
                         )
-
-                    # Start tasks for due schedules
-                    if len(due_schedules) > 0:
-                        logger_manager.scheduler.info(
-                            f"Found {len(due_schedules)} schedules due to run"
-                        )
-                    else:
-                        logger_manager.scheduler.debug(
-                            f"Found {len(due_schedules)} schedules due to run"
-                        )
-
                     for schedule in due_schedules:
-                        execution_type = (
-                            getattr(schedule, "execution_type", "crew") or "crew"
-                        )
-                        logger_manager.scheduler.info(
-                            f"Starting task for schedule {schedule.id} - {schedule.name} (type: {execution_type})"
-                        )
-                        # Keys only: the specs can carry decrypted tool_configs.
-                        logger_manager.scheduler.info(
-                            f"Schedule configuration: execution_type={execution_type}, "
-                            f"agents={sorted(schedule.agents_yaml or {})}, "
-                            f"tasks={sorted(schedule.tasks_yaml or {})}, "
-                            f"input keys={sorted(schedule.inputs or {})}, "
-                            f"model={schedule.model}"
-                        )
+                        await self._start_due_schedule(session, schedule, now_utc)
 
-                        # The next run first: an unreadable cron line or
-                        # timezone turns the schedule off rather than leaving
-                        # it due, which re-fired it every minute.
-                        try:
-                            next_run = calculate_next_run_from_last(
-                                schedule.cron_expression,
-                                now_utc,
-                                schedule_timezone(schedule),
-                            )
-                        except ValueError as unreadable:
-                            await self._retire_quietly(
-                                schedule,
-                                f"Its cron line or timezone cannot be read "
-                                f"({unreadable}), so the schedule was turned off.",
-                                now_utc,
-                            )
-                            continue
-
-                        if str(execution_type).lower() not in EXECUTION_TYPES:
-                            # Saved before the type was validated: it would
-                            # fail CrewConfig every tick. Off, saying why.
-                            await self._retire_quietly(
-                                schedule,
-                                f"Its execution type {execution_type!r} is not "
-                                "one Kasal runs, so the schedule was turned off.",
-                                now_utc,
-                            )
-                            continue
-
-                        # Build CrewConfig with proper defaults for None values (important for flow schedules)
-                        config = CrewConfig(
-                            agents_yaml=schedule.agents_yaml or {},
-                            tasks_yaml=schedule.tasks_yaml or {},
-                            inputs=schedule.inputs or {},
-                            model=schedule.model,
-                            # A saved crew's own setting replaces this, and its
-                            # inputs' engine keys, in use_saved_target.
-                            reasoning=False,
-                            execution_type=execution_type,
-                            schema_detection_enabled=True,  # Default value
-                            # Flow-specific fields
-                            flow_id=(
-                                str(schedule.flow_id)
-                                if getattr(schedule, "flow_id", None)
-                                else None
-                            ),
-                            nodes=getattr(schedule, "nodes", None),
-                            edges=getattr(schedule, "edges", None),
-                            flow_config=getattr(schedule, "flow_config", None),
-                            crew_id=schedule_crew_id(schedule),
-                        )
-
-                        # Create task for the job
-                        task = asyncio.create_task(
-                            self.run_schedule_job(schedule.id, config, now_utc),
-                            name=f"schedule_{schedule.id}_{now_utc.isoformat()}",
-                        )
-                        self._running_tasks.add(task)
-
-                        schedule.next_run_at = next_run
-                        await session.commit()
-
-                # Check for task errors
-                for task in list(self._running_tasks):
-                    if task.done():
-                        try:
-                            await task
-                        except Exception as e:
-                            logger_manager.scheduler.error(
-                                f"Task {task.get_name()} failed with error: {e}"
-                            )
-
-                # Sleep before next check
-                logger_manager.scheduler.debug(
-                    "Sleeping for 60 seconds before next check"
-                )
+                await self._reap_finished_tasks()
                 await asyncio.sleep(60)
             except Exception as e:
-                logger_manager.scheduler.error(f"Error in schedule checker: {e}")
+                logger_manager.scheduler.error("Error in schedule checker: %s", e)
                 await asyncio.sleep(60)
+
+    async def _start_due_schedule(
+        self, session: AsyncSession, schedule: Schedule, now_utc: datetime
+    ) -> None:
+        """Start one due schedule's run and move it to its next run time.
+
+        A schedule that cannot run (an unreadable cron line or timezone, an
+        execution type Kasal does not run) is turned off, saying why, rather
+        than left due to fail again every tick.
+        """
+        execution_type = getattr(schedule, "execution_type", "crew") or "crew"
+        # Keys only: the specs can carry decrypted tool_configs.
+        logger_manager.scheduler.info(
+            "Starting schedule %s - %s: execution_type=%s, agents=%s, tasks=%s, "
+            "input keys=%s, model=%s",
+            schedule.id,
+            schedule.name,
+            execution_type,
+            sorted(schedule.agents_yaml or {}),
+            sorted(schedule.tasks_yaml or {}),
+            sorted(schedule.inputs or {}),
+            schedule.model,
+        )
+        try:
+            next_run = calculate_next_run_from_last(
+                schedule.cron_expression, now_utc, schedule_timezone(schedule)
+            )
+        except ValueError as unreadable:
+            await self._retire_quietly(
+                schedule,
+                f"Its cron line or timezone cannot be read "
+                f"({unreadable}), so the schedule was turned off.",
+                now_utc,
+            )
+            return
+        if str(execution_type).lower() not in EXECUTION_TYPES:
+            # Saved before the type was validated: it would fail CrewConfig
+            # every tick.
+            await self._retire_quietly(
+                schedule,
+                f"Its execution type {execution_type!r} is not "
+                "one Kasal runs, so the schedule was turned off.",
+                now_utc,
+            )
+            return
+        task = asyncio.create_task(
+            self.run_schedule_job(
+                schedule.id, _schedule_config(schedule, execution_type), now_utc
+            ),
+            name=f"schedule_{schedule.id}_{now_utc.isoformat()}",
+        )
+        self._running_tasks.add(task)
+        schedule.next_run_at = next_run
+        await session.commit()
+
+    async def _reap_finished_tasks(self) -> None:
+        """Log the error of every finished run task that failed."""
+        for task in list(self._running_tasks):
+            if not task.done():
+                continue
+            try:
+                await task
+            except Exception as e:
+                logger_manager.scheduler.error(
+                    "Task %s failed with error: %s", task.get_name(), e
+                )
 
     async def start_scheduler(self, interval_seconds: int = 60) -> None:
         """
@@ -936,256 +786,6 @@ class SchedulerService:
         task.add_done_callback(task_done_callback)
         logger.info("Scheduler background task started successfully.")
 
-    async def get_all_jobs(self) -> List[SchedulerJobResponse]:
-        """
-        Get all scheduler jobs.
-
-        Returns:
-            List of scheduler jobs
-        """
-        # This is a placeholder implementation - you'll need to implement actual job repository
-        # or adapt this to use existing schedules if that's the intended behavior
-        schedules = await self.repository.find_all()
-
-        # Convert schedules to job responses
-        jobs = []
-        for schedule in schedules:
-            job = _job_response(schedule, f"Scheduled job from {schedule.name}")
-            jobs.append(job)
-
-        return jobs
-
-    async def get_all_jobs_for_group(
-        self, group_context: Optional[GroupContext] = None
-    ) -> List[SchedulerJobResponse]:
-        """
-        Get all scheduler jobs for a specific group.
-
-        Args:
-            group_context: Group context for isolation
-
-        Returns:
-            List of scheduler jobs for the group
-        """
-        # Get schedules for the group
-        if group_context and group_context.primary_group_id:
-            schedules = await self.repository.find_by_group(
-                group_context.primary_group_id
-            )
-        else:
-            schedules = await self.repository.find_all()
-
-        # Convert schedules to job responses
-        jobs = []
-        for schedule in schedules:
-            job = _job_response(schedule, f"Scheduled job from {schedule.name}")
-            jobs.append(job)
-
-        return jobs
-
-    async def create_job(self, job_create: SchedulerJobCreate) -> SchedulerJobResponse:
-        """
-        Create a new scheduler job.
-
-        Args:
-            job_create: Job data to create
-
-        Returns:
-            Created job
-        """
-        # Convert job to schedule
-        agents_yaml = job_create.job_data.get("agents", {})
-
-        # Extract model from job data or agent configurations
-        model = job_create.job_data.get("model")
-        if not model and agents_yaml:
-            # Extract model from first agent's llm configuration
-            for agent_key, agent_config in agents_yaml.items():
-                if isinstance(agent_config, dict) and agent_config.get("llm"):
-                    model = agent_config["llm"]
-                    break
-        # Fallback to default if no model found
-        if not model:
-            model = DEFAULT_ENGINE_MODEL
-
-        schedule_data = ScheduleCreate(
-            name=job_create.name,
-            cron_expression=job_create.schedule,
-            agents_yaml=agents_yaml,
-            tasks_yaml=job_create.job_data.get("tasks", {}),
-            inputs=job_create.job_data.get("inputs", {}),
-            is_active=job_create.enabled,
-            model=model,
-        )
-
-        # Create schedule
-        schedule = await self.repository.create(schedule_data.model_dump())
-
-        # Convert back to job response
-        return _job_response(schedule, job_create.description)
-
-    async def create_job_with_group(
-        self,
-        job_create: SchedulerJobCreate,
-        group_context: Optional[GroupContext] = None,
-    ) -> SchedulerJobResponse:
-        """
-        Create a new scheduler job with group isolation.
-
-        Args:
-            job_create: Job data to create
-            group_context: Group context for isolation
-
-        Returns:
-            Created job
-        """
-        # Convert job to schedule
-        agents_yaml = job_create.job_data.get("agents", {})
-
-        # Extract model from job data or agent configurations
-        model = job_create.job_data.get("model")
-        if not model and agents_yaml:
-            # Extract model from first agent's llm configuration
-            for agent_key, agent_config in agents_yaml.items():
-                if isinstance(agent_config, dict) and agent_config.get("llm"):
-                    model = agent_config["llm"]
-                    break
-        # Fallback to default if no model found
-        if not model:
-            model = DEFAULT_ENGINE_MODEL
-
-        schedule_dict = {
-            "name": job_create.name,
-            "cron_expression": job_create.schedule,
-            "agents_yaml": agents_yaml,
-            "tasks_yaml": job_create.job_data.get("tasks", {}),
-            "inputs": job_create.job_data.get("inputs", {}),
-            "is_active": job_create.enabled,
-            "model": model,
-            "next_run_at": calculate_next_run_from_last(job_create.schedule),
-        }
-
-        # Add group context if provided
-        if group_context:
-            schedule_dict["group_id"] = group_context.primary_group_id
-            schedule_dict["created_by_email"] = group_context.group_email
-
-        # Create schedule
-        schedule = await self.repository.create(schedule_dict)
-
-        # Convert back to job response
-        return _job_response(schedule, job_create.description)
-
-    async def update_job(
-        self, job_id: int, job_update: SchedulerJobUpdate
-    ) -> SchedulerJobResponse:
-        """
-        Update a scheduler job.
-
-        Args:
-            job_id: ID of the job to update
-            job_update: Updated job data
-
-        Returns:
-            Updated job
-        """
-        # Get existing schedule
-        existing_schedule = await self.repository.find_by_id(job_id)
-        if not existing_schedule:
-            raise NotFoundError(detail=f"Job with ID {job_id} not found")
-
-        # Prepare update data
-        update_data: Dict[str, Any] = {}
-        if job_update.name is not None:
-            update_data["name"] = job_update.name
-        if job_update.schedule is not None:
-            update_data["cron_expression"] = job_update.schedule
-        if job_update.enabled is not None:
-            update_data["is_active"] = job_update.enabled
-
-        # Update job_data if provided
-        if job_update.job_data is not None:
-            if "agents" in job_update.job_data:
-                update_data["agents_yaml"] = job_update.job_data["agents"]
-            if "tasks" in job_update.job_data:
-                update_data["tasks_yaml"] = job_update.job_data["tasks"]
-            if "inputs" in job_update.job_data:
-                update_data["inputs"] = job_update.job_data["inputs"]
-            if "model" in job_update.job_data:
-                update_data["model"] = job_update.job_data["model"]
-
-        # Update schedule
-        updated_schedule = await self.repository.update(job_id, update_data)
-        if updated_schedule is None:
-            raise NotFoundError(detail=f"Job with ID {job_id} not found")
-
-        # Convert to job response
-        return _job_response(
-            updated_schedule,
-            job_update.description or f"Scheduled job from {updated_schedule.name}",
-        )
-
-    async def update_job_with_group_check(
-        self,
-        job_id: int,
-        job_update: SchedulerJobUpdate,
-        group_context: Optional[GroupContext] = None,
-    ) -> SchedulerJobResponse:
-        """
-        Update a scheduler job with group isolation.
-
-        Args:
-            job_id: ID of the job to update
-            job_update: Updated job data
-            group_context: Group context for isolation
-
-        Returns:
-            Updated job
-
-        Raises:
-            HTTPException: If job not found, doesn't belong to group, or update fails
-        """
-        # Get existing schedule
-        existing_schedule = await self.repository.find_by_id(job_id)
-        if not existing_schedule:
-            raise NotFoundError(detail=f"Job with ID {job_id} not found")
-
-        # Check group access
-        if group_context and group_context.primary_group_id:
-            if existing_schedule.group_id != group_context.primary_group_id:
-                raise NotFoundError(detail=f"Job with ID {job_id} not found")
-
-        # Prepare update data
-        update_data: Dict[str, Any] = {}
-        if job_update.name is not None:
-            update_data["name"] = job_update.name
-        if job_update.schedule is not None:
-            update_data["cron_expression"] = job_update.schedule
-        if job_update.enabled is not None:
-            update_data["is_active"] = job_update.enabled
-
-        # Update job_data if provided
-        if job_update.job_data is not None:
-            if "agents" in job_update.job_data:
-                update_data["agents_yaml"] = job_update.job_data["agents"]
-            if "tasks" in job_update.job_data:
-                update_data["tasks_yaml"] = job_update.job_data["tasks"]
-            if "inputs" in job_update.job_data:
-                update_data["inputs"] = job_update.job_data["inputs"]
-            if "model" in job_update.job_data:
-                update_data["model"] = job_update.job_data["model"]
-
-        # Update schedule
-        updated_schedule = await self.repository.update(job_id, update_data)
-        if updated_schedule is None:
-            raise NotFoundError(detail=f"Job with ID {job_id} not found")
-
-        # Convert to job response
-        return _job_response(
-            updated_schedule,
-            job_update.description or f"Scheduled job from {updated_schedule.name}",
-        )
-
     async def shutdown(self) -> None:
         """
         Shutdown the scheduler and cancel all running tasks.
@@ -1214,3 +814,84 @@ class SchedulerService:
 
         self._running_tasks.clear()
         logger.info("Scheduler shutdown complete.")
+
+
+def _naive_utc(moment: datetime) -> datetime:
+    """``moment`` in UTC without a timezone; a naive one is taken as UTC already."""
+    if moment.tzinfo is None:
+        return moment
+    return moment.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+async def _run_name(
+    config: CrewConfig,
+    execution_type: str,
+    model: str,
+    job_id: str,
+    group_context: GroupContext,
+) -> str:
+    """A scheduled run's name: generated from a crew's agents and tasks; a flow's
+    (and a crew's the generator could not name) carries its job id."""
+    if execution_type == "flow":
+        return f"Scheduled Flow {job_id[:8]}"
+    request = ExecutionNameGenerationRequest(
+        agents_yaml=config.agents_yaml or {},
+        tasks_yaml=config.tasks_yaml or {},
+        model=model,
+    )
+    response = await ExecutionService().generate_execution_name(request, group_context)
+    return str(response.get("name", f"Scheduled Run {job_id[:8]}"))
+
+
+def _run_record_config(config: CrewConfig, execution_type: str) -> Dict[str, object]:
+    """What a scheduled run's history row records of its configuration."""
+    record: Dict[str, object] = {
+        "agents_yaml": config.agents_yaml or {},
+        "tasks_yaml": config.tasks_yaml or {},
+        "inputs": config.inputs or {},
+        "model": config.model,
+        "execution_type": execution_type,
+    }
+    if execution_type != "flow":
+        return record
+    if config.flow_id:
+        record["flow_id"] = str(config.flow_id)
+    flow_fields = {
+        "nodes": config.nodes,
+        "edges": config.edges,
+        "flow_config": config.flow_config,
+    }
+    record.update({name: value for name, value in flow_fields.items() if value})
+    return record
+
+
+def _schedule_config(schedule: Schedule, execution_type: str) -> CrewConfig:
+    """The run configuration a schedule row describes; None columns read as empty
+    (flow schedules leave the crew specs unset)."""
+    return CrewConfig(
+        agents_yaml=schedule.agents_yaml or {},
+        tasks_yaml=schedule.tasks_yaml or {},
+        inputs=schedule.inputs or {},
+        model=schedule.model,
+        # A saved crew's own setting replaces this, and its inputs' engine keys,
+        # in use_saved_target.
+        reasoning=False,
+        execution_type=execution_type,
+        schema_detection_enabled=True,
+        flow_id=str(schedule.flow_id) if getattr(schedule, "flow_id", None) else None,
+        nodes=getattr(schedule, "nodes", None),
+        edges=getattr(schedule, "edges", None),
+        flow_config=getattr(schedule, "flow_config", None),
+        crew_id=schedule_crew_id(schedule),
+    )
+
+
+def _schedulable_type(execution: object, inputs: Dict[str, object]) -> str:
+    """How a schedule made from ``execution`` runs: its type, with a chat turn
+    ("agent") scheduled as the crew it re-runs as. Its stored inputs are
+    crew-shaped (agents_yaml + tasks_yaml for the one assistant), and the
+    schedule trigger dispatches crew or flow."""
+    execution_type = getattr(execution, "execution_type", None) or inputs.get(
+        "execution_type", "crew"
+    )
+    return "crew" if execution_type == "agent" else str(execution_type)

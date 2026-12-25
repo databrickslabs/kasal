@@ -33,11 +33,21 @@ Buffering strategy:
 import logging
 import threading
 from collections import defaultdict
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+
+from src.services.otel_tracing.mlflow_trace_tree import (
+    _leaf_parent_id,
+    _SpanSpec,
+    _TraceItem,
+    _TraceTree,
+)
+
+if TYPE_CHECKING:
+    from mlflow.tracking import MlflowClient
 
 logger = logging.getLogger(__name__)
 
@@ -215,6 +225,37 @@ def _extract_span_attrs(span: ReadableSpan) -> Dict[str, Any]:
         if key.startswith("kasal.") and val is not None:
             result[key] = val
     return result
+
+
+def _trace_items(
+    paired: List[_PairedSpan], instants: List[_InstantSpan]
+) -> List[_TraceItem]:
+    """Paired then instant spans, sorted by start time (stable, so ties keep order)."""
+    items = [
+        _TraceItem(
+            p.event_type,
+            p.agent_name,
+            p.task_name,
+            _SpanSpec(
+                p.name, p.start_time, p.end_time, p.outputs, p.attributes, p.status
+            ),
+        )
+        for p in paired
+    ]
+    items += [
+        _TraceItem(
+            i.event_type,
+            i.agent_name,
+            i.task_name,
+            _SpanSpec(
+                i.name, i.timestamp, i.timestamp, i.outputs, i.attributes, i.status
+            ),
+        )
+        for i in instants
+    ]
+    # Sort by start_time to process in chronological order
+    items.sort(key=lambda x: x.span.start_time)
+    return items
 
 
 class KasalMLflowSpanExporter(SpanExporter):
@@ -532,43 +573,36 @@ class KasalMLflowSpanExporter(SpanExporter):
         client: Any,
         trace_id: str,
         parent_id: str,
-        name: str,
-        start_time: int,
-        end_time: int,
-        outputs: Dict[str, Any],
-        attributes: Dict[str, Any],
-        status: str = "OK",
-        span_type: str = "UNKNOWN",
-        inputs: Optional[Dict[str, Any]] = None,
+        spec: _SpanSpec,
     ) -> Optional[str]:
         """Create an MLflow span (typed) and return its span_id."""
         try:
             start_kwargs: Dict[str, Any] = {
-                "name": name,
+                "name": spec.name,
                 "trace_id": trace_id,
                 "parent_id": parent_id,
-                "start_time_ns": start_time,
-                "span_type": span_type,
+                "start_time_ns": spec.start_time,
+                "span_type": spec.span_type,
             }
-            if inputs:
-                start_kwargs["inputs"] = inputs
+            if spec.inputs:
+                start_kwargs["inputs"] = spec.inputs
             child = client.start_span(**start_kwargs)
             end_kwargs: Dict[str, Any] = {
                 "trace_id": trace_id,
                 "span_id": child.span_id,
-                "end_time_ns": end_time,
-                "status": status,
+                "end_time_ns": spec.end_time,
+                "status": spec.status,
             }
-            if outputs:
-                end_kwargs["outputs"] = outputs
-            if attributes:
-                end_kwargs["attributes"] = attributes
+            if spec.outputs:
+                end_kwargs["outputs"] = spec.outputs
+            if spec.attributes:
+                end_kwargs["attributes"] = spec.attributes
             client.end_span(**end_kwargs)
             span_id: Optional[str] = child.span_id
             return span_id
         except Exception as e:
             logger.debug(
-                f"[OTel-MLflow][{self._job_id}] Error creating span '{name}': {e}"
+                f"[OTel-MLflow][{self._job_id}] Error creating span '{spec.name}': {e}"
             )
             return None
 
@@ -613,7 +647,55 @@ class KasalMLflowSpanExporter(SpanExporter):
         # Derive the real request/response so the root span reads
         # prompt -> response instead of the exporter's bookkeeping.
         root_request, root_response = self._derive_root_io(paired)
+        root = self._start_root_trace(client, first_time, root_request)
+        if root is None:
+            return
+        root_trace_id, root_span_id = root
 
+        try:
+            tree = _TraceTree(root_trace_id, root_span_id)
+            items = _trace_items(paired, instants)
+            self._create_agent_spans(client, tree, items)
+            self._create_task_spans(client, tree, items)
+            self._create_leaf_spans(client, tree, items)
+
+            # End root trace. The response is the primary output so the trace
+            # reads prompt -> response; the span-count summary is kept as
+            # attributes (diagnostics), not as the output.
+            trace_summary = {
+                "paired_spans": len(paired),
+                "instant_spans": len(instants),
+                "total_otel_spans": len(all_spans),
+                "agents": list(tree.agent_spans.keys()),
+                "tasks": len(tree.task_spans),
+            }
+            client.end_trace(
+                trace_id=root_trace_id,
+                end_time_ns=last_time,
+                outputs=(
+                    {"response": root_response} if root_response else trace_summary
+                ),
+                attributes=trace_summary,
+            )
+            self._flush_async_trace_logging(root_trace_id)
+        except Exception as e:
+            logger.error(
+                f"[OTel-MLflow][{self._job_id}] Error building MLflow trace: {e}",
+                exc_info=True,
+            )
+            try:
+                client.end_trace(
+                    trace_id=root_trace_id,
+                    end_time_ns=last_time,
+                    status="ERROR",
+                )
+            except Exception as exc:
+                logger.debug("Could not end root trace %s: %s", root_trace_id, exc)
+
+    def _start_root_trace(
+        self, client: "MlflowClient", first_time: int, root_request: Optional[str]
+    ) -> Optional[Tuple[str, str]]:
+        """Start the run's root trace; ``(trace_id, root span id)``, None on failure."""
         # Build trace inputs: the request is the primary input; job_id/group_id
         # are identifiers kept as trace attributes, not as the "input".
         trace_inputs: Dict[str, Any] = {}
@@ -651,260 +733,130 @@ class KasalMLflowSpanExporter(SpanExporter):
                 getattr(self._mlflow_result, "session_id", None),
                 getattr(self._group_context, "group_email", None),
             )
-            root_trace_id = root.trace_id
-            root_span_id = root.span_id
+            root_ids: Tuple[str, str] = (root.trace_id, root.span_id)
+            return root_ids
         except Exception as e:
             logger.error(
                 f"[OTel-MLflow][{self._job_id}] Failed to start MLflow trace: {e}",
                 exc_info=True,
             )
-            return
+            return None
 
-        try:
-            # Track created MLflow span IDs for hierarchy
-            # agent_name → mlflow_span_id
-            agent_spans: Dict[str, str] = {}
-            # (agent_name, task_name) → mlflow_span_id
-            task_spans: Dict[Tuple[str, str], str] = {}
+    def _create_agent_spans(
+        self, client: "MlflowClient", tree: _TraceTree, items: List[_TraceItem]
+    ) -> None:
+        """Pass 1: discover the agents and create their spans under the root.
 
-            # Combine all items with a unified interface for ordering
-            all_items: List[Dict[str, Any]] = []
-            for p in paired:
-                all_items.append(
-                    {
-                        "type": "paired",
-                        "name": p.name,
-                        "start_time": p.start_time,
-                        "end_time": p.end_time,
-                        "event_type": p.event_type,
-                        "agent_name": p.agent_name,
-                        "task_name": p.task_name,
-                        "outputs": p.outputs,
-                        "attributes": p.attributes,
-                        "status": p.status,
-                    }
-                )
-            for i in instants:
-                all_items.append(
-                    {
-                        "type": "instant",
-                        "name": i.name,
-                        "start_time": i.timestamp,
-                        "end_time": i.timestamp,
-                        "event_type": i.event_type,
-                        "agent_name": i.agent_name,
-                        "task_name": i.task_name,
-                        "outputs": i.outputs,
-                        "attributes": i.attributes,
-                        "status": i.status,
-                    }
-                )
-
-            # Sort by start_time to process in chronological order
-            all_items.sort(key=lambda x: x["start_time"])
-
-            # ── Pass 1: Discover and create AGENT spans ──
-            # Scan ALL items to find agent names (tasks/leaves reference agents
-            # before the agent_execution event arrives).
-            # Collect: agent_name → {min_start, max_end, outputs, attributes, status}
-            agent_info: Dict[str, Dict[str, Any]] = {}
-            for item in all_items:
-                agent = item["agent_name"]
-                if not agent:
-                    continue
-                if agent not in agent_info:
-                    agent_info[agent] = {
-                        "start_time": item["start_time"],
-                        "end_time": item["end_time"],
-                        "outputs": {},
-                        "attributes": {},
-                        "status": "OK",
-                    }
-                else:
-                    info = agent_info[agent]
-                    info["start_time"] = min(info["start_time"], item["start_time"])
-                    info["end_time"] = max(info["end_time"], item["end_time"])
-                # Use agent-level event data if available (richer outputs)
-                level = self._determine_hierarchy_level(item["event_type"])
-                if level == "agent":
-                    agent_info[agent]["outputs"] = item["outputs"]
-                    agent_info[agent]["attributes"] = item["attributes"]
-                    agent_info[agent]["status"] = item["status"]
-
-            # Create agent spans under root
-            for agent, info in agent_info.items():
-                span_id = self._create_mlflow_span(
-                    client,
-                    root_trace_id,
-                    root_span_id,
+        Scans ALL items to find agent names (tasks/leaves reference agents
+        before the agent_execution event arrives); an agent's span covers every
+        item that names it.
+        """
+        agent_info: Dict[str, _SpanSpec] = {}
+        for item in items:
+            agent = item.agent_name
+            if not agent:
+                continue
+            info = agent_info.get(agent)
+            if info is None:
+                info = _SpanSpec(
                     name=f"agent:{agent}",
-                    start_time=info["start_time"],
-                    end_time=info["end_time"],
-                    outputs=info["outputs"],
-                    attributes=info["attributes"],
-                    status=info["status"],
+                    start_time=item.span.start_time,
+                    end_time=item.span.end_time,
+                    outputs={},
+                    attributes={},
                     span_type="AGENT",
                 )
-                if span_id:
-                    agent_spans[agent] = span_id
+                agent_info[agent] = info
+            else:
+                info.start_time = min(info.start_time, item.span.start_time)
+                info.end_time = max(info.end_time, item.span.end_time)
+            # Use agent-level event data if available (richer outputs)
+            if self._determine_hierarchy_level(item.event_type) == "agent":
+                info.outputs = item.span.outputs
+                info.attributes = item.span.attributes
+                info.status = item.span.status
 
-            # ── Pass 2: Create TASK spans under their agents ──
-            # Also track task time ranges for leaf→task resolution
-            # task_key → (start_time, end_time)
-            task_time_ranges: Dict[Tuple[str, str], Tuple[int, int]] = {}
-            for item in all_items:
-                level = self._determine_hierarchy_level(item["event_type"])
-                if level != "task":
-                    continue
+        for agent, info in agent_info.items():
+            span_id = self._create_mlflow_span(
+                client, tree.trace_id, tree.root_span_id, info
+            )
+            if span_id:
+                tree.agent_spans[agent] = span_id
 
-                agent = item["agent_name"]
-                task = item["task_name"]
-                task_key = (agent, task)
-                if task_key not in task_spans:
-                    parent = agent_spans.get(agent, root_span_id)
-                    span_id = self._create_mlflow_span(
-                        client,
-                        root_trace_id,
-                        parent,
-                        name=item["name"],
-                        start_time=item["start_time"],
-                        end_time=item["end_time"],
-                        outputs=item["outputs"],
-                        attributes=item["attributes"],
-                        status=item["status"],
-                        span_type="CHAIN",
-                    )
-                    if span_id:
-                        task_spans[task_key] = span_id
-                        task_time_ranges[task_key] = (
-                            item["start_time"],
-                            item["end_time"],
-                        )
-
-            # ── Pass 3: Create LEAF spans (llm, tool, memory, etc.) ──
-            for item in all_items:
-                level = self._determine_hierarchy_level(item["event_type"])
-                if level in ("crew", "agent", "task"):
-                    continue
-
-                agent = item["agent_name"]
-                task = item["task_name"]
-
-                # Parent: task (by name) > task (by time) > agent > root
-                parent_id = root_span_id
-                task_key = (agent, task)
-                if task and task_key in task_spans:
-                    parent_id = task_spans[task_key]
-                elif agent:
-                    # No task_name on this event — find the task that was
-                    # active for this agent at this timestamp.
-                    # Strategy: first try strict containment, then fall back
-                    # to the most recently started task for this agent
-                    # (handles post-task events like memory writes and final
-                    # LLM calls that occur after task_completed).
-                    ts = item["start_time"]
-                    resolved_task_id = None
-                    best_fallback_id = None
-                    best_fallback_start = -1
-                    for (tk_agent, tk_task), (
-                        t_start,
-                        t_end,
-                    ) in task_time_ranges.items():
-                        if tk_agent != agent:
-                            continue
-                        if t_start <= ts <= t_end:
-                            resolved_task_id = task_spans.get((tk_agent, tk_task))
-                            break
-                        # Track most recently started task as fallback
-                        if t_start <= ts and t_start > best_fallback_start:
-                            best_fallback_start = t_start
-                            best_fallback_id = task_spans.get((tk_agent, tk_task))
-                    if resolved_task_id:
-                        parent_id = resolved_task_id
-                    elif best_fallback_id:
-                        # Post-task event — attach to most recent task
-                        parent_id = best_fallback_id
-                    elif agent in agent_spans:
-                        parent_id = agent_spans[agent]
-
-                span_type = _span_type_for(item["event_type"])
-                outputs = item["outputs"]
-                # CHAT_MODEL/LLM spans render as a chat conversation in the MLflow
-                # UI when their outputs are messages-shaped — wrap the captured
-                # content as an assistant message.
-                if span_type in ("CHAT_MODEL", "LLM"):
-                    chat_outputs = _as_chat_outputs((outputs or {}).get("content"))
-                    if chat_outputs:
-                        outputs = chat_outputs
-
-                self._create_mlflow_span(
-                    client,
-                    root_trace_id,
-                    parent_id,
-                    name=item["name"],
-                    start_time=item["start_time"],
-                    end_time=item["end_time"],
-                    outputs=outputs,
-                    attributes=item["attributes"],
-                    status=item["status"],
-                    span_type=span_type,
+    def _create_task_spans(
+        self, client: "MlflowClient", tree: _TraceTree, items: List[_TraceItem]
+    ) -> None:
+        """Pass 2: create TASK spans under their agents, recording their time ranges."""
+        for item in items:
+            if self._determine_hierarchy_level(item.event_type) != "task":
+                continue
+            agent = item.agent_name
+            task_key = (agent, item.task_name)
+            if task_key in tree.task_spans:
+                continue
+            parent = tree.agent_spans.get(agent, tree.root_span_id)
+            span_id = self._create_mlflow_span(
+                client, tree.trace_id, parent, replace(item.span, span_type="CHAIN")
+            )
+            if span_id:
+                tree.task_spans[task_key] = span_id
+                tree.task_time_ranges[task_key] = (
+                    item.span.start_time,
+                    item.span.end_time,
                 )
 
-            # End root trace. The response is the primary output so the trace
-            # reads prompt -> response; the span-count summary is kept as
-            # attributes (diagnostics), not as the output.
-            trace_summary = {
-                "paired_spans": len(paired),
-                "instant_spans": len(instants),
-                "total_otel_spans": len(all_spans),
-                "agents": list(agent_spans.keys()),
-                "tasks": len(task_spans),
-            }
-            client.end_trace(
-                trace_id=root_trace_id,
-                end_time_ns=last_time,
-                outputs=(
-                    {"response": root_response} if root_response else trace_summary
-                ),
-                attributes=trace_summary,
+    def _create_leaf_spans(
+        self, client: "MlflowClient", tree: _TraceTree, items: List[_TraceItem]
+    ) -> None:
+        """Pass 3: create LEAF spans (llm, tool, memory, etc.) under their parents."""
+        for item in items:
+            level = self._determine_hierarchy_level(item.event_type)
+            if level in ("crew", "agent", "task"):
+                continue
+
+            parent_id = _leaf_parent_id(tree, item)
+            span_type = _span_type_for(item.event_type)
+            outputs = item.span.outputs
+            # CHAT_MODEL/LLM spans render as a chat conversation in the MLflow
+            # UI when their outputs are messages-shaped — wrap the captured
+            # content as an assistant message.
+            if span_type in ("CHAT_MODEL", "LLM"):
+                chat_outputs = _as_chat_outputs((outputs or {}).get("content"))
+                if chat_outputs:
+                    outputs = chat_outputs
+
+            self._create_mlflow_span(
+                client,
+                tree.trace_id,
+                parent_id,
+                replace(item.span, outputs=outputs, span_type=span_type),
             )
 
-            # CRITICAL: flush the async trace-logging queue NOW.
-            #
-            # mlflow_setup sets enable_async_logging(False), so end_trace should
-            # upload span data synchronously; this flush is a belt-and-suspenders
-            # no-op in that case. If async logging is ever on, end_trace writes the
-            # trace *info* synchronously but uploads the span-data artifact
-            # (traces.json) on a background thread that the subprocess can kill
-            # before it finishes, leaving a trace whose info is searchable but whose
-            # spans 404 (MlflowTraceDataNotFound). terminate=False keeps the queue
-            # alive so flow runs with multiple crews still export.
-            try:
-                import mlflow
+    def _flush_async_trace_logging(self, root_trace_id: str) -> None:
+        """Flush the async trace-logging queue NOW (CRITICAL).
 
-                mlflow.flush_trace_async_logging(terminate=False)
-                logger.info(
-                    f"[OTel-MLflow][{self._job_id}] Flushed async trace logging "
-                    f"(trace_id={root_trace_id})"
-                )
-            except Exception as flush_err:
-                logger.warning(
-                    f"[OTel-MLflow][{self._job_id}] Could not flush async trace "
-                    f"logging (span data may not persist): {flush_err}"
-                )
-        except Exception as e:
-            logger.error(
-                f"[OTel-MLflow][{self._job_id}] Error building MLflow trace: {e}",
-                exc_info=True,
+        mlflow_setup sets enable_async_logging(False), so end_trace should
+        upload span data synchronously; this flush is a belt-and-suspenders
+        no-op in that case. If async logging is ever on, end_trace writes the
+        trace *info* synchronously but uploads the span-data artifact
+        (traces.json) on a background thread that the subprocess can kill
+        before it finishes, leaving a trace whose info is searchable but whose
+        spans 404 (MlflowTraceDataNotFound). terminate=False keeps the queue
+        alive so flow runs with multiple crews still export.
+        """
+        try:
+            import mlflow
+
+            mlflow.flush_trace_async_logging(terminate=False)
+            logger.info(
+                f"[OTel-MLflow][{self._job_id}] Flushed async trace logging "
+                f"(trace_id={root_trace_id})"
             )
-            try:
-                client.end_trace(
-                    trace_id=root_trace_id,
-                    end_time_ns=last_time,
-                    status="ERROR",
-                )
-            except Exception as exc:
-                logger.debug("Could not end root trace %s: %s", root_trace_id, exc)
+        except Exception as flush_err:
+            logger.warning(
+                f"[OTel-MLflow][{self._job_id}] Could not flush async trace "
+                f"logging (span data may not persist): {flush_err}"
+            )
 
     def shutdown(self) -> None:
         """Flush any remaining buffers and shutdown thread pool."""

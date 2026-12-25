@@ -373,7 +373,7 @@ def _make_task_guardrail(cfg: Dict[str, Any]):
 def _build_tasks(agents: Dict[str, Agent]) -> list:
     tasks = []
     agent_names = list(agents.keys())
-    for task_name, cfg in TASKS_CONFIG.items():
+    for cfg in TASKS_CONFIG.values():
         agent_key = cfg.get("agent", agent_names[0] if agent_names else None)
         agent = agents.get(agent_key) or (next(iter(agents.values())) if agents else None)
         kwargs: Dict[str, Any] = dict(
@@ -800,6 +800,42 @@ def _respond_and_trace(
     return text, trace_id
 
 
+def _trace_text(v: Any) -> Optional[str]:
+    """A span's inputs or outputs as text for the trace viewer (at most 4000 chars)."""
+    if v is None:
+        return None
+    try:
+        txt = v if isinstance(v, str) else json.dumps(v, default=str, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        txt = str(v)
+    return txt[:4000]
+
+
+def _span_view(s: Any) -> Dict[str, Any]:
+    """One trace span as the trace viewer shows it (``_startNs`` is resolved later)."""
+    start = getattr(s, "start_time_ns", None)
+    end = getattr(s, "end_time_ns", None)
+    status = getattr(s, "status", None)
+    status_code = getattr(status, "status_code", status)
+    span_type = getattr(s, "span_type", None)
+    if span_type is None:
+        try:
+            span_type = s.attributes.get("mlflow.spanType")
+        except Exception:  # noqa: BLE001
+            span_type = None
+    return {
+        "id": getattr(s, "span_id", None),
+        "parentId": getattr(s, "parent_id", None),
+        "name": getattr(s, "name", "span"),
+        "type": str(span_type).strip('"') if span_type else None,
+        "status": str(status_code) if status_code is not None else None,
+        "_startNs": start,
+        "durationMs": ((end - start) / 1e6) if (start and end) else None,
+        "inputs": _trace_text(getattr(s, "inputs", None)),
+        "outputs": _trace_text(getattr(s, "outputs", None)),
+    }
+
+
 def get_trace_view(trace_id: str) -> Dict[str, Any]:
     """Serialize an MLflow trace's spans for the IN-APP trace viewer.
 
@@ -815,40 +851,7 @@ def get_trace_view(trace_id: str) -> Dict[str, Any]:
     if trace is None:
         return {"error": "Trace not found.", "spans": []}
 
-    def _short(v: Any) -> Optional[str]:
-        if v is None:
-            return None
-        try:
-            txt = v if isinstance(v, str) else json.dumps(v, default=str, ensure_ascii=False)
-        except Exception:  # noqa: BLE001
-            txt = str(v)
-        return txt[:4000]
-
-    spans: list = []
-    for s in getattr(trace.data, "spans", []) or []:
-        start = getattr(s, "start_time_ns", None)
-        end = getattr(s, "end_time_ns", None)
-        status = getattr(s, "status", None)
-        status_code = getattr(status, "status_code", status)
-        span_type = getattr(s, "span_type", None)
-        if span_type is None:
-            try:
-                span_type = s.attributes.get("mlflow.spanType")
-            except Exception:  # noqa: BLE001
-                span_type = None
-        spans.append(
-            {
-                "id": getattr(s, "span_id", None),
-                "parentId": getattr(s, "parent_id", None),
-                "name": getattr(s, "name", "span"),
-                "type": str(span_type).strip('"') if span_type else None,
-                "status": str(status_code) if status_code is not None else None,
-                "_startNs": start,
-                "durationMs": ((end - start) / 1e6) if (start and end) else None,
-                "inputs": _short(getattr(s, "inputs", None)),
-                "outputs": _short(getattr(s, "outputs", None)),
-            }
-        )
+    spans: list = [_span_view(s) for s in getattr(trace.data, "spans", []) or []]
     starts = [s["_startNs"] for s in spans if s["_startNs"]]
     t0 = min(starts) if starts else 0
     for s in spans:

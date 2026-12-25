@@ -71,7 +71,7 @@ export class FlowService {
             id.substring(16, 20),
             id.substring(20)
           ].join('-');
-        } catch (err) {
+        } catch {
           console.warn(`Failed to format UUID, using original: ${id}`);
           formattedId = id;
         }
@@ -353,7 +353,7 @@ export class FlowService {
             id.substring(16, 20),
             id.substring(20)
           ].join('-');
-        } catch (err) {
+        } catch {
           console.warn(`Failed to format UUID, using original: ${id}`);
           formattedId = id;
         }
@@ -605,7 +605,7 @@ export class FlowService {
             id.substring(16, 20),
             id.substring(20)
           ].join('-');
-        } catch (err) {
+        } catch {
           console.warn(`Failed to format UUID, using original: ${id}`);
           formattedId = id;
         }

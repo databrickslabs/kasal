@@ -9,7 +9,6 @@ let dbPromise: Promise<IDBPDatabase> | null = null;
 
 const COMMON_OPTS = {
   blocked() {
-    // eslint-disable-next-line no-console
     console.warn('[sessionDb] DB open blocked by another tab. Close other Kasal tabs.');
   },
   blocking() {
@@ -46,13 +45,11 @@ export function initDb(): Promise<IDBPDatabase> {
       // be opened at this version — it fails fast with a VersionError. Reopen
       // at the DB's CURRENT version (no upgrade, no block) so the user's
       // sessions/messages are preserved; the stores we need already exist.
-      // eslint-disable-next-line no-console
       console.warn('[sessionDb] versioned open failed; reopening at current version', err);
       try {
         return await openDB(DB_NAME, undefined, COMMON_OPTS);
       } catch (err2) {
         // Last resort — DB is unusable; recreate it clean so the chat works.
-        // eslint-disable-next-line no-console
         console.warn('[sessionDb] reopen failed; resetting chat DB', err2);
         await deleteDB(DB_NAME).catch(() => {});
         return openVersioned();

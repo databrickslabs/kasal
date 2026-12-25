@@ -151,64 +151,6 @@ class TestSplitUnion:
         assert MTransformFolder._split_union("") == []
 
 
-# ── _inject_where_into_arm() ────────────────────────────────────────
-
-
-class TestInjectWhereIntoArm:
-    def test_no_existing_where(self):
-        arm = "SELECT a FROM t"
-        result = MTransformFolder._inject_where_into_arm(arm, ["x = 1"])
-        assert "WHERE x = 1" in result
-
-    def test_existing_where(self):
-        arm = "SELECT a FROM t WHERE y = 2"
-        result = MTransformFolder._inject_where_into_arm(arm, ["x = 1"])
-        assert "AND x = 1" in result
-
-    def test_before_group_by_no_where(self):
-        arm = "SELECT a FROM t GROUP BY a"
-        result = MTransformFolder._inject_where_into_arm(arm, ["x = 1"])
-        assert "WHERE x = 1" in result
-        assert "GROUP BY" in result
-
-    def test_before_group_by_with_where(self):
-        arm = "SELECT a FROM t WHERE y = 2 GROUP BY a"
-        result = MTransformFolder._inject_where_into_arm(arm, ["x = 1"])
-        assert "AND x = 1" in result
-
-    def test_redundant_neq_filter_skipped(self):
-        arm = "SELECT a FROM t WHERE region = 'US'"
-        conds = ["region <> 'EU'"]
-        result = MTransformFolder._inject_where_into_arm(arm, conds)
-        # The neq filter is redundant because region already has an = filter
-        assert result == arm
-
-    def test_empty_conditions(self):
-        arm = "SELECT a FROM t"
-        result = MTransformFolder._inject_where_into_arm(arm, [])
-        assert result == arm
-
-
-# ── _clean_where_clause() ───────────────────────────────────────────
-
-
-class TestCleanWhereClause:
-    def test_redundant_neq_removal(self):
-        sql = "SELECT a FROM t WHERE region = 'US'\n  AND region <> 'EU'"
-        result = MTransformFolder._clean_where_clause(sql)
-        assert "region <> 'EU'" not in result
-
-    def test_paren_stripping(self):
-        sql = "SELECT a FROM t WHERE x = 1\n  AND (status = 'active')"
-        result = MTransformFolder._clean_where_clause(sql)
-        assert "AND status = 'active'" in result
-
-    def test_no_eq_cols_no_change(self):
-        sql = "SELECT a FROM t WHERE x > 5"
-        result = MTransformFolder._clean_where_clause(sql)
-        assert result == sql
-
-
 # ── _parse_select_rows() ────────────────────────────────────────────
 
 
@@ -468,47 +410,6 @@ class TestApplyWhereOnly:
         sql = "SELECT a FROM t"
         result = folder._apply_where_only(sql, ["x = 1"])
         assert "WHERE x = 1" in result
-
-
-# ── _inline_transforms_into_arm() ───────────────────────────────────
-
-
-class TestInlineTransformsIntoArm:
-    def test_replace_existing_column(self, folder: MTransformFolder):
-        arm = "SELECT col1, col2 FROM t"
-        col_exprs = {"col1": "UPPER(col1)"}
-        result = folder._inline_transforms_into_arm(arm, col_exprs)
-        assert "UPPER(col1) AS col1" in result
-
-    def test_add_new_column(self, folder: MTransformFolder):
-        arm = "SELECT col1 FROM t"
-        col_exprs = {"new_col": "42"}
-        result = folder._inline_transforms_into_arm(arm, col_exprs)
-        assert "42 AS new_col" in result
-
-    def test_remove_column(self, folder: MTransformFolder):
-        arm = "SELECT col1, col2 FROM t"
-        col_exprs = {"col2": None}
-        result = folder._inline_transforms_into_arm(arm, col_exprs)
-        assert "col2" not in result
-        assert "col1" in result
-
-    def test_empty_transforms(self, folder: MTransformFolder):
-        arm = "SELECT col1 FROM t"
-        assert folder._inline_transforms_into_arm(arm, {}) == arm
-
-    def test_no_select_match(self, folder: MTransformFolder):
-        arm = "INVALID"
-        assert folder._inline_transforms_into_arm(arm, {"x": "1"}) == arm
-
-    def test_new_col_inserted_before_agg(self, folder: MTransformFolder):
-        arm = "SELECT dim_col, SUM(val) AS total FROM t"
-        col_exprs = {"new_dim": "'static'"}
-        result = folder._inline_transforms_into_arm(arm, col_exprs)
-        # new_dim should be inserted before the SUM aggregate
-        idx_new = result.find("new_dim")
-        idx_sum = result.find("SUM")
-        assert idx_new < idx_sum
 
 
 # ── _split_select_columns() ─────────────────────────────────────────

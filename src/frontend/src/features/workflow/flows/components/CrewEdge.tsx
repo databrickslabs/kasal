@@ -26,9 +26,6 @@ interface CrewEdgeData {
 
 const CrewEdge: React.FC<EdgeProps<CrewEdgeData>> = (props) => {
   const {
-    id: _id,
-    source: _source,
-    target: _target,
     sourceX,
     sourceY,
     targetX,

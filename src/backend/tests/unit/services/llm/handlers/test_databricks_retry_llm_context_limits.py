@@ -115,35 +115,35 @@ class TestPlaceholderResponseRetry:
         return handler
 
     def test_is_placeholder_response_detection(self):
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _is_placeholder_response,
+        from src.services.llm.handlers.databricks_payload import (
+            is_placeholder_response,
         )
 
-        assert _is_placeholder_response("Calling tools.") is True
-        assert _is_placeholder_response("  calling tools  ") is True
-        assert _is_placeholder_response("Calling tools") is True
-        assert _is_placeholder_response("Calling tools to fetch data…") is False
-        assert _is_placeholder_response("A real answer.") is False
-        assert _is_placeholder_response("") is False
-        assert _is_placeholder_response(None) is False
-        assert _is_placeholder_response(42) is False
+        assert is_placeholder_response("Calling tools.") is True
+        assert is_placeholder_response("  calling tools  ") is True
+        assert is_placeholder_response("Calling tools") is True
+        assert is_placeholder_response("Calling tools to fetch data…") is False
+        assert is_placeholder_response("A real answer.") is False
+        assert is_placeholder_response("") is False
+        assert is_placeholder_response(None) is False
+        assert is_placeholder_response(42) is False
 
     def test_append_placeholder_nudge_is_idempotent_and_safe(self):
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _PLACEHOLDER_NUDGE,
-            _append_placeholder_nudge,
+        from src.services.llm.handlers.databricks_payload import (
+            PLACEHOLDER_NUDGE,
+            append_placeholder_nudge,
         )
 
         messages = [{"role": "user", "content": "hi"}]
-        _append_placeholder_nudge(messages)
-        _append_placeholder_nudge(messages)
+        append_placeholder_nudge(messages)
+        append_placeholder_nudge(messages)
         assert len(messages) == 2
-        assert messages[-1] == {"role": "user", "content": _PLACEHOLDER_NUDGE}
-        _append_placeholder_nudge("not-a-list")  # no crash
+        assert messages[-1] == {"role": "user", "content": PLACEHOLDER_NUDGE}
+        append_placeholder_nudge("not-a-list")  # no crash
 
     def test_call_retries_placeholder_and_returns_the_real_answer(self):
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _PLACEHOLDER_NUDGE,
+        from src.services.llm.handlers.databricks_payload import (
+            PLACEHOLDER_NUDGE,
         )
 
         handler = self._make_handler()
@@ -162,7 +162,7 @@ class TestPlaceholderResponseRetry:
         assert mock_call.call_count == 2
         # The retry carried the corrective nudge so the model breaks the loop.
         retry_messages = mock_call.call_args_list[1].args[0]
-        assert retry_messages[-1]["content"] == _PLACEHOLDER_NUDGE
+        assert retry_messages[-1]["content"] == PLACEHOLDER_NUDGE
 
     def test_call_gives_up_after_max_retries_of_placeholder(self):
         handler = self._make_handler()

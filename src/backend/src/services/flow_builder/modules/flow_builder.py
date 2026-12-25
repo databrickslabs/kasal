@@ -432,9 +432,6 @@ class FlowBuilder:
             logger.error(f"Error building flow: {e}", exc_info=True)
             raise ValueError(f"Failed to build flow: {str(e)}")
 
-    # Removed: _collect_agent_mcp_requirements_from_flow
-    # Now using FlowConfigManager.collect_agent_mcp_requirements from flow_config.py module
-
     @staticmethod
     async def _create_dynamic_flow(
         starting_points: List[Any],

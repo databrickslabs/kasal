@@ -7,9 +7,8 @@ execution history records and related data.
 
 from typing import Annotated, Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
-from src.config.settings import settings
 from src.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from src.core.logger import LoggerManager
 from src.dependencies.providers import GroupContextDep, RequestEmailDep, SessionDep
@@ -35,40 +34,6 @@ from src.utils.user_context import GroupContext
 logger = LoggerManager.get_instance().system
 
 router = APIRouter(prefix="/executions", tags=["Execution History"])
-
-
-@router.get("/history/debug-groups")
-async def debug_execution_groups(
-    session: SessionDep,
-    user_email: RequestEmailDep,
-) -> Dict[str, Any]:
-    """
-    Debug endpoint to see all unique group_ids in execution_history table
-    and compare with user's groups.
-    """
-    if not settings.DEBUG_MODE:
-        raise HTTPException(status_code=404)
-
-    # Get all unique group_ids from execution_history table via service
-    history_service = ExecutionHistoryService(session)
-    all_group_ids = await history_service.get_execution_groups_with_counts()
-
-    user_groups = []
-    user_service = UserService(session)
-    user = await user_service.get_or_create_user_by_email(user_email)
-    if user:
-        group_service = GroupService(session)
-        groups = await group_service.get_user_groups(user.id)
-        user_groups = [{"id": g.id, "name": g.name} for g in groups]
-
-    return {
-        "user_email": user_email,
-        "user_groups": user_groups,
-        "all_execution_groups": [
-            {"group_id": gid, "execution_count": count} for gid, count in all_group_ids
-        ],
-        "total_unique_groups": len(all_group_ids),
-    }
 
 
 @router.get("/history/all-groups", response_model=ExecutionHistoryList)

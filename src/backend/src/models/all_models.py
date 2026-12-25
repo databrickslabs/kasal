@@ -78,9 +78,6 @@ from src.models.user import User
 from src.models.workflow_recipe import WorkflowRecipe
 from src.models.workflow_recipe_trial import WorkflowRecipeTrial
 
-# Add additional models here as your application grows
-# from src.models.order import Order
-
 # This ensures all models are registered with SQLAlchemy metadata
 __all__ = [
     "DecisionConfig",

@@ -1,7 +1,6 @@
 {
-  "src/api/database_management_router.py::DATABRICKS_APP_NAME": 4,
-  "src/api/database_management_router.py::DATABRICKS_CLIENT_ID": 3,
-  "src/api/database_management_router.py::DATABRICKS_CLIENT_SECRET": 2,
+  "src/api/database_management_router.py::DATABRICKS_APP_NAME": 1,
+  "src/api/database_management_router.py::DATABRICKS_CLIENT_ID": 1,
   "src/core/llm/usage_telemetry.py::DATABRICKS_HOST": 1,
   "src/core/logger.py::<dynamic>": 1,
   "src/core/logger.py::KASAL_DEBUG_ALL": 2,

@@ -121,12 +121,6 @@ describe('chatHelpers', () => {
 
   describe('handleNodesGenerated', () => {
     it('replaces all nodes/edges for crew generation', () => {
-      const existingNodes: Node[] = [
-        { id: 'old-agent', type: 'agentNode', position: { x: 0, y: 0 }, data: {} },
-      ];
-      const existingEdges: Edge[] = [
-        { id: 'old-edge', source: 'a', target: 'b' },
-      ];
 
       const newNodes: Node[] = [
         { id: 'agent-1', type: 'agentNode', position: { x: 0, y: 0 }, data: {} },

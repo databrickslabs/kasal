@@ -1,7 +1,7 @@
 """
 Power BI: semantic models, DAX, and measure conversion.
 
-- ``service`` / ``context_config`` / ``semantic_model_cache`` — workspace and
+- ``service`` / ``context_config`` — workspace and
   report metadata, plus the per-workspace context the tools read
 - ``pipeline_config`` — API extraction and reusable pipeline-config derivation
 - ``conversions`` / ``kpi_conversion`` — conversion jobs, history and saved

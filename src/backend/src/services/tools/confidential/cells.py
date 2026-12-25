@@ -64,11 +64,6 @@ def classify_value(value: object) -> CellKind:
     return classify_text(str(value))
 
 
-def is_fractional_text(text: str) -> bool:
-    """True when a string carries a fractional number anywhere in it."""
-    return classify_text(text) == "fractional"
-
-
 def may_show_kind(kind: CellKind) -> bool:
     """True for kinds the mode may print: categorical text, dates, booleans, integers."""
     return kind in ("null", "bool", "int", "date", "text")

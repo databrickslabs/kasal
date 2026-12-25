@@ -91,7 +91,7 @@ class TestAFallbackKeepsTheCallContract:
                 new=MagicMock(return_value=built),
             ),
             patch(
-                "src.services.llm.handlers.databricks_retry_llm._run_coro_sync",
+                "src.services.llm.handlers.databricks_fallback._run_coro_sync",
                 side_effect=lambda value: value,
             ),
         ):
@@ -124,7 +124,7 @@ class TestAFallbackKeepsTheCallContract:
                 new=MagicMock(return_value=built),
             ),
             patch(
-                "src.services.llm.handlers.databricks_retry_llm._run_coro_sync",
+                "src.services.llm.handlers.databricks_fallback._run_coro_sync",
                 side_effect=lambda value: value,
             ),
         ):

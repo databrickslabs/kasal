@@ -9,7 +9,6 @@ import pytest
 
 from src.api.execution_history_router import (
     check_execution_exists,
-    debug_execution_groups,
     delete_all_executions,
     delete_execution,
     delete_execution_by_job_id,
@@ -52,96 +51,6 @@ def _user_and_group_services(user, groups):
     mock_group_svc = AsyncMock()
     mock_group_svc.get_user_groups = AsyncMock(return_value=groups)
     return mock_user_svc, mock_group_svc
-
-
-class TestDebugExecutionGroups:
-    @pytest.mark.asyncio
-    async def test_returns_404_when_debug_mode_off(self):
-        """debug_execution_groups raises 404 when DEBUG_MODE is False."""
-        session = MagicMock()
-        with patch("src.api.execution_history_router.settings") as mock_settings:
-            mock_settings.DEBUG_MODE = False
-            from fastapi import HTTPException
-
-            with pytest.raises(HTTPException) as exc_info:
-                await debug_execution_groups(
-                    session=session, user_email="user@test.com"
-                )
-            assert exc_info.value.status_code == 404
-
-    @pytest.mark.asyncio
-    async def test_returns_groups_info_when_user_not_found(self):
-        """With DEBUG_MODE on, execution groups are listed even if the user is unknown."""
-        session = MagicMock()
-        mock_svc = AsyncMock()
-        mock_svc.get_execution_groups_with_counts = AsyncMock(return_value=[("g1", 5)])
-        mock_user_svc, mock_group_svc = _user_and_group_services(None, [])
-
-        with (
-            patch("src.api.execution_history_router.settings") as mock_settings,
-            patch(
-                "src.api.execution_history_router.ExecutionHistoryService",
-                return_value=mock_svc,
-            ),
-            patch(
-                "src.api.execution_history_router.UserService",
-                return_value=mock_user_svc,
-            ),
-            patch(
-                "src.api.execution_history_router.GroupService",
-                return_value=mock_group_svc,
-            ),
-        ):
-            mock_settings.DEBUG_MODE = True
-            result = await debug_execution_groups(
-                session=session, user_email="ghost@test.com"
-            )
-        assert result["total_unique_groups"] == 1
-        assert result["user_email"] == "ghost@test.com"
-        assert result["user_groups"] == []
-        assert result["all_execution_groups"] == [
-            {"group_id": "g1", "execution_count": 5}
-        ]
-        mock_group_svc.get_user_groups.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_returns_user_groups_for_resolved_email(self):
-        """debug_execution_groups fetches the resolved caller's groups."""
-        session = MagicMock()
-        mock_svc = AsyncMock()
-        mock_svc.get_execution_groups_with_counts = AsyncMock(return_value=[("g1", 3)])
-
-        mock_user = SimpleNamespace(id="u1", personal_group_id="user_allocated")
-        mock_group = SimpleNamespace(id="g1", name="Group 1")
-        mock_user_svc, mock_group_svc = _user_and_group_services(
-            mock_user, [mock_group]
-        )
-
-        with (
-            patch("src.api.execution_history_router.settings") as mock_settings,
-            patch(
-                "src.api.execution_history_router.ExecutionHistoryService",
-                return_value=mock_svc,
-            ),
-            patch(
-                "src.api.execution_history_router.UserService",
-                return_value=mock_user_svc,
-            ),
-            patch(
-                "src.api.execution_history_router.GroupService",
-                return_value=mock_group_svc,
-            ),
-        ):
-            mock_settings.DEBUG_MODE = True
-            result = await debug_execution_groups(
-                session=session, user_email="user@test.com"
-            )
-        assert result["user_email"] == "user@test.com"
-        assert result["user_groups"] == [{"id": "g1", "name": "Group 1"}]
-        mock_user_svc.get_or_create_user_by_email.assert_awaited_once_with(
-            "user@test.com"
-        )
-        mock_group_svc.get_user_groups.assert_awaited_once_with("u1")
 
 
 class TestGetAllGroupsExecutionHistory:

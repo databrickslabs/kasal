@@ -967,21 +967,6 @@ class ExecutionHistoryService:
             return None
         return {"approval_id": pending[0].id, "gate_node_id": pending[0].gate_node_id}
 
-    async def get_execution_groups_with_counts(
-        self,
-    ) -> list[tuple[Optional[str], int]]:
-        """
-        Get all unique group_ids from execution_history with their execution counts.
-
-        Returns:
-            List of (group_id, execution_count) tuples
-        """
-        try:
-            return await self.history_repo.count_by_group()
-        except Exception as e:
-            logger.error(f"Error getting execution groups with counts: {str(e)}")
-            raise
-
 
 from src.dependencies.providers import (  # noqa: E402 - import follows module initialization
     SessionDep,

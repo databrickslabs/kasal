@@ -12,18 +12,6 @@ export enum ExportFormat {
   DATABRICKS_APP = 'databricks_app'
 }
 
-export enum DeploymentTarget {
-  DATABRICKS_MODEL_SERVING = 'databricks_model_serving'
-}
-
-export enum DeploymentStatus {
-  PENDING = 'pending',
-  READY = 'ready',
-  UPDATING = 'updating',
-  UPDATE_FAILED = 'update_failed',
-  NOT_READY = 'not_ready'
-}
-
 export interface ExportOptions {
   include_custom_tools?: boolean;
   include_comments?: boolean;

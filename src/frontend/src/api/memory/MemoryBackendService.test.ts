@@ -1,7 +1,7 @@
 import { vi, Mock, beforeEach, afterEach, describe, it, expect } from 'vitest';
-import { MemoryBackendService, TestConnectionResult, AvailableIndexesResponse } from './MemoryBackendService';
+import { MemoryBackendService } from './MemoryBackendService';
 import { apiClient } from '../../shared/api/client';
-import { MemoryBackendConfig, DatabricksMemoryConfig, MemoryBackendType } from '../../types/config/memoryBackend';
+import { MemoryBackendConfig, MemoryBackendType } from '../../types/config/memoryBackend';
 import { AxiosError } from 'axios';
 
 vi.mock('../../shared/api/client', () => ({

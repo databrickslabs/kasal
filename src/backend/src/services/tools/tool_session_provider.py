@@ -19,7 +19,7 @@ why the import below is correct rather than a layering violation: a tool runs in
 subprocess with no request-scoped session, so something has to acquire one, and
 concentrating that here is what let a single change route every tool at once.
 
-Prefer the typed context managers — `cache_service()`, `conversion_repo()`,
+Prefer the typed context managers — `conversion_repo()`,
 `powerbi_extraction_repo()`, `knowledge_service()` — which yield a repository or
 service and never expose the session. `session()` is the escape hatch for a read
 with no repository wrapper yet; hand what it yields to a repository rather than
@@ -37,9 +37,6 @@ if TYPE_CHECKING:
     from src.services.knowledge.databricks_service import DatabricksKnowledgeService
     from src.services.powerbi.conversions import ConverterService
     from src.services.powerbi.extractions import PowerBIExtractionService
-    from src.services.powerbi.semantic_model_cache import (
-        PowerBISemanticModelCacheService,
-    )
 
 logger = logging.getLogger(__name__)
 
@@ -81,30 +78,6 @@ class ToolSessionProvider:
         async with routed_scoped_session() as session:
             try:
                 yield session
-            except Exception:
-                await session.rollback()
-                raise
-
-    @staticmethod
-    @asynccontextmanager
-    async def cache_service() -> (
-        AsyncGenerator["PowerBISemanticModelCacheService", None]
-    ):
-        """Yield a PowerBISemanticModelCacheService with scoped session.
-
-        Usage::
-
-            async with ToolSessionProvider.cache_service() as svc:
-                cached = await svc.get_cached_metadata(group_id=gid, ...)
-        """
-        from src.db.session import routed_scoped_session
-        from src.services.powerbi.semantic_model_cache import (
-            PowerBISemanticModelCacheService,
-        )
-
-        async with routed_scoped_session() as session:
-            try:
-                yield PowerBISemanticModelCacheService(session)
             except Exception:
                 await session.rollback()
                 raise

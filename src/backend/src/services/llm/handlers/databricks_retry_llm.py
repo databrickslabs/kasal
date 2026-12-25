@@ -1,21 +1,20 @@
+"""DatabricksRetryLLM: the engine LLM for Databricks chat endpoints.
+
+Adds what those endpoints need on the path requests actually take: retry with
+backoff (longer for rate limits), a retry on an empty or placeholder answer,
+token refresh on an auth error, and model fallback (``databricks_fallback``).
+Requests are shaped first by ``databricks_payload``; errors are classified by
+``databricks_errors``. Retry waits are traced as ``kasal.llm.retry`` spans.
 """
-Databricks GPT-OSS Handler
 
-This module provides specialized handling for Databricks GPT-OSS models which have
-unique response formats that differ from standard OpenAI-compatible models.
-
-GPT-OSS models return content as a list with reasoning blocks and text blocks,
-rather than a simple string, which requires special handling for CrewAI integration.
-"""
-
+import logging
 import time as _time_mod
+from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
     Any,
-    Awaitable,
     Callable,
     ClassVar,
-    Coroutine,
     Dict,
     List,
     Optional,
@@ -26,10 +25,29 @@ from typing import (
 import litellm
 
 from src.core.llm.transport import LLM, LLMContextLengthExceededError, OpenAICompletion
-from src.core.llm.transport.budget import TOOL_CALL_PLACEHOLDER
 
 # Use centralized logger
 from src.core.logger import get_logger
+from src.services.llm.handlers.databricks_errors import (
+    context_length_hint,
+    is_auth_error,
+    is_rate_limit_error,
+    is_retryable_error,
+)
+from src.services.llm.handlers.databricks_fallback import (
+    NO_FALLBACK,
+    FallbackBuilder,
+    ModelFallbackMixin,
+)
+from src.services.llm.handlers.databricks_payload import (
+    append_placeholder_nudge,
+    is_gemini_model,
+    is_placeholder_response,
+    merge_system_messages_for_gemini,
+    sanitize_messages_for_databricks,
+    sanitize_tools_for_gemini,
+    strip_tool_strict,
+)
 from src.services.llm.handlers.databricks_token_renewal import (
     adopt_token,
     refresh_llm_token,
@@ -42,18 +60,12 @@ logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from openai import OpenAI
+    from opentelemetry.trace import Tracer
 
     from src.services.llm.handlers.model_fallback import ModelCandidate
 
-_T = TypeVar("_T")
 
-#: ``(model_name, group_id) -> configured LLM``; see ``DatabricksRetryLLM.__init__``.
-FallbackBuilder = Callable[
-    [str, Optional[str]], Coroutine[object, object, OpenAICompletion]
-]
-
-
-def _get_retry_tracer() -> Any:
+def _get_retry_tracer() -> Optional["Tracer"]:
     """Lazily obtain an OTel tracer for LLM retry instrumentation.
 
     Returns ``None`` when OpenTelemetry is not installed or no global
@@ -83,87 +95,68 @@ def _get_retry_tracer() -> Any:
 # handling rather than litellm's.
 
 
-# Placeholder injected into tool-call-only assistant HISTORY messages — the
-# Databricks API rejects assistant messages whose content is empty when they
-# carry tool_calls (see _sanitize_messages_for_databricks). After many tool
-# turns the model — Haiku especially — can MIMIC the pattern and emit this
-# placeholder as its actual final text answer (observed: crews answering
-# literally "Calling tools."). Any response that is just this placeholder is
-# therefore treated as EMPTY and retried with a corrective nudge. The literal
-# lives in the transport (``TOOL_CALL_PLACEHOLDER``), which also needs it: a
-# degraded partial answer must never be this placeholder.
-
-_PLACEHOLDER_NUDGE = (
-    'Your previous reply was just "Calling tools." — that is a placeholder, '
-    "not an answer. Using the tool results already gathered above, write your "
-    "complete final answer now. Do not repeat that phrase."
-)
+# What a call() attempt tells the retry loop besides an answer: try the same
+# model again, or re-raise the error being handled.
+_RETRY = object()
+_GIVE_UP = object()
 
 
-def _is_placeholder_response(response: Any) -> bool:
-    """True when the model's text answer is only the tool-call placeholder."""
-    if not isinstance(response, str):
-        return False
-    return response.strip().rstrip(".").strip().lower() == "calling tools"
+#: A chat request's messages, as ``LLM.call`` takes them.
+_Messages = Union[str, List[Dict[str, Any]]]
+
+_P = TypeVar("_P")
 
 
-def _append_placeholder_nudge(messages: Any) -> None:
-    """Append the corrective nudge (once) so the retry breaks the mimicry."""
-    if not isinstance(messages, list):
-        return
-    last = messages[-1] if messages else None
-    if isinstance(last, dict) and last.get("content") == _PLACEHOLDER_NUDGE:
-        return
-    messages.append({"role": "user", "content": _PLACEHOLDER_NUDGE})
+@dataclass(frozen=True)
+class _Request:
+    """One call's request: the shaped messages and what ``call`` forwards with them."""
+
+    messages: _Messages
+    kwargs: Dict[str, Any]
+
+    def ask(self, llm: OpenAICompletion) -> object:
+        """Put this request to ``llm`` (a fallback model)."""
+        return llm.call(self.messages, **self.kwargs)
+
+    async def aask(self, llm: OpenAICompletion) -> object:
+        """Put this request to ``llm`` (a fallback model), asynchronously."""
+        return await llm.acall(self.messages, **self.kwargs)
 
 
-# Sentinel distinguishing "no fallback was taken" from a real (possibly falsy)
-# fallback result, used by DatabricksRetryLLM's model-fallback helpers.
-_NO_FALLBACK = object()
+@dataclass
+class _RetryState:
+    """Where one call() retry sequence stands."""
+
+    attempt: int = 0
+    total_backoff: float = 0.0
+    is_rate_limit: bool = False
+    last_error: Optional[Exception] = None
+
+    def waited(self, backoff: float) -> None:
+        """Count a backoff that was slept and move to the next attempt."""
+        self.total_backoff += backoff
+        self.attempt += 1
 
 
-async def _with_lakebase_release(coro: Awaitable[_T]) -> _T:
-    """Await ``coro``, then return any thread-local Lakebase connection to its
-    pool BEFORE the surrounding ``asyncio.run`` tears down this throwaway loop.
+@dataclass(frozen=True)
+class RetryWait:
+    """One backoff wait, as the ``kasal.llm.retry`` span records it.
 
-    Credential reads here (``get_auth_context``) and any routed/isolated session
-    bind a thread-local asyncpg engine to ``asyncio.run``'s loop. Closing that
-    loop WITHOUT disposing the engine orphans the pooled connection on a dead
-    loop — its graceful close then raises ``RuntimeError: Event loop is closed``
-    and SQLAlchemy GC-terminates it as a "non-checked-in connection" (observed
-    every LLM setup on the deployed Lakebase app). Disposing inside the coro, on
-    that same loop, returns it cleanly. No-op when nothing touched Lakebase."""
-    try:
-        return await coro
-    finally:
-        try:
-            from src.db.lakebase_session import dispose_thread_local_lakebase_factory
-
-            await dispose_thread_local_lakebase_factory()
-        except Exception as dispose_err:  # noqa: BLE001
-            logger.debug("Lakebase dispose failed: %s", dispose_err)
-
-
-#: Upper bound on one LLM call made from sync code. Generous: a long completion
-#: can take minutes. The point is that a stalled call returns instead of blocking.
-_LLM_CALL_TIMEOUT_SECONDS = 1800.0
-
-
-def _run_coro_sync(coro: Coroutine[Any, Any, _T]) -> _T:
-    """Run an async coroutine to completion from a synchronous context.
-
-    Runs on the bounded async bridge: a fresh loop on a daemon thread with the
-    caller's ContextVars, and a timeout that returns instead of waiting for the
-    worker. The previous asyncio.run / ``with ThreadPoolExecutor`` join could block
-    forever. The coroutine still disposes a thread-local Lakebase connection before
-    its loop closes (see _with_lakebase_release). The bridge disposes it too.
+    ``attempt`` is 0-indexed; ``error_type`` is "rate_limit", "empty_response",
+    "retryable_error" or "model_fallback:<reason>"; ``method`` is the method
+    that waits ("call", "acall").
     """
-    from src.services.tools.async_bridge import run_async_with_context
 
-    return run_async_with_context(coro, timeout=_LLM_CALL_TIMEOUT_SECONDS)
+    attempt: int
+    max_retries: int
+    backoff: float
+    error_type: str
+    error_message: str
+    is_rate_limit: bool
+    method: str
 
 
-class DatabricksRetryLLM(LLM):
+class DatabricksRetryLLM(ModelFallbackMixin, LLM):
     """
     Custom LLM wrapper for Databricks models that adds retry logic for empty responses.
 
@@ -239,7 +232,7 @@ class DatabricksRetryLLM(LLM):
         # works; executing the same plan must also stay on the selected model.
         # Both Kasal and CrewAI use this transport. Usage returned by the
         # endpoint is still collected without requesting stream_options.
-        if _is_gemini_model(str(kwargs.get("model", ""))):
+        if is_gemini_model(str(kwargs.get("model", ""))):
             kwargs["stream_usage"] = False
 
         # A global `litellm.request_timeout = REQUEST_TIMEOUT` used to be set here,
@@ -283,56 +276,11 @@ class DatabricksRetryLLM(LLM):
         self._fallback_builder = fallback_builder
 
         logger.info(
-            f"Initialized DatabricksRetryLLM wrapper for model: {self._original_model_name} (timeout: {timeout_val}s, litellm.request_timeout: {litellm.request_timeout}s)"
-        )
-
-    def _current_model_key(self) -> str:
-        """The bare model key (no provider prefix) for the model in use."""
-        return str(getattr(self, "model", "") or self._original_model_name).split("/")[
-            -1
-        ]
-
-    # ---- model fallback -------------------------------------------------
-
-    def _ensure_fallback_candidates(self) -> List["ModelCandidate"]:
-        """Lazily load the enabled-model candidate list (once)."""
-        if self._fallback_candidates is None:
-            try:
-                from src.services.llm.fallback_candidates import (
-                    load_fallback_candidates,
-                )
-
-                self._fallback_candidates = _run_coro_sync(
-                    load_fallback_candidates(self._current_model_key(), self._group_id)
-                )
-            except Exception as e:
-                self._get_crew_logger().warning(
-                    f"[DatabricksRetryLLM] could not load fallback candidates: {e}"
-                )
-                self._fallback_candidates = []
-        return self._fallback_candidates
-
-    def _select_fallback(
-        self, candidates: List["ModelCandidate"], reason: str
-    ) -> Optional["ModelCandidate"]:
-        """Choose the next model for ``reason`` given what's already been tried."""
-        from src.services.llm.handlers.model_fallback import select_fallback
-
-        current_window = 0
-        try:
-            from src.core.llm.transport import LLM_CONTEXT_WINDOW_SIZES
-
-            current_window = (
-                LLM_CONTEXT_WINDOW_SIZES.get(getattr(self, "model", ""), 0) or 0
-            )
-        except Exception as window_err:
-            logger.debug("Context window lookup failed: %s", window_err)
-        return select_fallback(
-            candidates,
-            current_window,
-            reason,
-            self._tried_models,
-            current_model=self._current_model_key(),
+            "Initialized DatabricksRetryLLM wrapper for model: %s (timeout: %ss, "
+            "litellm.request_timeout: %ss)",
+            self._original_model_name,
+            timeout_val,
+            litellm.request_timeout,
         )
 
     def _emit_fallback_span(
@@ -341,74 +289,18 @@ class DatabricksRetryLLM(LLM):
         """Surface the model switch in the trace (mirrors _emit_retry_span)."""
         try:
             self._emit_retry_span(
-                attempt=len(self._tried_models),
-                max_retries=len(self._tried_models),
-                backoff=0.0,
-                error_type=f"model_fallback:{reason}",
-                error_message=f"Falling back to model '{candidate.name}' ({reason})",
-                is_rate_limit=(reason == "rate_limit"),
-                method=method,
+                RetryWait(
+                    attempt=len(self._tried_models),
+                    max_retries=len(self._tried_models),
+                    backoff=0.0,
+                    error_type=f"model_fallback:{reason}",
+                    error_message=f"Falling back to model '{candidate.name}' ({reason})",
+                    is_rate_limit=(reason == "rate_limit"),
+                    method=method,
+                )
             )
         except Exception as fallback_trace_err:
             logger.debug("Fallback retry trace not recorded: %s", fallback_trace_err)
-
-    def _build_fallback_llm(
-        self, candidate: "ModelCandidate"
-    ) -> Optional[OpenAICompletion]:
-        """Build (and cache) a fully-configured LLM for ``candidate`` via the
-        normal config path, so it reuses the correct per-model params/auth.
-        Returns None if it can't be built (e.g. no group_id)."""
-        if candidate.name in self._fallback_llm_cache:
-            return self._fallback_llm_cache[candidate.name]
-        if not self._group_id:
-            self._get_crew_logger().warning(
-                "[DatabricksRetryLLM] cannot build fallback LLM without group_id"
-            )
-            return None
-        if self._fallback_builder is None:
-            return None
-        try:
-            llm = _run_coro_sync(self._fallback_builder(candidate.name, self._group_id))
-            self._disable_nested_fallback(llm)
-            llm.delegate_tool_calls = self.delegate_tool_calls  # CrewAI's contract
-            self._fallback_llm_cache[candidate.name] = llm
-            return llm
-        except Exception as e:
-            self._get_crew_logger().error(
-                f"[DatabricksRetryLLM] failed to build fallback LLM '{candidate.name}': {e}"
-            )
-            return None
-
-    async def _abuild_fallback_llm(
-        self, candidate: "ModelCandidate"
-    ) -> Optional[OpenAICompletion]:
-        """Async variant of _build_fallback_llm (no event-loop juggling)."""
-        if candidate.name in self._fallback_llm_cache:
-            return self._fallback_llm_cache[candidate.name]
-        if not self._group_id:
-            return None
-        if self._fallback_builder is None:
-            return None
-        try:
-            llm = await self._fallback_builder(candidate.name, self._group_id)
-            self._disable_nested_fallback(llm)
-            llm.delegate_tool_calls = self.delegate_tool_calls  # CrewAI's contract
-            self._fallback_llm_cache[candidate.name] = llm
-            return llm
-        except Exception as e:
-            self._get_crew_logger().error(
-                f"[DatabricksRetryLLM] failed to build fallback LLM '{candidate.name}': {e}"
-            )
-            return None
-
-    @staticmethod
-    def _disable_nested_fallback(llm: Any) -> None:
-        """Stop a fallback LLM from spawning its own fallbacks — the original
-        wrapper owns the chain and tracks what's been tried."""
-        try:
-            llm._fallback_candidates = []
-        except Exception as clear_err:
-            logger.debug("Could not clear nested fallback candidates: %s", clear_err)
 
     # supports_function_calling() used to be overridden here to return True,
     # because litellm's registry reported None for Databricks-hosted models and
@@ -430,7 +322,7 @@ class DatabricksRetryLLM(LLM):
             return False
         return super().supports_stop_words()
 
-    def _get_crew_logger(self) -> Any:
+    def _get_crew_logger(self) -> logging.Logger:
         """Get the crew logger for subprocess-compatible logging."""
         try:
             from src.core.logger import LoggerManager
@@ -440,118 +332,20 @@ class DatabricksRetryLLM(LLM):
             return logger  # Fallback to module logger
 
     def _is_rate_limit_error(self, error_str: str) -> bool:
-        """Check if an error string indicates a rate limit error.
-
-        Args:
-            error_str: Lowercase error string to check
-
-        Returns:
-            True if this is a rate limit error
-        """
-        return any(
-            term in error_str
-            for term in [
-                "rate limit",
-                "ratelimit",
-                "too many requests",
-                "429",
-                "request_limit_exceeded",
-                "rate_limit_exceeded",
-            ]
-        )
+        """True when the lowercased error text reports a rate limit."""
+        return is_rate_limit_error(error_str)
 
     def _is_retryable_error(self, error_str: str) -> bool:
-        """Check if an error is retryable (including rate limits).
-
-        Args:
-            error_str: Lowercase error string to check
-
-        Returns:
-            True if this error should be retried
-        """
-        return any(
-            term in error_str
-            for term in [
-                "timeout",
-                "connection",
-                "rate limit",
-                "ratelimit",
-                "too many requests",
-                "service unavailable",
-                # litellm.ServiceUnavailableError lowercases WITHOUT a space, and
-                # Databricks capacity shedding reports error_code
-                # TEMPORARILY_UNAVAILABLE with no numeric status in the message
-                # (seen on brand-new FMAPI models like claude-fable-5).
-                "serviceunavailable",
-                "temporarily_unavailable",
-                "capacity constraints",
-                "503",
-                "429",
-                "502",
-                "504",
-                "gateway",
-                "request_limit_exceeded",
-                # Databricks model serving 5xx: litellm maps an upstream 502/500
-                # into an InternalServerError whose string is
-                # 'databricksException - {"error_code":"INTERNAL_ERROR", ...}' and
-                # contains none of the numeric codes above. These are transient
-                # (endpoint overload / cold start / upstream hiccup) and safe to
-                # retry — a completion is idempotent.
-                "internalservererror",
-                "internal_error",
-                "invalid response from an upstream server",
-                "bad gateway",
-            ]
-        )
+        """True when the lowercased error text is worth retrying (rate limits included)."""
+        return is_retryable_error(error_str)
 
     def _context_length_hint(self, error_str: str) -> Optional[str]:
-        """Actionable message when the prompt exceeds the model's context window
-        (commonly a tool such as ScrapeWebsiteTool returning a whole web page).
-        Returns None when the error is not a context-length error. Retrying the
-        same oversized prompt can't help, so we surface guidance instead.
-
-        The returned text deliberately starts with "context length exceeded" —
-        recovery (summarize-and-continue under respect_context_window) is
-        triggered by PHRASE-matching str(exception) against CONTEXT_LIMIT_ERRORS,
-        not by exception type alone.
-
-        Matching is delegated to src/core/llm/context_limits, which extends the
-        engine's shared phrase list. This method used to keep a private tuple of
-        markers, so a phrase learned here never reached the engine's own recovery
-        path (and vice versa)."""
-        from src.core.llm.context_limits import is_context_limit_error
-
-        if is_context_limit_error(error_str):
-            return (
-                "Context length exceeded: the crew's input exceeded the model's "
-                "context window. This usually means a tool returned too much "
-                "content (e.g. ScrapeWebsiteTool scraped an entire web page). "
-                "Reduce tool output — scrape fewer / smaller pages, or split the "
-                "work into more focused tasks — then retry."
-            )
-        return None
+        """Guidance when the prompt no longer fits the model; see ``context_length_hint``."""
+        return context_length_hint(error_str)
 
     def _is_auth_error(self, error_str: str) -> bool:
-        """Check if an error indicates an expired or invalid token.
-
-        Args:
-            error_str: Lowercase error string to check
-
-        Returns:
-            True if this is an authentication/token error
-        """
-        return any(
-            term in error_str
-            for term in [
-                "invalid token",
-                "invalid access token",
-                "token expired",
-                "token is expired",
-                "authenticationerror",
-                "401",
-                "unauthorized",
-            ]
-        )
+        """True when the lowercased error text reports an expired or invalid token."""
+        return is_auth_error(error_str)
 
     def _try_refresh_token(self) -> bool:
         """Attempt to refresh the api_key after an auth error (see databricks_token_renewal)."""
@@ -604,35 +398,17 @@ class DatabricksRetryLLM(LLM):
         """
         return self.RATE_LIMIT_MAX_RETRIES if is_rate_limit else self.MAX_RETRIES
 
-    def _emit_retry_span(
-        self,
-        attempt: int,
-        max_retries: int,
-        backoff: float,
-        error_type: str,
-        error_message: str,
-        is_rate_limit: bool,
-        method: str,
-    ) -> None:
+    def _emit_retry_span(self, wait: RetryWait) -> None:
         """Emit an OTel span covering the retry backoff wait.
 
-        The span duration matches the ``time.sleep(backoff)`` so the trace
-        timeline visually shows each wait period.  Attributes carry enough
-        detail to diagnose retry storms from the trace UI alone.
-
-        Args:
-            attempt: Current 0-indexed attempt number.
-            max_retries: Maximum retries configured for this error category.
-            backoff: Backoff duration in seconds about to be slept.
-            error_type: "rate_limit", "empty_response", or "retryable_error".
-            error_message: Truncated error description.
-            is_rate_limit: Whether this was classified as a rate-limit error.
-            method: Originating method ("call" or "_handle_non_streaming_response").
+        The span duration matches the ``time.sleep(wait.backoff)`` so the trace
+        timeline visually shows each wait period. Attributes carry enough detail
+        to diagnose retry storms from the trace UI alone.
         """
         tracer = _get_retry_tracer()
         if tracer is None:
             # OTel not available – just sleep without tracing
-            _time_mod.sleep(backoff)
+            _time_mod.sleep(wait.backoff)
             return
 
         try:
@@ -640,23 +416,25 @@ class DatabricksRetryLLM(LLM):
 
             with tracer.start_as_current_span("kasal.llm.retry") as span:
                 span.set_attribute("kasal.event_type", "llm_retry")
-                span.set_attribute("kasal.retry.attempt", attempt + 1)
-                span.set_attribute("kasal.retry.max_retries", max_retries)
-                span.set_attribute("kasal.retry.backoff_seconds", backoff)
-                span.set_attribute("kasal.retry.error_type", error_type)
-                span.set_attribute("kasal.retry.is_rate_limit", is_rate_limit)
-                span.set_attribute("kasal.retry.method", method)
+                span.set_attribute("kasal.retry.attempt", wait.attempt + 1)
+                span.set_attribute("kasal.retry.max_retries", wait.max_retries)
+                span.set_attribute("kasal.retry.backoff_seconds", wait.backoff)
+                span.set_attribute("kasal.retry.error_type", wait.error_type)
+                span.set_attribute("kasal.retry.is_rate_limit", wait.is_rate_limit)
+                span.set_attribute("kasal.retry.method", wait.method)
                 span.set_attribute("kasal.retry.model", self._original_model_name)
-                if error_message:
-                    span.set_attribute("kasal.retry.error_message", error_message[:500])
-                span.set_status(StatusCode.OK, f"Retry backoff {backoff}s")
+                if wait.error_message:
+                    span.set_attribute(
+                        "kasal.retry.error_message", wait.error_message[:500]
+                    )
+                span.set_status(StatusCode.OK, f"Retry backoff {wait.backoff}s")
 
                 # The sleep happens *inside* the span so the span duration
                 # matches the actual wait – making it visible in the timeline.
-                _time_mod.sleep(backoff)
+                _time_mod.sleep(wait.backoff)
         except Exception:
             # Never let tracing failures interrupt the retry logic
-            _time_mod.sleep(backoff)
+            _time_mod.sleep(wait.backoff)
 
     def _record_retry_summary(
         self, total_attempts: int, total_backoff: float, method: str
@@ -685,68 +463,13 @@ class DatabricksRetryLLM(LLM):
             logger.debug("Retry summary trace not recorded: %s", summary_err)
 
     @staticmethod
-    def _sanitize_messages_for_databricks(messages: Any) -> Any:
-        """Fix messages that would be rejected by Databricks API.
+    def _sanitize_messages_for_databricks(messages: _P) -> _P:
+        """Fix messages the Databricks API would reject; see ``databricks_payload``."""
+        return sanitize_messages_for_databricks(messages)
 
-        Databricks (Claude-based endpoints) rejects:
-        1. Assistant messages where ``content`` is None/empty when the message also carries ``tool_calls``
-        2. Conversations that end with an assistant message (Claude requires ending with user message)
-
-        CrewAI's retry logic can produce such messages when a tool-call-only
-        response fails validation and is re-sent as conversation history.
-
-        This method modifies the list **in-place** so that callers holding a
-        reference to the original list (e.g. after a shallow dict copy) still
-        see the fixes.  Returns the same list for convenience.
-        """
-        if not messages or not isinstance(messages, list):
-            return messages
-
-        # CrewAI's top-level ``cache_breakpoint`` hint is NOT stripped here. The
-        # transport owns it (core/llm/transport/prompt_cache.py): for
-        # Databricks-hosted Claude it becomes a cache_control marker on the task
-        # prompt, for every other endpoint it is removed before the request.
-        # Stripping it here, first, cost Claude that breakpoint.
-
-        i = 0
-        while i < len(messages):
-            msg = messages[i]
-            if not isinstance(msg, dict):
-                i += 1
-                continue
-
-            if msg.get("role") == "assistant":
-                content = msg.get("content")
-                has_tool_calls = bool(msg.get("tool_calls"))
-                content_is_empty = content is None or (
-                    isinstance(content, str) and not content.strip()
-                )
-
-                if content_is_empty and has_tool_calls:
-                    messages[i] = {**msg, "content": TOOL_CALL_PLACEHOLDER}
-                    i += 1
-                elif content_is_empty and not has_tool_calls:
-                    messages.pop(i)
-                else:
-                    i += 1
-            else:
-                i += 1
-
-        # CRITICAL FIX: Claude models through Databricks do not support "assistant message prefill"
-        # This means conversations MUST end with a user message, not an assistant message.
-        # If the last message is from the assistant, add a continuation prompt.
-        if messages and messages[-1].get("role") == "assistant":
-            logger.info(
-                "[DatabricksRetryLLM] Claude model detected: conversation ends with assistant message. "
-                "Adding user continuation prompt to satisfy Claude API requirements."
-            )
-            messages.append(
-                {"role": "user", "content": "Please continue with your response."}
-            )
-
-        return messages
-
-    def _fix_message_format_for_llama(self, messages: Any, crew_log: Any) -> Any:
+    def _fix_message_format_for_llama(
+        self, messages: _Messages, crew_log: logging.Logger
+    ) -> _Messages:
         """
         Fix message format for Llama models only.
 
@@ -778,115 +501,6 @@ class DatabricksRetryLLM(LLM):
             ]
 
         return messages
-
-    def _maybe_model_fallback(
-        self, exc: BaseException, method: str, call_kwargs: Dict[str, Any]
-    ) -> Any:
-        """On a model-swappable failure, switch to another enabled model and
-        return its result; otherwise return the _NO_FALLBACK sentinel so the
-        caller preserves its existing error handling. Synchronous path.
-
-        Cascades: if the chosen fallback ITSELF fails with a swappable reason
-        (notably ENDPOINT_NOT_FOUND — the model isn't deployed in this
-        workspace), it moves on to the next candidate instead of dying. This is
-        what keeps a run alive when the context-window fallback target (e.g.
-        databricks-gemini-2-5-flash) is enabled in config but not served here.
-        """
-        from src.services.llm.handlers.model_fallback import classify_llm_error
-
-        reason = classify_llm_error(exc)
-        if not reason:
-            return _NO_FALLBACK
-        # Bounded cascade: try successive candidates until one answers or none remain.
-        max_hops = 4
-        for _ in range(max_hops):
-            candidate = self._select_fallback(
-                self._ensure_fallback_candidates(), reason
-            )
-            if candidate is None:
-                return _NO_FALLBACK
-            self._tried_models.add(
-                candidate.name
-            )  # mark tried BEFORE call, so a failing one is skipped next hop
-            fallback_llm = self._build_fallback_llm(candidate)
-            if fallback_llm is None:
-                continue
-            self._active_fallback = fallback_llm
-            self._emit_fallback_span(reason, candidate, method)
-            self._get_crew_logger().warning(
-                f"[DatabricksRetryLLM] model fallback ({reason}): "
-                f"{self._current_model_key()} -> {candidate.name}: {str(exc)[:300]}"
-            )
-            try:
-                return fallback_llm.call(**call_kwargs)
-            except Exception as fb_exc:
-                fb_reason = classify_llm_error(fb_exc)
-                if not fb_reason:
-                    raise  # a non-swappable error from the fallback → surface it
-                from src.services.llm.handlers.model_fallback import (
-                    ENDPOINT_MISSING,
-                    mark_endpoint_missing,
-                )
-
-                if fb_reason == ENDPOINT_MISSING:
-                    # This model has no serving endpoint here — remember it so it's
-                    # never offered again (this run or later), preventing the
-                    # rate-limit→undeployed-endpoint cascade from recurring.
-                    mark_endpoint_missing(candidate.name)
-                self._get_crew_logger().warning(
-                    f"[DatabricksRetryLLM] fallback candidate {candidate.name} failed "
-                    f"({fb_reason}); trying next candidate"
-                )
-                reason = fb_reason
-                continue
-        return _NO_FALLBACK
-
-    async def _amaybe_model_fallback(
-        self, exc: BaseException, method: str, call_kwargs: Dict[str, Any]
-    ) -> Any:
-        """Async variant of _maybe_model_fallback (cascades on swappable failures)."""
-        from src.services.llm.handlers.model_fallback import classify_llm_error
-
-        reason = classify_llm_error(exc)
-        if not reason:
-            return _NO_FALLBACK
-        max_hops = 4
-        for _ in range(max_hops):
-            candidate = self._select_fallback(
-                self._ensure_fallback_candidates(), reason
-            )
-            if candidate is None:
-                return _NO_FALLBACK
-            self._tried_models.add(candidate.name)  # mark tried BEFORE call
-            fallback_llm = await self._abuild_fallback_llm(candidate)
-            if fallback_llm is None:
-                continue
-            self._active_fallback = fallback_llm
-            self._emit_fallback_span(reason, candidate, method)
-            self._get_crew_logger().warning(
-                f"[DatabricksRetryLLM] model fallback ({reason}): "
-                f"{self._current_model_key()} -> {candidate.name}: {str(exc)[:300]}"
-            )
-            try:
-                return await fallback_llm.acall(**call_kwargs)
-            except Exception as fb_exc:
-                fb_reason = classify_llm_error(fb_exc)
-                if not fb_reason:
-                    raise
-                from src.services.llm.handlers.model_fallback import (
-                    ENDPOINT_MISSING,
-                    mark_endpoint_missing,
-                )
-
-                if fb_reason == ENDPOINT_MISSING:
-                    mark_endpoint_missing(candidate.name)
-                self._get_crew_logger().warning(
-                    f"[DatabricksRetryLLM] fallback candidate {candidate.name} failed "
-                    f"({fb_reason}); trying next candidate"
-                )
-                reason = fb_reason
-                continue
-        return _NO_FALLBACK
 
     def _coerce_to_response_model(self, result: Any, kwargs: Dict[str, Any]) -> Any:
         """Parse a JSON-string result into ``response_model``.
@@ -926,26 +540,32 @@ class DatabricksRetryLLM(LLM):
         Retry attempts are emitted as OTel spans so they appear in the trace
         timeline.  Each span covers the backoff wait period.
         """
-        kwargs["response_model"] = response_model  # forwarded with the rest
         crew_log = self._get_crew_logger()
+        forwarded: Dict[str, Any] = {
+            "tools": tools,
+            "callbacks": callbacks,
+            "available_functions": available_functions,
+            "from_task": from_task,
+            "from_agent": from_agent,
+            **kwargs,
+            "response_model": response_model,  # forwarded with the rest
+        }
 
         # Already fell back to a working model on a previous turn — keep using it.
         if self._active_fallback is not None:
-            return self._active_fallback.call(
-                messages,
-                tools=tools,
-                callbacks=callbacks,
-                available_functions=available_functions,
-                from_task=from_task,
-                from_agent=from_agent,
-                **kwargs,
-            )
+            return self._active_fallback.call(messages, **forwarded)
 
-        last_error = None
-        is_rate_limit = False
-        attempt = 0
-        total_backoff = 0.0
+        request = _Request(self._prepare_request(messages, tools, crew_log), forwarded)
+        return self._call_with_retries(request, crew_log)
 
+    def _prepare_request(
+        self, messages: _Messages, tools: object, crew_log: logging.Logger
+    ) -> _Messages:
+        """Shape messages and tools the way Databricks endpoints accept them.
+
+        Both ``call`` and ``acall`` send through this. Tools are fixed in place.
+        """
+        model = str(getattr(self, "model", ""))
         # Fix message format for Llama 4 before making calls
         fixed_messages = self._fix_message_format_for_llama(messages, crew_log)
         # Sanitize empty content blocks that Databricks API rejects
@@ -956,167 +576,181 @@ class DatabricksRetryLLM(LLM):
         # one is supported) and $defs/$ref in tool schemas (rejected). Applying them
         # on the path the request actually takes is both the fix and the reason the
         # patch could be deleted.
-        _merge_system_messages_for_gemini(
-            fixed_messages, str(getattr(self, "model", ""))
-        )
+        merge_system_messages_for_gemini(fixed_messages, model)
         if tools and isinstance(tools, list):
-            _sanitize_tools_for_gemini(tools, str(getattr(self, "model", "")))
-            _strip_tool_strict(tools)
-        msg_count = len(fixed_messages) if isinstance(fixed_messages, list) else 1
+            sanitize_tools_for_gemini(tools, model)
+            strip_tool_strict(tools)
+        return fixed_messages
 
-        while True:
-            max_retries = self._get_max_retries(is_rate_limit)
-
-            if attempt >= max_retries:
-                break
-
+    def _call_with_retries(self, request: _Request, crew_log: logging.Logger) -> object:
+        """Send ``request`` until an attempt answers or the retry budget is spent."""
+        state = _RetryState()
+        while state.attempt < self._get_max_retries(state.is_rate_limit):
             try:
-                crew_log.info(
-                    f"[DatabricksRetryLLM] call() attempt {attempt + 1}/{max_retries} with {msg_count} messages"
-                )
-
-                # Call the parent class method with all arguments (including new kwargs like response_model)
-                result = super().call(
-                    fixed_messages,
-                    tools=tools,
-                    callbacks=callbacks,
-                    available_functions=available_functions,
-                    from_task=from_task,
-                    from_agent=from_agent,
-                    **kwargs,
-                )
-
-                # Check if response is empty — a bare "Calling tools."
-                # placeholder echo is treated the same (it is never an answer).
-                is_placeholder = _is_placeholder_response(result)
-                if result is None or result == "" or is_placeholder:
-                    if attempt < max_retries - 1:
-                        if is_placeholder:
-                            _append_placeholder_nudge(fixed_messages)
-                        backoff = self._get_backoff_time(attempt, is_rate_limit=False)
-                        crew_log.warning(
-                            f"[DatabricksRetryLLM] "
-                            f"{'Placeholder (Calling tools.)' if is_placeholder else 'Empty'} "
-                            f"response (attempt {attempt + 1}/{max_retries}). "
-                            f"Retrying in {backoff}s..."
-                        )
-                        self._emit_retry_span(
-                            attempt=attempt,
-                            max_retries=max_retries,
-                            backoff=backoff,
-                            error_type="empty_response",
-                            error_message=(
-                                "LLM echoed the tool-call placeholder"
-                                if is_placeholder
-                                else "LLM returned empty response"
-                            ),
-                            is_rate_limit=False,
-                            method="call",
-                        )
-                        total_backoff += backoff
-                        attempt += 1
-                        continue
-                    else:
-                        crew_log.error(
-                            f"[DatabricksRetryLLM] Empty response after {max_retries} attempts - failing"
-                        )
-                        if attempt > 0:
-                            self._record_retry_summary(
-                                attempt + 1, total_backoff, "call"
-                            )
-                        return ""
-
-                # Success
-                if attempt > 0:
-                    self._record_retry_summary(attempt + 1, total_backoff, "call")
-                crew_log.info(
-                    f"[DatabricksRetryLLM] Success, response length: {len(str(result))}"
-                )
-                # Structured-output callers (e.g. memory consolidation) expect a
-                # response_model instance, not a JSON string — coerce it here.
-                return self._coerce_to_response_model(result, kwargs)
-
+                outcome = self._attempt(request, state, crew_log)
             except Exception as e:
-                last_error = e
-                error_str = str(e).lower()
-
-                # Check error type
-                is_retryable = self._is_retryable_error(error_str)
-                is_rate_limit = self._is_rate_limit_error(error_str)
-
-                # Update max_retries based on error type (rate limits get more retries)
-                max_retries = self._get_max_retries(is_rate_limit)
-
-                if is_retryable and attempt < max_retries - 1:
-                    backoff = self._get_backoff_time(attempt, is_rate_limit)
-                    error_type_label = (
-                        "rate_limit" if is_rate_limit else "retryable_error"
-                    )
-                    crew_log.warning(
-                        f"[DatabricksRetryLLM] {error_type_label} (attempt {attempt + 1}/{max_retries}): {e}. "
-                        f"Retrying in {backoff}s..."
-                    )
-                    self._emit_retry_span(
-                        attempt=attempt,
-                        max_retries=max_retries,
-                        backoff=backoff,
-                        error_type=error_type_label,
-                        error_message=str(e),
-                        is_rate_limit=is_rate_limit,
-                        method="call",
-                    )
-                    total_backoff += backoff
-                    attempt += 1
-                    continue
-                else:
-                    # Auth errors: try refreshing token (OBO → SPN/PAT fallback)
-                    if self._is_auth_error(error_str) and self._try_refresh_token():
-                        crew_log.info(
-                            f"[DatabricksRetryLLM] Retrying after token refresh (attempt {attempt + 1})"
-                        )
-                        attempt += 1
-                        continue
-                    # Model fallback: switch to another enabled model before
-                    # giving up (context-window exceeded, fatal model 4xx, or
-                    # rate-limit after same-model backoff). For a context-window
-                    # error with no larger model available, this returns the
-                    # sentinel and we fall through to CrewAI's summarization.
-                    fb = self._maybe_model_fallback(
-                        e,
-                        "call",
-                        {
-                            "messages": fixed_messages,
-                            "tools": tools,
-                            "callbacks": callbacks,
-                            "available_functions": available_functions,
-                            "from_task": from_task,
-                            "from_agent": from_agent,
-                            **kwargs,
-                        },
-                    )
-                    if fb is not _NO_FALLBACK:
-                        return fb
-                    hint = self._context_length_hint(error_str)
-                    if hint:
-                        crew_log.error(
-                            f"[DatabricksRetryLLM] Context window exceeded: {e}"
-                        )
-                        # Must be CrewAI's context-length exception (with a
-                        # CONTEXT_LIMIT_ERRORS-matching message) so that
-                        # respect_context_window summarization fires instead of
-                        # the agent replaying the whole task max_retry times.
-                        raise LLMContextLengthExceededError(hint) from e
-                    crew_log.error(f"[DatabricksRetryLLM] Non-retryable error: {e}")
-                    if attempt > 0:
-                        self._record_retry_summary(attempt + 1, total_backoff, "call")
+                state.last_error = e
+                outcome = self._after_failed_attempt(e, state, request, crew_log)
+                if outcome is _GIVE_UP:
                     raise
+            if outcome is not _RETRY:
+                return outcome
 
         # If we get here, we've exhausted retries
-        if attempt > 0:
-            self._record_retry_summary(attempt, total_backoff, "call")
-        if last_error:
-            raise last_error
+        if state.attempt > 0:
+            self._record_retry_summary(state.attempt, state.total_backoff, "call")
+        if state.last_error:
+            raise state.last_error
         return ""
+
+    def _attempt(
+        self, request: _Request, state: _RetryState, crew_log: logging.Logger
+    ) -> object:
+        """One request: its answer, ``""`` when every attempt came back empty, or
+        ``_RETRY``."""
+        max_retries = self._get_max_retries(state.is_rate_limit)
+        messages = request.messages
+        msg_count = len(messages) if isinstance(messages, list) else 1
+        crew_log.info(
+            f"[DatabricksRetryLLM] call() attempt {state.attempt + 1}/{max_retries} with {msg_count} messages"
+        )
+        # Call the parent class method with all arguments (including new kwargs like response_model)
+        result = super().call(messages, **request.kwargs)
+
+        # Check if response is empty — a bare "Calling tools." placeholder echo is
+        # treated the same (it is never an answer).
+        is_placeholder = is_placeholder_response(result)
+        if result is None or result == "" or is_placeholder:
+            return self._after_empty_answer(request, state, is_placeholder, crew_log)
+
+        if state.attempt > 0:
+            self._record_retry_summary(state.attempt + 1, state.total_backoff, "call")
+        crew_log.info(
+            f"[DatabricksRetryLLM] Success, response length: {len(str(result))}"
+        )
+        # Structured-output callers (e.g. memory consolidation) expect a
+        # response_model instance, not a JSON string — coerce it here.
+        return self._coerce_to_response_model(result, request.kwargs)
+
+    def _after_empty_answer(
+        self,
+        request: _Request,
+        state: _RetryState,
+        is_placeholder: bool,
+        crew_log: logging.Logger,
+    ) -> object:
+        """Retry an empty or placeholder answer; ``""`` once no attempt is left."""
+        max_retries = self._get_max_retries(state.is_rate_limit)
+        if state.attempt >= max_retries - 1:
+            crew_log.error(
+                f"[DatabricksRetryLLM] Empty response after {max_retries} attempts - failing"
+            )
+            if state.attempt > 0:
+                self._record_retry_summary(
+                    state.attempt + 1, state.total_backoff, "call"
+                )
+            return ""
+
+        if is_placeholder:
+            append_placeholder_nudge(request.messages)
+        backoff = self._get_backoff_time(state.attempt, is_rate_limit=False)
+        kind = "Placeholder (Calling tools.)" if is_placeholder else "Empty"
+        crew_log.warning(
+            f"[DatabricksRetryLLM] {kind} response (attempt {state.attempt + 1}/{max_retries}). "
+            f"Retrying in {backoff}s..."
+        )
+        self._emit_retry_span(
+            RetryWait(
+                attempt=state.attempt,
+                max_retries=max_retries,
+                backoff=backoff,
+                error_type="empty_response",
+                error_message=(
+                    "LLM echoed the tool-call placeholder"
+                    if is_placeholder
+                    else "LLM returned empty response"
+                ),
+                is_rate_limit=False,
+                method="call",
+            )
+        )
+        state.waited(backoff)
+        return _RETRY
+
+    def _after_failed_attempt(
+        self,
+        error: Exception,
+        state: _RetryState,
+        request: _Request,
+        crew_log: logging.Logger,
+    ) -> object:
+        """Decide what a failed attempt means: ``_RETRY``, a fallback model's
+        answer, or ``_GIVE_UP``."""
+        error_str = str(error).lower()
+        state.is_rate_limit = self._is_rate_limit_error(error_str)
+        # Rate limits get more retries
+        max_retries = self._get_max_retries(state.is_rate_limit)
+
+        if self._is_retryable_error(error_str) and state.attempt < max_retries - 1:
+            backoff = self._get_backoff_time(state.attempt, state.is_rate_limit)
+            label = "rate_limit" if state.is_rate_limit else "retryable_error"
+            crew_log.warning(
+                f"[DatabricksRetryLLM] {label} (attempt {state.attempt + 1}/{max_retries}): {error}. "
+                f"Retrying in {backoff}s..."
+            )
+            self._emit_retry_span(
+                RetryWait(
+                    attempt=state.attempt,
+                    max_retries=max_retries,
+                    backoff=backoff,
+                    error_type=label,
+                    error_message=str(error),
+                    is_rate_limit=state.is_rate_limit,
+                    method="call",
+                )
+            )
+            state.waited(backoff)
+            return _RETRY
+
+        # Auth errors: try refreshing token (OBO → SPN/PAT fallback)
+        if self._is_auth_error(error_str) and self._try_refresh_token():
+            crew_log.info(
+                f"[DatabricksRetryLLM] Retrying after token refresh (attempt {state.attempt + 1})"
+            )
+            state.attempt += 1
+            return _RETRY
+        return self._fall_back_or_give_up(error, state, request, crew_log)
+
+    def _fall_back_or_give_up(
+        self,
+        error: Exception,
+        state: _RetryState,
+        request: _Request,
+        crew_log: logging.Logger,
+    ) -> object:
+        """Answer from another model, or ``_GIVE_UP`` (re-raise ``error``).
+
+        Model fallback switches to another enabled model before giving up
+        (context-window exceeded, fatal model 4xx, or rate-limit after same-model
+        backoff). For a context-window error with no larger model available it
+        returns the sentinel, and the error is raised as CrewAI's context-length
+        exception so its summarization runs.
+        """
+        fb = self._maybe_model_fallback(error, "call", request.ask)
+        if fb is not NO_FALLBACK:
+            return fb
+        hint = self._context_length_hint(str(error).lower())
+        if hint:
+            crew_log.error(f"[DatabricksRetryLLM] Context window exceeded: {error}")
+            # Must be CrewAI's context-length exception (with a
+            # CONTEXT_LIMIT_ERRORS-matching message) so that
+            # respect_context_window summarization fires instead of the agent
+            # replaying the whole task max_retry times.
+            raise LLMContextLengthExceededError(hint) from error
+        crew_log.error(f"[DatabricksRetryLLM] Non-retryable error: {error}")
+        if state.attempt > 0:
+            self._record_retry_summary(state.attempt + 1, state.total_backoff, "call")
+        return _GIVE_UP
 
     async def acall(
         self,
@@ -1135,58 +769,33 @@ class DatabricksRetryLLM(LLM):
         among others) bypassed this wrapper entirely, so async failures — most
         importantly a summarization prompt that itself blows the context window
         — fell straight through with no fallback. This override closes that gap:
-        it applies the same message sanitization and, on a model-swappable
-        error, delegates to another enabled model.
+        it applies the same request shaping as call() (``_prepare_request``) and,
+        on a model-swappable error, delegates to another enabled model.
         """
-        kwargs["response_model"] = response_model  # forwarded with the rest
         crew_log = self._get_crew_logger()
+        forwarded: Dict[str, Any] = {
+            "tools": tools,
+            "callbacks": callbacks,
+            "available_functions": available_functions,
+            "from_task": from_task,
+            "from_agent": from_agent,
+            **kwargs,
+            "response_model": response_model,  # forwarded with the rest
+        }
 
         if self._active_fallback is not None:
-            return await self._active_fallback.acall(
-                messages,
-                tools=tools,
-                callbacks=callbacks,
-                available_functions=available_functions,
-                from_task=from_task,
-                from_agent=from_agent,
-                **kwargs,
-            )
+            return await self._active_fallback.acall(messages, **forwarded)
 
         await renew_for_call(self)
-        fixed_messages = self._fix_message_format_for_llama(messages, crew_log)
-        fixed_messages = self._sanitize_messages_for_databricks(fixed_messages)
-        if tools and isinstance(tools, list):
-            _sanitize_tools_for_gemini(tools, str(getattr(self, "model", "")))
-            _strip_tool_strict(tools)
-
+        request = _Request(self._prepare_request(messages, tools, crew_log), forwarded)
         try:
-            result = await super().acall(
-                fixed_messages,
-                tools=tools,
-                callbacks=callbacks,
-                available_functions=available_functions,
-                from_task=from_task,
-                from_agent=from_agent,
-                **kwargs,
-            )
+            result = await super().acall(request.messages, **forwarded)
             # Coerce a JSON-string structured-output result into its response_model
             # (parity with call()), so structured-output callers get an instance.
-            return self._coerce_to_response_model(result, kwargs)
+            return self._coerce_to_response_model(result, forwarded)
         except Exception as e:
-            fb = await self._amaybe_model_fallback(
-                e,
-                "acall",
-                {
-                    "messages": fixed_messages,
-                    "tools": tools,
-                    "callbacks": callbacks,
-                    "available_functions": available_functions,
-                    "from_task": from_task,
-                    "from_agent": from_agent,
-                    **kwargs,
-                },
-            )
-            if fb is not _NO_FALLBACK:
+            fb = await self._amaybe_model_fallback(e, "acall", request.aask)
+            if fb is not NO_FALLBACK:
                 return fb
             raise
 
@@ -1201,141 +810,12 @@ class DatabricksRetryLLM(LLM):
 # (see src.core.llm.transport.completion.OpenAICompletion._call_completions_api).
 
 
-def _resolve_schema_refs(schema: Any) -> Any:
-    """Recursively resolve ``$ref`` references in a JSON Schema and remove ``$defs``.
-
-    Gemini models served via Databricks reject tool parameter schemas that
-    contain ``$defs`` and ``$ref`` (standard JSON Schema features).  This
-    helper inlines every ``$ref`` and strips ``$defs`` so the schema is
-    self-contained.
-    """
-    if not isinstance(schema, dict):
-        return schema
-
-    defs = schema.get("$defs") or schema.get("definitions") or {}
-
-    def _resolve(node: Any) -> Any:
-        if isinstance(node, dict):
-            if "$ref" in node:
-                ref_path = node["$ref"]  # e.g. "#/$defs/Foo"
-                ref_name = ref_path.rsplit("/", 1)[-1]
-                resolved = defs.get(ref_name, {})
-                # Merge any sibling keys (e.g. description) with the resolved def
-                merged = {
-                    **_resolve(resolved),
-                    **{k: v for k, v in node.items() if k != "$ref"},
-                }
-                return merged
-            return {
-                k: _resolve(v)
-                for k, v in node.items()
-                if k not in ("$defs", "definitions")
-            }
-        if isinstance(node, list):
-            return [_resolve(item) for item in node]
-        return node
-
-    return _resolve(schema)
-
-
-def _is_gemini_model(model: str) -> bool:
-    """Check whether a model name refers to a Gemini model on Databricks."""
-    if not model:
-        return False
-    return "gemini" in model.lower()
-
-
-def _merge_system_messages_for_gemini(messages: Any, model: str) -> Any:
-    """Merge multiple system messages into one for Gemini models.
-
-    Gemini models on Databricks reject conversations with more than one
-    system prompt.  CrewAI builds messages with multiple system entries
-    (agent backstory, task instructions, etc.).  This helper collapses
-    them into a single system message placed at the start of the list.
-
-    Modifies ``messages`` **in-place** and returns it for convenience.
-    """
-    if not messages or not isinstance(messages, list) or not _is_gemini_model(model):
-        return messages
-
-    system_contents = []
-    non_system = []
-    for msg in messages:
-        if isinstance(msg, dict) and msg.get("role") == "system":
-            content = msg.get("content", "")
-            if content:
-                system_contents.append(
-                    content if isinstance(content, str) else str(content)
-                )
-        else:
-            non_system.append(msg)
-
-    if len(system_contents) <= 1:
-        # Zero or one system message – nothing to merge
-        return messages
-
-    logger.info(
-        f"[Gemini] Merging {len(system_contents)} system messages into one "
-        f"({sum(len(c) for c in system_contents)} chars total)"
-    )
-
-    merged = {"role": "system", "content": "\n\n".join(system_contents)}
-    messages.clear()
-    messages.append(merged)
-    messages.extend(non_system)
-    return messages
-
-
-def _strip_tool_strict(tools: Any) -> None:
-    """Remove ``strict`` from tool function schemas.
-
-    CrewAI's tool converter (``crewai.utilities.agent_utils``) stamps
-    ``"strict": True`` inside every tool's ``function`` schema. Databricks
-    serving endpoints reject it with 400
-    ``tools.0.custom.strict: Extra inputs are not permitted`` (the gateway
-    surfaces the ``function`` variant as ``custom``). ``strict`` only tightens
-    argument validation, so dropping it is safe. Modifies the list in-place.
-    This handler serves only Databricks endpoints, so no provider that honours
-    ``strict`` is affected.
-    """
-    if not tools or not isinstance(tools, list):
-        return
-    for tool in tools:
-        if not isinstance(tool, dict):
-            continue
-        func = tool.get("function")
-        if isinstance(func, dict):
-            func.pop("strict", None)
-        # Some converters place it at the top level; drop that too.
-        tool.pop("strict", None)
-
-
-def _sanitize_tools_for_gemini(tools: Any, model: str) -> None:
-    """Remove ``$defs``/``$ref`` from tool function schemas for Gemini models.
-
-    Modifies the tools list **in-place** when the model is Gemini.
-    """
-    if not tools or not _is_gemini_model(model):
-        return
-
-    for tool in tools:
-        if not isinstance(tool, dict):
-            continue
-        func = tool.get("function") or {}
-        params = func.get("parameters")
-        if (
-            params
-            and isinstance(params, dict)
-            and ("$defs" in params or "$ref" in params or "definitions" in params)
-        ):
-            func["parameters"] = _resolve_schema_refs(params)
-
-
 # `apply_empty_content_fix()` used to live here and ran at import: it wrapped
 # litellm.completion to sanitize empty assistant content plus Gemini tool
 # schemas / system messages "at the litellm level [so] every code path is
 # covered". No code path goes through litellm any more — the engine talks to
 # the endpoint with the OpenAI SDK — so it covered nothing. Its three fixes now
-# run inside DatabricksRetryLLM.call(), on the path requests actually take.
+# live in databricks_payload and run from DatabricksRetryLLM._prepare_request, on
+# the path requests actually take.
 # LLMManager.completion_with_usage, the one remaining direct litellm caller,
 # applies _sanitize_messages_for_databricks itself.

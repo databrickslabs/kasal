@@ -37,8 +37,8 @@ async def test_crew_and_flow_pass_app_deliverables_to_shared_composer(
     monkeypatch.setattr(runner, "compose_surface", compose)
     result = "```html\n<div>Questions and answers</div>\n```"
     output = await runner.wrap_result_with_surface(
-        result, config=config, group_id="team-a"
+        result, config=config, scope=runner.SurfaceScope(group_id="team-a")
     )
     assert output["a2ui"] == surface
-    assert kind in compose.call_args.kwargs["query"]
-    assert compose.call_args.kwargs["group_id"] == "team-a"
+    assert kind in compose.call_args.kwargs["request"].query
+    assert compose.call_args.kwargs["request"].scope.group_id == "team-a"

@@ -150,9 +150,6 @@ class KnownNames:
     # Measures over several facts homed on this fact (approximation_homes), by Power BI name.
     homed: frozenset[str] = frozenset()
 
-    def with_names(self, names: Iterable[str]) -> "KnownNames":
-        return replace(self, names=self.names | {n.lower() for n in names})
-
     def with_measure_sql(self, measure_sql: Mapping[str, str]) -> "KnownNames":
         return replace(self, measure_sql=dict(measure_sql))
 

@@ -666,6 +666,72 @@ class TestLifespanStartup:
             async with ctx:
                 pass
 
+    @pytest.mark.asyncio
+    async def test_event_trigger_consumer_starts_on_a_non_sqlite_database(self):
+        """Regression: the consumer loop started only on SQLite.
+
+        ``import asyncio`` sat inside the SQLite-only embedding-queue branch of the
+        old monolithic lifespan, which made ``asyncio`` a LOCAL name for the whole
+        function. On PostgreSQL or an installed Lakebase that import never ran, so
+        ``asyncio.create_task(...)`` for the trigger consumer raised
+        UnboundLocalError and was logged as "Failed to start event-trigger
+        consumer": the queue never drained there, whatever the admin toggle said.
+        """
+        from fastapi import FastAPI
+
+        from src.main import lifespan
+
+        fake_app = FastAPI()
+
+        with ExitStack() as stack:
+            p = self._base_patches()
+            p.update(
+                {
+                    "src.main.settings": None,
+                    "src.main.async_session_factory": None,
+                    "src.main.ExecutionCleanupService.cleanup_stale_jobs_on_startup": AsyncMock(
+                        return_value=0
+                    ),
+                    "src.main.SchedulerService": None,
+                    "src.repositories.engine_config_repository.EngineConfigRepository": None,
+                    "src.db.database_router.is_lakebase_enabled": AsyncMock(
+                        return_value=False
+                    ),
+                    "src.services.settings.engine_settings_loader.load": AsyncMock(),
+                }
+            )
+            mocks = self._apply_patches(stack, p)
+
+            settings = mocks["src.main.settings"]
+            settings.DATABASE_URI = "postgresql+asyncpg://localhost/test"
+            settings.SQLITE_DB_PATH = None
+            settings.AUTO_SEED_DATABASE = False
+
+            logger_inst = self._setup_logger_mock(mocks["src.main.LoggerManager"])
+            mocks["src.main.async_session_factory"].return_value = (
+                self._make_session_mock()
+            )
+            mocks["src.main.SchedulerService"].return_value = AsyncMock()
+            mock_repo = AsyncMock()
+            mock_repo.get_otel_app_telemetry_enabled = AsyncMock(return_value=False)
+            mocks[
+                "src.repositories.engine_config_repository.EngineConfigRepository"
+            ].return_value = mock_repo
+            for svc_key in (
+                "src.services.trace.trace_broadcast_service",
+                "src.services.execution.broadcast.execution_broadcast_service",
+            ):
+                mocks[svc_key].start = Mock()
+                mocks[svc_key].stop = Mock()
+
+            async with lifespan(fake_app):
+                task = getattr(fake_app.state, "trigger_queue_task", None)
+                assert task is not None and not task.done()
+
+            errors = [c.args[0] for c in logger_inst.system.error.call_args_list]
+            assert not [e for e in errors if "event-trigger consumer" in e], errors
+            assert task.cancelled()
+
 
 # ---------------------------------------------------------------------------
 # __main__ block coverage

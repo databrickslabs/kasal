@@ -74,11 +74,6 @@ def rewrite(
     return out, totals, refused
 
 
-def as_dicts(totals: Iterable[Total]) -> dict[str, dict[str, str]]:
-    """Column name -> the total, in the shape ``disconnected_totals`` records."""
-    return {t.name: t.as_dict() for t in totals}
-
-
 def wrap(
     union: str,
     totals: Mapping[str, Mapping[str, str]],

@@ -11,14 +11,15 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-from src.services.llm.handlers.databricks_retry_llm import (
-    DatabricksRetryLLM,
-    _is_gemini_model,
-    _resolve_schema_refs,
-    _run_coro_sync,
-    _sanitize_tools_for_gemini,
-    _strip_tool_strict,
+from src.core.llm.transport import LLM
+from src.services.llm.handlers.databricks_fallback import _run_coro_sync
+from src.services.llm.handlers.databricks_payload import (
+    is_gemini_model,
+    resolve_schema_refs,
+    sanitize_tools_for_gemini,
+    strip_tool_strict,
 )
+from src.services.llm.handlers.databricks_retry_llm import DatabricksRetryLLM, RetryWait
 
 
 class TestRunCoroSyncReleasesLakebase:
@@ -308,13 +309,15 @@ class TestDatabricksRetryLLMOTelTracing:
             "src.services.llm.handlers.databricks_retry_llm._time_mod"
         ) as mock_time:
             llm._emit_retry_span(
-                attempt=1,
-                max_retries=3,
-                backoff=2.0,
-                error_type="retryable_error",
-                error_message="Connection timeout",
-                is_rate_limit=False,
-                method="call",
+                RetryWait(
+                    attempt=1,
+                    max_retries=3,
+                    backoff=2.0,
+                    error_type="retryable_error",
+                    error_message="Connection timeout",
+                    is_rate_limit=False,
+                    method="call",
+                )
             )
 
         mock_tracer.start_as_current_span.assert_called_once_with("kasal.llm.retry")
@@ -352,13 +355,15 @@ class TestDatabricksRetryLLMOTelTracing:
             "src.services.llm.handlers.databricks_retry_llm._time_mod"
         ) as mock_time:
             llm._emit_retry_span(
-                attempt=0,
-                max_retries=3,
-                backoff=1.0,
-                error_type="empty_response",
-                error_message="",
-                is_rate_limit=False,
-                method="call",
+                RetryWait(
+                    attempt=0,
+                    max_retries=3,
+                    backoff=1.0,
+                    error_type="empty_response",
+                    error_message="",
+                    is_rate_limit=False,
+                    method="call",
+                )
             )
 
         mock_time.sleep.assert_called_once_with(1.0)
@@ -381,13 +386,15 @@ class TestDatabricksRetryLLMOTelTracing:
             "src.services.llm.handlers.databricks_retry_llm._time_mod"
         ) as mock_time:
             llm._emit_retry_span(
-                attempt=0,
-                max_retries=3,
-                backoff=1.0,
-                error_type="retryable_error",
-                error_message="server error",
-                is_rate_limit=False,
-                method="call",
+                RetryWait(
+                    attempt=0,
+                    max_retries=3,
+                    backoff=1.0,
+                    error_type="retryable_error",
+                    error_message="server error",
+                    is_rate_limit=False,
+                    method="call",
+                )
             )
 
         mock_time.sleep.assert_called_once_with(1.0)
@@ -431,16 +438,14 @@ class TestDatabricksRetryLLMOTelTracing:
             llm = DatabricksRetryLLM(model="databricks/test-model")
 
         # First call returns empty, second returns valid response
-        with patch.object(
-            type(llm).__bases__[0], "call", side_effect=["", "Valid response"]
-        ):
+        with patch.object(LLM, "call", side_effect=["", "Valid response"]):
             result = llm.call([{"role": "user", "content": "test"}])
 
         assert result == "Valid response"
         mock_emit_retry.assert_called_once()
-        call_kwargs = mock_emit_retry.call_args
-        assert call_kwargs[1]["error_type"] == "empty_response"
-        assert call_kwargs[1]["attempt"] == 0
+        (wait,) = mock_emit_retry.call_args.args
+        assert wait.error_type == "empty_response"
+        assert wait.attempt == 0
         mock_summary.assert_called_once_with(2, pytest.approx(1.0, abs=0.1), "call")
 
     @patch.object(DatabricksRetryLLM, "_record_retry_summary")
@@ -455,7 +460,7 @@ class TestDatabricksRetryLLMOTelTracing:
         with patch("litellm.request_timeout", 120.0):
             llm = DatabricksRetryLLM(model="databricks/test-model")
 
-        with patch.object(type(llm).__bases__[0], "call", return_value="Success"):
+        with patch.object(LLM, "call", return_value="Success"):
             result = llm.call([{"role": "user", "content": "test"}])
 
         assert result == "Success"
@@ -467,13 +472,13 @@ class TestResolveSchemaRefs:
     """Test suite for _resolve_schema_refs helper."""
 
     def test_returns_non_dict_unchanged(self):
-        assert _resolve_schema_refs("hello") == "hello"
-        assert _resolve_schema_refs(42) == 42
-        assert _resolve_schema_refs(None) is None
+        assert resolve_schema_refs("hello") == "hello"
+        assert resolve_schema_refs(42) == 42
+        assert resolve_schema_refs(None) is None
 
     def test_schema_without_refs_unchanged(self):
         schema = {"type": "object", "properties": {"name": {"type": "string"}}}
-        assert _resolve_schema_refs(schema) == schema
+        assert resolve_schema_refs(schema) == schema
 
     def test_resolves_simple_ref(self):
         schema = {
@@ -485,7 +490,7 @@ class TestResolveSchemaRefs:
                 "bar": {"$ref": "#/$defs/Foo"},
             },
         }
-        result = _resolve_schema_refs(schema)
+        result = resolve_schema_refs(schema)
         assert "$defs" not in result
         assert "$ref" not in result["properties"]["bar"]
         assert result["properties"]["bar"]["type"] == "object"
@@ -505,7 +510,7 @@ class TestResolveSchemaRefs:
                 "nested": {"$ref": "#/$defs/Outer"},
             },
         }
-        result = _resolve_schema_refs(schema)
+        result = resolve_schema_refs(schema)
         assert "$defs" not in result
         nested = result["properties"]["nested"]
         assert nested["type"] == "object"
@@ -517,7 +522,7 @@ class TestResolveSchemaRefs:
             "type": "array",
             "items": {"$ref": "#/$defs/Item"},
         }
-        result = _resolve_schema_refs(schema)
+        result = resolve_schema_refs(schema)
         assert result["items"]["type"] == "string"
         assert "$defs" not in result
 
@@ -529,7 +534,7 @@ class TestResolveSchemaRefs:
                 "field": {"$ref": "#/$defs/Base", "description": "custom desc"},
             },
         }
-        result = _resolve_schema_refs(schema)
+        result = resolve_schema_refs(schema)
         field = result["properties"]["field"]
         assert field["type"] == "object"
         assert field["description"] == "custom desc"
@@ -543,7 +548,7 @@ class TestResolveSchemaRefs:
                 "val": {"$ref": "#/definitions/Baz"},
             },
         }
-        result = _resolve_schema_refs(schema)
+        result = resolve_schema_refs(schema)
         assert "definitions" not in result
         assert result["properties"]["val"]["type"] == "number"
 
@@ -555,7 +560,7 @@ class TestResolveSchemaRefs:
                 "missing": {"$ref": "#/$defs/NonExistent"},
             },
         }
-        result = _resolve_schema_refs(schema)
+        result = resolve_schema_refs(schema)
         assert result["properties"]["missing"] == {}
 
 
@@ -563,19 +568,19 @@ class TestIsGeminiModel:
     """Test suite for _is_gemini_model helper."""
 
     def test_gemini_models(self):
-        assert _is_gemini_model("databricks-gemini-2-5-flash") is True
-        assert _is_gemini_model("gemini-pro") is True
-        assert _is_gemini_model("GEMINI-1.5-PRO") is True
-        assert _is_gemini_model("databricks/gemini-2.0-flash") is True
+        assert is_gemini_model("databricks-gemini-2-5-flash") is True
+        assert is_gemini_model("gemini-pro") is True
+        assert is_gemini_model("GEMINI-1.5-PRO") is True
+        assert is_gemini_model("databricks/gemini-2.0-flash") is True
 
     def test_non_gemini_models(self):
-        assert _is_gemini_model("databricks-claude-sonnet") is False
-        assert _is_gemini_model("gpt-4") is False
-        assert _is_gemini_model("llama-4-maverick") is False
+        assert is_gemini_model("databricks-claude-sonnet") is False
+        assert is_gemini_model("gpt-4") is False
+        assert is_gemini_model("llama-4-maverick") is False
 
     def test_empty_and_none(self):
-        assert _is_gemini_model("") is False
-        assert _is_gemini_model(None) is False
+        assert is_gemini_model("") is False
+        assert is_gemini_model(None) is False
 
 
 class TestStripToolStrict:
@@ -598,28 +603,28 @@ class TestStripToolStrict:
                 },
             }
         ]
-        _strip_tool_strict(tools)
+        strip_tool_strict(tools)
         assert "strict" not in tools[0]["function"]
         # The rest of the schema is preserved.
         assert tools[0]["function"]["name"] == "my_tool"
 
     def test_removes_top_level_strict(self):
         tools = [{"type": "custom", "strict": True, "name": "t"}]
-        _strip_tool_strict(tools)
+        strip_tool_strict(tools)
         assert "strict" not in tools[0]
 
     def test_no_op_when_no_strict(self):
         tools = [{"type": "function", "function": {"name": "clean"}}]
-        _strip_tool_strict(tools)
+        strip_tool_strict(tools)
         assert tools == [{"type": "function", "function": {"name": "clean"}}]
 
     def test_no_op_when_tools_none_or_empty(self):
-        _strip_tool_strict(None)  # no error
-        _strip_tool_strict([])  # no error
+        strip_tool_strict(None)  # no error
+        strip_tool_strict([])  # no error
 
     def test_skips_non_dict_tools(self):
         tools = ["nope", {"function": {"name": "f", "strict": True}}]
-        _strip_tool_strict(tools)
+        strip_tool_strict(tools)
         assert tools[0] == "nope"
         assert "strict" not in tools[1]["function"]
 
@@ -644,7 +649,7 @@ class TestSanitizeToolsForGemini:
         import copy
 
         original = copy.deepcopy(tools)
-        _sanitize_tools_for_gemini(tools, "databricks-claude-sonnet")
+        sanitize_tools_for_gemini(tools, "databricks-claude-sonnet")
         assert tools == original  # unchanged
 
     def test_resolves_refs_for_gemini_model(self):
@@ -668,7 +673,7 @@ class TestSanitizeToolsForGemini:
                 },
             }
         ]
-        _sanitize_tools_for_gemini(tools, "databricks-gemini-2-5-flash")
+        sanitize_tools_for_gemini(tools, "databricks-gemini-2-5-flash")
 
         params = tools[0]["function"]["parameters"]
         assert "$defs" not in params
@@ -676,14 +681,14 @@ class TestSanitizeToolsForGemini:
         assert params["properties"]["entity"]["type"] == "object"
 
     def test_no_op_when_tools_is_none(self):
-        _sanitize_tools_for_gemini(None, "databricks-gemini-2-5-flash")  # no error
+        sanitize_tools_for_gemini(None, "databricks-gemini-2-5-flash")  # no error
 
     def test_no_op_when_tools_is_empty(self):
-        _sanitize_tools_for_gemini([], "databricks-gemini-2-5-flash")  # no error
+        sanitize_tools_for_gemini([], "databricks-gemini-2-5-flash")  # no error
 
     def test_skips_non_dict_tools(self):
         tools = ["not a dict", {"function": {"name": "f", "parameters": {}}}]
-        _sanitize_tools_for_gemini(tools, "gemini-pro")  # no error
+        sanitize_tools_for_gemini(tools, "gemini-pro")  # no error
         assert tools[0] == "not a dict"
 
     def test_skips_tools_without_refs(self):
@@ -702,7 +707,7 @@ class TestSanitizeToolsForGemini:
         import copy
 
         original = copy.deepcopy(tools)
-        _sanitize_tools_for_gemini(tools, "gemini-pro")
+        sanitize_tools_for_gemini(tools, "gemini-pro")
         assert tools == original  # unchanged since no $defs/$ref
 
     def test_modifies_tools_in_place(self):
@@ -719,7 +724,7 @@ class TestSanitizeToolsForGemini:
                 },
             }
         ]
-        _sanitize_tools_for_gemini(tools, "gemini-pro")
+        sanitize_tools_for_gemini(tools, "gemini-pro")
         # The original list/dict is modified in-place
         assert "$defs" not in tools[0]["function"]["parameters"]
 
@@ -802,7 +807,7 @@ class TestDatabricksRetryLLMRetryLogic:
 
         # First call raises rate limit, second succeeds
         with patch.object(
-            type(llm).__bases__[0],
+            LLM,
             "call",
             side_effect=[
                 Exception("RateLimitError: too many requests"),
@@ -828,7 +833,7 @@ class TestDatabricksRetryLLMRetryLogic:
             llm = DatabricksRetryLLM(model="databricks/test-model")
 
         test_error = Exception("Connection timeout")
-        with patch.object(type(llm).__bases__[0], "call", side_effect=test_error):
+        with patch.object(LLM, "call", side_effect=test_error):
             with patch("src.services.llm.handlers.databricks_retry_llm._time_mod"):
                 with pytest.raises(Exception) as exc_info:
                     llm.call([{"role": "user", "content": "test"}])
@@ -1134,7 +1139,7 @@ class TestCallMethodMissingCoverage:
                 raise Exception("401 invalid access token")
             return "Success after refresh"
 
-        with patch.object(type(llm).__bases__[0], "call", side_effect=side_effect):
+        with patch.object(LLM, "call", side_effect=side_effect):
             with patch.object(llm, "_try_refresh_token", return_value=True):
                 result = llm.call([{"role": "user", "content": "test"}])
 
@@ -1148,7 +1153,7 @@ class TestCallMethodMissingCoverage:
             llm = DatabricksRetryLLM(model="databricks/test-model")
 
         # Always return empty (3 retries = MAX_RETRIES)
-        with patch.object(type(llm).__bases__[0], "call", return_value=""):
+        with patch.object(LLM, "call", return_value=""):
             with patch("src.services.llm.handlers.databricks_retry_llm._time_mod"):
                 result = llm.call([{"role": "user", "content": "test"}])
         assert result == ""
@@ -1160,20 +1165,18 @@ class TestCallMethodMissingCoverage:
         with patch("litellm.request_timeout", 120.0):
             llm = DatabricksRetryLLM(model="databricks/test-model")
 
-        with patch.object(
-            type(llm).__bases__[0], "call", side_effect=ValueError("bad input")
-        ):
+        with patch.object(LLM, "call", side_effect=ValueError("bad input")):
             with pytest.raises(ValueError, match="bad input"):
                 llm.call([{"role": "user", "content": "test"}])
 
 
 class TestMergeSystemMessagesForGemini:
-    """Cover _merge_system_messages_for_gemini (lines 1130-1149)."""
+    """Cover databricks_payload.merge_system_messages_for_gemini."""
 
     def test_merges_multiple_system_messages(self):
         """Multiple system messages are merged into one for Gemini."""
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _merge_system_messages_for_gemini,
+        from src.services.llm.handlers.databricks_payload import (
+            merge_system_messages_for_gemini,
         )
 
         messages = [
@@ -1181,7 +1184,7 @@ class TestMergeSystemMessagesForGemini:
             {"role": "user", "content": "Hello"},
             {"role": "system", "content": "Be concise."},
         ]
-        result = _merge_system_messages_for_gemini(
+        result = merge_system_messages_for_gemini(
             messages, "databricks-gemini-2-5-flash"
         )
         # Should have 1 system + 1 user
@@ -1193,8 +1196,8 @@ class TestMergeSystemMessagesForGemini:
 
     def test_single_system_message_unchanged(self):
         """Single system message is not modified."""
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _merge_system_messages_for_gemini,
+        from src.services.llm.handlers.databricks_payload import (
+            merge_system_messages_for_gemini,
         )
 
         messages = [
@@ -1202,13 +1205,13 @@ class TestMergeSystemMessagesForGemini:
             {"role": "user", "content": "Hi"},
         ]
         original_len = len(messages)
-        _merge_system_messages_for_gemini(messages, "gemini-pro")
+        merge_system_messages_for_gemini(messages, "gemini-pro")
         assert len(messages) == original_len
 
     def test_noop_for_non_gemini_model(self):
         """No-op for non-Gemini models."""
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _merge_system_messages_for_gemini,
+        from src.services.llm.handlers.databricks_payload import (
+            merge_system_messages_for_gemini,
         )
 
         messages = [
@@ -1216,23 +1219,23 @@ class TestMergeSystemMessagesForGemini:
             {"role": "system", "content": "Prompt 2"},
         ]
         original = messages.copy()
-        _merge_system_messages_for_gemini(messages, "databricks-claude-sonnet")
+        merge_system_messages_for_gemini(messages, "databricks-claude-sonnet")
         assert messages == original
 
     def test_noop_for_empty_messages(self):
         """No-op for empty messages list."""
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _merge_system_messages_for_gemini,
+        from src.services.llm.handlers.databricks_payload import (
+            merge_system_messages_for_gemini,
         )
 
         messages = []
-        _merge_system_messages_for_gemini(messages, "gemini-pro")
+        merge_system_messages_for_gemini(messages, "gemini-pro")
         assert messages == []
 
     def test_filters_empty_system_content(self):
         """System messages with empty content are excluded from merge."""
-        from src.services.llm.handlers.databricks_retry_llm import (
-            _merge_system_messages_for_gemini,
+        from src.services.llm.handlers.databricks_payload import (
+            merge_system_messages_for_gemini,
         )
 
         messages = [
@@ -1240,7 +1243,7 @@ class TestMergeSystemMessagesForGemini:
             {"role": "system", "content": ""},  # empty content
             {"role": "user", "content": "Hi"},
         ]
-        _merge_system_messages_for_gemini(messages, "gemini-pro")
+        merge_system_messages_for_gemini(messages, "gemini-pro")
         # Only 1 non-empty system message, so no merge happens
         assert len(messages) == 3  # unchanged (only 1 non-empty system)
 

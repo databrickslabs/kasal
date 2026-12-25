@@ -61,12 +61,3 @@ class PowerBIExtractionRepository(BaseRepository[PowerBIExtraction]):
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
-
-    async def get_latest_for_dataset(
-        self,
-        dataset_id: str,
-        group_id: Optional[str] = None,
-    ) -> Optional[PowerBIExtraction]:
-        """Most recent extraction for a dataset (optionally group-scoped)."""
-        rows = await self.find_by_dataset(dataset_id, group_id=group_id, limit=1)
-        return rows[0] if rows else None

@@ -84,8 +84,6 @@ class PowerBIConnector(BaseInboundConnector):
         username_env: Optional[str] = None,
         password_env: Optional[str] = None,
         auth_method: Optional[str] = None,
-        project_id: Optional[str] = None,
-        use_database: bool = False,
         use_system_schema: bool = True,
         info_table_name: str = "Info Measures",
         **kwargs: Any,
@@ -105,8 +103,6 @@ class PowerBIConnector(BaseInboundConnector):
             username_env: Environment variable name containing username
             password_env: Environment variable name containing password
             auth_method: Authentication method: 'service_principal', 'service_account', or auto-detect
-            project_id: Project ID for database credential lookup (future)
-            use_database: Enable database credential lookup (future)
             use_system_schema: Use $SYSTEM.MDSCHEMA_MEASURES (recommended, default True)
             info_table_name: Name of the Info Measures table (fallback if use_system_schema=False)
         """
@@ -122,8 +118,6 @@ class PowerBIConnector(BaseInboundConnector):
             "username_env": username_env,
             "password_env": password_env,
             "auth_method": auth_method,
-            "project_id": project_id,
-            "use_database": use_database,
             "use_system_schema": use_system_schema,
             "info_table_name": info_table_name,
         }
@@ -158,8 +152,6 @@ class PowerBIConnector(BaseInboundConnector):
             username_env=username_env,
             password_env=password_env,
             auth_method=auth_method,
-            project_id=project_id,
-            use_database=use_database,
             logger=self.logger,
         )
 

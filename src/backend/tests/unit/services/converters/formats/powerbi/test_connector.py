@@ -77,8 +77,6 @@ class TestPowerBIConnector:
             client_id="client",
             client_secret="secret",
             access_token="token",
-            project_id="proj123",
-            use_database=True,
             info_table_name="Info Table",
         )
 

@@ -3,16 +3,18 @@ Service for dispatching natural language requests to appropriate generation serv
 
 This module provides business logic for analyzing user messages and determining
 whether they want to generate an agent, task, or crew, then calling the appropriate service.
+
+The deterministic policy lives in ``intent_rules`` (over ``intent_vocabulary``), the
+per-model circuit breaker in ``intent_breaker``, and the per-intent routes in
+``intent_generation`` and ``intent_catalog``. This module owns the model calls, the
+reads that feed them and the MLflow tracing around one dispatch.
 """
 
 import asyncio
 import contextlib
-import hashlib
 import logging
-import re
-import time
 from contextlib import nullcontext
-from typing import Any, ContextManager, Dict, List, Optional, Tuple
+from typing import Any, ContextManager, Dict, List, Mapping, Optional, Tuple
 
 try:
     import mlflow as _mlflow
@@ -24,12 +26,8 @@ except ImportError:
 
 
 from src.core.cache import intent_cache
-from src.core.exceptions import BadRequestError
 from src.core.llm.robust_json import robust_json_parser
-from src.models.crew import Crew
-from src.models.flow import Flow
 from src.schemas.dispatcher import DispatcherRequest, DispatcherResponse, IntentType
-from src.schemas.task_generation import TaskGenerationRequest
 
 # The templates these prompts come from live in the database and are optimizable
 # by GEPA; these constants are the rows' own source, used only when the row is
@@ -38,9 +36,7 @@ from src.seeds.prompt_templates import DETECT_INTENT_TEMPLATE
 from src.services.catalog.crews import CrewService
 from src.services.catalog.templates import TemplateService
 from src.services.chat.capability_dispatch import route_and_dispatch
-from src.services.chat.catalog_delete import can_delete, delete_from_chat
 from src.services.chat.intent_dispatch import detect_request_intent
-from src.services.chat.slash_commands import detect_slash_command, help_text
 from src.services.execution.logs.llm_log_service import LLMLogService
 from src.services.flow_builder.flow_service import FlowService
 from src.services.generation.agents import AgentGenerationService
@@ -49,43 +45,51 @@ from src.services.generation.tasks import TaskGenerationService
 from src.services.llm.manager import LLMManager
 from src.utils.user_context import GroupContext
 
-from .model_policy import (
-    DEFAULT_DISPATCHER_MODEL,
-    DISPATCHER_FALLBACK_MODELS,
+from . import intent_breaker
+from . import intent_vocabulary as _vocabulary
+from .intent_breaker import BreakerState
+from .intent_catalog import CATALOG_INTENTS, run_catalog_intent, unknown_result
+from .intent_generation import GENERATION_INTENTS, run_generation_intent
+from .intent_rules import (
+    SemanticAnalysis,
+    analyze_message_semantics,
+    build_tool_catalog,
+    chat_mode_result,
+    clamped_confidence,
+    explicit_creation_intent,
+    fallback_intent,
+    intent_cache_keys,
+    intent_messages,
+    intent_model_candidates,
+    is_known_intent,
+    prefer_existing_result,
+    resolve_effective_tools,
+    resolve_surface_intent,
 )
-from .name_match import match_by_name
+from .model_policy import DEFAULT_DISPATCHER_MODEL, DISPATCHER_FALLBACK_MODELS
+from .request_tools import resolve_request_tools
+from .route_context import RouteContext
+from .slash_commands import detect_slash_command
+from .turn_routing import settle_turn_route
 
 # Configure logging
 logger = logging.getLogger(__name__)
 
 
-def _crew_plan(crew: Crew) -> Dict[str, Any]:
-    """The saved crew as the canvas loads it."""
-    return {
-        "id": str(crew.id),
-        "name": crew.name,
-        "nodes": crew.nodes or [],
-        "edges": crew.edges or [],
-        "process": crew.process,
-        "memory": crew.memory,
-        "verbose": crew.verbose,
-        "max_rpm": crew.max_rpm,
-    }
-
-
-def _flow_payload(flow: Flow) -> Dict[str, Any]:
-    """The saved flow as the canvas loads it."""
-    return {
-        "id": str(flow.id),
-        "name": flow.name,
-        "nodes": flow.nodes or [],
-        "edges": flow.edges or [],
-        "flow_config": flow.flow_config or {},
-    }
-
-
 class DispatcherService:
     """Service for dispatching natural language requests to generation services."""
+
+    # --- Intent vocabulary (defined in intent_vocabulary; re-exposed here) ---
+    TASK_ACTION_WORDS = _vocabulary.TASK_ACTION_WORDS
+    AGENT_KEYWORDS = _vocabulary.AGENT_KEYWORDS
+    AGENT_CREATION_PATTERNS = _vocabulary.AGENT_CREATION_PATTERNS
+    MULTI_AGENT_PATTERNS = _vocabulary.MULTI_AGENT_PATTERNS
+    TASK_CREATION_PATTERNS = _vocabulary.TASK_CREATION_PATTERNS
+    MULTI_STEP_PATTERNS = _vocabulary.MULTI_STEP_PATTERNS
+    CREW_KEYWORDS = _vocabulary.CREW_KEYWORDS
+    EXECUTE_KEYWORDS = _vocabulary.EXECUTE_KEYWORDS
+    CONFIGURE_KEYWORDS = _vocabulary.CONFIGURE_KEYWORDS
+    CATALOG_KEYWORDS = _vocabulary.CATALOG_KEYWORDS
 
     # --- Confidence & scoring constants ---
     SEMANTIC_CONFIDENCE_NORMALIZER = 10.0
@@ -120,7 +124,7 @@ class DispatcherService:
     )
 
     # --- Circuit breaker state (class-level, shared across instances) ---
-    _intent_failures: Dict[str, Dict[str, Any]] = {}
+    _intent_failures: Dict[str, BreakerState] = {}
     _failure_threshold = 5
     _circuit_reset_time = (
         60  # seconds (shorter than embedding's 300s; intent is interactive)
@@ -130,225 +134,12 @@ class DispatcherService:
     _concurrency_semaphore: Optional[asyncio.Semaphore] = None
     _max_concurrent_detections = 10
 
-    # General action verbs — used for multi-step and imperative detection.
-    # These boost the crew score (not task score). Kept to core verbs only;
-    # words that overlap with EXECUTE_KEYWORDS or CONFIGURE_KEYWORDS are
-    # excluded to avoid false signals.
-    TASK_ACTION_WORDS = {
-        "find",
-        "search",
-        "locate",
-        "discover",
-        "identify",
-        "get",
-        "fetch",
-        "retrieve",
-        "collect",
-        "gather",
-        "analyze",
-        "examine",
-        "study",
-        "investigate",
-        "review",
-        "assess",
-        "evaluate",
-        "compare",
-        "contrast",
-        "create",
-        "make",
-        "build",
-        "generate",
-        "produce",
-        "develop",
-        "write",
-        "compose",
-        "draft",
-        "prepare",
-        "document",
-        "calculate",
-        "compute",
-        "determine",
-        "measure",
-        "summarize",
-        "condense",
-        "extract",
-        "compile",
-        "organize",
-        "sort",
-        "categorize",
-        "classify",
-        "check",
-        "verify",
-        "validate",
-        "test",
-        "inspect",
-        "audit",
-        "monitor",
-        "track",
-        "send",
-        "deliver",
-        "share",
-        "distribute",
-        "convert",
-        "transform",
-        "translate",
-        "format",
-        "parse",
-    }
-
-    # Agent-related keywords — ONLY explicit agent entity words
-    # Role descriptors (expert, analyst, etc.) are NOT here; they indicate
-    # specialisation which is better served by crew generation.
-    AGENT_KEYWORDS = {
-        "agent",
-        "assistant",
-        "bot",
-        "robot",
-        "chatbot",
-    }
-
     # detect_intent sources where NO LLM produced the answer — the result came
     # from semantic analysis or the deterministic guardrail. Logging these as a
     # "success" against a model is a lie about what ran.
     DEGRADED_INTENT_SOURCES = frozenset(
         {"semantic_fallback", "circuit_breaker_fallback", "explicit_override"}
     )
-
-    # Patterns that indicate explicit single-agent creation intent
-    AGENT_CREATION_PATTERNS = [
-        r"\b(create|make|build|generate|develop)\b.*\b(an?\s+)?(agent|bot|assistant|chatbot)\b",
-        r"\b(i need|give me|set up)\b.*\b(an?\s+)?(agent|bot|assistant|chatbot)\b",
-    ]
-
-    # Signals that a "create ... agent" message asks for MORE THAN ONE agent, so
-    # the single-agent guardrail must NOT fire. AGENT_CREATION_PATTERNS use a
-    # greedy `.*`, so "create 4 agents ... the other agent ..." matched on the
-    # later SINGULAR occurrence and force-routed a five-topic crew into the
-    # single-agent generator (it produced one "Swiss Sports News Reporter").
-    MULTI_AGENT_PATTERNS = [
-        r"\bagents\b",  # plural entity
-        r"\b(crew|team|squad|panel)\b",  # collective noun
-        # explicit count before the entity, digit or spelled out, with a bounded
-        # gap so "4 specialized agents" counts but a distant number does not
-        r"\b(\d+|two|three|four|five|six|seven|eight|nine|ten)\s+"
-        r"(?:\w+\s+){0,3}(agents?|bots?|assistants?)\b",
-        # enumeration of distinct roles: "one agent does X, another agent does Y"
-        r"\b(another|other|each)\s+(agent|bot|assistant)\b",
-    ]
-
-    # Patterns that indicate explicit single-task creation intent.
-    # "task force"/"task list" are excluded — they connote broader work.
-    TASK_CREATION_PATTERNS = [
-        r"\b(create|add|make|generate|set up)\b\s+(a\s+|an\s+|the\s+|another\s+|new\s+)*task\b(?!\s+(force|list|board))",
-        r"\b(i need|give me)\b\s+(a\s+|an\s+|the\s+|another\s+|new\s+)*task\b(?!\s+(force|list|board))",
-    ]
-
-    # Multi-step workflow indicators — boost crew score
-    MULTI_STEP_PATTERNS = [
-        r"\bthen\b",  # "research then write then present"
-        r",\s*[a-z]+\s+(and|then)\b",  # comma-separated action chain
-        r"\band\b.*\b(create|write|build|make|generate|analyze|review|produce|prepare)\b",
-        r"\bstep\s*\d+\b",  # "step 1, step 2"
-        r"\bfirst\b.*\bthen\b",  # "first X then Y"
-        r"\b(after|before|once|finally)\b",  # sequential indicators
-    ]
-
-    # Crew-related keywords (includes plan/strategy terms since they're functionally the same)
-    CREW_KEYWORDS = {
-        "team",
-        "crew",
-        "group",
-        "squad",
-        "multiple",
-        "several",
-        "many",
-        "workflow",
-        "pipeline",
-        "process",
-        "collaboration",
-        "together",
-        "plan",
-        "planning",
-        "strategy",
-        "roadmap",
-        "blueprint",
-        "scheme",
-        "approach",
-        "design",
-        "outline",
-        "proposal",
-        "framework",
-        "architecture",
-    }
-
-    # Execution-related keywords
-    EXECUTE_KEYWORDS = {
-        "execute",
-        "run",
-        "start",
-        "launch",
-        "begin",
-        "proceed",
-        "go",
-        "ec",
-    }
-
-    # Configuration-related keywords
-    CONFIGURE_KEYWORDS = {
-        "configure",
-        "config",
-        "setup",
-        "set",
-        "change",
-        "update",
-        "modify",
-        "settings",
-        "preferences",
-        "options",
-        "parameters",
-        "llm",
-        "model",
-        "maxr",
-        "max",
-        "rpm",
-        "rate",
-        "limit",
-        "tools",
-        "tool",
-        "select",
-        "choose",
-        "pick",
-        "adjust",
-        "tune",
-        "customize",
-        "personalize",
-    }
-
-    # Catalog management keywords (for natural language fallback)
-    CATALOG_KEYWORDS = {
-        "catalog",
-        "list",
-        "browse",
-        "show",
-        "view",
-        "plans",
-        "saved",
-        "library",
-        "templates",
-        "load",
-        "open",
-        "restore",
-        "import",
-        "save",
-        "store",
-        "persist",
-        "export",
-        "schedule",
-        "cron",
-        "recurring",
-        "automate",
-        "timer",
-    }
 
     def __init__(
         self,
@@ -417,9 +208,9 @@ class DispatcherService:
                 error_message=error_message,
                 group_context=group_context,
             )
-            logger.info(f"Logged {endpoint} interaction to database")
+            logger.info("Logged %s interaction to database", endpoint)
         except Exception as e:
-            logger.error(f"Failed to log LLM interaction: {str(e)}")
+            logger.error("Failed to log LLM interaction: %s", e)
 
     async def _call_llm_with_retry(
         self,
@@ -480,58 +271,45 @@ class DispatcherService:
 
                 if not is_retryable:
                     logger.warning(
-                        f"Non-retryable LLM error (attempt {attempt + 1}): {e}"
+                        "Non-retryable LLM error (attempt %s): %s", attempt + 1, e
                     )
                     raise
 
                 backoff = self.LLM_INITIAL_BACKOFF * (2**attempt)
                 logger.warning(
-                    f"Retryable LLM error (attempt {attempt + 1}/{self.LLM_MAX_RETRIES}), "
-                    f"retrying in {backoff}s: {e}"
+                    "Retryable LLM error (attempt %s/%s), retrying in %ss: %s",
+                    attempt + 1,
+                    self.LLM_MAX_RETRIES,
+                    backoff,
+                    e,
                 )
                 if attempt < self.LLM_MAX_RETRIES - 1:
                     await asyncio.sleep(backoff)
 
-        raise last_error  # type: ignore[misc]
+        if last_error is None:  # unreachable while LLM_MAX_RETRIES >= 1
+            raise RuntimeError("no completion attempt was made")
+        raise last_error
 
-    # --- Circuit breaker helpers ---
+    # --- Circuit breaker helpers (state lives on the class; see intent_breaker) ---
 
     @classmethod
     def _check_circuit_breaker(cls, model: str) -> bool:
         """Return True if the circuit is open (should fail fast)."""
-        if model not in cls._intent_failures:
-            return False
-        info = cls._intent_failures[model]
-        if info.get("count", 0) >= cls._failure_threshold:
-            if time.time() - info.get("last_failure", 0) < cls._circuit_reset_time:
-                logger.warning(
-                    f"Circuit breaker OPEN for intent detection model {model}. Failing fast."
-                )
-                return True
-            # Reset after timeout
-            logger.info(f"Resetting circuit breaker for intent detection model {model}")
-            cls._intent_failures[model] = {"count": 0, "last_failure": 0}
-        return False
+        return intent_breaker.is_open(
+            cls._intent_failures, model, cls._failure_threshold, cls._circuit_reset_time
+        )
 
     @classmethod
     def _record_failure(cls, model: str) -> None:
         """Record a failure for the given model."""
-        if model not in cls._intent_failures:
-            cls._intent_failures[model] = {"count": 0, "last_failure": 0}
-        cls._intent_failures[model]["count"] += 1
-        cls._intent_failures[model]["last_failure"] = time.time()
-        count = cls._intent_failures[model]["count"]
-        if count >= cls._failure_threshold:
-            logger.error(
-                f"Circuit breaker tripped for intent detection model {model} "
-                f"after {count} failures"
-            )
+        intent_breaker.record_failure(
+            cls._intent_failures, model, cls._failure_threshold
+        )
 
     @classmethod
     def _record_success(cls, model: str) -> None:
         """Reset failure counter on success."""
-        if model in cls._intent_failures:
-            cls._intent_failures[model] = {"count": 0, "last_failure": 0}
+        intent_breaker.record_success(cls._intent_failures, model)
 
     # --- Concurrency helpers ---
 
@@ -571,76 +349,28 @@ class DispatcherService:
         from src.utils.telemetry import KasalProduct, get_user_agent_header
 
         extra_headers = get_user_agent_header(KasalProduct.INTENT_DETECTION)
-
-        candidates = self._intent_model_candidates(model, last_resort_model)
         attempted = 0
 
-        for candidate in candidates:
+        for candidate in self._intent_model_candidates(model, last_resort_model):
             if self._check_circuit_breaker(candidate):
-                logger.info(f"Skipping intent model {candidate} (circuit breaker open)")
+                logger.info(
+                    "Skipping intent model %s (circuit breaker open)", candidate
+                )
                 continue
             attempted += 1
-            # Reset per attempt so a previous candidate's resolved name can
-            # never be attributed to this one.
-            served: Optional[str] = None
             try:
-                # Acquire concurrency semaphore to limit parallel LLM calls
-                async with self._get_semaphore():
-                    # Generate completion with optional MLflow span for tracing
-                    if _HAS_MLFLOW and hasattr(_mlflow, "start_span"):
-                        with _mlflow.start_span(
-                            name=span_name, span_type="LLM"
-                        ) as intent_span:
-                            if hasattr(intent_span, "set_inputs"):
-                                intent_span.set_inputs(
-                                    {
-                                        "model": candidate,
-                                        "messages": messages,
-                                        "temperature": 0.3,
-                                    }
-                                )
-                            content, served = await self._call_llm_with_retry(
-                                messages=messages,
-                                model=candidate,
-                                extra_headers=extra_headers,
-                            )
-                            if hasattr(intent_span, "set_outputs"):
-                                intent_span.set_outputs(
-                                    {"response": content[:500] if content else ""}
-                                )
-                    else:
-                        content, served = await self._call_llm_with_retry(
-                            messages=messages,
-                            model=candidate,
-                            extra_headers=extra_headers,
-                        )
+                content, served = await self._complete_candidate(
+                    candidate, messages, span_name, extra_headers
+                )
             except Exception as e:
                 logger.warning(
-                    f"Intent model {candidate} failed: {e}. Trying next fallback."
+                    "Intent model %s failed: %s. Trying next fallback.", candidate, e
                 )
                 self._record_failure(candidate)
                 continue
 
-            if not content or not content.strip():
-                logger.warning(
-                    f"Intent model {candidate} returned an empty response. "
-                    "Trying next fallback."
-                )
-                continue
-
-            try:
-                parsed = robust_json_parser(content)
-            except Exception as e:
-                logger.warning(
-                    f"Intent model {candidate} returned unparseable output: {e}. "
-                    "Trying next fallback."
-                )
-                continue
-            if not isinstance(parsed, dict):
-                logger.warning(
-                    f"Intent model {candidate} did not return a JSON object. "
-                    "Trying next fallback."
-                )
+            parsed = self._usable_intent_object(candidate, content)
+            if parsed is None:
                 continue
 
             # Usable result — record success and stop walking the chain.
@@ -651,33 +381,84 @@ class DispatcherService:
 
         return None, None, attempted
 
+    async def _complete_candidate(
+        self,
+        candidate: str,
+        messages: list,
+        span_name: str,
+        extra_headers: dict,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """One completion against ``candidate``, under the semaphore and, when
+        MLflow is available, inside an LLM span that records what was sent and
+        what came back."""
+        async with self._get_semaphore():
+            if _HAS_MLFLOW and hasattr(_mlflow, "start_span"):
+                with _mlflow.start_span(name=span_name, span_type="LLM") as intent_span:
+                    if hasattr(intent_span, "set_inputs"):
+                        intent_span.set_inputs(
+                            {
+                                "model": candidate,
+                                "messages": messages,
+                                "temperature": 0.3,
+                            }
+                        )
+                    content, served = await self._call_llm_with_retry(
+                        messages=messages,
+                        model=candidate,
+                        extra_headers=extra_headers,
+                    )
+                    if hasattr(intent_span, "set_outputs"):
+                        intent_span.set_outputs(
+                            {"response": content[:500] if content else ""}
+                        )
+                    return content, served
+            return await self._call_llm_with_retry(
+                messages=messages,
+                model=candidate,
+                extra_headers=extra_headers,
+            )
+
+    @staticmethod
+    def _usable_intent_object(
+        candidate: str, content: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        """The JSON object in a model's output, or None when it is not usable."""
+        if not content or not content.strip():
+            logger.warning(
+                "Intent model %s returned an empty response. Trying next fallback.",
+                candidate,
+            )
+            return None
+        try:
+            parsed = robust_json_parser(content)
+        except Exception as e:
+            logger.warning(
+                "Intent model %s returned unparseable output: %s. Trying next fallback.",
+                candidate,
+                e,
+            )
+            return None
+        if not isinstance(parsed, dict):
+            logger.warning(
+                "Intent model %s did not return a JSON object. Trying next fallback.",
+                candidate,
+            )
+            return None
+        return parsed
+
     @classmethod
     def _intent_model_candidates(
         cls, preferred: Optional[str], last_resort: Optional[str] = None
     ) -> List[str]:
-        """Ordered intent models: the preferred model first, then the fast
-        fallback chain, then an optional last-resort model appended at the very
-        end — deduped, order preserved. detect_intent walks this list so a single
-        gated/erroring endpoint can't drop intent to the deterministic semantic
-        fallback. The last-resort slot lets the dispatcher run intent on the fast
-        chain by default while still falling back to the user's selected crew
-        model on a workspace where none of the fast models are enabled.
-        """
-        ordered: List[str] = []
-        for m in [preferred, *DISPATCHER_FALLBACK_MODELS, last_resort]:
-            if m and m not in ordered:
-                ordered.append(m)
-        return ordered
+        """Ordered intent models; the chain is read from this module at call time."""
+        return intent_model_candidates(
+            preferred, last_resort, DISPATCHER_FALLBACK_MODELS
+        )
 
     async def _maybe_enable_mlflow_tracing(
         self, group_context: Optional[GroupContext]
     ) -> bool:
-        """Enable MLflow tracing for dispatcher intent.
-
-        Delegates to the shared parent-process setup so dispatcher intent traces
-        land in the SAME Unity Catalog experiment as crew execution and the
-        crew/agent/task generation traces (``<base>-uc`` -> ``kasal_otel_*``).
-        """
+        """Enable MLflow tracing for dispatcher intent (shared parent-process setup)."""
         from src.services.otel_tracing.mlflow_parent_setup import (
             configure_parent_mlflow_tracing,
         )
@@ -691,165 +472,31 @@ class DispatcherService:
     #: Still bound here because it is the name every caller and test uses.
     _detect_slash_command = staticmethod(detect_slash_command)
 
-    def _analyze_message_semantics(self, message: str) -> Dict[str, Any]:
-        """
-        Perform semantic analysis on the message to extract intent hints.
-
-        Uses a **crew-first** approach: generate_crew is the default intent
-        and other intents must earn their score through explicit signals.
-
-        Args:
-            message: User's natural language message
-
-        Returns:
-            Dictionary containing semantic analysis results
-        """
-        # Extract factual observations from the message for the LLM.
-        # NO scoring, NO intent suggestion — the LLM decides.
-        msg_lower = message.lower()
-        words = re.findall(r"\b\w+\b", msg_lower)
-        word_set = set(words)
-
-        # Extract keyword groups (factual, no scoring)
-        task_actions = word_set.intersection(self.TASK_ACTION_WORDS)
-        agent_keywords = word_set.intersection(self.AGENT_KEYWORDS)
-        crew_keywords = word_set.intersection(self.CREW_KEYWORDS)
-        execute_keywords = word_set.intersection(self.EXECUTE_KEYWORDS)
-        configure_keywords = word_set.intersection(self.CONFIGURE_KEYWORDS)
-        catalog_keywords = word_set.intersection(self.CATALOG_KEYWORDS)
-
-        has_multiple_actions = len(task_actions) > 1
-
-        return {
-            "task_actions": list(task_actions),
-            "agent_keywords": list(agent_keywords),
-            "crew_keywords": list(crew_keywords),
-            "execute_keywords": list(execute_keywords),
-            "configure_keywords": list(configure_keywords),
-            "catalog_keywords": list(catalog_keywords),
-            "has_multi_step": has_multiple_actions,
-            "has_explicit_agent": bool(agent_keywords),
-            "has_explicit_task": "task" in word_set,
-            "has_configure_structure": bool(configure_keywords),
-            "semantic_hints": [],
-            "suggested_intent": "generate_crew",
-            "intent_scores": {"generate_crew": 1},
-        }
+    def _analyze_message_semantics(self, message: str) -> SemanticAnalysis:
+        """Factual keyword analysis of ``message`` (see ``intent_rules``)."""
+        return analyze_message_semantics(message)
 
     @staticmethod
     def _build_tool_catalog(available_tools: List[Dict[str, str]]) -> str:
-        """Format available tools into a prompt section for the LLM.
-
-        Args:
-            available_tools: List of dicts with 'title' and 'description' keys.
-
-        Returns:
-            A string to append to the user message with tool catalog and instructions.
-        """
-        # Intent classification only needs to PICK tool names from a list —
-        # full descriptions added ~3.5k prompt tokens to EVERY chat message
-        # (downstream crew/task generation receives the full tool details
-        # anyway). Keep a short hint per tool for disambiguation.
-        max_desc = 100
-
-        def _short(desc: str) -> str:
-            desc = (desc or "").strip()
-            return desc if len(desc) <= max_desc else desc[: max_desc - 1] + "…"
-
-        lines = [
-            f"- {t['title']}: {_short(t.get('description', ''))}"
-            for t in available_tools
-        ]
-        return (
-            "\n\nAvailable tools in the workspace:\n"
-            + "\n".join(lines)
-            + "\n\nBased on the user's request, include a 'suggested_tools' field in your JSON response "
-            "containing a list of tool names (from the list above) that would be useful for this task. "
-            "Only suggest tools that are directly relevant. Return an empty list if no tools apply."
-        )
+        """Format available tools into a prompt section for the LLM."""
+        return build_tool_catalog(available_tools)
 
     def _explicit_creation_intent(self, message: str) -> Optional[str]:
-        """Deterministic intent for UNAMBIGUOUS single-entity creation requests.
-
-        "create a task" / "add a task"   -> generate_task
-        "create an agent" / "make a bot" -> generate_agent
-
-        Returns None for multi-step messages (those stay crew-first, even if the
-        word "task"/"agent" appears) and for everything else (the LLM decides).
-        This is a guardrail so a weak intent model can't misroute an explicit
-        "create a task" into a crew plan — the chat default is heavily crew-biased,
-        which small models over-apply.
-
-        It is a SINGLE-entity guardrail only. A message asking for several agents
-        ("create 4 agents…", "a crew with four specialized agents") must fall
-        through to the LLM/crew default — forcing generate_agent there discards
-        every agent but one.
-        """
-        msg = message.lower()
-        # Multi-step workflows are crews even if "task"/"agent" appears.
-        if any(re.search(p, msg) for p in self.MULTI_STEP_PATTERNS):
-            return None
-        if any(re.search(p, msg) for p in self.TASK_CREATION_PATTERNS):
-            return "generate_task"
-        if any(re.search(p, msg) for p in self.AGENT_CREATION_PATTERNS):
-            # Plural / counted / enumerated agents are a crew, not one agent.
-            if any(re.search(p, msg) for p in self.MULTI_AGENT_PATTERNS):
-                return None
-            return "generate_agent"
-        return None
+        """Deterministic intent for UNAMBIGUOUS single-entity creation requests."""
+        return explicit_creation_intent(message)
 
     def _resolve_surface_intent(
         self, message: str, current_intent: Optional[str], chat_mode: bool
     ) -> tuple[str, Optional[str]]:
-        """Apply the per-surface intent rule. Returns (intent, override_reason).
-
-        - ChatMode (chat_mode=True): single-entity creation is NOT available here —
-          task/agent intents collapse to generate_crew. (Commands like
-          execute/configure/catalog are left untouched.) ChatMode always builds a crew.
-        - AgentBuilder / crew canvas (chat_mode=False): an explicit "create a task"
-          / "create an agent" deterministically routes to that generator, even when
-          a weak intent model defaulted elsewhere.
-        """
-        if chat_mode:
-            if current_intent in ("generate_task", "generate_agent"):
-                return "generate_crew", f"chat_mode forces crew (was {current_intent})"
-            return current_intent or "generate_crew", None
-        forced = self._explicit_creation_intent(message)
-        if forced and forced != current_intent:
-            return forced, f"explicit creation (was {current_intent})"
-        return current_intent or "generate_crew", None
+        """Apply the per-surface intent rule. Returns (intent, override_reason)."""
+        return resolve_surface_intent(message, current_intent, chat_mode)
 
     @staticmethod
     def _resolve_effective_tools(
-        requested: Optional[List[str]], enabled_titles: Any
+        requested: Optional[List[str]], enabled_titles: Mapping[str, Optional[str]]
     ) -> List[str]:
-        """Restrict the tools available to generation to the workspace's ENABLED set.
-
-        - requested (client preference): keep only the ones actually enabled, so a
-          stale/over-broad selection can't smuggle in a non-enabled tool. If the
-          enabled set couldn't be resolved (empty, e.g. a transient error), fall
-          back to the requested list rather than stripping everything.
-        - no request: offer all enabled tools EXCEPT DatabricksKnowledgeSearchTool,
-          which reads chat-uploaded docs — only meaningful with attachments (the
-          frontend signals that by adding it to request.tools).
-        """
-        if requested:
-            if not enabled_titles:
-                return list(requested)
-            ids = (
-                {
-                    str(tid): title
-                    for title, tid in enabled_titles.items()
-                    if tid is not None
-                }
-                if isinstance(enabled_titles, dict)
-                else {}
-            )
-            resolved = [ids.get(str(tool), tool) for tool in requested]
-            return list(
-                dict.fromkeys(tool for tool in resolved if tool in enabled_titles)
-            )
-        return [t for t in enabled_titles if t != "DatabricksKnowledgeSearchTool"]
+        """Restrict the tools available to generation to the workspace's ENABLED set."""
+        return resolve_effective_tools(requested, enabled_titles)
 
     async def detect_intent(
         self,
@@ -883,99 +530,26 @@ class DispatcherService:
         if slash_result is not None:
             return slash_result
 
-        # "Use existing": the user asked to run something already published, so
-        # classification is settled — the only question left is WHICH capability,
-        # and dispatch() answers that with the route catalog in hand.
+        # "Use existing": classification is settled; dispatch() picks the capability.
         if prefer_existing:
-            return {
-                "intent": IntentType.CATALOG_ROUTE.value,
-                "confidence": 1.0,
-                "extracted_info": {},
-                "suggested_prompt": message,
-                "source": "prefer_existing",
-                "suggested_tools": [],
-            }
+            return prefer_existing_result(message)
 
-        # ChatMode fast-path: this surface ONLY builds crews. generate_agent /
-        # generate_task already collapse to generate_crew here (see
-        # _resolve_surface_intent), and catalog/execute are reached via slash
-        # commands (handled above) or intercepted client-side — so the intent
-        # LLM always lands on generate_crew anyway. Skip the classification
-        # round-trip entirely and route straight there, saving a full fast-model
-        # call on every chat message.
-        #
-        # Gated on prefer_existing above, not removed: chat / research / deep
-        # keep the per-message saving they have today.
+        # ChatMode fast path: this surface ONLY builds crews, so the
+        # classification round-trip is skipped (saving a fast-model call per message).
         if chat_mode:
-            return {
-                "intent": "generate_crew",
-                "confidence": 1.0,
-                "extracted_info": {
-                    "semantic_analysis": self._analyze_message_semantics(message)
-                },
-                "suggested_prompt": message,
-                "source": "chat_mode_fast_path",
-                "suggested_tools": [],
-            }
+            return chat_mode_result(message)
 
-        # Perform semantic analysis first
         semantic_analysis = self._analyze_message_semantics(message)
-        # Get prompt template from database
-        system_prompt = await self.template_service.get_template_content(
-            "detect_intent", group_context=group_context
-        )
-
-        if not system_prompt:
-            # No DB row — a fresh workspace, or a seed that has not run yet.
-            # Fall back to the SEED the row is created from, not to a copy: this
-            # used to be sixty lines of prose inlined here, which had already
-            # drifted from the seeded template it was supposed to mirror. A
-            # prompt with two sources has one that is quietly wrong, and it is
-            # always the one you are not reading.
-            system_prompt = DETECT_INTENT_TEMPLATE
-
-        # Send the raw message to the LLM — let it do all the analysis
-        enhanced_user_message = f"""Message: {message}
-
-Please analyze this message and provide your intent classification."""
-
-        # Append tool catalog so the LLM can suggest relevant tools
-        if available_tools:
-            enhanced_user_message += self._build_tool_catalog(available_tools)
-
-        messages = [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": enhanced_user_message},
-        ]
+        system_prompt = await self._intent_system_prompt(group_context)
+        messages = intent_messages(system_prompt, message, available_tools)
 
         # Cache check — return cached result if available (group-scoped)
-        group_id = (
-            getattr(group_context, "primary_group_id", None) if group_context else None
-        ) or "__default__"
-        tools_hash = ""
-        if available_tools:
-            tool_titles = ",".join(sorted(t["title"] for t in available_tools))
-            tools_hash = hashlib.md5(
-                tool_titles.encode(), usedforsecurity=False
-            ).hexdigest()[:8]
-        cache_material = f"{message.strip().lower()}:{model}:{tools_hash}".encode()
-        cache_key = hashlib.md5(cache_material, usedforsecurity=False).hexdigest()
+        group_id, cache_key = intent_cache_keys(
+            message, model, available_tools, group_context
+        )
         cached: Optional[Dict[str, Any]] = await intent_cache.get(group_id, cache_key)
         if cached is not None:
-            logger.info(f"Intent cache hit for model {model}")
-            cached["source"] = "cache"
-            # Apply the per-surface rule to cached results too, so a result cached
-            # before this guardrail existed (or from a weak model) can't keep
-            # misrouting — and ChatMode hits still collapse task/agent to crew.
-            new_intent, reason = self._resolve_surface_intent(
-                message, cached.get("intent"), chat_mode
-            )
-            if reason:
-                logger.info(f"Intent override (cache): {reason} -> '{new_intent}'.")
-                cached["intent"] = new_intent
-                cached["confidence"] = max(float(cached.get("confidence") or 0), 0.95)
-                cached["source"] = "cache+surface_override"
-            return cached
+            return self._cached_intent(message, cached, chat_mode, model)
 
         from src.services.otel_tracing.generation_scope import generation_step
 
@@ -985,61 +559,86 @@ Please analyze this message and provide your intent classification."""
             )
 
         if result is None:
-            # No candidate produced a usable result. Distinguish "every circuit
-            # breaker was open" (no LLM was called) from "all attempts failed".
-            forced = None if chat_mode else self._explicit_creation_intent(message)
-            if not attempted:
-                logger.warning(
-                    "All intent models have open circuit breakers; failing fast."
-                )
-                source = "circuit_breaker_fallback"
-            elif forced:
-                source = "explicit_override"
-            else:
-                source = "semantic_fallback"
-            return {
-                "intent": forced or "generate_crew",
-                "confidence": 0.95 if forced else self.DEFAULT_FALLBACK_CONFIDENCE,
-                "extracted_info": {"semantic_analysis": semantic_analysis},
-                "suggested_prompt": message,
-                "source": source,
-                # No LLM produced this answer — carry that through so the log
-                # can't attribute the result to a model that never responded.
-                "model": None,
-                "suggested_tools": [],
-            }
+            return fallback_intent(message, chat_mode, attempted, semantic_analysis)
 
-        logger.info(f"Intent resolved by model {used_model}")
+        logger.info("Intent resolved by model %s", used_model)
         # The model that ACTUALLY answered, which is rarely the first candidate:
         # the chain walks preferred -> fast fallbacks -> last resort.
         result["model"] = used_model
+        self._normalize_llm_result(
+            result, message, semantic_analysis, available_tools, chat_mode
+        )
 
-        # Validate the response
+        # Cache successful LLM results (never cache fallback/degraded)
+        await intent_cache.set(group_id, cache_key, result)
+        return result
+
+    async def _intent_system_prompt(self, group_context: Optional[GroupContext]) -> str:
+        """The detect_intent template from the database, or its seed when absent.
+
+        The seed is the row's own source (a fresh workspace, or a seed that has not
+        run yet). A prompt with two sources has one that is quietly wrong, and it is
+        always the one you are not reading, so there is no inlined copy.
+        """
+        system_prompt = await self.template_service.get_template_content(
+            "detect_intent", group_context=group_context
+        )
+        return system_prompt or DETECT_INTENT_TEMPLATE
+
+    def _cached_intent(
+        self,
+        message: str,
+        cached: Dict[str, Any],
+        chat_mode: bool,
+        model: str,
+    ) -> Dict[str, Any]:
+        """A cached classification, with the per-surface rule applied again.
+
+        A result cached before this guardrail existed (or from a weak model) must
+        not keep misrouting, and ChatMode hits still collapse task/agent to crew.
+        """
+        logger.info("Intent cache hit for model %s", model)
+        cached["source"] = "cache"
+        new_intent, reason = self._resolve_surface_intent(
+            message, cached.get("intent"), chat_mode
+        )
+        if reason:
+            logger.info("Intent override (cache): %s -> '%s'.", reason, new_intent)
+            cached["intent"] = new_intent
+            cached["confidence"] = max(float(cached.get("confidence") or 0), 0.95)
+            cached["source"] = "cache+surface_override"
+        return cached
+
+    def _normalize_llm_result(
+        self,
+        result: Dict[str, Any],
+        message: str,
+        semantic_analysis: SemanticAnalysis,
+        available_tools: Optional[List[Dict[str, str]]],
+        chat_mode: bool,
+    ) -> None:
+        """Fill, clamp and validate what the LLM returned, in place."""
         if "intent" not in result:
+            result["intent"] = semantic_analysis["suggested_intent"]
+        elif result["intent"] is not None and not is_known_intent(result["intent"]):
+            # A name the router cannot dispatch would fail when the response is built.
+            logger.warning(
+                "Intent model returned unknown intent %r; using the semantic suggestion",
+                result["intent"],
+            )
             result["intent"] = semantic_analysis["suggested_intent"]
         if "confidence" not in result:
             result["confidence"] = 0.5
         else:
-            # Clamp confidence to valid range [0.0, 1.0]
             # LLMs sometimes return values > 1.0 (e.g., 1.2 for 120%)
-            try:
-                confidence_value = float(result["confidence"])
-                result["confidence"] = max(0.0, min(1.0, confidence_value))
-                if confidence_value != result["confidence"]:
-                    logger.warning(
-                        f"Clamped confidence from {confidence_value} to {result['confidence']}"
-                    )
-            except (ValueError, TypeError):
-                logger.warning(
-                    f"Invalid confidence value: {result['confidence']}, defaulting to 0.5"
-                )
-                result["confidence"] = 0.5
-        if "extracted_info" not in result:
+            result["confidence"] = clamped_confidence(result["confidence"])
+        # A model may send null here; the enrichment below needs a dict to write into.
+        if not isinstance(result.get("extracted_info"), dict):
             result["extracted_info"] = {}
         if "suggested_prompt" not in result:
             result["suggested_prompt"] = message
 
-        # Extract and validate suggested tools
+        # Keep only the suggested tools that were actually offered.
         raw_tools = result.get("suggested_tools", [])
         if available_tools and isinstance(raw_tools, list):
             valid_titles = {t["title"] for t in available_tools}
@@ -1050,19 +649,16 @@ Please analyze this message and provide your intent classification."""
         # Enhance extracted_info with semantic analysis (factual only)
         result["extracted_info"]["semantic_analysis"] = semantic_analysis
 
-        # Per-surface guardrail (keeps the LLM's extracted_info/suggested_prompt):
-        #  - ChatMode: task/agent intents collapse to generate_crew (entity
-        #    creation is only for the AgentBuilder/crew canvas).
-        #  - Canvas/builder: an explicit "create a task/agent" deterministically
-        #    routes there even when a weak intent model defaulted elsewhere
-        #    (guarded against multi-step messages, which stay crew-first).
+        # Per-surface guardrail (keeps the LLM's extracted_info/suggested_prompt).
         new_intent, reason = self._resolve_surface_intent(
             message, result.get("intent"), chat_mode
         )
         if reason:
             logger.info(
-                f"Intent override: LLM returned '{result.get('intent')}', {reason} "
-                f"-> forcing '{new_intent}'."
+                "Intent override: LLM returned '%s', %s -> forcing '%s'.",
+                result.get("intent"),
+                reason,
+                new_intent,
             )
             result["intent"] = new_intent
             result["confidence"] = max(float(result.get("confidence") or 0), 0.95)
@@ -1070,36 +666,11 @@ Please analyze this message and provide your intent classification."""
         else:
             result["source"] = "llm"
 
-        # Cache successful LLM results (never cache fallback/degraded)
-        await intent_cache.set(group_id, cache_key, result)
-
-        return result
-
-    @staticmethod
-    def _answer_from_conversation(request: Any) -> None:
-        """Mark this turn as answered from what is already on screen.
-
-        A light agent whatever the answer-mode pill says (that pill is greyed
-        out here, and a stored 'deep' would build a reasoning crew to restate a
-        table). Grounded on the transcript, not sent to research the question
-        again — the run's task says so. And memory recall stays inside this
-        session: the shared pool matches a short generic question badly and is
-        the one mechanism that could drag another subject into an answer about
-        what is on screen. Memory itself stays ON, so what is said in these
-        turns is still remembered.
-        """
-        request.chat_mode_type = "chat"
-        request.answer_from_conversation = True
-        request.memory_workspace_scope = False
-
     async def _route_to_capability(
         self,
-        message: str,
+        request: DispatcherRequest,
         group_context: Optional[GroupContext],
-        model: Optional[str],
-        last_resort_model: Optional[str] = None,
-        session_id: Optional[str] = None,
-        allow_continuation: bool = True,
+        model: str,
     ) -> Dict[str, Any]:
         """Run one prompt against the chat-published catalog and dispatch the winner.
 
@@ -1111,11 +682,11 @@ Please analyze this message and provide your intent classification."""
         return await route_and_dispatch(
             session=self.session,
             group_context=group_context,
-            message=message,
+            message=request.message,
             ask_models=lambda messages: self._walk_model_chain(
                 messages,
                 model or DEFAULT_DISPATCHER_MODEL,
-                last_resort_model,
+                request.model,
                 span_name="capability_routing",
             ),
             log_llm=self._log_llm_interaction,
@@ -1123,10 +694,10 @@ Please analyze this message and provide your intent classification."""
             flow_service=self.flow_service,
             # The conversation this turn belongs to. Without it the router reads
             # every message as though nothing came before it.
-            session_id=session_id,
+            session_id=request.session_id,
             # False when the user broke out of a held conversation. Stickiness
             # the user cannot refuse is a trap, so the refusal has to reach here.
-            allow_continuation=allow_continuation,
+            allow_continuation=getattr(request, "allow_continuation", True),
         )
 
     async def detect_intent_logged(
@@ -1166,11 +737,7 @@ Please analyze this message and provide your intent classification."""
         ):
             return result
 
-        # Report the model that ANSWERED, not the first candidate we tried. The
-        # row used to always read DEFAULT_DISPATCHER_MODEL / "success" even when
-        # that endpoint never responded and the answer came from the
-        # deterministic fallback — which reads as "claude ran" on a workspace
-        # where no Databricks model is reachable at all.
+        # Report the model that ANSWERED, not the first candidate we tried.
         source = result.get("source") or ""
         degraded = source in self.DEGRADED_INTENT_SOURCES
         await self._log_llm_interaction(
@@ -1209,46 +776,10 @@ Please analyze this message and provide your intent classification."""
         # Enable MLflow tracing (same experiment as Crew execution) if workspace toggle is on
         mlflow_enabled = await self._maybe_enable_mlflow_tracing(group_context)
 
-        # Use mlflow_tracing_service for robust trace context creation
-        if mlflow_enabled:
-            try:
-                from src.services.mlflow.tracing import (
-                    get_last_active_trace_id,
-                    start_root_trace,
-                )
-
-                trace_ctx: ContextManager[Any] = start_root_trace(
-                    "dispatcher", inputs={"message": request.message}
-                )
-                logger.info(
-                    "[Dispatcher] MLflow root trace started using mlflow_tracing_service"
-                )
-            except Exception as trace_e:
-                logger.warning(f"[Dispatcher] Could not start root trace: {trace_e}")
-                trace_ctx = nullcontext()
-        else:
-            trace_ctx = nullcontext()
-
-        with trace_ctx as root_trace:
-            # Explicitly set inputs on the trace if available
-            if mlflow_enabled and root_trace is not None:
-                try:
-                    if hasattr(root_trace, "set_inputs"):
-                        root_trace.set_inputs(
-                            {"message": request.message, "model": model}
-                        )
-                        logger.info("[Dispatcher] Trace inputs set successfully")
-                except Exception as input_e:
-                    logger.warning(
-                        f"[Dispatcher] Could not set trace inputs: {input_e}"
-                    )
-
-            # Try to log last active trace id for observability
+        with self._root_trace(mlflow_enabled, request.message) as root_trace:
+            self._set_trace_inputs(root_trace, mlflow_enabled, request.message, model)
             if mlflow_enabled:
-                with contextlib.suppress(Exception):
-                    trace_id = get_last_active_trace_id()
-                    if trace_id:
-                        logger.info(f"[Dispatcher] Active trace id: {trace_id}")
+                self._log_active_trace_id()
 
             intent_result = await detect_request_intent(
                 self,
@@ -1257,549 +788,205 @@ Please analyze this message and provide your intent classification."""
                 available_tools,
                 DEFAULT_DISPATCHER_MODEL,
             )
-
-            # Create dispatcher response
-            # Clamp confidence to [0.0, 1.0] range (LLM sometimes returns >1.0)
-            confidence = min(max(float(intent_result["confidence"]), 0.0), 1.0)
-            dispatcher_response = DispatcherResponse(
-                intent=IntentType(intent_result["intent"]),
-                confidence=confidence,
-                extracted_info=intent_result["extracted_info"],
-                suggested_prompt=intent_result["suggested_prompt"],
-                source=intent_result.get("source"),
-                suggested_tools=intent_result.get("suggested_tools", []),
+            dispatcher_response = self._response_from(intent_result)
+            effective_tools = await self._resolve_request_tools(
+                request, group_context, available_tools
+            )
+            routed = await settle_turn_route(
+                self.session,
+                request,
+                dispatcher_response,
+                group_context,
+                lambda: self._route_to_capability(request, group_context, model),
             )
 
-            # Resolve workspace tools against the group's ENABLED set (the
-            # server-side source of truth). A client-supplied request.tools is
-            # only a PREFERENCE — we intersect it with the enabled tools so a
-            # stale or over-broad selection can't smuggle in a tool that isn't
-            # enabled for this workspace (e.g. SerperDevTool/ScrapeWebsiteTool
-            # leaking into generated crews when they were never enabled).
-            # Order-preserving (dict keys keep insertion order) with O(1)
-            # membership — a plain set made the resolved tool order depend on
-            # PYTHONHASHSEED, producing non-deterministic tool lists.
-            enabled_titles: dict = {}
-            if available_tools:
-                # The router already fetched this workspace's enabled tools for
-                # this very request — reuse them instead of a second fetch
-                # (each tool_list cache hit also deep-copies the response).
-                enabled_titles = dict.fromkeys(
-                    t.get("title") for t in available_tools if t.get("title")
-                )
-            else:
-                try:
-                    from src.services.tools.tool_service import ToolService
-
-                    tool_svc = ToolService(self.session)
-                    if group_context:
-                        tools_resp = await tool_svc.get_enabled_tools_for_group(
-                            group_context
-                        )
-                    else:
-                        tools_resp = await tool_svc.get_enabled_tools()
-                    enabled_titles = dict.fromkeys(t.title for t in tools_resp.tools)
-                except Exception as e:
-                    logger.warning(f"Failed to fetch enabled workspace tools: {e}")
-
-            if request.tools and any(str(tool).isdecimal() for tool in request.tools):
-                # Builder pickers persist stable IDs; the generation prompts use titles.
-                # Resolve IDs only through this workspace's enabled catalog.
-                from src.services.tools.tool_service import ToolService
-
-                enabled = await ToolService(self.session).get_enabled_tools_for_group(
-                    group_context
-                )
-                enabled_titles = {tool.title: str(tool.id) for tool in enabled.tools}
-                requested_ids = {
-                    str(tool) for tool in request.tools if str(tool).isdecimal()
-                }
-                if not requested_ids <= set(enabled_titles.values()):
-                    raise BadRequestError(
-                        "The selected tools are no longer enabled in this teamspace"
-                    )
-            effective_tools = self._resolve_effective_tools(
-                request.tools, enabled_titles
+            ctx = RouteContext(
+                request=request,
+                intent=dispatcher_response.intent,
+                suggested_prompt=dispatcher_response.suggested_prompt,
+                extracted_info=dispatcher_response.extracted_info,
+                source=dispatcher_response.source,
+                group_context=group_context,
+                effective_tools=effective_tools,
+                mlflow_enabled=mlflow_enabled,
+                routed=routed,
+                agent_service=self.agent_service,
+                task_service=self.task_service,
+                crew_service=self.crew_service,
+                catalog_service=self.catalog_service,
+                flow_service=self.flow_service,
             )
-            if request.tools:
-                dropped = [
-                    t
-                    for t in request.tools
-                    if enabled_titles and t not in enabled_titles
-                ]
-                if dropped:
-                    logger.info(
-                        f"Dropped non-enabled tools from request.tools: {dropped}"
-                    )
+            generation_result = await self._run_intent(ctx, model)
 
-            # "Use existing" routes BEFORE the dispatch chain, because the
-            # answer can change which branch runs. A router that declines
-            # mid-conversation is saying "this turn is a question about what is
-            # already on screen" — which is answered, not run. Rewriting the
-            # intent here lets the ordinary chat path answer it, instead of this
-            # branch growing a second copy of the generation machinery.
-            # The same request, word for word, that the previous answer in
-            # this chat already answered: answer it from the conversation
-            # (reshape, restate) instead of generating and running a crew
-            # again. Chat answer runs only — a canvas asking twice for a crew
-            # wants a crew. The router applies the same rule to its own picks.
-            from src.services.chat.capability_router import repeats_last_answer
-
-            if (
-                request.auto_execute
-                and dispatcher_response.intent == IntentType.GENERATE_CREW
-                and await repeats_last_answer(self.session, request, group_context)
-            ):
-                logger.info(
-                    "[dispatcher] turn repeats the request the previous answer "
-                    "covered; answering from the conversation instead of "
-                    "generating a crew again"
-                )
-                self._answer_from_conversation(request)
-            routed_result = None
-            if dispatcher_response.intent == IntentType.CATALOG_ROUTE:
-                routed_result = await self._route_to_capability(
-                    request.message,
-                    group_context,
-                    model,
-                    last_resort_model=request.model,
-                    session_id=request.session_id,
-                    allow_continuation=getattr(request, "allow_continuation", True),
-                )
-                if routed_result.get("answer_here"):
-                    logger.info(
-                        "[capability_router] declined mid-conversation; answering "
-                        "the turn instead of running a capability"
-                    )
-                    dispatcher_response.intent = IntentType.GENERATE_CREW
-                    self._answer_from_conversation(request)
-                    routed_result = None
-
-            # Dispatch to appropriate service based on intent
-            generation_result = None
-            try:
-                if dispatcher_response.intent == IntentType.GENERATE_AGENT:
-                    generation_result = await self.agent_service.generate_agent(
-                        prompt_text=dispatcher_response.suggested_prompt
-                        or request.message,
-                        model=request.model,
-                        tools=effective_tools,
-                        group_context=group_context,
-                        fast_planning=True,
-                    )
-
-                elif dispatcher_response.intent == IntentType.GENERATE_TASK:
-                    task_request = TaskGenerationRequest(
-                        text=dispatcher_response.suggested_prompt or request.message,
-                        model=request.model,
-                    )
-                    generation_result = await self.task_service.generate_and_save_task(
-                        task_request, group_context, fast_planning=True
-                    )
-
-                elif dispatcher_response.intent == IntentType.GENERATE_CREW:
-                    from src.services.generation.crew.dispatch import (
-                        dispatch_progressive,
-                    )
-
-                    generation_result = await dispatch_progressive(
-                        self.crew_service,
-                        request,
-                        dispatcher_response.suggested_prompt,
-                        effective_tools,
-                        group_context,
-                        mlflow_enabled,
-                    )
-
-                elif dispatcher_response.intent == IntentType.CATALOG_ROUTE:
-                    # Decided above, so the result could rewrite the intent.
-                    # Carries the SAME execute_* shape the slash-command path
-                    # produces, so everything downstream is unchanged.
-                    generation_result = routed_result
-
-                elif dispatcher_response.intent == IntentType.EXECUTE_CREW:
-                    run_name = dispatcher_response.extracted_info.get(
-                        "args", ""
-                    ).strip()
-                    crews = await self.catalog_service.find_by_group(group_context)
-
-                    if not run_name:
-                        # No name — execute whatever is on the canvas
-                        generation_result = {
-                            "type": "execute_crew",
-                            "plan": None,
-                            "message": "Executing crew on canvas...",
-                        }
-                    else:
-                        crew, matches = match_by_name(crews, run_name)
-                        if crew is not None:
-                            generation_result = {
-                                "type": "execute_crew",
-                                "plan": _crew_plan(crew),
-                                "message": f"Loading and executing crew '{crew.name}'...",
-                            }
-                        elif matches:
-                            generation_result = {
-                                "type": "catalog_list",
-                                "plans": [
-                                    {"id": str(c.id), "name": c.name} for c in matches
-                                ],
-                                "message": f"Multiple crews match '{run_name}'. Please be more specific:",
-                            }
-                        else:
-                            generation_result = {
-                                "type": "execute_crew",
-                                "plan": None,
-                                "message": f"No crew found matching '{run_name}'.",
-                            }
-
-                elif dispatcher_response.intent == IntentType.EXECUTE_FLOW:
-                    run_name = dispatcher_response.extracted_info.get(
-                        "args", ""
-                    ).strip()
-                    flows = await self.flow_service.get_all_flows_for_group(
-                        group_context
-                    )
-
-                    if not run_name:
-                        # No name — execute whatever is on the canvas
-                        generation_result = {
-                            "type": "execute_flow",
-                            "flow": None,
-                            "message": "Executing flow on canvas...",
-                        }
-                    else:
-                        flow, flow_matches = match_by_name(flows, run_name)
-                        if flow is not None:
-                            generation_result = {
-                                "type": "execute_flow",
-                                "flow": _flow_payload(flow),
-                                "message": f"Loading and executing flow '{flow.name}'...",
-                            }
-                        elif flow_matches:
-                            generation_result = {
-                                "type": "flow_list",
-                                "flows": [
-                                    {"id": str(f.id), "name": f.name}
-                                    for f in flow_matches
-                                ],
-                                "message": f"Multiple flows match '{run_name}'. Please be more specific:",
-                            }
-                        else:
-                            generation_result = {
-                                "type": "execute_flow",
-                                "flow": None,
-                                "message": f"No flow found matching '{run_name}'.",
-                            }
-
-                elif dispatcher_response.intent == IntentType.CONFIGURE_CREW:
-                    config_type = dispatcher_response.extracted_info.get(
-                        "config_type", "general"
-                    )
-                    generation_result = {
-                        "type": "configure_crew",
-                        "config_type": config_type,
-                        "message": f"Opening configuration dialog for {config_type} settings.",
-                        "actions": {
-                            "open_llm_dialog": config_type in ["llm", "general"],
-                            "open_maxr_dialog": config_type in ["maxr", "general"],
-                            "open_tools_dialog": config_type in ["tools", "general"],
-                        },
-                        "extracted_info": dispatcher_response.extracted_info,
-                    }
-
-                elif dispatcher_response.intent == IntentType.CATALOG_LIST:
-                    crews = await self.catalog_service.find_by_group(group_context)
-                    generation_result = {
-                        "type": "catalog_list",
-                        "plans": [
-                            {
-                                "id": str(c.id),
-                                "name": c.name,
-                                "agent_count": len(c.agent_ids) if c.agent_ids else 0,
-                                "task_count": len(c.task_ids) if c.task_ids else 0,
-                                "created_at": (
-                                    c.created_at.isoformat() if c.created_at else None
-                                ),
-                                "updated_at": (
-                                    c.updated_at.isoformat() if c.updated_at else None
-                                ),
-                            }
-                            for c in crews
-                        ],
-                        "message": f"Found {len(crews)} plan(s) in your catalog.",
-                    }
-
-                elif dispatcher_response.intent == IntentType.CATALOG_LOAD:
-                    search_name = dispatcher_response.extracted_info.get(
-                        "args", ""
-                    ).strip()
-                    crews = await self.catalog_service.find_by_group(group_context)
-
-                    if not search_name:
-                        # No name provided — return the list instead
-                        generation_result = {
-                            "type": "catalog_list",
-                            "plans": [
-                                {
-                                    "id": str(c.id),
-                                    "name": c.name,
-                                    "agent_count": (
-                                        len(c.agent_ids) if c.agent_ids else 0
-                                    ),
-                                    "task_count": len(c.task_ids) if c.task_ids else 0,
-                                }
-                                for c in crews
-                            ],
-                            "message": "No plan name specified. Here are your available plans:",
-                        }
-                    else:
-                        # Search by name (case-insensitive partial match)
-                        crew, matches = match_by_name(crews, search_name)
-                        if crew is not None:
-                            # Several matches sharing one name: the most recent.
-                            recent = " (most recent)" if len(matches) > 1 else ""
-                            generation_result = {
-                                "type": "catalog_load",
-                                "plan": _crew_plan(crew),
-                                "message": f"Loaded plan '{crew.name}'{recent} onto the canvas.",
-                            }
-                        elif matches:
-                            generation_result = {
-                                "type": "catalog_list",
-                                "plans": [
-                                    {"id": str(c.id), "name": c.name} for c in matches
-                                ],
-                                "message": f"Multiple plans match '{search_name}'. Please be more specific:",
-                            }
-                        else:
-                            generation_result = {
-                                "type": "catalog_load",
-                                "plan": None,
-                                "message": f"No plan found matching '{search_name}'.",
-                            }
-
-                elif dispatcher_response.intent == IntentType.CATALOG_SAVE:
-                    save_name = dispatcher_response.extracted_info.get(
-                        "args", ""
-                    ).strip()
-                    generation_result = {
-                        "type": "catalog_save",
-                        "action": "open_save_dialog",
-                        "suggested_name": save_name or None,
-                        "message": (
-                            f"Saving crew '{save_name}'..."
-                            if save_name
-                            else "Opening save dialog..."
-                        ),
-                    }
-
-                elif dispatcher_response.intent == IntentType.CATALOG_SCHEDULE:
-                    generation_result = {
-                        "type": "catalog_schedule",
-                        "action": "open_schedule_dialog",
-                        "message": "Opening schedule dialog...",
-                    }
-
-                elif dispatcher_response.intent == IntentType.CATALOG_HELP:
-                    # Command-specific usage help (e.g. bare /list without qualifier)
-                    command_help = dispatcher_response.extracted_info.get(
-                        "command_help", ""
-                    )
-                    # Invalid/unrecognized command prefix
-                    invalid = dispatcher_response.extracted_info.get(
-                        "invalid_command", False
-                    )
-                    invalid_cmd = dispatcher_response.extracted_info.get("command", "")
-                    invalid_prefix = (
-                        f"Unknown command `{invalid_cmd}`.\n\n" if invalid else ""
-                    )
-
-                    full_help = help_text(can_delete(group_context))
-
-                    if command_help:
-                        # Show only the command-specific usage hint
-                        message = command_help
-                    elif invalid_prefix:
-                        message = f"{invalid_prefix}{full_help}"
-                    else:
-                        message = full_help
-
-                    generation_result = {
-                        "type": "catalog_help",
-                        "message": message,
-                    }
-
-                elif dispatcher_response.intent == IntentType.FLOW_LIST:
-                    flows = await self.flow_service.get_all_flows_for_group(
-                        group_context
-                    )
-                    generation_result = {
-                        "type": "flow_list",
-                        "flows": [
-                            {
-                                "id": str(f.id),
-                                "name": f.name,
-                                "node_count": (len(f.nodes) if f.nodes else 0),
-                                "created_at": (
-                                    f.created_at.isoformat() if f.created_at else None
-                                ),
-                                "updated_at": (
-                                    f.updated_at.isoformat() if f.updated_at else None
-                                ),
-                            }
-                            for f in flows
-                        ],
-                        "message": f"Found {len(flows)} flow(s) in your catalog.",
-                    }
-
-                elif dispatcher_response.intent == IntentType.FLOW_LOAD:
-                    search_name = dispatcher_response.extracted_info.get(
-                        "args", ""
-                    ).strip()
-                    flows = await self.flow_service.get_all_flows_for_group(
-                        group_context
-                    )
-
-                    if not search_name:
-                        # No name provided — return the list instead
-                        generation_result = {
-                            "type": "flow_list",
-                            "flows": [
-                                {
-                                    "id": str(f.id),
-                                    "name": f.name,
-                                    "node_count": (len(f.nodes) if f.nodes else 0),
-                                }
-                                for f in flows
-                            ],
-                            "message": "No flow name specified. Here are your available flows:",
-                        }
-                    else:
-                        # Search by name (case-insensitive partial match)
-                        flow, flow_matches = match_by_name(flows, search_name)
-                        if flow is not None:
-                            # Several flow_matches sharing one name: the most recent.
-                            recent = " (most recent)" if len(flow_matches) > 1 else ""
-                            generation_result = {
-                                "type": "flow_load",
-                                "flow": _flow_payload(flow),
-                                "message": f"Loaded flow '{flow.name}'{recent} onto the canvas.",
-                            }
-                        elif flow_matches:
-                            generation_result = {
-                                "type": "flow_list",
-                                "flows": [
-                                    {"id": str(f.id), "name": f.name}
-                                    for f in flow_matches
-                                ],
-                                "message": f"Multiple flows match '{search_name}'. Please be more specific:",
-                            }
-                        else:
-                            generation_result = {
-                                "type": "flow_load",
-                                "flow": None,
-                                "message": f"No flow found matching '{search_name}'.",
-                            }
-
-                elif dispatcher_response.intent == IntentType.FLOW_SAVE:
-                    save_name = dispatcher_response.extracted_info.get(
-                        "args", ""
-                    ).strip()
-                    generation_result = {
-                        "type": "flow_save",
-                        "action": "open_save_flow_dialog",
-                        "suggested_name": save_name or None,
-                        "message": (
-                            f"Saving flow '{save_name}'..."
-                            if save_name
-                            else "Opening save flow dialog..."
-                        ),
-                    }
-
-                elif dispatcher_response.intent in (
-                    IntentType.CATALOG_DELETE,
-                    IntentType.FLOW_DELETE,
-                ):
-                    generation_result = await delete_from_chat(
-                        (
-                            "crew"
-                            if dispatcher_response.intent == IntentType.CATALOG_DELETE
-                            else "flow"
-                        ),
-                        dispatcher_response.extracted_info.get("args", ""),
-                        group_context,
-                        self.catalog_service,
-                        self.flow_service,
-                        dispatcher_response.source,  # only a typed command deletes
-                    )
-
-                else:
-                    logger.warning(
-                        f"Unknown intent detected: {dispatcher_response.intent}"
-                    )
-                    generation_result = {
-                        "type": "unknown",
-                        "message": "I'm not sure what you'd like me to create. Could you please clarify if you want me to generate a task, agent, crew, or plan?",
-                        "suggestions": [
-                            "Create a task: 'I need a task to...'",
-                            "Generate an agent: 'Create an agent that can...'",
-                            "Build a crew: 'Build a team that can...'",
-                            "Create a plan: 'Create a plan for...'",
-                        ],
-                    }
-            except Exception as e:
-                logger.error(f"Error in generation service: {str(e)}")
-                await self._log_llm_interaction(
-                    endpoint=f"dispatch-{dispatcher_response.intent}",
-                    prompt=request.message,
-                    response=str(e),
-                    model=model,
-                    status="error",
-                    error_message=str(e),
-                    group_context=group_context,
-                )
-                raise
-
-            # Prepare the combined response
-            combined_response = {
+            service_called = (
+                dispatcher_response.intent.value
+                if dispatcher_response.intent != IntentType.UNKNOWN
+                else None
+            )
+            self._record_trace_outputs(
+                root_trace,
+                mlflow_enabled,
+                dispatcher_response,
+                service_called,
+                generation_result,
+            )
+            return {
                 "dispatcher": dispatcher_response.model_dump(),
                 "generation_result": generation_result,
-                "service_called": (
-                    dispatcher_response.intent.value
-                    if dispatcher_response.intent != IntentType.UNKNOWN
-                    else None
-                ),
+                "service_called": service_called,
             }
 
-            # Set trace outputs if MLflow tracing is enabled
-            if mlflow_enabled and root_trace is not None:
-                try:
-                    if hasattr(root_trace, "set_outputs"):
-                        trace_outputs = {
-                            "intent": dispatcher_response.intent.value,
-                            "confidence": dispatcher_response.confidence,
-                            "extracted_info": dispatcher_response.extracted_info,
-                            "suggested_prompt": dispatcher_response.suggested_prompt,
-                            "service_called": combined_response["service_called"],
-                        }
+    # --- dispatch() steps ---
 
-                        # Add generation result summary (avoid large payloads)
-                        if generation_result:
-                            if isinstance(generation_result, dict):
-                                # Include type and summary info, exclude large data
-                                trace_outputs["generation_summary"] = {
-                                    "type": generation_result.get("type"),
-                                    "message": generation_result.get("message"),
-                                    "has_result": bool(generation_result),
-                                }
+    @staticmethod
+    def _response_from(intent_result: Dict[str, Any]) -> DispatcherResponse:
+        """The classifier's dict as the typed response, confidence clamped to [0, 1]."""
+        # LLMs sometimes return values > 1.0; clamp so the schema accepts it.
+        confidence = min(max(float(intent_result["confidence"]), 0.0), 1.0)
+        return DispatcherResponse(
+            intent=IntentType(intent_result["intent"]),
+            confidence=confidence,
+            extracted_info=intent_result["extracted_info"],
+            suggested_prompt=intent_result["suggested_prompt"],
+            source=intent_result.get("source"),
+            suggested_tools=intent_result.get("suggested_tools", []),
+        )
 
-                        root_trace.set_outputs(trace_outputs)
-                        logger.info("[Dispatcher] Trace outputs set successfully")
-                except Exception as output_e:
-                    logger.warning(
-                        f"[Dispatcher] Could not set trace outputs: {output_e}"
-                    )
+    async def _resolve_request_tools(
+        self,
+        request: DispatcherRequest,
+        group_context: Optional[GroupContext],
+        available_tools: Optional[List[Dict[str, str]]],
+    ) -> List[str]:
+        """The request's tools, narrowed to the workspace's enabled set."""
+        enabled_titles = await self._enabled_tool_titles(group_context, available_tools)
+        return await resolve_request_tools(
+            self.session, request.tools, group_context, enabled_titles
+        )
 
-            # Return combined response
-            return combined_response
+    async def _enabled_tool_titles(
+        self,
+        group_context: Optional[GroupContext],
+        available_tools: Optional[List[Dict[str, str]]],
+    ) -> Mapping[str, Optional[str]]:
+        """The workspace's enabled tool titles, in order."""
+        if available_tools:
+            # The router already fetched this workspace's enabled tools for this
+            # very request — reuse them instead of a second fetch.
+            return {
+                title: None
+                for title in (t.get("title") for t in available_tools)
+                if title
+            }
+        try:
+            from src.services.tools.tool_service import ToolService
+
+            tool_svc = ToolService(self.session)
+            if group_context:
+                tools_resp = await tool_svc.get_enabled_tools_for_group(group_context)
+            else:
+                tools_resp = await tool_svc.get_enabled_tools()
+            return dict.fromkeys(t.title for t in tools_resp.tools)
+        except Exception as e:
+            logger.warning("Failed to fetch enabled workspace tools: %s", e)
+            return {}
+
+    async def _run_intent(self, ctx: RouteContext, model: str) -> object:
+        """The result for the resolved intent, from the route that owns it."""
+        try:
+            if ctx.intent in GENERATION_INTENTS:
+                return await run_generation_intent(ctx)
+            if ctx.intent == IntentType.CATALOG_ROUTE:
+                # Decided before generation, so the router's answer is the result.
+                return ctx.routed
+            if ctx.intent in CATALOG_INTENTS:
+                return await run_catalog_intent(ctx)
+            logger.warning("Unknown intent detected: %s", ctx.intent)
+            return unknown_result()
+        except Exception as e:
+            logger.error("Error in generation service: %s", e)
+            await self._log_llm_interaction(
+                endpoint=f"dispatch-{ctx.intent}",
+                prompt=ctx.request.message,
+                response=str(e),
+                model=model,
+                status="error",
+                error_message=str(e),
+                group_context=ctx.group_context,
+            )
+            raise
+
+    # --- MLflow tracing around one dispatch ---
+
+    def _root_trace(self, mlflow_enabled: bool, message: str) -> ContextManager[object]:
+        """The root trace for this dispatch, or a no-op when tracing is off."""
+        if not mlflow_enabled:
+            return nullcontext()
+        try:
+            from src.services.mlflow.tracing import start_root_trace
+
+            trace_ctx = start_root_trace("dispatcher", inputs={"message": message})
+            logger.info(
+                "[Dispatcher] MLflow root trace started using mlflow_tracing_service"
+            )
+            return trace_ctx
+        except Exception as trace_e:
+            logger.warning("[Dispatcher] Could not start root trace: %s", trace_e)
+            return nullcontext()
+
+    @staticmethod
+    def _set_trace_inputs(
+        root_trace: object, mlflow_enabled: bool, message: str, model: str
+    ) -> None:
+        """Set the root trace's inputs when there is a live trace to set them on."""
+        if not (mlflow_enabled and root_trace is not None):
+            return
+        try:
+            if hasattr(root_trace, "set_inputs"):
+                root_trace.set_inputs({"message": message, "model": model})
+                logger.info("[Dispatcher] Trace inputs set successfully")
+        except Exception as input_e:
+            logger.warning("[Dispatcher] Could not set trace inputs: %s", input_e)
+
+    @staticmethod
+    def _log_active_trace_id() -> None:
+        """Log the active trace id for observability. Never fails the dispatch."""
+        with contextlib.suppress(Exception):
+            from src.services.mlflow.tracing import get_last_active_trace_id
+
+            trace_id = get_last_active_trace_id()
+            if trace_id:
+                logger.info("[Dispatcher] Active trace id: %s", trace_id)
+
+    @staticmethod
+    def _record_trace_outputs(
+        root_trace: object,
+        mlflow_enabled: bool,
+        response: DispatcherResponse,
+        service_called: Optional[str],
+        generation_result: object,
+    ) -> None:
+        """Set the root trace's outputs, summarising (not copying) the generation result."""
+        if not (mlflow_enabled and root_trace is not None):
+            return
+        try:
+            if hasattr(root_trace, "set_outputs"):
+                trace_outputs: Dict[str, object] = {
+                    "intent": response.intent.value,
+                    "confidence": response.confidence,
+                    "extracted_info": response.extracted_info,
+                    "suggested_prompt": response.suggested_prompt,
+                    "service_called": service_called,
+                }
+                # Add generation result summary (avoid large payloads)
+                if generation_result and isinstance(generation_result, dict):
+                    # Include type and summary info, exclude large data
+                    trace_outputs["generation_summary"] = {
+                        "type": generation_result.get("type"),
+                        "message": generation_result.get("message"),
+                        "has_result": bool(generation_result),
+                    }
+                root_trace.set_outputs(trace_outputs)
+                logger.info("[Dispatcher] Trace outputs set successfully")
+        except Exception as output_e:
+            logger.warning("[Dispatcher] Could not set trace outputs: %s", output_e)

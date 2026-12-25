@@ -72,10 +72,12 @@ def test_ui_config_catalog_type_is_one_the_composer_knows():
 async def test_a_crew_run_with_no_agent_or_no_task_is_refused(agents, tasks):
     service = ExecutionService(session=MagicMock())
     config = CrewConfig(agents_yaml=agents, tasks_yaml=tasks, execution_type="crew")
-    module = "src.services.execution.service"
     with (
         patch("src.services.execution.config.run_freeze.freeze", AsyncMock()),
-        patch(f"{module}.run_name_model", AsyncMock(return_value="m")),
+        patch(
+            "src.services.execution.run_launch.run_name_model",
+            AsyncMock(return_value="m"),
+        ),
         patch(
             "src.services.execution.status.ExecutionStatusService.create_execution",
             AsyncMock(return_value=True),

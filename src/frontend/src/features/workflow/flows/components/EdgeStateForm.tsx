@@ -69,7 +69,7 @@ const EdgeStateForm: React.FC<EdgeStateFormProps> = ({
   const tryParseJSON = (jsonString: string): Record<string, unknown> | null => {
     try {
       return JSON.parse(jsonString);
-    } catch (e) {
+    } catch {
       return null;
     }
   };

@@ -66,7 +66,7 @@ async def _resolve(group_id: Optional[str], query: str) -> Tuple[bool, str, bool
         enabled, catalog, guidance, settings = await _resolve_config(group_id, query)
         return bool(enabled and catalog), guidance, bool(settings["a2ui_early"])
     except Exception as err:  # noqa: BLE001
-        logger.debug(f"[a2ui] early config not resolved: {err}")
+        logger.debug("[a2ui] early config not resolved: %s", err)
         return False, "", False
 
 
@@ -77,7 +77,7 @@ async def _ship(on_delta: DeltaSink, messages: List[Dict[str, Any]]) -> bool:
             await on_delta(msg)
             sent = True
         except Exception as err:  # noqa: BLE001
-            logger.debug(f"[a2ui] early message not shipped: {err}")
+            logger.debug("[a2ui] early message not shipped: %s", err)
     return sent
 
 
@@ -111,5 +111,5 @@ async def emit_instant_shell(
             return False
         return await _ship(on_delta, surface_to_messages(shell, SURFACE_ID))
     except Exception as err:  # noqa: BLE001 — a head start must never fail a run
-        logger.debug(f"[a2ui] instant shell skipped: {err}")
+        logger.debug("[a2ui] instant shell skipped: %s", err)
         return False

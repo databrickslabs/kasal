@@ -4,7 +4,6 @@ direct DB queries previously in routers.
 
 Tests cover:
 - ExecutionService.get_execution_status_detail()
-- ExecutionHistoryService.get_execution_groups_with_counts()
 """
 
 from types import SimpleNamespace
@@ -173,60 +172,3 @@ class TestGetExecutionStatusDetail:
         ):
             result = await service.get_execution_status_detail("exec-1")
         assert result is None
-
-
-# ---------------------------------------------------------------------------
-# ExecutionHistoryService.get_execution_groups_with_counts
-# ---------------------------------------------------------------------------
-
-
-class TestGetExecutionGroupsWithCounts:
-    """Tests for ExecutionHistoryService.get_execution_groups_with_counts()."""
-
-    @pytest.fixture
-    def mock_session(self):
-        return AsyncMock()
-
-    @pytest.fixture
-    def service(self, mock_session):
-        from src.services.execution.history import ExecutionHistoryService
-
-        svc = ExecutionHistoryService.__new__(ExecutionHistoryService)
-        svc.session = mock_session
-        svc.history_repo = AsyncMock()
-        svc.logs_repo = AsyncMock()
-        return svc
-
-    @pytest.mark.asyncio
-    async def test_returns_group_counts(self, service, mock_session):
-        service.history_repo.count_by_group = AsyncMock(
-            return_value=[
-                ("group-a", 5),
-                ("group-b", 12),
-                ("group-c", 1),
-            ]
-        )
-
-        result = await service.get_execution_groups_with_counts()
-
-        assert len(result) == 3
-        assert result[0] == ("group-a", 5)
-        assert result[1] == ("group-b", 12)
-        assert result[2] == ("group-c", 1)
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_list_when_no_groups(self, service, mock_session):
-        service.history_repo.count_by_group = AsyncMock(return_value=[])
-
-        result = await service.get_execution_groups_with_counts()
-
-        assert result == []
-
-    @pytest.mark.asyncio
-    async def test_raises_on_db_error(self, service, mock_session):
-        service.history_repo.count_by_group = AsyncMock(
-            side_effect=Exception("connection lost")
-        )
-
-        with pytest.raises(Exception, match="connection lost"):
-            await service.get_execution_groups_with_counts()

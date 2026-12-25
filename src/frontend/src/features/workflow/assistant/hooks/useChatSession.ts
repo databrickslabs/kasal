@@ -147,7 +147,7 @@ export const useChatSession = (providedChatSessionId?: string) => {
             setZustandMessages(sessionId, merged);
           }
           // If no messages from backend, keep whatever is in the store (don't clear)
-        } catch (sessionError) {
+        } catch {
           // Session loading failed, continue with existing messages
         }
       } catch (error) {

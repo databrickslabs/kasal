@@ -9,6 +9,7 @@ from src.core.exceptions import (
     KasalError,
     NotFoundError,
 )
+from src.models.tool import Tool
 from src.repositories.group_tool_repository import GroupToolRepository
 from src.repositories.tool_repository import ToolRepository
 from src.schemas.tool import (
@@ -493,6 +494,46 @@ class ToolService:
             logger.error(f"Failed to delete tool: {str(e)}")
             raise KasalError(detail=f"Failed to delete tool: {str(e)}")
 
+    async def _toggle_default_tool_for_group(
+        self,
+        tool: Tool,
+        tool_id: int,
+        primary_group_id: str,
+        group_context: GroupContext,
+    ) -> ToggleResponse:
+        """Toggle a default tool for one group: its group copy, made on first toggle."""
+        # Check if a group-specific version already exists
+        existing_group_tool = await self.repository.find_by_title_and_group(
+            tool.title, primary_group_id
+        )
+
+        if existing_group_tool:
+            # Toggle the existing group-specific tool
+            toggled_tool = await self.repository.toggle_enabled(existing_group_tool.id)
+            await self._invalidate_enabled_tools_cache()
+        else:
+            # Create a new group-specific copy with toggled state
+            # Don't include 'id' to let the database auto-generate it
+            tool_data = {
+                "title": tool.title,
+                "description": tool.description,
+                "icon": tool.icon if hasattr(tool, "icon") else None,
+                "config": tool.config if hasattr(tool, "config") else {},
+                "enabled": not tool.enabled,  # Toggle the state
+                "group_id": primary_group_id,
+                "created_by_email": group_context.group_email,
+            }
+            toggled_tool = await self.repository.create(tool_data)
+            await self._invalidate_enabled_tools_cache()
+
+        if toggled_tool is None:  # the copy vanished between read and toggle
+            raise NotFoundError(detail=f"Tool with ID {tool_id} not found")
+        status_text = "enabled" if toggled_tool.enabled else "disabled"
+        return ToggleResponse(
+            message=f"Tool {status_text} successfully for your group",
+            enabled=toggled_tool.enabled,
+        )
+
     async def toggle_tool_enabled_with_group_check(
         self, tool_id: int, group_context: GroupContext
     ) -> ToggleResponse:
@@ -534,38 +575,8 @@ class ToolService:
 
             # If it's a default tool (group_id = null), create a group-specific copy
             if tool.group_id is None:
-                # Check if a group-specific version already exists
-                existing_group_tool = await self.repository.find_by_title_and_group(
-                    tool.title, primary_group_id
-                )
-
-                if existing_group_tool:
-                    # Toggle the existing group-specific tool
-                    toggled_tool = await self.repository.toggle_enabled(
-                        existing_group_tool.id
-                    )
-                    await self._invalidate_enabled_tools_cache()
-                else:
-                    # Create a new group-specific copy with toggled state
-                    # Don't include 'id' to let the database auto-generate it
-                    tool_data = {
-                        "title": tool.title,
-                        "description": tool.description,
-                        "icon": tool.icon if hasattr(tool, "icon") else None,
-                        "config": tool.config if hasattr(tool, "config") else {},
-                        "enabled": not tool.enabled,  # Toggle the state
-                        "group_id": primary_group_id,
-                        "created_by_email": group_context.group_email,
-                    }
-                    toggled_tool = await self.repository.create(tool_data)
-                    await self._invalidate_enabled_tools_cache()
-
-                if toggled_tool is None:  # the copy vanished between read and toggle
-                    raise NotFoundError(detail=f"Tool with ID {tool_id} not found")
-                status_text = "enabled" if toggled_tool.enabled else "disabled"
-                return ToggleResponse(
-                    message=f"Tool {status_text} successfully for your group",
-                    enabled=toggled_tool.enabled,
+                return await self._toggle_default_tool_for_group(
+                    tool, tool_id, primary_group_id, group_context
                 )
 
             # For group-specific tools, check authorization

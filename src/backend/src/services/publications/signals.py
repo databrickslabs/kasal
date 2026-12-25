@@ -39,11 +39,6 @@ def on_catalogue_changed(
     return listener
 
 
-def clear_listeners() -> None:
-    """Drop every listener. For tests, which must not leak into each other."""
-    _listeners.clear()
-
-
 async def catalogue_changed(group_ids: Optional[List[str]] = None) -> None:
     """Tell every surface that the published set is different now.
 

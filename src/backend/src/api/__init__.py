@@ -58,9 +58,6 @@ from src.api.schemas_router import router as schemas_router
 from src.api.skills_router import router as skills_router
 from src.api.sse_router import router as sse_router
 from src.api.task_generation_router import router as task_generation_router
-
-# DISABLED: Local file uploads are not allowed - use Databricks volumes instead
-# from src.api.upload_router import router as upload_router
 from src.api.tasks_router import router as tasks_router
 from src.api.template_generation_router import router as template_generation_router
 from src.api.templates_router import router as templates_router
@@ -109,8 +106,6 @@ api_router.include_router(mlflow_router)
 
 api_router.include_router(schemas_router)
 api_router.include_router(tools_router)
-# DISABLED: Local file uploads are not allowed - use Databricks volumes instead
-# api_router.include_router(upload_router)
 api_router.include_router(scheduler_router)
 api_router.include_router(triggers_router)
 api_router.include_router(agent_generation_router)
@@ -166,7 +161,6 @@ __all__ = [
     "templates_router",
     "schemas_router",
     "tools_router",
-    # "upload_router",  # DISABLED: Local file uploads not allowed
     "scheduler_router",
     "triggers_router",
     "agent_generation_router",

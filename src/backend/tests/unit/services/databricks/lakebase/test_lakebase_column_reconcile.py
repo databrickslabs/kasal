@@ -329,22 +329,28 @@ class TestTheFourSetupOptions:
     """
 
     def _source(self) -> str:
+        """DatabaseManagement.tsx plus the sections split out of it into
+        ``databaseManagement/`` (test files excluded), so the checks follow the
+        code wherever the component keeps it."""
         import pathlib
 
         src_root = pathlib.Path(__file__).resolve().parents[6]  # .../src
-        path = (
-            src_root
-            / "frontend/src/features/configuration/components/DatabaseManagement.tsx"
+        components = src_root / "frontend/src/features/configuration/components"
+        entry = components / "DatabaseManagement.tsx"
+        assert entry.exists(), entry
+        parts = sorted(
+            p
+            for p in (components / "databaseManagement").glob("*.ts*")
+            if ".test." not in p.name
         )
-        assert path.exists(), path
-        return path.read_text()
+        return "\n".join(p.read_text() for p in [entry, *parts])
 
     def test_migrate_schema_and_data_drops_and_copies(self):
-        assert "migrateLakebase(true, true)" in self._source()
+        assert "migrateFromDialog(true, true)" in self._source()
 
     def test_schema_only_drops_and_creates_empty(self):
-        """migrateLakebase(recreateSchema, migrateData) = (true, false)."""
-        assert "migrateLakebase(true, false)" in self._source()
+        """migrateFromDialog(recreateSchema, migrateData) = (true, false)."""
+        assert "migrateFromDialog(true, false)" in self._source()
 
     def test_no_migrate_option_skips_the_drop(self):
         """A (false, ...) call would silently leave the old schema in place.
@@ -354,7 +360,9 @@ class TestTheFourSetupOptions:
         instead of the migrate stream.
         """
         source = self._source()
-        assert "migrateLakebase(false" not in source, (
+        assert "migrate(true, migrateData)" in source  # the setup-panel path
+        assert "migrateFromDialog(false" not in source
+        assert "migrate(false" not in source, (
             "a migrate call site is not dropping the target schema; Use Existing "
             "and Use & Expand go through /lakebase/enable, not migrateLakebase"
         )

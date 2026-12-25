@@ -37,7 +37,6 @@ export interface PBIVisualUCMVMapperConfig {
   [key: string]: string | undefined;
 }
 
-interface WarehouseOption { id: string; name: string; state: string; }
 
 interface PBIVisualUCMVMapperConfigSelectorProps {
   value: PBIVisualUCMVMapperConfig;

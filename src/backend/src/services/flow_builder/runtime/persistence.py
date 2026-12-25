@@ -14,20 +14,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel
 
 from src.utils.storage_paths import db_storage_path
 
 logger = logging.getLogger(__name__)
-
-
-class PendingFeedbackContext(BaseModel):
-    """Context stored while a flow is paused for human feedback."""
-
-    model_config = ConfigDict(extra="allow")
-
-    method_name: str | None = None
-    prompt: str | None = None
 
 
 class FlowPersistence(ABC):
@@ -52,24 +43,6 @@ class FlowPersistence(ABC):
     @abstractmethod
     def load_state(self, flow_uuid: str) -> dict[str, Any] | None:
         """Load the latest persisted state for a flow, or None."""
-
-    def save_pending_feedback(
-        self,
-        flow_uuid: str,
-        context: PendingFeedbackContext,
-        state_data: dict[str, Any] | BaseModel,
-    ) -> None:
-        raise NotImplementedError(
-            f"{type(self).__name__} does not support pending feedback."
-        )
-
-    def load_pending_feedback(
-        self, flow_uuid: str
-    ) -> tuple[dict[str, Any], PendingFeedbackContext] | None:
-        return None
-
-    def clear_pending_feedback(self, flow_uuid: str) -> None:
-        return None
 
 
 def _state_to_json(state_data: dict[str, Any] | BaseModel) -> str:

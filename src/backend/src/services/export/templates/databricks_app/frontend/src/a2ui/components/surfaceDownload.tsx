@@ -6,9 +6,8 @@
  * can export), so it never belonged in the slide renderer beyond having been
  * written there first.
  */
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useState } from 'react'
 import { ChevronDown, Download, FileText } from 'lucide-react'
-import { Button } from '../ui/button'
 import { SurfaceContext, SurfaceChromeContext } from '../lib/surfaceContext'
 import { cn } from '../lib/utils'
 
@@ -21,7 +20,7 @@ export function SurfaceDownloadMenu({ className }: { className?: string }) {
   const surface = useContext(SurfaceContext)
   const { downloads: showDownloads, onDownloadPdf } = useContext(SurfaceChromeContext)
   const [open, setOpen] = useState(false)
-  const [exporting, setExporting] = useState(false)
+  const [exporting] = useState(false)
   if (!showDownloads) return null
   const options: { key: string; label: string; sub: string; icon: JSX.Element; onClick: () => void }[] = []
   if (onDownloadPdf) options.push({ key: 'pdf', label: 'PDF', sub: 'Portable document', icon: <FileText className="size-4" />, onClick: onDownloadPdf })

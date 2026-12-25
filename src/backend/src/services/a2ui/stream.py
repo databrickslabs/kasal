@@ -31,7 +31,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, TypedDict
 
 from .incremental_surface import IncrementalSurfaceParser, PartialSurface
 
@@ -91,6 +91,51 @@ class _Incomplete(Exception):
     """The buffer ends mid-value. Everything read before this point is valid."""
 
 
+def _loads(raw: str) -> object:
+    """``raw`` as JSON, or `_Incomplete` when it does not parse yet."""
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise _Incomplete from exc
+
+
+def _string_end(s: str, quote_at: int) -> int:
+    """The index just past the string opened at ``quote_at``, or -1 if still open."""
+    n = len(s)
+    j = quote_at + 1
+    while j < n:
+        c = s[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == '"':
+            return j + 1
+        j += 1
+    return -1
+
+
+def _container_end(s: str, start: int) -> int:
+    """The index of the bracket closing the container at ``start``, or -1."""
+    n = len(s)
+    depth = 0
+    j = start
+    while j < n:
+        c = s[j]
+        if c == '"':
+            j = _string_end(s, j)
+            if j == -1:
+                return -1
+            continue
+        if c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
+
+
 class _Reader:
     __slots__ = ("s", "i")
 
@@ -115,23 +160,15 @@ class _Reader:
         """Read a complete JSON string, or raise if it is still open."""
         if self.ws() != '"':
             raise _Incomplete
-        s, n = self.s, len(self.s)
-        j = self.i + 1
-        while j < n:
-            c = s[j]
-            if c == "\\":
-                j += 2
-                continue
-            if c == '"':
-                raw = s[self.i : j + 1]
-                self.i = j + 1
-                try:
-                    result: str = json.loads(raw)
-                    return result
-                except Exception:  # noqa: BLE001 — an unparseable string is not done
-                    raise _Incomplete
-            j += 1
-        raise _Incomplete
+        end = _string_end(self.s, self.i)
+        if end == -1:
+            raise _Incomplete
+        raw = self.s[self.i : end]
+        self.i = end
+        result = _loads(raw)
+        if not isinstance(result, str):  # a closed quote always parses to one
+            raise _Incomplete
+        return result
 
     def value(self) -> Any:
         """Read one complete JSON value. Raises `_Incomplete` if truncated."""
@@ -148,45 +185,18 @@ class _Reader:
             j += 1
         if j >= n:
             raise _Incomplete
-        try:
-            out = json.loads(s[self.i : j])
-        except Exception:  # noqa: BLE001
-            raise _Incomplete
+        out = _loads(s[self.i : j])
         self.i = j
         return out
 
     def _container(self) -> Any:
         """Slice a balanced {...} / [...] and hand it to json.loads."""
-        s, n = self.s, len(self.s)
-        start = self.i
-        depth = 0
-        in_str = False
-        esc = False
-        j = self.i
-        while j < n:
-            c = s[j]
-            if in_str:
-                if esc:
-                    esc = False
-                elif c == "\\":
-                    esc = True
-                elif c == '"':
-                    in_str = False
-            elif c == '"':
-                in_str = True
-            elif c in "{[":
-                depth += 1
-            elif c in "}]":
-                depth -= 1
-                if depth == 0:
-                    try:
-                        out = json.loads(s[start : j + 1])
-                    except Exception:  # noqa: BLE001
-                        raise _Incomplete
-                    self.i = j + 1
-                    return out
-            j += 1
-        raise _Incomplete
+        end = _container_end(self.s, self.i)
+        if end == -1:
+            raise _Incomplete
+        out = _loads(self.s[self.i : end + 1])
+        self.i = end + 1
+        return out
 
 
 def _strip_preamble(text: str) -> str:
@@ -220,22 +230,30 @@ def scan_partial(text: str) -> PartialSurface:
             if c == ",":
                 r.i += 1
                 continue
-            key = r.string()
-            r.take(":")
-            if key == "components":
-                _scan_array_items(r, out.components)
-            elif key == "dataModel":
-                _scan_object_entries(r, out.data_model)
-            else:
-                value = r.value()
-                if key == "surfaceKind" and isinstance(value, str):
-                    out.surface_kind = value
-                elif key == "root" and isinstance(value, str):
-                    out.root = value
+            _scan_entry(r, out)
     except _Incomplete:
         return out
     except Exception:  # noqa: BLE001 — a malformed stream is simply "nothing yet"
         return out
+
+
+def _scan_entry(r: _Reader, out: PartialSurface) -> None:
+    """Read one ``"key": value`` of the surface object into ``out``."""
+    key = r.string()
+    r.take(":")
+    if key == "components":
+        _scan_array_items(r, out.components)
+        return
+    if key == "dataModel":
+        _scan_object_entries(r, out.data_model)
+        return
+    value = r.value()
+    if not isinstance(value, str):
+        return
+    if key == "surfaceKind":
+        out.surface_kind = value
+    elif key == "root":
+        out.root = value
 
 
 def _scan_array_items(r: _Reader, sink: List[Dict[str, Any]]) -> None:
@@ -351,47 +369,89 @@ def _pointer(key: str) -> str:
     return "/" + key.replace("~", "~0").replace("/", "~1")
 
 
+class ReplayedSurface(TypedDict):
+    """The surface ``apply_messages`` rebuilds from a message list."""
+
+    surfaceKind: object
+    root: object
+    components: List[Dict[str, object]]
+    dataModel: Dict[str, object]
+
+
+def _payload(value: object) -> Mapping[str, object]:
+    """A message's payload; anything but an object reads as an empty one."""
+    return value if isinstance(value, dict) else {}
+
+
+def _components(value: object) -> List[Dict[str, object]]:
+    """The component objects of a ``components`` list, in order."""
+    if not isinstance(value, list):
+        return []
+    return [c for c in value if isinstance(c, dict)]
+
+
+def _new_surface(m: Mapping[str, object]) -> ReplayedSurface:
+    """The surface a ``createSurface`` message starts."""
+    data_model = m.get("dataModel")
+    return {
+        "surfaceKind": m.get("surfaceKind"),
+        "root": m.get("root"),
+        "components": _components(m.get("components")),
+        "dataModel": dict(data_model) if isinstance(data_model, dict) else {},
+    }
+
+
+def _merge_components(surface: ReplayedSurface, m: Mapping[str, object]) -> None:
+    """Replace components by id and append the ones not seen yet."""
+    by_id = {c.get("id"): i for i, c in enumerate(surface["components"])}
+    for comp in _components(m.get("components")):
+        idx = by_id.get(comp.get("id"))
+        if idx is None:
+            surface["components"].append(comp)
+        else:
+            surface["components"][idx] = comp
+
+
+def _apply_data_model(surface: ReplayedSurface, m: Mapping[str, object]) -> None:
+    """Set, replace or (with a None value) remove one dataModel entry."""
+    path = str(m.get("path") or "/")
+    value = m.get("value")
+    if path == "/":
+        surface["dataModel"] = dict(value) if isinstance(value, dict) else {}
+        return
+    key = path.lstrip("/").replace("~1", "/").replace("~0", "~")
+    if value is None:
+        surface["dataModel"].pop(key, None)
+    else:
+        surface["dataModel"][key] = value
+
+
+def _apply_message(
+    surface: Optional[ReplayedSurface], msg: Mapping[str, object]
+) -> Optional[ReplayedSurface]:
+    """The surface after one message."""
+    if "createSurface" in msg:
+        return _new_surface(_payload(msg["createSurface"]))
+    if surface is None:
+        return None  # a stray update before createSurface — the spec forbids it
+    if "updateComponents" in msg:
+        _merge_components(surface, _payload(msg["updateComponents"]))
+    elif "deleteSurface" in msg:
+        return None
+    elif "updateDataModel" in msg:
+        _apply_data_model(surface, _payload(msg["updateDataModel"]))
+    return surface
+
+
 def apply_messages(messages: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Replay a message list into a surface dict — the Python twin of the
     frontend reducer, and the basis of the round-trip test that keeps the two
     honest. Returns None if the stream never created a surface."""
-    surface: Optional[Dict[str, Any]] = None
+    surface: Optional[ReplayedSurface] = None
     for msg in messages:
-        if not isinstance(msg, dict):
-            continue
-        if "createSurface" in msg:
-            m = msg["createSurface"]
-            surface = {
-                "surfaceKind": m.get("surfaceKind"),
-                "root": m.get("root"),
-                "components": list(m.get("components") or []),
-                "dataModel": dict(m.get("dataModel") or {}),
-            }
-        elif surface is None:
-            continue  # a stray update before createSurface — the spec forbids it
-        elif "updateComponents" in msg:
-            by_id = {c.get("id"): i for i, c in enumerate(surface["components"])}
-            for comp in msg["updateComponents"].get("components") or []:
-                idx = by_id.get(comp.get("id"))
-                if idx is None:
-                    surface["components"].append(comp)
-                else:
-                    surface["components"][idx] = comp
-        elif "deleteSurface" in msg:
-            surface = None
-        elif "updateDataModel" in msg:
-            m = msg["updateDataModel"]
-            path = m.get("path") or "/"
-            value = m.get("value")
-            if path == "/":
-                surface["dataModel"] = value if isinstance(value, dict) else {}
-            else:
-                key = path.lstrip("/").replace("~1", "/").replace("~0", "~")
-                if value is None:
-                    surface["dataModel"].pop(key, None)
-                else:
-                    surface["dataModel"][key] = value
-    return surface
+        if isinstance(msg, dict):
+            surface = _apply_message(surface, msg)
+    return dict(surface) if surface is not None else None
 
 
 # ── The streamer ────────────────────────────────────────────────────────────

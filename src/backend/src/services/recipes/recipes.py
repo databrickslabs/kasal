@@ -14,8 +14,6 @@ sweep sidesteps it entirely: idempotent, cannot fail a run, decoupled from the
 status write, and it back-fills history on first pass.
 """
 
-import hashlib
-import json
 import logging
 import random
 import statistics
@@ -35,6 +33,14 @@ from src.models.workflow_recipe_trial import (
 from src.repositories.workflow_recipe_repository import WorkflowRecipeRepository
 from src.repositories.workflow_recipe_trial_repository import (
     WorkflowRecipeTrialRepository,
+)
+from src.services.recipes.distil import (
+    _SHAPE_SIGNALS,
+    _roles,
+    _task_names,
+    build_intent_text,
+    intent_hash,
+    trace_shape,
 )
 from src.services.settings.engine_settings import setting as engine_setting
 
@@ -132,90 +138,6 @@ class ExemplarDecision:
         return max(scores) if scores else None
 
 
-#: How a failing tool reports itself in a completion span's output. The engine
-#: hands the model a string rather than raising, so this text IS the failure —
-#: there is no error span type to look for.
-_TOOL_ERROR_MARKERS = ("tool error:", '"ok": false', "'ok': false")
-
-#: Keys ``_trace_shape`` returns that inform the MINE-or-SKIP decision but are
-#: not columns on WorkflowRecipe. Stripped before the result is written, so
-#: adding a new signal here never needs a migration and never silently fails on
-#: ``setattr`` of a non-existent attribute.
-_SHAPE_SIGNALS = ("distinct_tool_call_count", "guardrail_failure_count")
-
-
-def _is_tool_error(output: Any) -> bool:
-    """Whether a tool-completion span carries a failure rather than a result."""
-    if isinstance(output, dict):
-        content = output.get("content")
-    else:
-        content = output
-    if not isinstance(content, str):
-        return False
-    lowered = content[:400].lower()
-    return any(marker in lowered for marker in _TOOL_ERROR_MARKERS)
-
-
-def _stable_args(tool_args: Any) -> str:
-    """A comparable form of a call's arguments, for spotting repeats.
-
-    Sorted so key order cannot make two identical calls look different, and
-    truncated because the point is only to tell repeats apart.
-    """
-    try:
-        if isinstance(tool_args, dict):
-            return json.dumps(tool_args, sort_keys=True, default=str)[:300]
-        return str(tool_args)[:300]
-    except Exception:  # noqa: BLE001 — a signature is diagnostics, never fatal
-        return ""
-
-
-def _roles(agents_yaml: Optional[Dict[str, Any]]) -> List[str]:
-    """Agent roles, for a compact exemplar line."""
-    return [
-        str(a.get("role") or name)
-        for name, a in (agents_yaml or {}).items()
-        if isinstance(a, dict)
-    ]
-
-
-def _task_names(tasks_yaml: Optional[Dict[str, Any]]) -> List[str]:
-    """Short task labels — the first clause of each description, not the whole
-    prose, so a two-exemplar block stays a handful of lines rather than pages."""
-    names = []
-    for name, task in (tasks_yaml or {}).items():
-        if not isinstance(task, dict):
-            continue
-        text = str(task.get("name") or task.get("description") or name)
-        names.append(text.split(".")[0][:70])
-    return names
-
-
-def _normalize_intent(text: str) -> str:
-    """Collapse whitespace/case so trivially different phrasings hash alike."""
-    return " ".join((text or "").lower().split())
-
-
-def intent_hash(intent_text: str) -> str:
-    return hashlib.sha256(_normalize_intent(intent_text).encode("utf-8")).hexdigest()
-
-
-def build_intent_text(run_name: Optional[str], tasks_yaml: Dict[str, Any]) -> str:
-    """What this crew was asked to do, as one string.
-
-    Run name plus each task's description — the run name alone is too coarse
-    (several unrelated crews share "Direct User Helper"), and descriptions alone
-    lose the user's own framing.
-    """
-    parts: List[str] = []
-    if run_name:
-        parts.append(str(run_name))
-    for task in (tasks_yaml or {}).values():
-        if isinstance(task, dict) and task.get("description"):
-            parts.append(str(task["description"]))
-    return "\n".join(parts).strip()
-
-
 class WorkflowRecipeService:
     """Distils finished crew runs into recipes."""
 
@@ -273,52 +195,7 @@ class WorkflowRecipeService:
         that. One observed run made 59 calls of which ~12 were distinct.
         """
         rows = await self.trace_service.get_event_shape_by_job_id(job_id)
-
-        tools: set = set()
-        signatures: set = set()
-        tool_calls = 0
-        errors = 0
-        guardrail_failures = 0
-        stamps = []
-        for event_type, output, created_at, metadata, span_name in rows:
-            if created_at is not None:
-                stamps.append(created_at)
-
-            span = str(span_name or "")
-            # Count a tool call once: every call emits a start AND a completion
-            # span, and both carry event_type 'tool_usage'.
-            is_completion = "complete" in span or "finish" in span
-
-            if span.endswith("guardrail.failed"):
-                guardrail_failures += 1
-                errors += 1
-            elif event_type and "error" in str(event_type):
-                errors += 1
-            elif is_completion and _is_tool_error(output):
-                errors += 1
-
-            meta = metadata if isinstance(metadata, dict) else {}
-            name = meta.get("tool_name")
-            if name and not is_completion:
-                tools.add(str(name))
-                tool_calls += 1
-                signatures.add(f"{name}|{_stable_args(meta.get('tool_args'))}")
-
-        duration_ms = None
-        if len(stamps) >= 2:
-            duration_ms = int((max(stamps) - min(stamps)).total_seconds() * 1000)
-
-        return {
-            # --- persisted columns ---
-            "tool_names": sorted(tools),
-            "tool_call_count": tool_calls,
-            "error_span_count": errors,
-            "span_count": len(rows),
-            "duration_ms": duration_ms,
-            # --- decision signals, NOT columns (see _SHAPE_SIGNALS) ---
-            "distinct_tool_call_count": len(signatures),
-            "guardrail_failure_count": guardrail_failures,
-        }
+        return dict(trace_shape(rows))
 
     @staticmethod
     def _mcp_servers(agents_yaml: Dict, tasks_yaml: Dict) -> List[str]:
@@ -762,64 +639,8 @@ class WorkflowRecipeService:
         created = 0
         for execution in await self._candidate_executions():
             try:
-                distilled = self._distil(execution)
-                if distilled is None:
-                    continue
-                fields, _text = distilled
-                existing = await self.repository.get_for_mining(
-                    fields["intent_hash"], fields["group_id"]
-                )
-
-                if existing is not None and execution.job_id in (
-                    existing.mined_job_ids or []
-                ):
-                    continue  # already folded in — nothing to do
-
-                shape = await self._trace_shape(execution.job_id)
-
-                # A run whose OWN verifier rejected it is not a reusable plan.
-                # ``COMPLETED`` is wider than it looks: guardrail_on_exhausted
-                # is "degrade" for deep tasks, so a task the guardrail refused
-                # three times still finishes and still reads COMPLETED. Four of
-                # the first five recipes ever mined in this workspace were runs
-                # like that — every one of them wrote nothing to the database it
-                # claimed to have populated. Recency ranking cannot save a
-                # corpus whose members are all failures, so the filter belongs
-                # at INGEST, not at retrieval.
-                if shape.get("guardrail_failure_count"):
-                    logger.info(
-                        f"[WorkflowRecipes] Skipped {execution.job_id}: "
-                        f"guardrail rejected it "
-                        f"({shape['guardrail_failure_count']} failure(s)); a run "
-                        "its own verifier refused is not an exemplar"
-                    )
-                    continue
-
-                for signal in _SHAPE_SIGNALS:
-                    shape.pop(signal, None)
-                fields.update(shape)
-
-                if existing is not None:
-                    # Same intent as a recipe we already hold. Refresh it to the
-                    # NEWEST run rather than inserting a near-duplicate — 29
-                    # repeats of one intent should occupy one slot, not 29.
-                    # Recency is the tiebreaker on purpose: with no trustworthy
-                    # quality signal yet, "the version you most recently ran" is
-                    # honest, where "fewest tool calls / shortest duration"
-                    # would actively reward a crew that did less work.
-                    seen = list(existing.mined_job_ids or [])
-                    seen.append(execution.job_id)
-                    for key, value in fields.items():
-                        if key not in ("group_id", "group_email"):
-                            setattr(existing, key, value)
-                    # Reassign (not mutate) so SQLAlchemy marks the JSON dirty.
-                    existing.mined_job_ids = seen
-                    existing.run_count = len(seen)
-                else:
-                    fields["mined_job_ids"] = [execution.job_id]
-                    fields["run_count"] = 1
-                    await self.repository.create(fields)
-                created += 1
+                if await self._mine_one(execution):
+                    created += 1
             except Exception as distil_err:  # one bad run must not stop the sweep
                 logger.warning(
                     f"[WorkflowRecipes] Skipped {execution.job_id}: {distil_err}"
@@ -828,6 +649,66 @@ class WorkflowRecipeService:
         if created:
             await self.session.commit()
         return created
+
+    async def _mine_one(self, execution: ExecutionHistory) -> bool:
+        """Create or refresh the recipe of one run. False when the run is not mined
+        (not mineable, already folded in, or rejected by its own guardrail)."""
+        distilled = self._distil(execution)
+        if distilled is None:
+            return False
+        fields, _text = distilled
+        existing = await self.repository.get_for_mining(
+            fields["intent_hash"], fields["group_id"]
+        )
+
+        if existing is not None and execution.job_id in (existing.mined_job_ids or []):
+            return False  # already folded in — nothing to do
+
+        shape = await self._trace_shape(execution.job_id)
+
+        # A run whose OWN verifier rejected it is not a reusable plan.
+        # ``COMPLETED`` is wider than it looks: guardrail_on_exhausted
+        # is "degrade" for deep tasks, so a task the guardrail refused
+        # three times still finishes and still reads COMPLETED. Four of
+        # the first five recipes ever mined in this workspace were runs
+        # like that — every one of them wrote nothing to the database it
+        # claimed to have populated. Recency ranking cannot save a
+        # corpus whose members are all failures, so the filter belongs
+        # at INGEST, not at retrieval.
+        if shape.get("guardrail_failure_count"):
+            logger.info(
+                f"[WorkflowRecipes] Skipped {execution.job_id}: "
+                f"guardrail rejected it "
+                f"({shape['guardrail_failure_count']} failure(s)); a run "
+                "its own verifier refused is not an exemplar"
+            )
+            return False
+
+        for signal in _SHAPE_SIGNALS:
+            shape.pop(signal, None)
+        fields.update(shape)
+
+        if existing is not None:
+            # Same intent as a recipe we already hold. Refresh it to the
+            # NEWEST run rather than inserting a near-duplicate — 29
+            # repeats of one intent should occupy one slot, not 29.
+            # Recency is the tiebreaker on purpose: with no trustworthy
+            # quality signal yet, "the version you most recently ran" is
+            # honest, where "fewest tool calls / shortest duration"
+            # would actively reward a crew that did less work.
+            seen = list(existing.mined_job_ids or [])
+            seen.append(execution.job_id)
+            for key, value in fields.items():
+                if key not in ("group_id", "group_email"):
+                    setattr(existing, key, value)
+            # Reassign (not mutate) so SQLAlchemy marks the JSON dirty.
+            existing.mined_job_ids = seen
+            existing.run_count = len(seen)
+        else:
+            fields["mined_job_ids"] = [execution.job_id]
+            fields["run_count"] = 1
+            await self.repository.create(fields)
+        return True
 
     # ------------------------------------------------------------- measurement
 

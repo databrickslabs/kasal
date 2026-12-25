@@ -4,12 +4,8 @@ prose: `}` where `]` belonged, one character from the end."""
 
 import json
 
-from src.services.a2ui.compose import (
-    _repair_brackets,
-    extract_json,
-    json_error_of,
-    validate_surface,
-)
+from src.services.a2ui.compose import extract_json, json_error_of, validate_surface
+from src.services.a2ui.json_extract import _repair_brackets
 
 GOOD = {
     "surfaceKind": "mindmap",

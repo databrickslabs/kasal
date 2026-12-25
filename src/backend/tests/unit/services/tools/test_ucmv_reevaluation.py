@@ -41,6 +41,14 @@ class TestCapabilityFingerprint:
         # (function_ref_retriever's long-tail source, part of the capability surface).
         assert all(f.endswith((".md", ".json")) for f in s["skill_files"])
 
+    def test_every_source_file_exists(self):
+        # A file renamed or split away would read as b"" and silently drop out
+        # of the fingerprint, so a capability change there would go unnoticed.
+        import os
+
+        for name in cv._SOURCE_FILES:
+            assert os.path.isfile(os.path.join(cv._here(), name)), name
+
     def test_change_detection(self):
         current = cv.capability_fingerprint()
         # Unknown/missing stored fingerprint → assume a gain is possible.

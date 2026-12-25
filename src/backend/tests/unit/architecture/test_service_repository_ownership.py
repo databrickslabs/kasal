@@ -94,7 +94,6 @@ _OWNED = {
         "powerbi_config",
         "powerbi_context_config",
         "powerbi_extraction",
-        "powerbi_semantic_model_cache",
     },
     "prompt_optimization": {"prompt_optimization_run"},
     "publications": {"crew_publication"},

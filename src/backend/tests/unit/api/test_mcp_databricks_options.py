@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.api.mcp_router import (
+    SchemaFunctionsQuery,
     _list_external_mcp_options,
     _mcp_service_parent,
     get_databricks_mcp_options,
@@ -473,9 +474,7 @@ async def test_schema_functions_lists_and_filters_by_search():
         result = await list_schema_functions(
             _request(),
             session=AsyncMock(),
-            catalog="system",
-            schema="ai",
-            search="ai_",
+            query=SchemaFunctionsQuery(catalog="system", schema="ai", search="ai_"),
             group_context=_admin_ctx(),
         )
 
@@ -498,8 +497,7 @@ async def test_schema_functions_empty_without_workspace():
         result = await list_schema_functions(
             _request(),
             session=AsyncMock(),
-            catalog="system",
-            schema="ai",
+            query=SchemaFunctionsQuery(catalog="system", schema="ai"),
             group_context=_admin_ctx(),
         )
     assert result == {"functions": []}
@@ -511,8 +509,7 @@ async def test_schema_functions_forbidden_for_non_admin():
         await list_schema_functions(
             _request(),
             session=AsyncMock(),
-            catalog="system",
-            schema="ai",
+            query=SchemaFunctionsQuery(catalog="system", schema="ai"),
             group_context=_non_admin_ctx(),
         )
 

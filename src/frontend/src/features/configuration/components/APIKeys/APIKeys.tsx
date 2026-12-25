@@ -90,7 +90,7 @@ function APIKeys(): JSX.Element {
         // Prefill create dialog for convenience
         setNewApiKey({ name, value: '', description: `API Key for ${name}` });
         setCreateDialog(true);
-      } catch (e) { /* no-op */ }
+      } catch { /* no-op */ }
     };
     window.addEventListener('kasal:api-keys:focus-key', focusKeyHandler as EventListener);
     return () => {
@@ -179,7 +179,6 @@ function APIKeys(): JSX.Element {
 
 
   // Filter out model API keys from local keys (for placeholder generation)
-  const _localApiKeys = apiKeys.filter(key => !modelApiKeys.includes(key.name));
 
   if (loading) {
     return (

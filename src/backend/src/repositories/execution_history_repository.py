@@ -8,10 +8,10 @@ import json
 import logging
 import typing
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Union
 from uuid import UUID
 
-from sqlalchemy import Text, cast, delete, distinct, func, update
+from sqlalchemy import Text, cast, delete, func, update
 from sqlalchemy.engine import CursorResult, Result, Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -256,15 +256,6 @@ class ExecutionHistoryRepository:
             )
         )
         return [row[0] for row in result.fetchall()]
-
-    async def count_by_group(self) -> List[Tuple[Optional[str], int]]:
-        """(group_id, run count) across every group. Admin reporting."""
-        result = await self.session.execute(
-            select(
-                distinct(ExecutionHistory.group_id), func.count(ExecutionHistory.id)
-            ).group_by(ExecutionHistory.group_id)
-        )
-        return [(row[0], row[1]) for row in result.fetchall()]
 
     async def get_recent(
         self, limit: int, status: Optional[str] = None
@@ -1465,7 +1456,3 @@ class ExecutionHistoryRepository:
                 exc_info=True,
             )
             raise
-
-
-# Don't create a singleton instance - repositories should be created with sessions
-# execution_history_repository = ExecutionHistoryRepository()  # Removed - causes session issues

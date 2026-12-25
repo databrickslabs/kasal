@@ -125,7 +125,7 @@ export const useAgentHandlers = ({
           };
           
           return await AgentService.updateAgentFull(agentId, updatedAgent);
-        } catch (error) {
+        } catch {
           return null;
         }
       });
@@ -193,7 +193,7 @@ export const useAgentHandlers = ({
           };
           
           return await AgentService.updateAgentFull(agentId, updatedAgent);
-        } catch (error) {
+        } catch {
           return null;
         }
       });

@@ -4,10 +4,7 @@ Additional unit tests for scheduler_service.py job-related methods.
 Covers:
   - run_schedule_job (crew path, flow path, schedule not found, error handling)
   - check_and_run_schedules (one iteration with due schedule, no due schedules)
-  - get_all_jobs / get_all_jobs_for_group
-  - create_job / create_job_with_group
-  - update_job / update_job_with_group_check
-  - delete_job / delete_job_with_group_check
+  - get_all_jobs_for_group / create_job_with_group / update_job_with_group_check
 """
 
 import asyncio
@@ -293,6 +290,9 @@ class TestCheckAndRunSchedules:
 
         # The loop ran at least one iteration (find_due_schedules was called)
         mock_repo.find_due_schedules.assert_awaited()
+        # ...and only that: a tick used to read every tenant's schedules too,
+        # to log each one at INFO every minute.
+        mock_repo.find_all.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_check_with_due_schedule_creates_task(self):
@@ -352,33 +352,6 @@ class TestCheckAndRunSchedules:
 # ---------------------------------------------------------------------------
 
 
-class TestGetAllJobs:
-    @pytest.mark.asyncio
-    async def test_returns_job_responses(self):
-        svc = _make_service()
-        schedule = _make_schedule(id=1)
-        svc.repository.find_all = AsyncMock(return_value=[schedule])
-        with patch(
-            "src.services.scheduling.scheduler.SchedulerJobResponse"
-        ) as mock_resp:
-            mock_resp.return_value = MagicMock(id=1, name="S")
-            result = await svc.get_all_jobs()
-        assert len(result) == 1
-        svc.repository.find_all.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_returns_empty_list_when_no_schedules(self):
-        svc = _make_service()
-        svc.repository.find_all = AsyncMock(return_value=[])
-        result = await svc.get_all_jobs()
-        assert result == []
-
-
-# ---------------------------------------------------------------------------
-# get_all_jobs_for_group
-# ---------------------------------------------------------------------------
-
-
 class TestGetAllJobsForGroup:
     @pytest.mark.asyncio
     async def test_with_group_context_filters_by_group(self):
@@ -386,87 +359,22 @@ class TestGetAllJobsForGroup:
         gc = _make_group_context("grp-42")
         schedule = _make_schedule(id=1, group_id="grp-42")
         svc.repository.find_by_group = AsyncMock(return_value=[schedule])
-        with patch(
-            "src.services.scheduling.scheduler.SchedulerJobResponse"
-        ) as mock_resp:
+        with patch("src.services.scheduling.jobs.SchedulerJobResponse") as mock_resp:
             mock_resp.return_value = MagicMock(id=1)
-            await svc.get_all_jobs_for_group(gc)
+            result = await svc.get_all_jobs_for_group(gc)
         svc.repository.find_by_group.assert_awaited_once_with("grp-42")
+        assert len(result) == 1
 
     @pytest.mark.asyncio
-    async def test_without_group_context_finds_all(self):
+    @pytest.mark.parametrize("gc", [None, "no-primary"])
+    async def test_without_a_teamspace_lists_nothing(self, gc):
+        """It used to fall back to find_all(): every tenant's schedules."""
         svc = _make_service()
-        svc.repository.find_all = AsyncMock(return_value=[])
-        await svc.get_all_jobs_for_group(group_context=None)
-        svc.repository.find_all.assert_awaited_once()
-
-
-# ---------------------------------------------------------------------------
-# create_job
-# ---------------------------------------------------------------------------
-
-
-class TestCreateJob:
-    def _make_job_create(self, name="My Job", schedule="0 * * * *", enabled=True):
-        jc = MagicMock()
-        jc.name = name
-        jc.schedule = schedule
-        jc.enabled = enabled
-        jc.description = "desc"
-        jc.job_data = {
-            "agents": {"a1": {"role": "Analyst"}},
-            "tasks": {},
-            "inputs": {},
-            "planning": False,
-            "model": "gpt-4o-mini",
-        }
-        return jc
-
-    @pytest.mark.asyncio
-    async def test_create_job_success(self):
-        svc = _make_service()
-        jc = self._make_job_create()
-        mock_schedule = _make_schedule(id=10, name="My Job")
-        svc.repository.create = AsyncMock(return_value=mock_schedule)
-        with (
-            patch("src.services.scheduling.scheduler.ScheduleCreate") as mock_sc,
-            patch(
-                "src.services.scheduling.scheduler.SchedulerJobResponse"
-            ) as mock_resp,
-            patch(
-                "src.services.scheduling.scheduler.calculate_next_run_from_last",
-                return_value=datetime.now(timezone.utc),
-            ),
-        ):
-            mock_sc.return_value = MagicMock(model_dump=MagicMock(return_value={}))
-            mock_resp.return_value = MagicMock(id=10, name="My Job")
-            await svc.create_job(jc)
-        svc.repository.create.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_create_job_extracts_model_from_agent_llm(self):
-        svc = _make_service()
-        jc = self._make_job_create()
-        jc.job_data = {
-            "agents": {"a1": {"llm": "gpt-4-turbo"}},
-            "tasks": {},
-            "inputs": {},
-        }
-        mock_schedule = _make_schedule(id=11, model="gpt-4-turbo")
-        svc.repository.create = AsyncMock(return_value=mock_schedule)
-        with (
-            patch("src.services.scheduling.scheduler.ScheduleCreate") as mock_sc,
-            patch(
-                "src.services.scheduling.scheduler.SchedulerJobResponse"
-            ) as mock_resp,
-            patch(
-                "src.services.scheduling.scheduler.calculate_next_run_from_last",
-                return_value=datetime.now(timezone.utc),
-            ),
-        ):
-            mock_sc.return_value = MagicMock(model_dump=MagicMock(return_value={}))
-            mock_resp.return_value = MagicMock(id=11)
-            await svc.create_job(jc)
+        if gc == "no-primary":
+            gc = _make_group_context(None)
+        svc.repository.find_all = AsyncMock(return_value=[_make_schedule()])
+        assert await svc.get_all_jobs_for_group(group_context=gc) == []
+        svc.repository.find_all.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -475,62 +383,70 @@ class TestCreateJob:
 
 
 class TestCreateJobWithGroup:
-    def _make_job_create(self, name="Job", schedule="0 * * * *"):
+    def _make_job_create(self, name="Job", schedule="0 * * * *", job_data=None):
         jc = MagicMock()
         jc.name = name
         jc.schedule = schedule
         jc.enabled = True
         jc.description = "desc"
-        jc.job_data = {"agents": {}, "tasks": {}, "inputs": {}, "planning": False}
+        jc.job_data = job_data or {"agents": {}, "tasks": {}, "inputs": {}}
         return jc
 
-    @pytest.mark.asyncio
-    async def test_create_job_with_group_injects_group_id(self):
+    async def _create(self, jc, gc):
         svc = _make_service()
-        jc = self._make_job_create()
-        gc = _make_group_context("grp-77")
-        mock_schedule = _make_schedule(id=20, group_id="grp-77")
-        svc.repository.create = AsyncMock(return_value=mock_schedule)
+        svc.repository.create = AsyncMock(return_value=_make_schedule(id=20))
         with (
+            patch("src.services.scheduling.jobs.SchedulerJobResponse") as mock_resp,
             patch(
-                "src.services.scheduling.scheduler.SchedulerJobResponse"
-            ) as mock_resp,
-            patch(
-                "src.services.scheduling.scheduler.calculate_next_run_from_last",
+                "src.services.scheduling.jobs.calculate_next_run_from_last",
                 return_value=datetime.now(timezone.utc),
             ),
         ):
             mock_resp.return_value = MagicMock(id=20)
             await svc.create_job_with_group(jc, gc)
-        call_args = svc.repository.create.call_args[0][0]
-        assert call_args.get("group_id") == "grp-77"
+        return svc.repository.create.call_args[0][0]
+
+    @pytest.mark.asyncio
+    async def test_create_job_with_group_injects_group_id(self):
+        row = await self._create(self._make_job_create(), _make_group_context("grp-77"))
+        assert row.get("group_id") == "grp-77"
 
     @pytest.mark.asyncio
     async def test_create_job_without_group_uses_defaults(self):
-        svc = _make_service()
-        jc = self._make_job_create()
-        mock_schedule = _make_schedule(id=21)
-        svc.repository.create = AsyncMock(return_value=mock_schedule)
-        with (
-            patch(
-                "src.services.scheduling.scheduler.SchedulerJobResponse"
-            ) as mock_resp,
-            patch(
-                "src.services.scheduling.scheduler.calculate_next_run_from_last",
-                return_value=datetime.now(timezone.utc),
+        row = await self._create(self._make_job_create(), None)
+        assert "group_id" not in row
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "job_data,model",
+        [
+            ({"model": "gpt-4o-mini", "agents": {"a": {"llm": "x"}}}, "gpt-4o-mini"),
+            (
+                {"agents": {"a1": {"role": "R"}, "a2": {"llm": "gpt-4-turbo"}}},
+                "gpt-4-turbo",
             ),
-        ):
-            mock_resp.return_value = MagicMock(id=21)
-            await svc.create_job_with_group(jc, group_context=None)
-        svc.repository.create.assert_awaited_once()
+        ],
+    )
+    async def test_the_model_is_the_jobs_then_the_first_agents(self, job_data, model):
+        row = await self._create(
+            self._make_job_create(job_data=job_data), _make_group_context("g")
+        )
+        assert row["model"] == model
+
+    @pytest.mark.asyncio
+    async def test_without_any_model_the_default_runs(self):
+        from src.utils.model_config import DEFAULT_ENGINE_MODEL
+
+        row = await self._create(self._make_job_create(), _make_group_context("g"))
+        assert row["model"] == DEFAULT_ENGINE_MODEL
 
 
 # ---------------------------------------------------------------------------
-# update_job
+# update_job_with_group_check
 # ---------------------------------------------------------------------------
 
 
-class TestUpdateJob:
+class TestUpdateJobWithGroupCheck:
     def _make_job_update(self, name=None, schedule=None, enabled=None):
         ju = MagicMock()
         ju.name = name
@@ -541,53 +457,55 @@ class TestUpdateJob:
         return ju
 
     @pytest.mark.asyncio
-    async def test_update_job_not_found_raises_not_found(self):
-        svc = _make_service()
-        svc.repository.find_by_id = AsyncMock(return_value=None)
-        ju = self._make_job_update()
+    @pytest.mark.parametrize(
+        "row_group,caller",
+        [("grp-1", "grp-2"), ("grp-1", None), (None, None)],
+        ids=["another-teamspace", "no-teamspace", "unowned-row"],
+    )
+    async def test_a_job_outside_the_callers_teamspace_is_not_found(
+        self, row_group, caller
+    ):
         from src.core.exceptions import NotFoundError
 
+        svc = _make_service()
+        svc.repository.find_by_id = AsyncMock(
+            return_value=_make_schedule(id=5, group_id=row_group)
+        )
+        svc.repository.update = AsyncMock()
+        gc = _make_group_context(caller) if caller else None
         with pytest.raises(NotFoundError):
-            await svc.update_job(999, ju)
+            await svc.update_job_with_group_check(5, self._make_job_update(), gc)
+        svc.repository.update.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_update_job_success(self):
+    async def test_a_missing_job_is_not_found(self):
+        from src.core.exceptions import NotFoundError
+
         svc = _make_service()
-        existing = _make_schedule(id=5)
-        updated = _make_schedule(id=5, name="Updated Name")
-        svc.repository.find_by_id = AsyncMock(return_value=existing)
-        svc.repository.update = AsyncMock(return_value=updated)
-        ju = self._make_job_update(name="Updated Name")
-        with patch(
-            "src.services.scheduling.scheduler.SchedulerJobResponse"
-        ) as mock_resp:
-            mock_resp.return_value = MagicMock(id=5)
-            await svc.update_job(5, ju)
-        svc.repository.update.assert_awaited_once()
+        svc.repository.find_by_id = AsyncMock(return_value=None)
+        with pytest.raises(NotFoundError):
+            await svc.update_job_with_group_check(
+                999, self._make_job_update(), _make_group_context("g")
+            )
 
     @pytest.mark.asyncio
-    async def test_update_job_with_job_data(self):
+    async def test_only_the_carried_fields_are_written(self):
         svc = _make_service()
-        existing = _make_schedule(id=6)
-        updated = _make_schedule(id=6)
-        svc.repository.find_by_id = AsyncMock(return_value=existing)
-        svc.repository.update = AsyncMock(return_value=updated)
-        ju = self._make_job_update()
-        ju.job_data = {
-            "agents": {"a": {}},
-            "tasks": {"t": {}},
-            "inputs": {},
-            "planning": True,
+        svc.repository.find_by_id = AsyncMock(
+            return_value=_make_schedule(id=6, group_id="g")
+        )
+        svc.repository.update = AsyncMock(return_value=_make_schedule(id=6))
+        ju = self._make_job_update(name="New", enabled=False)
+        ju.job_data = {"agents": {"a": {}}, "model": "claude-3", "planning": True}
+        with patch("src.services.scheduling.jobs.SchedulerJobResponse") as mock_resp:
+            mock_resp.return_value = MagicMock(id=6)
+            await svc.update_job_with_group_check(6, ju, _make_group_context("g"))
+        assert svc.repository.update.call_args[0][1] == {
+            "name": "New",
+            "is_active": False,
+            "agents_yaml": {"a": {}},
             "model": "claude-3",
         }
-        with patch(
-            "src.services.scheduling.scheduler.SchedulerJobResponse"
-        ) as mock_resp:
-            mock_resp.return_value = MagicMock(id=6)
-            await svc.update_job(6, ju)
-        call_data = svc.repository.update.call_args[0][1]
-        assert call_data.get("agents_yaml") == {"a": {}}
-        assert call_data.get("model") == "claude-3"
 
 
 # ---------------------------------------------------------------------------

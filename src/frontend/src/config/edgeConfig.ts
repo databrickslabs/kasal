@@ -106,12 +106,11 @@ export const getEdgeCategory = (source?: string, target?: string): EdgeCategory 
 };
 
 /**
- * Get the base style configuration for an edge category
+ * Base style configuration for an edge category, before any custom overrides
  */
-export const getEdgeStyleConfig = (
+const baseEdgeStyleConfig = (
   category: EdgeCategory,
   animated = false,
-  customStyle: CSSProperties = {}
 ): EdgeStyleConfig => {
   const baseConfig: EdgeStyleConfig = {
     strokeWidth: 2,
@@ -158,6 +157,26 @@ export const getEdgeStyleConfig = (
 };
 
 /**
+ * Style configuration for an edge category with custom overrides applied on top.
+ * A custom stroke goes through normalizeEdgeColor and a custom filter has its
+ * old default shadow replaced, so saved canvases keep the neutral palette.
+ */
+export const getEdgeStyleConfig = (
+  category: EdgeCategory,
+  animated = false,
+  customStyle: CSSProperties = {}
+): EdgeStyleConfig => {
+  const baseStyle = baseEdgeStyleConfig(category, animated);
+
+  return {
+    ...baseStyle,
+    ...customStyle,
+    stroke: normalizeEdgeColor(customStyle.stroke as string) || baseStyle.stroke,
+    filter: customStyle.filter?.replace('rgba(33, 150, 243, 0.3)', 'rgba(27, 31, 35, 0.12)') || baseStyle.filter,
+  } as EdgeStyleConfig;
+};
+
+/**
  * Get the complete edge style including custom overrides
  */
 export const getEdgeStyle = (
@@ -167,14 +186,7 @@ export const getEdgeStyle = (
   customStyle: CSSProperties = {}
 ): CSSProperties => {
   const category = getEdgeCategory(source, target);
-  const baseStyle = getEdgeStyleConfig(category, animated);
-  
-  return {
-    ...baseStyle,
-    ...customStyle,
-    stroke: normalizeEdgeColor(customStyle.stroke as string) || baseStyle.stroke,
-    filter: customStyle.filter?.replace('rgba(33, 150, 243, 0.3)', 'rgba(27, 31, 35, 0.12)') || baseStyle.filter,
-  } as CSSProperties;
+  return getEdgeStyleConfig(category, animated, customStyle) as CSSProperties;
 };
 
 // ============================================================================
@@ -270,10 +282,7 @@ export const getDefaultHandles = (
 /**
  * Validate if an edge connection is allowed
  */
-export const isValidEdgeConnection = (
-  sourceType?: string,
-  targetType?: string
-): boolean => {
+export const isValidEdgeConnection = (): boolean => {
   // Add validation rules here
   // For now, allow all connections
   return true;

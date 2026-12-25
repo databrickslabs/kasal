@@ -323,61 +323,6 @@ class MTransformFolder:
         return [a for a in arms if a]
 
     @staticmethod
-    def _inject_where_into_arm(arm_sql: str, where_conditions: list[str]) -> str:
-        """Inject WHERE conditions into a single UNION arm."""
-        arm_lower = arm_sql.lower()
-        effective = []
-        for cond in where_conditions:
-            m = re.match(r"(\w+)\s*(?:<>|!=)\s*'([^']+)'", cond.strip())
-            if m:
-                col = m.group(1).lower()
-                if re.search(rf"\b{col}\s*=\s*'[^']+'", arm_lower):
-                    continue
-            effective.append(cond)
-        if not effective:
-            return arm_sql
-        additional = " AND ".join(effective)
-        group_match = re.search(r"\bGROUP\s+BY\b", arm_sql, re.IGNORECASE)
-        if group_match:
-            before = arm_sql[: group_match.start()].rstrip()
-            after = arm_sql[group_match.start() :]
-            if re.search(r"\bWHERE\b", before, re.IGNORECASE):
-                return f"{before}\n  AND {additional}\n{after}"
-            else:
-                return f"{before}\nWHERE {additional}\n{after}"
-        if re.search(r"\bWHERE\b", arm_sql, re.IGNORECASE):
-            return f"{arm_sql}\n  AND {additional}"
-        return f"{arm_sql}\nWHERE {additional}"
-
-    @staticmethod
-    def _clean_where_clause(arm_sql: str) -> str:
-        """Post-process a UNION arm to clean up its WHERE clause."""
-        eq_cols: set[str] = set()
-        for m in re.finditer(r"\b(\w+)\s*=\s*'[^']+'", arm_sql):
-            eq_cols.add(m.group(1).lower())
-
-        if eq_cols:
-
-            def _remove_redundant_neq(match: re.Match[str]) -> str:
-                col = match.group(1).lower()
-                if col in eq_cols:
-                    return ""
-                return match.group(0)
-
-            arm_sql = re.sub(
-                r"\n\s*AND\s+\(?(\w+)\s*(?:<>|!=)\s*\'[^\']+\'\)?\s*(?=\n|$)",
-                _remove_redundant_neq,
-                arm_sql,
-            )
-
-        arm_sql = re.sub(
-            r"(\bAND\s+)\((\w+\s*(?:<>|!=|=|>=|<=|>|<|LIKE|IN)\s*[^()]+)\)",
-            r"\1\2",
-            arm_sql,
-        )
-        return arm_sql
-
-    @staticmethod
     def reformat_source_sql(sql: str) -> str:
         """Reformat the full source SQL for clean, compact output."""
         return reformat_source_sql(sql)
@@ -401,60 +346,6 @@ class MTransformFolder:
     def _reorder_re_branches(where_text: str) -> str:
         """Reorder month-range OR branches descending (R100→R070→R040)."""
         return _reorder_re_branches(where_text)
-
-    def _inline_transforms_into_arm(self, arm_sql: str, col_exprs: dict) -> str:
-        """Modify a single SELECT arm's column list to apply transforms inline."""
-        remove_set = {k for k, v in col_exprs.items() if v is None}
-        transform_exprs = {k: v for k, v in col_exprs.items() if v is not None}
-
-        if not transform_exprs and not remove_set:
-            return arm_sql
-
-        select_match = re.match(
-            r"(\s*SELECT\s+)(.*?)(\s+FROM\s+)", arm_sql, re.IGNORECASE | re.DOTALL
-        )
-        if not select_match:
-            return arm_sql
-
-        prefix = select_match.group(1)
-        select_body = select_match.group(2)
-        from_onwards = arm_sql[select_match.end(2) :]
-
-        new_cols = []
-        added_transforms = set()
-        for col_str in self._split_select_columns(select_body):
-            col_str = col_str.strip()
-            if not col_str:
-                continue
-            col_name = self._get_column_name(col_str)
-            if col_name and col_name.lower() in {r.lower() for r in remove_set}:
-                continue
-            if col_name and col_name in transform_exprs:
-                new_cols.append(f"{transform_exprs[col_name]} AS {col_name}")
-                added_transforms.add(col_name)
-            else:
-                new_cols.append(col_str)
-
-        for col, expr in transform_exprs.items():
-            if col not in added_transforms:
-                new_entry = f"{expr} AS {sql_ident(col)}"
-                agg_idx = next(
-                    (
-                        i
-                        for i, c in enumerate(new_cols)
-                        if re.match(
-                            r"\s*(SUM|AVG|COUNT|MIN|MAX)\s*\(", c, re.IGNORECASE
-                        )
-                    ),
-                    None,
-                )
-                if agg_idx is not None:
-                    new_cols.insert(agg_idx, new_entry)
-                else:
-                    new_cols.append(new_entry)
-
-        new_select = ",\n".join(new_cols)
-        return f"{prefix}{new_select}{from_onwards}"
 
     @staticmethod
     def _split_select_columns(select_body: str) -> list[str]:

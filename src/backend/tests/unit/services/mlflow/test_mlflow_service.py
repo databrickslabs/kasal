@@ -319,16 +319,19 @@ class TestGetTraceDeeplink:
         assert result["workspace_url"] == "https://myws.databricks.com"
 
     @pytest.mark.asyncio
-    async def test_returns_none_url_when_no_workspace(self):
+    async def test_without_an_auth_url_the_groups_configured_url_is_used(self):
+        """The fallback used to read the configuration with no group (the legacy
+        unscoped row); the teamspace's own URL is already known by then."""
         svc = make_service()
         ctx, m = _patch_auth(return_value=None)
         with ctx:
             with patch(
                 "src.services.databricks.workspace.service.DatabricksService"
             ) as ds_cls:
-                ds_cls.return_value.get_databricks_config = AsyncMock(return_value=None)
                 result = await svc.get_trace_deeplink()
-        assert result["url"] is None
+        ds_cls.assert_not_called()
+        assert result["url"] == "https://test.databricks.com/ml/experiments"
+        assert result["workspace_url"] == "https://test.databricks.com"
 
     @pytest.mark.asyncio
     async def test_with_job_id_retrieves_trace_id(self):
@@ -356,7 +359,9 @@ class TestGetTraceDeeplink:
         ctx, m = _patch_auth(side_effect=Exception("auth err"))
         with ctx:
             result = await svc.get_trace_deeplink()
-        assert result["url"] is None
+        # No auth: no experiment id, but the configured workspace still links.
+        assert result["url"] == "https://test.databricks.com/ml/experiments"
+        assert result["experiment_id"] == ""
 
     @pytest.mark.asyncio
     async def test_url_with_experiment_and_workspace_id(self):
@@ -900,9 +905,13 @@ async def test_get_trace_deeplink_builds_url(monkeypatch):
     import sys
 
     svc = MLflowService(session=SimpleNamespace(), group_id="g1")
-    # Use DatabricksService fallback path (no auth) to avoid heavy mlflow import
+    monkeypatch.setattr(
+        svc,
+        "_configured_workspace_url",
+        AsyncMock(return_value="https://acme.databricks.com"),
+    )
 
-    # Ensure unified auth returns None immediately (no network/config attempts)
+    # Unified auth returns None immediately (no network/config attempts)
     fake_auth_mod = SimpleNamespace()
 
     async def no_auth(**kwargs):
@@ -911,32 +920,18 @@ async def test_get_trace_deeplink_builds_url(monkeypatch):
     fake_auth_mod.get_auth_context = no_auth
     monkeypatch.setitem(sys.modules, "src.utils.databricks_auth", fake_auth_mod)
 
-    # Provide fake DatabricksService module where mlflow_service imports it
-    fake_dbs_mod = SimpleNamespace()
-
-    class FakeDBSvc:
-        def __init__(self, session):
-            pass
-
-        async def get_databricks_config(self):
-            return SimpleNamespace(workspace_url="acme.databricks.com")
-
-    fake_dbs_mod.DatabricksService = FakeDBSvc
-    # Use monkeypatch to avoid leaking sys.modules changes
-    monkeypatch.setitem(
-        sys.modules, "src.services.databricks.workspace.service", fake_dbs_mod
-    )
-
     # no job id
     out = await svc.get_trace_deeplink()
-    assert out["url"].startswith("https://acme.databricks.com/ml/experiments")
+    assert out["url"] == "https://acme.databricks.com/ml/experiments"
 
     # with job id and trace id
     svc.execution_service.get_run_by_job_id = AsyncMock(
         return_value=SimpleNamespace(mlflow_trace_id=123)
     )
     out2 = await svc.get_trace_deeplink(job_id="job-1")
-    assert "selectedEvaluationId=123" in out2["url"]
+    assert out2["url"] == (
+        "https://acme.databricks.com/ml/experiments?selectedEvaluationId=123"
+    )
 
 
 @pytest.mark.asyncio

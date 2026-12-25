@@ -1,4 +1,4 @@
-import { vi, Mock, beforeEach, afterEach, describe, it, test, expect } from 'vitest';
+import { vi, Mock, beforeEach, afterEach, describe, it, expect } from 'vitest';
 import { DefaultMemoryBackendService } from './DefaultMemoryBackendService';
 import { MemoryBackendConfig, MemoryBackendType } from '../../types/config/memoryBackend';
 

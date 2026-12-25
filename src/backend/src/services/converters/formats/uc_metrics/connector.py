@@ -64,8 +64,6 @@ class DatabricksConnector:
         access_token: Optional[str] = None,
         client_id: Optional[str] = None,
         client_secret: Optional[str] = None,
-        project_id: Optional[str] = None,
-        use_database: bool = False,
         **kwargs: Any,
     ) -> None:
         """
@@ -77,8 +75,6 @@ class DatabricksConnector:
             access_token: Pre-obtained OAuth token
             client_id: Service Principal client ID
             client_secret: Service Principal secret
-            project_id: Project ID for database credential lookup (future)
-            use_database: Enable database credential lookup (future)
         """
         self.workspace_url = workspace_url.rstrip("/")
         self.logger = logging.getLogger(__name__)
@@ -90,8 +86,6 @@ class DatabricksConnector:
             access_token=access_token,
             client_id=client_id,
             client_secret=client_secret,
-            project_id=project_id,
-            use_database=use_database,
             logger=self.logger,
         )
 

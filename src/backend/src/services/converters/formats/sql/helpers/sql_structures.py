@@ -19,7 +19,8 @@ from ..models import (
     SQLTranslationOptions,
 )
 from .sql_context import SQLBaseKBIContext, SQLKBIContextCache
-from .sql_literals import string_literal, substitute
+from .sql_filters import process_filters
+from .sql_literals import string_literal
 
 
 class SQLStructureExpander:
@@ -944,101 +945,8 @@ class SQLStructureExpander:
     def _process_and_deduplicate_filters(
         self, filters: List[str], sql_definition: SQLDefinition
     ) -> List[str]:
-        """Process filters with variable substitution and deduplication"""
-        processed_filters = []
-        variables = sql_definition.default_variables or {}
-
-        # Get expanded filters from KPI definition (stored in sql_definition)
-        expanded_filters = {}
-        if hasattr(sql_definition, "filters") and sql_definition.filters:
-            # (loop var must not shadow the ``filters`` parameter)
-            for filter_group, group_filters in sql_definition.filters.items():
-                if isinstance(group_filters, dict):
-                    for filter_name, filter_value in group_filters.items():
-                        expanded_filters[filter_name] = filter_value
-                else:
-                    expanded_filters[filter_group] = str(group_filters)
-
-        for filter_condition in filters:
-            if not filter_condition:
-                continue
-
-            # Handle special query_filter expansion
-            if filter_condition == "$query_filter":
-                # First try to expand from sql_definition filters
-                if hasattr(sql_definition, "filters") and sql_definition.filters:
-                    query_filters = sql_definition.filters.get("query_filter", {})
-                    for filter_name, filter_value in query_filters.items():
-                        processed_filter = self._substitute_variables_in_filter(
-                            filter_value, variables, expanded_filters
-                        )
-                        if processed_filter:
-                            processed_filters.append(processed_filter)
-                # Then try expanded_filters
-                elif "query_filter" in expanded_filters:
-                    processed_filter = self._substitute_variables_in_filter(
-                        expanded_filters["query_filter"], variables, expanded_filters
-                    )
-                    if processed_filter:
-                        processed_filters.append(processed_filter)
-                continue
-
-            # Process regular filters with variable substitution
-            processed_filter = self._substitute_variables_in_filter(
-                filter_condition, variables, expanded_filters
-            )
-            if processed_filter:
-                processed_filters.append(processed_filter)
-
-        # Remove duplicates while preserving order
-        unique_filters = []
-        seen = set()
-        for f in processed_filters:
-            if f not in seen:
-                unique_filters.append(f)
-                seen.add(f)
-
-        return unique_filters
-
-    def _substitute_variables_in_filter(
-        self,
-        filter_condition: str,
-        variables: Dict[str, Any],
-        expanded_filters: Optional[Dict[str, str]] = None,
-    ) -> str:
-        """Substitute variables in a filter condition"""
-        result = filter_condition
-
-        # Combine all available filters and variables
-        all_substitutions = {}
-        if variables:
-            all_substitutions.update(variables)
-        if expanded_filters:
-            all_substitutions.update(expanded_filters)
-
-        # Debug logging
-        self.logger.debug(f"Substituting variables in filter: {filter_condition}")
-        self.logger.debug(f"Available variables: {variables}")
-        self.logger.debug(f"Available expanded filters: {expanded_filters}")
-
-        for var_name, var_value in all_substitutions.items():
-            # Handle different variable formats
-            patterns = [f"\\$var_{var_name}", f"\\${var_name}"]
-
-            for pattern in patterns:
-                if isinstance(var_value, list):
-                    # Handle list variables for IN clauses
-                    quoted_values = [self._quote_literal(v) for v in var_value]
-                    replacement = f"({', '.join(quoted_values)})"
-                elif isinstance(var_value, (int, float)):
-                    replacement = str(var_value)  # numeric: no quotes
-                else:
-                    replacement = self._quote_literal(var_value)
-                result = substitute(pattern, replacement, result)
-                self.logger.debug("Replaced %s with %s", pattern, replacement)
-
-        self.logger.debug(f"Final substituted filter: {result}")
-        return result
+        """The definition's WHERE terms, substituted and each kept once."""
+        return process_filters(filters, sql_definition, self.dialect)
 
     def _quote_identifier(self, identifier: str) -> str:
         """Quote identifier according to SQL dialect, doubling the quote char so

@@ -5,7 +5,8 @@ This module provides endpoints for managing MCP (Model Context Protocol) servers
 """
 
 import logging
-from typing import Annotated, Any, Dict, List, Optional, Union
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,11 +24,18 @@ from src.schemas.mcp import (
     MCPTestConnectionResponse,
     MCPToggleResponse,
 )
-from src.services.mcp.mcp_client.databricks_presets import GENIE_ONE_PATH
+from src.services.mcp.mcp_client import databricks_catalog
+from src.services.mcp.mcp_client.databricks_catalog import (
+    mcp_service_parent as _mcp_service_parent,
+)
 from src.services.mcp.mcp_client.legacy_urls import MCPLegacyUrlService
 from src.services.mcp.mcp_client.service import MCPService
 from src.utils.permissions import check_role_in_context, is_system_admin
 from src.utils.user_context import GroupContext
+
+if TYPE_CHECKING:
+    from src.services.databricks.workspace.service import DatabricksService
+    from src.utils.auth_context import AuthContext
 
 # Create router instance
 router = APIRouter(
@@ -109,12 +117,11 @@ async def _list_external_mcp_options(
 
     These are Unity Catalog HTTP connections flagged as MCP connections
     (workspace UI: AI Gateway → MCPs), proxied by the workspace at
-    ``/api/2.0/mcp/external/{connection_name}``. Listing uses the CALLER's
-    credentials (OBO when available), so the result honors their UC
-    permissions — users only see the servers they have access to.
+    ``/api/2.0/mcp/external/{connection_name}``, plus the UC MCP Services under
+    ``service_parents``. Listing uses the CALLER's credentials (OBO when
+    available), so the result honors their UC permissions — users only see
+    the servers they have access to.
     """
-    import aiohttp
-
     from src.utils.databricks_auth import get_auth_context
     from src.utils.telemetry import KasalProduct, get_user_agent_header
 
@@ -124,117 +131,22 @@ async def _list_external_mcp_options(
     headers = auth.get_headers()
     headers.update(get_user_agent_header(KasalProduct.MCP))
 
-    url = f"{workspace_url}/api/2.1/unity-catalog/connections"
-    payload: Dict[str, Any] = {}
-    async with aiohttp.ClientSession() as http:
-        async with http.get(url, headers=headers) as resp:
-            if resp.status != 200:
-                logger.warning(
-                    f"Could not list UC connections for external MCPs: HTTP {resp.status}"
-                )
-            else:
-                payload = await resp.json()
-
-    options: List[Dict[str, Any]] = []
-    for conn in payload.get("connections") or []:
-        if str(conn.get("connection_type", "")).upper() != "HTTP":
-            continue
-        name = str(conn.get("name", ""))
-        if not name:
-            continue
-        # The MCP flag is an option on the HTTP connection ("Is MCP connection"
-        # in the UI). Match any mcp-ish option key so naming variants
-        # (is_mcp / is_mcp_connection) all register.
-        # Databricks' system-managed AI-agent connections (system_ai_agent_*)
-        # are deliberately NOT special-cased: the REST-backed ones (gmail,
-        # calendar, drive, sharepoint) answer an MCP handshake with the
-        # vendor's 404 ("Session terminated"), and even the MCP-backed ones
-        # (slack/atlassian) are AgentBricks-internal — they stay out of the
-        # picker. Per-user services like Gmail are exposed as dedicated Kasal
-        # tools instead (see gmail_tool.py).
-        conn_options = conn.get("options") or {}
-        is_mcp = any(
-            "mcp" in str(key).lower()
-            and str(value).strip().lower() in ("true", "1", "yes")
-            for key, value in conn_options.items()
-        )
-        if not is_mcp:
-            continue
-        options.append(
-            {
-                "id": f"external:{name}",
-                "kind": "external",
-                "name": name,
-                "description": conn.get("comment"),
-                "server_url": f"{workspace_url}/api/2.0/mcp/external/{name}",
-            }
-        )
-
-    # Unity Catalog MCP Services are schema-scoped securables. The list API
-    # requires ``parent=schemas/{catalog}.{schema}``; a parameterless request is
-    # rejected, which previously made this feature silently return no options.
-    # Call every known parent and follow each parent's pagination token.
+    options = await databricks_catalog.list_mcp_connection_options(
+        workspace_url, headers
+    )
     try:
-        seen_urls = {o["server_url"] for o in options}
-        svc_root = f"{workspace_url}/api/2.1/unity-catalog/mcp-services"
-        services: List[Dict[str, Any]] = []
-        async with aiohttp.ClientSession() as http:
-            for parent in dict.fromkeys(service_parents or []):
-                page_token: Optional[str] = None
-                while True:
-                    params: Dict[str, Union[str, int]] = {
-                        "parent": parent,
-                        "max_results": 100,
-                    }
-                    if page_token:
-                        params["page_token"] = page_token
-                    async with http.get(
-                        svc_root, headers=headers, params=params
-                    ) as resp:
-                        if resp.status != 200:
-                            logger.warning(
-                                "Could not list UC MCP Services for %s: HTTP %s",
-                                parent,
-                                resp.status,
-                            )
-                            break
-                        page = await resp.json()
-                    services.extend(page.get("mcp_services") or [])
-                    page_token = page.get("next_page_token")
-                    if not page_token:
-                        break
-
-        for svc in services:
-            # Responses have used both the full name and the resource-name form
-            # ``mcp-services/{catalog}.{schema}.{name}``.
-            full_name = str(svc.get("name", "")).split("/", 1)[-1]
-            if not full_name or full_name.startswith("system."):
-                continue
-            server_url = f"{workspace_url}/ai-gateway/mcp-services/{full_name}"
-            if server_url in seen_urls:
-                continue
-            seen_urls.add(server_url)
-            options.append(
-                {
-                    "id": f"external:{full_name}",
-                    "kind": "external",
-                    "name": full_name,
-                    "description": svc.get("comment"),
-                    "server_url": server_url,
-                }
-            )
+        await databricks_catalog.append_mcp_service_options(
+            options, workspace_url, headers, service_parents
+        )
     except Exception as e:  # never let MCP-service discovery break the catalog
         logger.warning(f"Could not list UC MCP Services for external MCPs: {e}")
 
     return options
 
 
-def _mcp_service_parent(name: str) -> Optional[str]:
-    """Return the schema parent for a three-part UC securable name."""
-    parts = [part.strip() for part in str(name).split(".")]
-    if len(parts) != 3 or not all(parts):
-        return None
-    return f"schemas/{parts[0]}.{parts[1]}"
+def _primary_group_id(group_context: Optional[GroupContext]) -> Optional[str]:
+    """The caller's selected workspace (group), or None without a context."""
+    return getattr(group_context, "primary_group_id", None) if group_context else None
 
 
 def _require_catalog_admin(group_context: GroupContext) -> None:
@@ -243,6 +155,28 @@ def _require_catalog_admin(group_context: GroupContext) -> None:
         or _is_global_admin(group_context)
     ):
         raise ForbiddenError("Only admins can browse Databricks MCP servers")
+
+
+async def _caller_auth(
+    request: Request, group_context: Optional[GroupContext]
+) -> tuple[Optional["AuthContext"], str, Optional[str]]:
+    """``(auth, workspace_url, user_token)`` for the caller.
+
+    ``workspace_url`` is ``""`` when the caller cannot be authenticated.
+    """
+    from src.utils.databricks_auth import (
+        extract_user_token_from_request,
+        get_auth_context,
+    )
+    from src.utils.user_context import UserContext
+
+    if group_context:
+        UserContext.set_group_context(group_context)
+    user_token = extract_user_token_from_request(request)
+
+    auth = await get_auth_context(user_token=user_token)
+    workspace_url = (auth.workspace_url or "").rstrip("/") if auth else ""
+    return auth, workspace_url, user_token
 
 
 async def _resolve_catalog_workspace(
@@ -355,9 +289,7 @@ async def get_databricks_mcp_options(
     managed: List[Dict[str, Any]] = []
     legacy_external_count = 0
     if workspace_url:
-        group_id = (
-            getattr(group_context, "primary_group_id", None) if group_context else None
-        )
+        group_id = _primary_group_id(group_context)
         external = await _discover_external_options(
             session, workspace_url, user_token, group_id
         )
@@ -370,76 +302,7 @@ async def get_databricks_mcp_options(
         except Exception as e:
             logger.warning(f"Could not count legacy external MCP registrations: {e}")
 
-        managed.append(
-            {
-                "id": "sql",
-                "kind": "sql",
-                "name": "Databricks SQL",
-                "description": "Execute SQL against the workspace (managed MCP)",
-                "server_url": f"{workspace_url}/api/2.0/mcp/sql",
-                "expandable": False,
-            }
-        )
-
-        # Unity Catalog Functions — a two-step type like Genie/AI Search: the
-        # managed server is schema-scoped (.../mcp/functions/{catalog}/{schema},
-        # one server per schema, exposing all its functions), so drilling in
-        # lists selectable catalog.schema pairs. system.ai and the workspace's
-        # configured schema are pinned first on drill-in (see
-        # list_function_mcp_schemas).
-        managed.append(
-            {
-                "id": "functions",
-                "kind": "functions",
-                "name": "Unity Catalog Functions",
-                "description": "Pick a catalog.schema",
-                "expandable": True,
-            }
-        )
-
-        # Genie One — the workspace-wide Genie MCP (no space id): one endpoint
-        # that reaches every Genie space the caller can see, so it is directly
-        # selectable, unlike the per-space servers listed on drill-in below.
-        # Registered at the GA Unity Gateway service system.ai.genie_one_mcp;
-        # the Beta /api/2.0/mcp/genie is retired on 2026-10-31 and rows still
-        # pointing there are re-pointed by the startup self-heal. id, kind and
-        # name are unchanged, so the registered row keeps its name.
-        managed.append(
-            {
-                "id": "genie-one",
-                "kind": "genie",
-                "name": "Genie One",
-                "description": "Ask across all your Genie spaces (workspace-wide)",
-                "server_url": f"{workspace_url}{GENIE_ONE_PATH}",
-                "expandable": False,
-                # No tool-convention config here: the catalog names Databricks
-                # PRODUCTS only. The start+poll follow convention is supplied
-                # at tool-creation time from the managed-URL presets
-                # (services/mcp/mcp_client/databricks_presets via
-                # mcp_integration._follow_config_for); a server's own
-                # additional_config, when declared, overrides it.
-            }
-        )
-
-        # Two-step types — instances are listed on drill-in.
-        managed.append(
-            {
-                "id": "genie",
-                "kind": "genie",
-                "name": "Genie",
-                "description": "Pick a Genie space",
-                "expandable": True,
-            }
-        )
-        managed.append(
-            {
-                "id": "ai-search",
-                "kind": "ai-search",
-                "name": "AI Search",
-                "description": "Pick an AI Search index",
-                "expandable": True,
-            }
-        )
+        managed = databricks_catalog.managed_mcp_types(workspace_url)
 
     return {
         "workspace_url": workspace_url,
@@ -462,9 +325,7 @@ async def migrate_external_mcp_urls(
     """
     _require_catalog_admin(group_context)
     workspace_url, user_token = await _resolve_catalog_workspace(request, group_context)
-    group_id = (
-        getattr(group_context, "primary_group_id", None) if group_context else None
-    )
+    group_id = _primary_group_id(group_context)
     external = await _discover_external_options(
         session, workspace_url, user_token, group_id
     )
@@ -490,26 +351,12 @@ async def list_genie_mcp_spaces(
     Admin-only: registering a Genie space as an MCP server is a workspace-admin
     action (enforced here, not just hidden in the UI).
     """
-    if not (
-        check_role_in_context(group_context, ["admin"])
-        or _is_global_admin(group_context)
-    ):
-        raise ForbiddenError("Only admins can browse Databricks MCP servers")
+    _require_catalog_admin(group_context)
 
     from src.schemas.genie import GenieAuthConfig, GenieSpacesRequest
     from src.services.databricks.genie.service import GenieService
-    from src.utils.databricks_auth import (
-        extract_user_token_from_request,
-        get_auth_context,
-    )
-    from src.utils.user_context import UserContext
 
-    if group_context:
-        UserContext.set_group_context(group_context)
-    user_token = extract_user_token_from_request(request)
-
-    auth = await get_auth_context(user_token=user_token)
-    workspace_url = (auth.workspace_url or "").rstrip("/") if auth else ""
+    _, workspace_url, user_token = await _caller_auth(request, group_context)
     if not workspace_url:
         return {"options": [], "next_page_token": None}
 
@@ -519,36 +366,10 @@ async def list_genie_mcp_spaces(
     )
     return {
         "options": [
-            {
-                "id": f"genie:{space.id}",
-                "kind": "genie",
-                "name": space.name,
-                "description": space.description,
-                "server_url": f"{workspace_url}/api/2.0/mcp/genie/{space.id}",
-                # Follow convention comes from the managed-URL presets at
-                # tool-creation time, not from the catalog.
-            }
+            databricks_catalog.genie_space_option(workspace_url, space)
             for space in spaces.spaces
         ],
         "next_page_token": spaces.next_page_token,
-    }
-
-
-def _functions_mcp_option(
-    workspace_url: str, catalog: str, schema: str
-) -> Dict[str, Any]:
-    """One selectable UC Functions managed-MCP server for a catalog.schema.
-
-    The managed server is schema-scoped — it exposes every function in the
-    schema; there is no per-function URL. The id mirrors the value the first
-    step used for these leaves so an already-registered server still matches.
-    """
-    return {
-        "id": f"functions:{catalog}.{schema}",
-        "kind": "functions",
-        "name": f"Unity Catalog Functions ({catalog}.{schema})",
-        "description": None,
-        "server_url": f"{workspace_url}/api/2.0/mcp/functions/{catalog}/{schema}",
     }
 
 
@@ -574,32 +395,17 @@ async def list_function_mcp_schemas(
 
     Admin-only: registering a managed MCP server is a workspace-admin action.
     """
-    if not (
-        check_role_in_context(group_context, ["admin"])
-        or _is_global_admin(group_context)
-    ):
-        raise ForbiddenError("Only admins can browse Databricks MCP servers")
+    _require_catalog_admin(group_context)
 
     from src.services.databricks.workspace.service import DatabricksService
-    from src.utils.databricks_auth import (
-        extract_user_token_from_request,
-        get_auth_context,
-    )
-    from src.utils.user_context import UserContext
 
-    if group_context:
-        UserContext.set_group_context(group_context)
-    user_token = extract_user_token_from_request(request)
-
-    auth = await get_auth_context(user_token=user_token)
-    workspace_url = (auth.workspace_url or "").rstrip("/") if auth else ""
+    _, workspace_url, user_token = await _caller_auth(request, group_context)
     if not workspace_url:
         return {"options": [], "catalogs": [], "selected_catalog": None}
 
-    group_id = (
-        getattr(group_context, "primary_group_id", None) if group_context else None
+    service = DatabricksService(
+        session, group_id=_primary_group_id(group_context), user_token=user_token
     )
-    service = DatabricksService(session, group_id=group_id, user_token=user_token)
     config = await service.get_active_config_record()
     cfg_catalog = getattr(config, "catalog", None) if config else None
     cfg_schema = getattr(config, "schema", None) if config else None
@@ -614,50 +420,53 @@ async def list_function_mcp_schemas(
 
     # Browse the requested catalog, else the configured one. Best-effort.
     browse_catalog = catalog or cfg_catalog
-    schema_pairs: List[tuple] = []
-    if browse_catalog:
-        try:
-            schemas = await service.list_schemas(browse_catalog)
-            schema_pairs = [(browse_catalog, s) for s in schemas]
-        except Exception as e:
-            logger.warning(
-                f"Could not list schemas for '{browse_catalog}' Functions MCP: {e}"
-            )
+    schema_pairs = await _browse_schema_pairs(service, browse_catalog)
 
     # Pin quick picks first: system.ai, then the configured schema.
     pinned: List[tuple] = [("system", "ai")]
     if cfg_catalog and cfg_schema:
         pinned.append((cfg_catalog, cfg_schema))
 
-    seen: set = set()
-    ordered: List[tuple] = []
-    for pair in pinned + schema_pairs:
-        if pair in seen:
-            continue
-        seen.add(pair)
-        ordered.append(pair)
-
-    query = (search or "").strip().lower()
-    options = [
-        _functions_mcp_option(workspace_url, c, s)
-        for (c, s) in ordered
-        if not query or query in f"{c}.{s}".lower()
-    ]
     return {
-        "options": options,
+        "options": databricks_catalog.function_schema_options(
+            workspace_url, pinned + schema_pairs, search
+        ),
         "catalogs": catalogs,
         "selected_catalog": browse_catalog,
     }
+
+
+async def _browse_schema_pairs(
+    service: "DatabricksService", browse_catalog: Optional[str]
+) -> List[tuple]:
+    """``(catalog, schema)`` for each schema in ``browse_catalog``; best-effort."""
+    if not browse_catalog:
+        return []
+    try:
+        schemas = await service.list_schemas(browse_catalog)
+        return [(browse_catalog, s) for s in schemas]
+    except Exception as e:
+        logger.warning(
+            f"Could not list schemas for '{browse_catalog}' Functions MCP: {e}"
+        )
+        return []
+
+
+@dataclass
+class SchemaFunctionsQuery:
+    """Query parameters of ``GET /databricks/functions``."""
+
+    catalog: str
+    schema: str
+    search: Optional[str] = None
 
 
 @router.get("/databricks/functions")
 async def list_schema_functions(
     request: Request,
     session: SessionDep,
-    catalog: str,
-    schema: str,
+    query: Annotated[SchemaFunctionsQuery, Depends()],
     group_context: GroupContextDep,
-    search: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     The individual Unity Catalog functions in a ``catalog.schema`` — a preview
@@ -668,49 +477,27 @@ async def list_schema_functions(
     enabling it exposes every function in the schema. Returns
     ``[{"name", "comment"}]`` filtered by ``search``. Admin-only.
     """
-    if not (
-        check_role_in_context(group_context, ["admin"])
-        or _is_global_admin(group_context)
-    ):
-        raise ForbiddenError("Only admins can browse Databricks MCP servers")
+    _require_catalog_admin(group_context)
 
     from src.services.databricks.workspace.service import DatabricksService
-    from src.utils.databricks_auth import (
-        extract_user_token_from_request,
-        get_auth_context,
-    )
-    from src.utils.user_context import UserContext
 
-    if group_context:
-        UserContext.set_group_context(group_context)
-    user_token = extract_user_token_from_request(request)
-
-    auth = await get_auth_context(user_token=user_token)
-    workspace_url = (auth.workspace_url or "").rstrip("/") if auth else ""
+    _, workspace_url, user_token = await _caller_auth(request, group_context)
     if not workspace_url:
         return {"functions": []}
 
-    group_id = (
-        getattr(group_context, "primary_group_id", None) if group_context else None
+    service = DatabricksService(
+        session, group_id=_primary_group_id(group_context), user_token=user_token
     )
-    service = DatabricksService(session, group_id=group_id, user_token=user_token)
     try:
-        functions = await service.list_functions(catalog, schema)
+        functions = await service.list_functions(query.catalog, query.schema)
     except Exception as e:
         logger.warning(
-            f"Could not list functions for '{catalog}.{schema}' MCP preview: {e}"
+            f"Could not list functions for '{query.catalog}.{query.schema}' "
+            f"MCP preview: {e}"
         )
         return {"functions": []}
 
-    query = (search or "").strip().lower()
-    if query:
-        functions = [
-            f
-            for f in functions
-            if query in str(f.get("name", "")).lower()
-            or query in str(f.get("comment") or "").lower()
-        ]
-    return {"functions": functions}
+    return {"functions": databricks_catalog.filter_functions(functions, query.search)}
 
 
 @router.get("/databricks/ai-search-indexes")
@@ -726,27 +513,11 @@ async def list_ai_search_mcp_indexes(
     Admin-only: registering an AI Search index as an MCP server is a
     workspace-admin action (enforced here, not just hidden in the UI).
     """
-    if not (
-        check_role_in_context(group_context, ["admin"])
-        or _is_global_admin(group_context)
-    ):
-        raise ForbiddenError("Only admins can browse Databricks MCP servers")
+    _require_catalog_admin(group_context)
 
-    import aiohttp
-
-    from src.utils.databricks_auth import (
-        extract_user_token_from_request,
-        get_auth_context,
-    )
     from src.utils.telemetry import KasalProduct, get_user_agent_header
-    from src.utils.user_context import UserContext
 
-    if group_context:
-        UserContext.set_group_context(group_context)
-    user_token = extract_user_token_from_request(request)
-
-    auth = await get_auth_context(user_token=user_token)
-    workspace_url = (auth.workspace_url or "").rstrip("/") if auth else ""
+    auth, workspace_url, _ = await _caller_auth(request, group_context)
     if auth is None or not workspace_url:
         return {"options": []}
 
@@ -755,47 +526,9 @@ async def list_ai_search_mcp_indexes(
 
     options: List[Dict[str, Any]] = []
     try:
-        async with aiohttp.ClientSession() as http:
-            async with http.get(
-                f"{workspace_url}/api/2.0/vector-search/endpoints", headers=headers
-            ) as resp:
-                if resp.status != 200:
-                    logger.warning(
-                        f"Could not list vector search endpoints: HTTP {resp.status}"
-                    )
-                    return {"options": []}
-                endpoints = (await resp.json()).get("endpoints") or []
-
-            for endpoint in endpoints:
-                endpoint_name = endpoint.get("name")
-                if not endpoint_name:
-                    continue
-                async with http.get(
-                    f"{workspace_url}/api/2.0/vector-search/indexes",
-                    headers=headers,
-                    params={"endpoint_name": endpoint_name},
-                ) as resp:
-                    if resp.status != 200:
-                        continue
-                    indexes = (await resp.json()).get("vector_indexes") or []
-                for index in indexes:
-                    full_name = str(index.get("name", ""))
-                    parts = full_name.split(".")
-                    if len(parts) != 3:
-                        continue
-                    catalog, schema, index_name = parts
-                    options.append(
-                        {
-                            "id": f"ai-search:{full_name}",
-                            "kind": "ai-search",
-                            "name": full_name,
-                            "description": f"Endpoint: {endpoint_name}",
-                            "server_url": (
-                                f"{workspace_url}/api/2.0/mcp/ai-search/"
-                                f"{catalog}/{schema}/{index_name}"
-                            ),
-                        }
-                    )
+        await databricks_catalog.append_ai_search_options(
+            options, workspace_url, headers
+        )
     except Exception as e:
         logger.warning(f"Could not enumerate AI Search indexes: {e}")
 

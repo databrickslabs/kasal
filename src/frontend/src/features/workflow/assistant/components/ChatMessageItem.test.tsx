@@ -84,7 +84,7 @@ describe('ChatMessageItem', () => {
     it('applies whiteSpace "normal" when content is detected as markdown', () => {
       mockIsMarkdown.mockReturnValue(true);
 
-      const { container } = render(
+      render(
         <ChatMessageItem message={makeMessage({ content: '# Heading\n\n- list item' })} />
       );
 
@@ -94,7 +94,6 @@ describe('ChatMessageItem', () => {
       const wrappingBox = messageContent.closest('[class*="MuiBox-root"]');
       expect(wrappingBox).not.toBeNull();
 
-      const style = window.getComputedStyle(wrappingBox!);
       // MUI applies styles via className; we can also check the inline style
       // by looking at the MUI sx prop output. Since MUI uses CSS-in-JS, we
       // verify by checking that isMarkdown was called with stripped content.

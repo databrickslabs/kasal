@@ -7,10 +7,8 @@ The candidate cache is pre-seeded so the test never rebuilds a real LLM
 
 import asyncio
 
-from src.services.llm.handlers.databricks_retry_llm import (
-    _NO_FALLBACK,
-    DatabricksRetryLLM,
-)
+from src.services.llm.handlers.databricks_fallback import NO_FALLBACK
+from src.services.llm.handlers.databricks_retry_llm import DatabricksRetryLLM
 from src.services.llm.handlers.model_fallback import ModelCandidate
 
 FALLBACK_KEY = "databricks-claude-sonnet-4-5"
@@ -64,7 +62,9 @@ _CALL_KW = {
 def test_maybe_model_fallback_delegates_on_context_window():
     fake = _FakeLLM()
     llm = _llm_with_fallback(fake)
-    result = llm._maybe_model_fallback(_ctx_err(), "call", dict(_CALL_KW))
+    result = llm._maybe_model_fallback(
+        _ctx_err(), "call", lambda fb: fb.call(**_CALL_KW)
+    )
     assert result == "FALLBACK_SYNC"
     assert fake.sync_calls == 1
     assert llm._active_fallback is fake
@@ -75,9 +75,9 @@ def test_maybe_model_fallback_sentinel_for_unclassified_error():
     fake = _FakeLLM()
     llm = _llm_with_fallback(fake)
     result = llm._maybe_model_fallback(
-        Exception("connection reset"), "call", dict(_CALL_KW)
+        Exception("connection reset"), "call", lambda fb: fb.call(**_CALL_KW)
     )
-    assert result is _NO_FALLBACK
+    assert result is NO_FALLBACK
     assert fake.sync_calls == 0
     assert llm._active_fallback is None
 
@@ -86,7 +86,10 @@ def test_maybe_model_fallback_sentinel_when_no_candidates():
     fake = _FakeLLM()
     llm = _llm_with_fallback(fake)
     llm._fallback_candidates = []  # nothing to fall back to
-    assert llm._maybe_model_fallback(_ctx_err(), "call", dict(_CALL_KW)) is _NO_FALLBACK
+    assert (
+        llm._maybe_model_fallback(_ctx_err(), "call", lambda fb: fb.call(**_CALL_KW))
+        is NO_FALLBACK
+    )
 
 
 def test_active_fallback_short_circuits_subsequent_call():
@@ -101,7 +104,7 @@ def test_acall_delegates_on_fallback():
     fake = _FakeLLM()
     llm = _llm_with_fallback(fake)
     result = asyncio.run(
-        llm._amaybe_model_fallback(_ctx_err(), "acall", dict(_CALL_KW))
+        llm._amaybe_model_fallback(_ctx_err(), "acall", lambda fb: fb.acall(**_CALL_KW))
     )
     assert result == "FALLBACK_ASYNC"
     assert fake.async_calls == 1
@@ -138,7 +141,10 @@ def test_fallback_warning_names_the_endpoint_error():
     endpoint's reason (Argon rejecting reasoning_effort) was nowhere in the logs."""
     llm = _llm_with_fallback(_FakeLLM())
     text = _warned(
-        llm, lambda m: m._maybe_model_fallback(_ARGON_400, "call", dict(_CALL_KW))
+        llm,
+        lambda m: m._maybe_model_fallback(
+            _ARGON_400, "call", lambda fb: fb.call(**_CALL_KW)
+        ),
     )
     assert "model fallback (fatal_4xx)" in text
     assert 'Unknown name "reasoning_effort"' in text
@@ -149,7 +155,9 @@ def test_async_fallback_warning_names_the_endpoint_error():
     text = _warned(
         llm,
         lambda m: asyncio.run(
-            m._amaybe_model_fallback(_ARGON_400, "acall", dict(_CALL_KW))
+            m._amaybe_model_fallback(
+                _ARGON_400, "acall", lambda fb: fb.acall(**_CALL_KW)
+            )
         ),
     )
     assert 'Unknown name "reasoning_effort"' in text
@@ -159,7 +167,10 @@ def test_fallback_warning_truncates_a_long_error():
     llm = _llm_with_fallback(_FakeLLM())
     long_err = _Err("prompt is too long: " + "x" * 5000, status=400)
     text = _warned(
-        llm, lambda m: m._maybe_model_fallback(long_err, "call", dict(_CALL_KW))
+        llm,
+        lambda m: m._maybe_model_fallback(
+            long_err, "call", lambda fb: fb.call(**_CALL_KW)
+        ),
     )
     assert "x" * 300 not in text
     assert len(text) < 600

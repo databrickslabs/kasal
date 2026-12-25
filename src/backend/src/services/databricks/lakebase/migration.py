@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.models.base import Base
 from src.services.base import BaseService
+from src.services.databricks.lakebase import migration_tables
 from src.utils.databricks_app import database_schema
 from src.utils.sql_compose import SQL, Composable, Identifier, Literal
 from src.utils.sql_identifiers import validate_identifier as _validate_identifier
@@ -65,6 +67,216 @@ def _multi_row_insert(
     return sql, params
 
 
+def _datetime_value(value: object) -> object:
+    """A datetime column's value as a datetime; kept as-is when it will not parse."""
+    if not isinstance(value, str):
+        return value
+    try:
+        # Try parsing the datetime string
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        # If it fails, try a simpler format
+        try:
+            return datetime.strptime(value.split(".")[0], "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return value  # Keep as-is if parsing fails
+
+
+def _json_column_value(value: object) -> object:
+    """A JSON column's value as a JSON string (None stays None)."""
+    if isinstance(value, (dict, list)):
+        # Serialize dict/list to JSON string
+        return json.dumps(value)
+    if isinstance(value, str):
+        # Check if it's already valid JSON
+        try:
+            json.loads(value)  # If this succeeds, it's valid JSON
+            return value
+        except (json.JSONDecodeError, TypeError):
+            # Plain string, wrap it as JSON string
+            return json.dumps(value)
+    if value is None:
+        return None
+    # For other types, wrap them to make valid JSON
+    return json.dumps(value)
+
+
+def _normalized_json_value(value: object) -> object:
+    """A JSON column's value for the sync INSERT: invalid JSON text is quoted."""
+    if isinstance(value, str):
+        try:
+            json.loads(value)
+        except Exception:
+            return json.dumps(value)
+    elif isinstance(value, (dict, list)):
+        return json.dumps(value)
+    return value
+
+
+def _normalized_datetime_value(value: str) -> object:
+    """A datetime column's ISO 8601 text as a datetime; other text stays a string."""
+    with contextlib.suppress(ValueError):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value
+
+
+def _clear_target_table(
+    lakebase_conn: Connection, table_name: str, safe_table: str
+) -> None:
+    """Empty the Lakebase table before the copy, so re-runs hit no duplicate keys.
+
+    (e.g. seed data inserted by a previous schema-only migration). Try DELETE
+    first; fall back to TRUNCATE CASCADE for FK deps.
+    """
+    try:
+        lakebase_conn.execute(
+            text(
+                SQL("DELETE FROM {t}")
+                .format(t=Identifier(safe_table, quote=True))
+                .render("postgresql")
+            )
+        )
+        lakebase_conn.commit()
+    except Exception:
+        lakebase_conn.rollback()
+        try:
+            lakebase_conn.execute(text(f'TRUNCATE TABLE "{safe_table}" CASCADE'))
+            lakebase_conn.commit()
+        except Exception as trunc_err:
+            lakebase_conn.rollback()
+            logger.warning(f"  ↳ Could not clear {table_name}: {trunc_err}")
+    logger.debug(f"  ↳ Cleared existing data from {table_name}")
+
+
+def _target_insert_columns(
+    lakebase_conn: Connection, table_name: str, columns: List[str]
+) -> List[str]:
+    """The source columns that ALSO exist in the Lakebase target.
+
+    Drops legacy/removed source columns (e.g. memory_backends.
+    enable_short_term/long_term/entity/relationship_retrieval, dropped in the
+    unified-memory refactor). Otherwise the INSERT fails with: column
+    "enable_short_term" ... does not exist. All source columns are kept when
+    the target cannot be introspected.
+    """
+    insert_columns = list(columns)
+    try:
+        tcol = lakebase_conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = :s AND table_name = :t"
+            ),
+            {"s": database_schema(), "t": table_name},
+        )
+        target_columns = {r[0] for r in tcol.fetchall()}
+        if target_columns:
+            dropped = [c for c in columns if c not in target_columns]
+            if dropped:
+                logger.warning(
+                    f"  ↳ {table_name}: skipping column(s) absent in Lakebase "
+                    f"target (legacy/removed): {dropped}"
+                )
+            insert_columns = [c for c in columns if c in target_columns]
+    except Exception as col_err:
+        logger.warning(
+            f"  ↳ {table_name}: could not introspect target columns "
+            f"({col_err}); inserting all source columns"
+        )
+    return insert_columns
+
+
+@dataclass(frozen=True)
+class _InsertTarget:
+    """Where the sync copy inserts: the table and the columns both sides share."""
+
+    table_name: str
+    safe_table: str
+    insert_columns: List[str]
+    column_list: Composable
+
+
+def _insert_in_batches(
+    lakebase_conn: Connection,
+    target: _InsertTarget,
+    converted_rows: List[Dict[str, object]],
+) -> None:
+    """INSERT the rows with one multi-row VALUES statement per batch.
+
+    pg8000's executemany sends one INSERT per row which is very slow over SSL.
+    Building a single INSERT … VALUES (…),(…),… per batch sends one statement
+    for the whole batch — much faster.
+    """
+    batch_size = 200
+    total_inserted = 0
+    for batch_start in range(0, len(converted_rows), batch_size):
+        batch = converted_rows[batch_start : batch_start + batch_size]
+
+        multi_insert_sql, params = _multi_row_insert(
+            target.safe_table, target.column_list, target.insert_columns, batch
+        )
+        lakebase_conn.execute(text(multi_insert_sql), params)
+        lakebase_conn.commit()
+        total_inserted += len(batch)
+        if len(converted_rows) > batch_size:
+            logger.info(
+                f"  ↳ {target.table_name}: {total_inserted}/{len(converted_rows)} rows inserted"
+            )
+
+
+#: documentation_embeddings is read without its embedding column, which does
+#: not exist in the Lakebase target.
+_DOC_EMBEDDINGS_SELECT = (
+    "SELECT id, source, title, content, doc_metadata, "
+    "created_at, updated_at FROM documentation_embeddings"
+)
+_DOC_EMBEDDINGS_COLUMNS = (
+    "id",
+    "source",
+    "title",
+    "content",
+    "doc_metadata",
+    "created_at",
+    "updated_at",
+)
+
+
+def _fetch_source_rows(
+    source_engine: Engine, select_sql: str, is_sqlite: bool
+) -> Tuple[Sequence[Sequence[object]], List[str]]:
+    """``(rows, column names)`` of one SELECT on the source database."""
+    if is_sqlite:
+        with source_engine.connect() as conn:
+            result = conn.execute(text(select_sql))
+            rows = result.fetchall()
+            columns = list(result.keys())
+    else:
+        with source_engine.begin() as conn:
+            result = conn.execute(text(select_sql))
+            rows = result.fetchall()
+            columns = list(result.keys())
+    return rows, columns
+
+
+def _write_rows_sync(
+    lakebase_engine: Engine,
+    table_name: str,
+    safe_table: str,
+    columns: List[str],
+    converted_rows: List[Dict[str, object]],
+) -> None:
+    """Replace the Lakebase table's rows with ``converted_rows``."""
+    with lakebase_engine.connect() as lakebase_conn:
+        lakebase_conn.execute(text(f"SET search_path TO {database_schema()}"))
+        lakebase_conn.commit()
+
+        insert_columns = _target_insert_columns(lakebase_conn, table_name, columns)
+        target = _InsertTarget(
+            table_name, safe_table, insert_columns, _quoted_identifiers(insert_columns)
+        )
+        _clear_target_table(lakebase_conn, table_name, safe_table)
+        _insert_in_batches(lakebase_conn, target, converted_rows)
+
+
 class LakebaseMigrationService(BaseService):
     """Service for migrating data from source databases to Lakebase instances."""
 
@@ -87,177 +299,18 @@ class LakebaseMigrationService(BaseService):
         self.source_session = source_session
 
         # Type conversion mappings for PostgreSQL compatibility
-        self.json_columns_by_table = {
-            "executionhistory": ["inputs", "result", "partial_results"],
-            "llmlog": ["extra_data"],
-            "tools": ["config"],
-            "agents": ["tools", "tool_configs", "embedder_config", "knowledge_sources"],
-            "crews": ["agent_ids", "task_ids", "nodes", "edges"],
-            "schema": [
-                "schema_definition",
-                "field_descriptions",
-                "keywords",
-                "tools",
-                "example_data",
-            ],
-            "tasks": [
-                "tools",
-                "tool_configs",
-                "context",
-                "config",
-                "output",
-                "callback_config",
-            ],
-            "memory_backend": ["databricks_config", "custom_config"],
-            "flow": ["nodes", "edges", "flow_config"],
-            "flow_execution": ["config", "result"],
-            "schedule": ["agents_yaml", "tasks_yaml", "inputs"],
-            "mcp_server": ["additional_config"],
-            "documentation_embedding": ["doc_metadata"],
-            "billing": [
-                "billing_metadata",
-                "model_breakdown",
-                "notification_emails",
-                "alert_metadata",
-            ],
-            "chat_history": ["generation_result"],
-            "database_config": ["value"],
-            "execution_trace": ["output", "trace_metadata"],
-            "error_trace": ["error_metadata"],
-        }
-
-        self.boolean_columns_by_table = {
-            "agents": [
-                "verbose",
-                "allow_delegation",
-                "cache",
-                "memory",
-                "allow_code_execution",
-                "use_system_prompt",
-                "respect_context_window",
-            ],
-            "billing_alerts": ["is_active"],
-            "crews": [],
-            "executionhistory": ["planning", "is_stopping"],
-            "flows": ["is_active"],
-            "flow_executions": [],
-            "groups": ["auto_created"],
-            "group_users": ["auto_created"],
-            "initializationstatus": [],
-            "llmlog": [],
-            "mcp_servers": ["enabled"],
-            "mcp_settings": ["enabled"],
-            "memory_backends": ["enabled"],
-            "modelconfig": ["extended_thinking", "enabled"],
-            "prompttemplate": ["is_active"],
-            "schedule": ["enabled"],
-            "tasks": ["async_execution", "markdown", "human_input"],
-            "tools": ["enabled"],
-            "users": ["is_system_admin", "is_personal_workspace_manager"],
-        }
-
-        self.datetime_columns_by_table = {
-            "agents": ["created_at", "updated_at"],
-            "apikey": ["created_at", "updated_at"],
-            "billing_alerts": ["created_at", "updated_at", "triggered_at"],
-            "billing_periods": [
-                "period_start",
-                "period_end",
-                "created_at",
-                "updated_at",
-            ],
-            "chat_history": ["timestamp"],
-            "crews": ["created_at", "updated_at"],
-            "database_configs": ["created_at", "updated_at"],
-            "databricksconfig": ["created_at", "updated_at"],
-            "documentation_embeddings": ["created_at", "updated_at"],
-            "engineconfig": ["created_at", "updated_at"],
-            "errortrace": ["created_at"],
-            "execution_logs": ["timestamp"],
-            "execution_trace": ["created_at"],
-            "executionhistory": ["created_at", "updated_at", "start_time", "end_time"],
-            "flows": ["created_at", "updated_at"],
-            "flow_executions": ["started_at", "completed_at", "created_at"],
-            "flow_node_executions": ["started_at", "completed_at", "created_at"],
-            "groups": ["created_at", "updated_at"],
-            "group_tools": ["created_at"],
-            "group_users": ["joined_at", "created_at", "updated_at"],
-            "initializationstatus": ["created_at", "updated_at"],
-            "llmlog": ["created_at"],
-            "llm_usage_billing": [
-                "period_start",
-                "period_end",
-                "created_at",
-                "updated_at",
-            ],
-            "mcp_servers": ["created_at", "updated_at"],
-            "mcp_settings": ["created_at", "updated_at"],
-            "memory_backends": ["created_at", "updated_at"],
-            "modelconfig": ["created_at", "updated_at"],
-            "prompttemplate": ["created_at", "updated_at"],
-            "refresh_tokens": ["created_at", "expires_at"],
-            "schedule": ["created_at", "updated_at", "last_run", "next_run"],
-            "schema": ["created_at", "updated_at"],
-            "tasks": ["created_at", "updated_at"],
-            "taskstatus": ["created_at", "updated_at"],
-            "tools": ["created_at", "updated_at"],
-            "users": ["created_at", "updated_at", "last_login"],
-        }
+        self.json_columns_by_table = migration_tables.json_columns_by_table()
+        self.boolean_columns_by_table = migration_tables.boolean_columns_by_table()
+        self.datetime_columns_by_table = migration_tables.datetime_columns_by_table()
 
         # Table dependency ordering for foreign key constraint compliance
-        self.dependency_order = [
-            "users",
-            "groups",
-            "modelconfig",
-            "prompttemplate",
-            "tools",
-            "schema",
-            "databricksconfig",
-            "engineconfig",
-            "memory_backends",
-            "mcp_servers",
-            "mcp_settings",
-            "agents",
-            "tasks",
-            "crews",
-            "flows",
-            "schedule",
-            "apikey",
-            "group_users",
-            "group_tools",
-            "executionhistory",
-            "llmlog",
-            "chat_history",
-            "execution_logs",
-            "errortrace",
-            "execution_trace",
-            "taskstatus",
-            "flow_executions",
-            "flow_node_executions",
-            "billing_periods",
-            "billing_alerts",
-            "llm_usage_billing",
-            "documentation_embeddings",
-            "database_configs",
-            "initializationstatus",
-            "refresh_tokens",
-        ]
+        self.dependency_order = migration_tables.dependency_order()
 
-        # FK filters: tables whose rows may reference deleted parents.
-        # SQLite doesn't enforce FK constraints by default, so orphaned child
-        # rows accumulate.  PostgreSQL (Lakebase) *does* enforce them, causing
-        # migration failures.  For each table we list the WHERE clause that
-        # filters out orphans.
-        self.fk_existence_filters: Dict[str, str] = {
-            "execution_trace": ('job_id IN (SELECT job_id FROM "executionhistory")'),
-            "taskstatus": ('job_id IN (SELECT job_id FROM "executionhistory")'),
-            "llm_usage_billing": (
-                'execution_id IN (SELECT job_id FROM "executionhistory")'
-            ),
-            "hitl_approvals": (
-                'execution_id IN (SELECT job_id FROM "executionhistory")'
-            ),
-        }
+        # FK filters: tables whose rows may reference deleted parents
+        # (SQLite does not enforce them; PostgreSQL does).
+        self.fk_existence_filters: Dict[str, str] = (
+            migration_tables.fk_existence_filters()
+        )
 
     async def get_table_list_async(
         self, session: AsyncSession, is_sqlite: bool
@@ -429,57 +482,24 @@ class LakebaseMigrationService(BaseService):
 
             # Handle datetime columns
             if col in dt_cols and value is not None:
-                if isinstance(value, str):
-                    try:
-                        # Try parsing the datetime string
-                        converted_dict[col] = datetime.fromisoformat(
-                            value.replace("Z", "+00:00")
-                        )
-                    except (ValueError, AttributeError):
-                        # If it fails, try a simpler format
-                        try:
-                            converted_dict[col] = datetime.strptime(
-                                value.split(".")[0], "%Y-%m-%d %H:%M:%S"
-                            )
-                        except Exception:
-                            converted_dict[col] = value  # Keep as-is if parsing fails
-                else:
-                    converted_dict[col] = value
+                converted_dict[col] = _datetime_value(value)
 
             # Handle boolean columns (SQLite stores as 0/1 integers)
             elif col in bool_cols and value is not None:
-                if isinstance(value, int):
-                    converted_dict[col] = bool(value)  # Convert 0/1 to False/True
-                else:
-                    converted_dict[col] = value
+                # Convert 0/1 to False/True
+                converted_dict[col] = bool(value) if isinstance(value, int) else value
 
             # Handle JSON columns
             elif col in json_cols:
-                if isinstance(value, (dict, list)):
-                    # Serialize dict/list to JSON string
-                    converted_dict[col] = json.dumps(value)
-                elif isinstance(value, str):
-                    # Check if it's already valid JSON
-                    try:
-                        json.loads(value)  # If this succeeds, it's valid JSON
-                        converted_dict[col] = value
-                    except (json.JSONDecodeError, TypeError):
-                        # Plain string, wrap it as JSON string
-                        converted_dict[col] = json.dumps(value)
-                elif value is None:
-                    converted_dict[col] = None
-                else:
-                    # For other types, wrap them to make valid JSON
-                    converted_dict[col] = json.dumps(value)
+                converted_dict[col] = _json_column_value(value)
 
             # Handle other columns
+            elif isinstance(value, (dict, list)):
+                # If it's dict/list but not a JSON column, still serialize it
+                converted_dict[col] = json.dumps(value)
             else:
-                if isinstance(value, (dict, list)):
-                    # If it's dict/list but not a JSON column, still serialize it
-                    converted_dict[col] = json.dumps(value)
-                else:
-                    # Keep other types as-is
-                    converted_dict[col] = value
+                # Keep other types as-is
+                converted_dict[col] = value
 
         return converted_dict
 
@@ -649,66 +669,9 @@ class LakebaseMigrationService(BaseService):
         t0 = time.monotonic()
         logger.info(f"[migrate] START {table_name}")
         try:
-            # Special handling for documentation_embeddings table
-            # Skip the embedding column which doesn't exist in the Lakebase target
-            if table_name == "documentation_embeddings":
-                safe_table = _validate_identifier(table_name, "table name")
-                _doc_embed_sql = (
-                    "SELECT id, source, title, content, doc_metadata, "
-                    "created_at, updated_at FROM documentation_embeddings"
-                )
-                if is_sqlite:
-                    with source_engine.connect() as conn:
-                        result = conn.execute(text(_doc_embed_sql))
-                        rows = result.fetchall()
-                        columns = [
-                            "id",
-                            "source",
-                            "title",
-                            "content",
-                            "doc_metadata",
-                            "created_at",
-                            "updated_at",
-                        ]
-                else:
-                    with source_engine.begin() as conn:
-                        result = conn.execute(text(_doc_embed_sql))
-                        rows = result.fetchall()
-                        columns = [
-                            "id",
-                            "source",
-                            "title",
-                            "content",
-                            "doc_metadata",
-                            "created_at",
-                            "updated_at",
-                        ]
-            else:
-                # Get data from source
-                safe_table = _validate_identifier(table_name, "table name")
-                # Add FK existence filter to skip orphaned child rows.
-                # SQLite doesn't enforce FKs, so orphans accumulate; PostgreSQL
-                # rejects them on INSERT.
-                fk_filter = self.fk_existence_filters.get(table_name)
-                # The FK filter is a constant from fk_existence_filters (Kasal text).
-                where_clause = SQL(f" WHERE {fk_filter}") if fk_filter else SQL("")
-                if fk_filter:
-                    logger.info(f"  ↳ Applying FK filter for {table_name}: {fk_filter}")
-                select_sql = (
-                    SQL("SELECT * FROM {t}{where}")
-                    .format(t=Identifier(safe_table, quote=True), where=where_clause)
-                    .render("postgresql")
-                )
-                if is_sqlite:
-                    with source_engine.connect() as conn:
-                        result = conn.execute(text(select_sql))
-                        rows = result.fetchall()
-                        columns = list(result.keys())
-                else:
-                    with source_engine.begin() as conn:
-                        result = conn.execute(text(select_sql))
-                        rows = result.fetchall()
-                        columns = list(result.keys())
+            safe_table, rows, columns = self._read_source_rows_sync(
+                table_name, source_engine, is_sqlite
+            )
 
             if not rows:
                 elapsed = time.monotonic() - t0
@@ -719,113 +682,11 @@ class LakebaseMigrationService(BaseService):
 
             logger.info(f"  ↳ Table {table_name}: {len(rows)} rows to migrate")
 
-            json_columns = self.json_columns_by_table.get(table_name, [])
-            datetime_columns = self.datetime_columns_by_table.get(table_name, [])
-            boolean_columns = self.boolean_columns_by_table.get(table_name, [])
-
             # Convert all rows up-front
-            converted_rows = []
-            for row in rows:
-                row_dict = dict(zip(columns, row))
-                for col in columns:
-                    value = row_dict[col]
-                    if value is None:
-                        continue
-                    if col in json_columns:
-                        if isinstance(value, str):
-                            try:
-                                json.loads(value)
-                            except Exception:
-                                row_dict[col] = json.dumps(value)
-                        elif isinstance(value, (dict, list)):
-                            row_dict[col] = json.dumps(value)
-                    elif col in datetime_columns and isinstance(value, str):
-                        # A value that is not ISO 8601 stays a string.
-                        with contextlib.suppress(ValueError):
-                            row_dict[col] = datetime.fromisoformat(
-                                value.replace("Z", "+00:00")
-                            )
-                    elif col in boolean_columns and isinstance(value, int):
-                        row_dict[col] = bool(value)
-                converted_rows.append(row_dict)
-
-            # Insert using multi-row VALUES to minimise round-trips.
-            # pg8000's executemany sends one INSERT per row which is very slow
-            # over SSL.  Building a single INSERT … VALUES (…),(…),… per batch
-            # sends one statement for the whole batch — much faster.
-            batch_size = 200
-            total_inserted = 0
-            with lakebase_engine.connect() as lakebase_conn:
-                lakebase_conn.execute(text(f"SET search_path TO {database_schema()}"))
-                lakebase_conn.commit()
-
-                # Only insert columns that ALSO exist in the Lakebase target —
-                # drop legacy/removed source columns (e.g. memory_backends.
-                # enable_short_term/long_term/entity/relationship_retrieval,
-                # dropped in the unified-memory refactor). Otherwise the INSERT
-                # fails with: column "enable_short_term" ... does not exist.
-                insert_columns = list(columns)
-                try:
-                    tcol = lakebase_conn.execute(
-                        text(
-                            "SELECT column_name FROM information_schema.columns "
-                            "WHERE table_schema = :s AND table_name = :t"
-                        ),
-                        {"s": database_schema(), "t": table_name},
-                    )
-                    target_columns = {r[0] for r in tcol.fetchall()}
-                    if target_columns:
-                        dropped = [c for c in columns if c not in target_columns]
-                        if dropped:
-                            logger.warning(
-                                f"  ↳ {table_name}: skipping column(s) absent in Lakebase "
-                                f"target (legacy/removed): {dropped}"
-                            )
-                        insert_columns = [c for c in columns if c in target_columns]
-                except Exception as col_err:
-                    logger.warning(
-                        f"  ↳ {table_name}: could not introspect target columns "
-                        f"({col_err}); inserting all source columns"
-                    )
-                column_list = _quoted_identifiers(insert_columns)
-
-                # Clear existing data to avoid duplicate key errors
-                # (e.g. seed data inserted by a previous schema-only migration).
-                # Try DELETE first; fall back to TRUNCATE CASCADE for FK deps.
-                try:
-                    lakebase_conn.execute(
-                        text(
-                            SQL("DELETE FROM {t}")
-                            .format(t=Identifier(safe_table, quote=True))
-                            .render("postgresql")
-                        )
-                    )
-                    lakebase_conn.commit()
-                except Exception:
-                    lakebase_conn.rollback()
-                    try:
-                        lakebase_conn.execute(
-                            text(f'TRUNCATE TABLE "{safe_table}" CASCADE')
-                        )
-                        lakebase_conn.commit()
-                    except Exception as trunc_err:
-                        lakebase_conn.rollback()
-                        logger.warning(f"  ↳ Could not clear {table_name}: {trunc_err}")
-                logger.debug(f"  ↳ Cleared existing data from {table_name}")
-
-                for batch_start in range(0, len(converted_rows), batch_size):
-                    batch = converted_rows[batch_start : batch_start + batch_size]
-
-                    multi_insert_sql, params = _multi_row_insert(
-                        safe_table, column_list, insert_columns, batch
-                    )
-                    lakebase_conn.execute(text(multi_insert_sql), params)
-                    lakebase_conn.commit()
-                    total_inserted += len(batch)
-                    if len(converted_rows) > batch_size:
-                        logger.info(
-                            f"  ↳ {table_name}: {total_inserted}/{len(converted_rows)} rows inserted"
-                        )
+            converted_rows = self._normalize_rows_for_insert(table_name, rows, columns)
+            _write_rows_sync(
+                lakebase_engine, table_name, safe_table, columns, converted_rows
+            )
 
             elapsed = time.monotonic() - t0
             logger.info(
@@ -840,6 +701,63 @@ class LakebaseMigrationService(BaseService):
                 f"❌ Error migrating table {table_name} [{elapsed:.2f}s]: {error_msg}"
             )
             return 0, error_msg
+
+    def _read_source_rows_sync(
+        self, table_name: str, source_engine: Engine, is_sqlite: bool
+    ) -> Tuple[str, Sequence[Sequence[object]], List[str]]:
+        """``(validated table name, rows, column names)`` read from the source."""
+        safe_table = _validate_identifier(table_name, "table name")
+        # Special handling for documentation_embeddings table
+        # Skip the embedding column which doesn't exist in the Lakebase target
+        if table_name == "documentation_embeddings":
+            rows, _ = _fetch_source_rows(
+                source_engine, _DOC_EMBEDDINGS_SELECT, is_sqlite
+            )
+            return safe_table, rows, list(_DOC_EMBEDDINGS_COLUMNS)
+
+        # Add FK existence filter to skip orphaned child rows.
+        # SQLite doesn't enforce FKs, so orphans accumulate; PostgreSQL
+        # rejects them on INSERT.
+        fk_filter = self.fk_existence_filters.get(table_name)
+        # The FK filter is a constant from fk_existence_filters (Kasal text).
+        where_clause = SQL(f" WHERE {fk_filter}") if fk_filter else SQL("")
+        if fk_filter:
+            logger.info(f"  ↳ Applying FK filter for {table_name}: {fk_filter}")
+        select_sql = (
+            SQL("SELECT * FROM {t}{where}")
+            .format(t=Identifier(safe_table, quote=True), where=where_clause)
+            .render("postgresql")
+        )
+        rows, columns = _fetch_source_rows(source_engine, select_sql, is_sqlite)
+        return safe_table, rows, columns
+
+    def _normalize_rows_for_insert(
+        self,
+        table_name: str,
+        rows: Sequence[Sequence[object]],
+        columns: List[str],
+    ) -> List[Dict[str, object]]:
+        """Each source row as a dict, its values made PostgreSQL-compatible."""
+        json_columns = self.json_columns_by_table.get(table_name, [])
+        datetime_columns = self.datetime_columns_by_table.get(table_name, [])
+        boolean_columns = self.boolean_columns_by_table.get(table_name, [])
+
+        converted_rows = []
+        for row in rows:
+            row_dict = dict(zip(columns, row))
+            for col in columns:
+                value = row_dict[col]
+                if value is None:
+                    continue
+                if col in json_columns:
+                    row_dict[col] = _normalized_json_value(value)
+                elif col in datetime_columns and isinstance(value, str):
+                    # A value that is not ISO 8601 stays a string.
+                    row_dict[col] = _normalized_datetime_value(value)
+                elif col in boolean_columns and isinstance(value, int):
+                    row_dict[col] = bool(value)
+            converted_rows.append(row_dict)
+        return converted_rows
 
     def reset_sequences_sync(
         self, lakebase_engine: Engine, migrated_tables: List[str]

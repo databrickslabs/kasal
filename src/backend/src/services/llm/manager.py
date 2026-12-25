@@ -26,7 +26,7 @@ import functools
 import logging
 import os
 import time
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -46,12 +46,44 @@ from litellm import CustomLogger
 from litellm.types.caching import LiteLLMCacheType
 
 from src.core.llm.transport import LLM, OpenAICompletion
-from src.core.llm.transport.completion import NO_API_KEY
 from src.core.logger import LoggerManager
 from src.schemas.model_provider import ModelProvider
-from src.services.llm.endpoints import require_api_base
+from src.services.llm.call_options import (
+    apply_output_budget,
+    is_http_400,
+    merge_extra_headers,
+    served_model_names,
+    usage_auth,
+    usage_limits,
+)
+from src.services.llm.context_windows import register_seeded_context_windows
 from src.services.llm.fallback_candidates import load_fallback_candidates
 from src.services.llm.group_context import get_group_id_from_context
+from src.services.llm.provider_routing import (
+    _DATABRICKS_OPENAI_RESPONSES_MODELS as _DATABRICKS_OPENAI_RESPONSES_MODELS,
+)
+from src.services.llm.provider_routing import (
+    ProviderRoute,
+    RouteRequest,
+    databricks_route,
+    log_model_choice,
+    route_provider,
+)
+from src.services.llm.provider_routing import (
+    uses_databricks_responses_api as _uses_databricks_responses_api,
+)
+from src.services.llm.wire_params import (
+    DEFAULT_THINKING_BUDGET_TOKENS as DEFAULT_THINKING_BUDGET_TOKENS,
+)
+from src.services.llm.wire_params import (
+    LLMParams,
+    ModelSpec,
+    apply_extended_thinking,
+    catalogue_temperature,
+    databricks_params,
+    provider_params,
+    responses_base_url,
+)
 
 if TYPE_CHECKING:
     from src.services.llm.handlers.model_fallback import ModelCandidate
@@ -98,8 +130,12 @@ from src.services.llm.handlers.vllm import (  # noqa: E402 - import follows modu
 from src.services.llm.params import (  # noqa: E402 - import follows module initialization
     resolve as resolve_llm_params,
 )
+
+# ApiKeysService and DatabricksURLUtils are no longer called here (provider
+# routing moved to provider_routing.py); they stay importable from this module
+# because tests patch their methods through it.
 from src.services.settings.api_keys import (  # noqa: E402 - import follows module initialization
-    ApiKeysService,
+    ApiKeysService as ApiKeysService,
 )
 from src.services.settings.models import (  # noqa: E402 - import follows module initialization
     ModelConfigService,
@@ -108,7 +144,7 @@ from src.utils.coercion import (  # noqa: E402 - import follows module initializ
     positive_int,
 )
 from src.utils.databricks_url_utils import (  # noqa: E402 - import follows module initialization
-    DatabricksURLUtils,
+    DatabricksURLUtils as DatabricksURLUtils,
 )
 
 # The former crewai_memory_patch / crewai_instructor_patch side-effect
@@ -128,11 +164,6 @@ log_file_path = os.path.join(log_dir, "llm.log")
 
 # Configure standard Python logger to also write to the llm.log file
 logger = logging.getLogger(__name__)
-
-
-#: Thinking budget when a model enables extended thinking without one
-#: (was the KASAL_THINKING_BUDGET_TOKENS env var).
-DEFAULT_THINKING_BUDGET_TOKENS = 10240
 
 
 def _responses_output_cap(model_config: Dict[str, Any]) -> Dict[str, int]:
@@ -158,38 +189,6 @@ def _vllm_llm(
 
 
 logger.setLevel(logging.DEBUG)
-
-
-# Databricks documents these pay-per-token endpoints as supported by its native
-# OpenAI Responses API. Keep this exact rather than matching every ``gpt-*``
-# name: GPT OSS and any user-created endpoint aliases are not on that contract.
-# https://docs.databricks.com/aws/en/machine-learning/model-serving/query-openai-responses#supported-models
-_DATABRICKS_OPENAI_RESPONSES_MODELS = frozenset(
-    {
-        "databricks-gpt-6-1-sol",
-        "databricks-gpt-6-1-terra",
-        "databricks-gpt-6-sol",
-        "databricks-gpt-6-luna",
-        "databricks-gpt-6-astra",
-        "databricks-gpt-5-6-sol",
-        "databricks-gpt-5-6-terra",
-        "databricks-gpt-5-6-luna",
-        "databricks-gpt-5-5-pro",
-        "databricks-gpt-5-5",
-        "databricks-gpt-5-4",
-        "databricks-gpt-5-4-mini",
-        "databricks-gpt-5-4-nano",
-        "databricks-gpt-5-3-codex",
-        "databricks-gpt-5-2",
-        "databricks-gpt-5-1",
-    }
-)
-
-
-def _uses_databricks_responses_api(model_name: str) -> bool:
-    """Whether a documented Databricks OpenAI endpoint uses Responses here."""
-    endpoint = str(model_name or "").lower().rsplit("/", 1)[-1].replace(".", "-")
-    return endpoint in _DATABRICKS_OPENAI_RESPONSES_MODELS
 
 
 def _refused_params(
@@ -271,69 +270,10 @@ def _register_context_window(
         )
 
 
-# Register Databricks model context windows with CrewAI
-# This is CRITICAL for CrewAI's respect_context_window to work correctly.
-# CrewAI has a hardcoded LLM_CONTEXT_WINDOW_SIZES dictionary that it uses to determine
-# when to trigger automatic summarization. Without entries for Databricks models,
-# it falls back to DEFAULT_CONTEXT_WINDOW_SIZE (8192 tokens) which is incorrect.
-# This causes CrewAI to not summarize when needed, leading to empty responses from
-# models like Qwen that silently fail when context is too large.
+# Register the seeded catalogue's context windows with the engine (see
+# services/llm/context_windows.py for why this is CRITICAL).
 try:
-    from src.seeds.model_configs import MODEL_CONFIGS
-
-    # The litellm model-id prefix each provider is called with — must match the
-    # `prefixed_model` built in configure_crewai_llm, or the lookup misses.
-    # "openai/" for vllm/airllm/kimi is a ROUTING prefix, not a claim about who
-    # made the model: those endpoints are OpenAI-compatible, so litellm reaches
-    # them through its openai client with an explicit api_base (Moonshot for
-    # kimi, the self-hosted box for vllm). OpenAI itself takes no prefix.
-    _PROVIDER_PREFIXES = {
-        "databricks": "databricks/",
-        "vllm": "openai/",
-        "airllm": "openai/",
-        "kimi": "openai/",
-        "openrouter": "",
-        "openai": "",
-        "anthropic": "anthropic/",
-        "gemini": "gemini/",
-        "deepseek": "deepseek/",
-        "ollama": "ollama/",
-        "custom": "",
-    }
-
-    registered_count = 0
-    for model_name, config in MODEL_CONFIGS.items():
-        # Seed rows are heterogeneous dicts (values typed ``object``).
-        provider: Any = config.get("provider")
-        context_window = config.get("context_window", 128000)
-        # EVERY seeded model is registered, not just the Databricks/self-hosted
-        # ones. An unregistered model falls back to DEFAULT_CONTEXT_WINDOW_SIZE
-        # (8192 → 6963 after the 0.85 derate), so CrewAI's respect_context_window
-        # and our max_tokens clamp would compact a 1M-token model at ~7k. The
-        # engine's built-in table happened to cover the older catalogue (gpt-4o,
-        # gemini-2.0-flash, deepseek-chat), which hid the gap; their replacements
-        # — gpt-5.6, claude-5, gemini-3.x, deepseek-v4 — predate no table at all.
-        if provider not in _PROVIDER_PREFIXES:
-            logger.debug(
-                f"No litellm prefix known for provider {provider!r}; skipping {model_name}"
-            )
-            continue
-        prefix = _PROVIDER_PREFIXES[provider]
-        # The bare name is always registered by the writer; these are the extra
-        # spellings this provider's callers use. Ollama ids are normalized
-        # hyphen→colon before the call.
-        keys = [f"{prefix}{model_name}"] if prefix else []
-        if provider == "ollama" and "-" in model_name:
-            keys.append(f"{prefix}{model_name.replace('-', ':')}")
-        _register_context_window(model_name, context_window, keys=tuple(keys))
-        registered_count += 1
-        logger.debug(
-            f"Registered {keys} with context_window={context_window} in CrewAI"
-        )
-
-    logger.info(
-        f"Registered {registered_count} models with CrewAI for context window management"
-    )
+    register_seeded_context_windows(_register_context_window)
 except Exception as reg_err:
     logger.warning(f"Could not register Databricks models with CrewAI: {reg_err}")
 
@@ -478,24 +418,6 @@ logger.info(f"Configured LiteLLM to write logs to: {log_file_path}")
 __all__ = ["LLMManager", "DatabricksRetryLLM"]
 
 
-def _is_http_400(exc: Exception) -> bool:
-    """Check if an exception represents an HTTP 400 error."""
-    # litellm raises BadRequestError (subclass of openai.BadRequestError)
-    exc_name = type(exc).__name__
-    if exc_name in ("BadRequestError",):
-        return True
-    # Also check status_code attribute (litellm exceptions carry it)
-    if getattr(exc, "status_code", None) == 400:
-        return True
-    # Fallback: check string representation
-    exc_str = str(exc)
-    if "400" in exc_str and (
-        "bad request" in exc_str.lower() or "BadRequest" in exc_str
-    ):
-        return True
-    return False
-
-
 def _reply(
     result: str, llm: object, resolved: str, with_served_model: bool
 ) -> Union[str, Tuple[str, str]]:
@@ -507,37 +429,191 @@ def _reply(
     return result, served if isinstance(served, str) and served else resolved
 
 
-async def _self_hosted_api_key(provider: str, group_id: Optional[str]) -> str:
-    """The workspace's key for a self-hosted endpoint, or a harmless placeholder.
-
-    ``provider`` names the API key (``vllm`` -> VLLM_API_KEY, ``kat`` ->
-    KAT_API_KEY in Configuration -> API Keys). Self-hosted vLLM / KAT servers
-    usually run without auth, so no key is not an error. The key is never read
-    from os.environ (shared by every workspace).
-    """
-    if group_id:
-        key = await ApiKeysService.get_provider_api_key(provider, group_id=group_id)
-        if key:
-            return key
-    return NO_API_KEY
-
-
-async def _required_provider_key(provider: str, group_id: str, label: str) -> str:
-    """The workspace's key for a hosted provider, or a clear error naming it."""
-    key = await ApiKeysService.get_provider_api_key(provider, group_id=group_id)
-    if not key:
-        raise ValueError(
-            f"No {label} API key found for workspace '{group_id}'. "
-            f"Add {provider.upper()}_API_KEY under Configuration -> API Keys."
-        )
-    return key
-
-
 def _retry_llm(llm_params: Mapping[str, object]) -> DatabricksRetryLLM:
     """The Databricks retry wrapper, wired to rebuild its fallback models here."""
     return DatabricksRetryLLM(
         **llm_params, fallback_builder=LLMManager.configure_kasal_llm
     )
+
+
+def _llm_span() -> AbstractContextManager[object]:
+    """An MLflow LLM span for this call, or a no-op context.
+
+    The model + messages + response then show up in the active trace
+    (generation/dispatcher root, or a crew-execution trace). litellm autolog is
+    muted in the parent process (log_traces=False), so without this a raw
+    completion leaves no span. Guarded on an ALREADY-active span so standalone
+    callers never spawn an orphan root trace; fully best-effort so tracing can
+    never break the actual LLM call.
+    """
+    span_cm: AbstractContextManager[object] = nullcontext()
+    try:
+        import mlflow as _mlflow
+
+        if (
+            hasattr(_mlflow, "get_current_active_span")
+            and hasattr(_mlflow, "start_span")
+            and _mlflow.get_current_active_span() is not None
+        ):
+            span_cm = _mlflow.start_span(name="llm_completion", span_type="LLM")
+    except Exception:
+        span_cm = nullcontext()
+    return span_cm
+
+
+def _set_span_inputs(
+    sp: object, model: str, messages: List[Dict[str, str]], temperature: float
+) -> None:
+    if sp is not None and hasattr(sp, "set_inputs"):
+        try:
+            sp.set_inputs(
+                {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": temperature,
+                }
+            )
+        except Exception as span_in_err:
+            logger.debug("Could not set LLM span inputs: %s", span_in_err)
+
+
+def _set_span_outputs(sp: object, res: Optional[str]) -> None:
+    if sp is not None and hasattr(sp, "set_outputs"):
+        try:
+            sp.set_outputs({"response": res[:500] if res else ""})
+        except Exception as span_out_err:
+            logger.debug("Could not set LLM span outputs: %s", span_out_err)
+
+
+async def _user_only_retry(
+    llm: OpenAICompletion,
+    user_only: List[Dict[str, str]],
+    served_model: str,
+    start_time: float,
+    span: object,
+) -> str:
+    """The call again without system messages, after an HTTP 400."""
+    logger.warning(
+        f"LLM completion got 400, retrying without system message: model={served_model}"
+    )
+    try:
+        result: str = await _run_llm_blocking(llm.call, user_only)
+        fallback_duration = time.time() - start_time
+        logger.info(
+            f"LLM completion (user-only fallback): model={served_model}, "
+            f"duration={fallback_duration:.2f}s, response_length={len(result) if result else 0}"
+        )
+        _set_span_outputs(span, result)
+        return result
+    except Exception as retry_err:
+        logger.error(f"LLM completion user-only fallback also failed: {retry_err}")
+        raise retry_err
+
+
+async def _model_config(model_name: str, group_id: str) -> Tuple[str, Dict[str, Any]]:
+    """The requested model (``auto`` resolved) and its catalogue row."""
+    from src.db.session import routed_scoped_session
+    from src.services.decisions.model_selection import resolve_leaked_auto
+
+    async with routed_scoped_session() as session:
+        # "auto" is a request, never a model; see resolve_leaked_auto.
+        model_name = await resolve_leaked_auto(session, model_name, group_id)
+        model_config_service = ModelConfigService(session, group_id=group_id)
+        model_config_dict = await model_config_service.get_model_config(model_name)
+
+    if not model_config_dict:
+        raise ValueError(f"Model {model_name} not found in the database")
+    return model_name, model_config_dict
+
+
+def _sampling_params(
+    model_config_dict: Dict[str, Any], model_name_value: str
+) -> Dict[str, object]:
+    """Declared sampling parameters, filtered by what this endpoint accepts.
+
+    One resolve() for every provider — see services/llm/params. Unset stays
+    unset: a model with no `params` sends exactly what it sent before this
+    existed.
+    """
+    return resolve_llm_params(
+        model_config_dict.get("params"),
+        unsupported=_refused_params(model_config_dict, model_name_value),
+    )
+
+
+async def _databricks_route(model: str, group_id: str) -> ProviderRoute:
+    """``databricks_route``; the unified auth module is required, no fallback."""
+    try:
+        return await databricks_route(model, group_id)
+    except ImportError:
+        # SECURITY: databricks_auth module is required - no fallback allowed
+        logger.error("Unified Databricks auth module not available for CrewAI LLM")
+        raise ImportError(
+            "databricks_auth module is required for Databricks authentication"
+        )
+
+
+async def _databricks_llm(
+    model_config_dict: Dict[str, Any],
+    spec: ModelSpec,
+    temperature: Optional[float],
+    group_id: str,
+) -> OpenAICompletion:
+    """A Databricks-served model: the Responses adapter or the retry wrapper."""
+    route = await _databricks_route(spec.name, group_id)
+    llm_params = databricks_params(spec, route, temperature)
+
+    # Route every Databricks-hosted OpenAI endpoint documented for the
+    # native Responses API through the same adapter. In particular,
+    # GPT-5.6 chat completions reject function tools while reasoning is
+    # enabled; Responses supports both together.
+    # DatabricksResponsesLLM extends OpenAICompletion with:
+    #  - phase preservation (prevents early stopping / skipped tool calls)
+    #  - stop-word suppression (GPT-5 reasoning rejects 'stop')
+    #  - diagnostic logging for tool-calling debugging
+    if _uses_databricks_responses_api(spec.name):
+        from src.services.llm.handlers.databricks_responses_llm import (
+            DatabricksResponsesLLM,
+        )
+
+        return DatabricksResponsesLLM(
+            model=spec.name,
+            api_key=route.api_key,
+            base_url=responses_base_url(route.api_base, spec.name),
+            timeout=300,
+            max_tokens=llm_params.get("max_completion_tokens")
+            or llm_params.get("max_tokens"),
+            **_responses_output_cap(model_config_dict),
+        )
+
+    # Use DatabricksRetryLLM for all other Databricks models (GPT-OSS, Llama, Claude, etc.)
+    # Provides retry logic for empty responses, rate limits, and message sanitization.
+    # Databricks-specific message sanitization (empty content, Llama format,
+    # Gemini system-prompt merge and $ref resolution) happens inside call().
+    llm_params.update(_sampling_params(model_config_dict, spec.name))
+    logger.info(f"Using DatabricksRetryLLM wrapper for Databricks model: {spec.name}")
+    return _retry_llm(llm_params)
+
+
+def _provider_llm(
+    llm_params: LLMParams, spec: ModelSpec, model_config_dict: Dict[str, Any]
+) -> OpenAICompletion:
+    """The LLM for every provider but Databricks.
+
+    Self-hosted vLLM: a subclass that states tool_choice explicitly rather than
+    inheriting the endpoint's default (see handlers/vllm.py). It used to pin
+    "required" on the opening turn; it now sends "auto", overridable per
+    deployment with VLLM_TOOL_CHOICE. Native function calling needs no help from
+    us — the transport reports every model as tool-capable — and the max_tokens
+    clamp that also lived there is now OpenAICompletion._clamp_output_budget,
+    protecting every provider.
+    """
+    if spec.provider == ModelProvider.VLLM and (
+        vllm := _vllm_llm(llm_params, model_config_dict)
+    ):
+        return vllm
+
+    return LLM(**llm_params)
 
 
 class LLMManager:
@@ -657,78 +733,18 @@ class LLMManager:
             # this method's own logging and its 38+ callers expect a str, and the
             # callers that want structure already parse the JSON themselves.
             llm.response_format = response_format
-        # The model that actually serves this call — configure_kasal_llm may have
-        # substituted one. Reporting the requested name is what made the logs
-        # claim a Databricks model ran on a workspace where no Databricks
-        # endpoint is reachable at all.
-        _resolved = (getattr(llm, "model", None) or model).rsplit("/", 1)[-1]
-        if not isinstance(_resolved, str):  # defensive: mocked LLMs in tests
-            _resolved = model
-        served_model = (
-            _resolved if _resolved == model else f"{_resolved} (for '{model}')"
-        )
-        if max_tokens is not None:
-            # Responses-API models (the GPT-5/Codex family, whether served by
-            # OpenAI or Databricks) reject max_output_tokens below 16 with
-            # "invalid max_output_tokens: integer below minimum value". Tiny
-            # caps only ever mean "ping / one-word reply", so floor the value
-            # centrally instead of teaching every caller the provider quirk.
-            llm.max_tokens = max(16, max_tokens)
-        elif not getattr(llm, "max_tokens", None) and not getattr(
-            llm, "max_completion_tokens", None
-        ):
-            llm.max_tokens = 4000
-        if extra_headers:
-            # Request options live in additional_params: an attribute set after
-            # construction is stored on the object and never sent.
-            llm.additional_params["extra_headers"] = {
-                **(llm.additional_params.get("extra_headers") or {}),
-                **extra_headers,
-            }
+        _resolved, served_model = served_model_names(llm, model)
+        apply_output_budget(llm, max_tokens)
+        merge_extra_headers(llm, extra_headers)
 
-        # Emit an MLflow LLM span for this call so the model + messages +
-        # response show up in the active trace (generation/dispatcher root, or a
-        # crew-execution trace). litellm autolog is muted in the parent process
-        # (log_traces=False), so without this a raw completion leaves no span.
-        # Guarded on an ALREADY-active span so standalone callers never spawn an
-        # orphan root trace; fully best-effort so tracing can never break the
-        # actual LLM call.
-        span_cm: Any = nullcontext()
-        try:
-            import mlflow as _mlflow
-
-            if (
-                hasattr(_mlflow, "get_current_active_span")
-                and hasattr(_mlflow, "start_span")
-                and _mlflow.get_current_active_span() is not None
-            ):
-                span_cm = _mlflow.start_span(name="llm_completion", span_type="LLM")
-        except Exception:
-            span_cm = nullcontext()
-
-        def _set_span_outputs(sp: Any, res: Optional[str]) -> None:
-            if sp is not None and hasattr(sp, "set_outputs"):
-                try:
-                    sp.set_outputs({"response": res[:500] if res else ""})
-                except Exception as span_out_err:
-                    logger.debug("Could not set LLM span outputs: %s", span_out_err)
+        span_cm = _llm_span()
 
         # Use sync call() in a thread to ensure custom wrappers
         # (e.g. DatabricksRetryLLM) are invoked correctly.
         # The async acall() bypasses those overrides.
         start_time = time.time()
         with span_cm as _span:
-            if _span is not None and hasattr(_span, "set_inputs"):
-                try:
-                    _span.set_inputs(
-                        {
-                            "model": model,
-                            "messages": messages,
-                            "temperature": temperature,
-                        }
-                    )
-                except Exception as span_in_err:
-                    logger.debug("Could not set LLM span inputs: %s", span_in_err)
+            _set_span_inputs(_span, model, messages, temperature)
             try:
                 result = await _run_llm_blocking(llm.call, messages)
                 duration = time.time() - start_time
@@ -740,26 +756,13 @@ class LLMManager:
             except Exception as e:
                 duration = time.time() - start_time
                 # On HTTP 400 with fallback enabled, retry without system messages
-                if fallback_drop_system_on_400 and _is_http_400(e):
+                if fallback_drop_system_on_400 and is_http_400(e):
                     user_only = [m for m in messages if m.get("role") != "system"]
                     if user_only and len(user_only) < len(messages):
-                        logger.warning(
-                            f"LLM completion got 400, retrying without system message: model={served_model}"
+                        result = await _user_only_retry(
+                            llm, user_only, served_model, start_time, _span
                         )
-                        try:
-                            result = await _run_llm_blocking(llm.call, user_only)
-                            fallback_duration = time.time() - start_time
-                            logger.info(
-                                f"LLM completion (user-only fallback): model={served_model}, "
-                                f"duration={fallback_duration:.2f}s, response_length={len(result) if result else 0}"
-                            )
-                            _set_span_outputs(_span, result)
-                            return _reply(result, llm, _resolved, with_served_model)
-                        except Exception as retry_err:
-                            logger.error(
-                                f"LLM completion user-only fallback also failed: {retry_err}"
-                            )
-                            raise retry_err
+                        return _reply(result, llm, _resolved, with_served_model)
                 logger.error(
                     f"LLM completion failed: model={served_model}, duration={duration:.2f}s, error={e}"
                 )
@@ -798,52 +801,13 @@ class LLMManager:
 
         # Read the resolved transport params off the configured LLM so we reuse
         # the exact auth/base/model resolution (OBO/SPN/PAT) without forking it.
-        _resolved_model = getattr(llm, "model", None) or model
         call_kwargs: Dict[str, Any] = {
-            "model": _resolved_model,
+            "model": getattr(llm, "model", None) or model,
             "messages": messages,
             "temperature": temperature,
         }
-        for attr in ("api_key", "api_base"):
-            val = getattr(llm, attr, None)
-            if val:
-                call_kwargs[attr] = val
-        # litellm routes on a "<provider>/" model prefix. If the configured LLM
-        # came back unprefixed, litellm raises "LLM Provider NOT provided" and every
-        # DAX/M->SQL fallback in a crew subprocess fails, so pin the provider (this
-        # cached path serves Databricks models only) and log why it was needed.
-        if _resolved_model and "/" not in str(_resolved_model):
-            _recovered_provider = str(
-                getattr(llm, "custom_llm_provider", None)
-                or getattr(llm, "provider", None)
-                or "databricks"
-            )
-            call_kwargs["custom_llm_provider"] = _recovered_provider
-            logger.warning(
-                "[LLM] completion_with_usage: model '%s' arrived WITHOUT a provider "
-                "prefix (llm=%s, requested=%s) — pinned custom_llm_provider=%s so "
-                "litellm can route. Root-cause configure_kasal_llm's provider "
-                "resolution for this model if this repeats.",
-                _resolved_model,
-                type(llm).__name__,
-                model,
-                _recovered_provider,
-            )
-        # litellm falls back to the provider's *_API_KEY in os.environ when no
-        # key is passed; that env is shared by every workspace, so never let it.
-        call_kwargs.setdefault("api_key", NO_API_KEY)
-        # Merge telemetry headers with any caller-supplied ones.
-        headers = dict(getattr(llm, "extra_headers", None) or {})
-        if extra_headers:
-            headers.update(extra_headers)
-        if headers:
-            call_kwargs["extra_headers"] = headers
-        if max_tokens is not None:
-            call_kwargs["max_tokens"] = max_tokens
-        elif getattr(llm, "max_tokens", None):
-            call_kwargs["max_tokens"] = llm.max_tokens
-        elif getattr(llm, "max_completion_tokens", None):
-            call_kwargs["max_completion_tokens"] = llm.max_completion_tokens
+        call_kwargs.update(usage_auth(llm, model))
+        call_kwargs.update(usage_limits(llm, max_tokens, extra_headers))
 
         # This is the ONE remaining direct litellm call in kasal (everything else
         # goes through the engine). A litellm.completion monkey patch used to
@@ -903,17 +867,7 @@ class LLMManager:
                 "group_id is REQUIRED for configure_kasal_llm (multi-tenant isolation)"
             )
 
-        from src.db.session import routed_scoped_session
-        from src.services.decisions.model_selection import resolve_leaked_auto
-
-        async with routed_scoped_session() as session:
-            # "auto" is a request, never a model; see resolve_leaked_auto.
-            model_name = await resolve_leaked_auto(session, model_name, group_id)
-            model_config_service = ModelConfigService(session, group_id=group_id)
-            model_config_dict = await model_config_service.get_model_config(model_name)
-
-        if not model_config_dict:
-            raise ValueError(f"Model {model_name} not found in the database")
+        model_name, model_config_dict = await _model_config(model_name, group_id)
 
         # Extract provider and model name
         provider = model_config_dict["provider"]
@@ -935,476 +889,34 @@ class LLMManager:
             model_name_value, model_config_dict.get("context_window")
         )
 
-        # The catalogue's own temperature, used when the caller states none.
-        #
-        # `ModelConfig.temperature` has been a seeded column on every model for
-        # as long as the catalogue has existed and NOTHING read it: the two
-        # blocks below both key off the `temperature` ARGUMENT, so a caller
-        # passing None sent no temperature at all and the endpoint's default
-        # (1.0 for an OpenAI-compatible server) silently won. `build_agent_llm`
-        # passes None whenever an agent spec omits `temperature` — the common
-        # case — so on crew and flow runs the column was dead data. The symptom
-        # is invisible by construction: the run works, at a sampling setting
-        # nobody chose, and the "Setting temperature ..." line below is simply
-        # absent from the log.
-        #
-        # An explicit argument still wins; this only fills the gap. Both
-        # `rejects_temperature` guards below still apply, so a model whose
-        # endpoint 400s on the parameter is unaffected by what its row says.
-        if temperature is None and model_config_dict.get("temperature") is not None:
-            temperature = model_config_dict["temperature"]
-            logger.info(
-                f"Using catalogue temperature {temperature} for model "
-                f"{model_name_value} (no override supplied)"
-            )
-
-        # Name the model that will ACTUALLY serve. get_model_config may have
-        # substituted one (a Databricks model on a deployment with no workspace
-        # resolves to a local/hosted stand-in), and logging the REQUESTED name
-        # next to the RESOLVED provider read as "haiku is running on openai".
-        if model_name_value != model_name:
-            logger.info(
-                "Configuring CrewAI LLM with provider: %s, model: %s "
-                "(substituted for requested '%s')",
-                provider,
-                model_name_value,
-                model_name,
-            )
-        else:
-            logger.info(
-                f"Configuring CrewAI LLM with provider: {provider}, model: {model_name_value}"
-            )
-
-        # Get API key for the provider using ApiKeysService
-        api_key = None
-        api_base = None
-
-        model_params = model_config_dict.get("params")  # incl. the endpoint (UI)
-
-        # Set the correct provider prefix based on provider
-        # Note: group_id is already passed as parameter to this function
-        if provider == ModelProvider.DEEPSEEK:
-            api_key = await ApiKeysService.get_provider_api_key(
-                provider, group_id=group_id
-            )
-            api_base = require_api_base("deepseek", model_params, model_name_value)
-            # No prefix. DeepSeek's endpoint is OpenAI-compatible and is reached
-            # by api_base, so the model field must carry the bare name — this
-            # branch sent "deepseek/deepseek-v4-flash" and the API rejected every
-            # call with a 400: "The supported API model names are deepseek-v4-pro
-            # or deepseek-v4-flash, but you passed deepseek/deepseek-v4-flash."
-            #
-            # The prefix was for litellm's router, which is not on this path.
-            # It survived because LLM._split_provider_prefix only strips a prefix
-            # it recognises AND only when that prefix is "openai" — "deepseek" is
-            # in neither set, so the name travelled to the wire intact. Nothing
-            # failed loudly at build time; every DeepSeek model simply looked
-            # like it no longer existed.
-            prefixed_model = model_name_value
-        elif provider == ModelProvider.OPENAI:
-            api_key = await ApiKeysService.get_provider_api_key(
-                provider, group_id=group_id
-            )
-            # OpenAI doesn't need a prefix
-            prefixed_model = model_name_value
-        elif provider == ModelProvider.ANTHROPIC:
-            api_key = await ApiKeysService.get_provider_api_key(
-                provider, group_id=group_id
-            )
-            # Direct Claude uses the native Messages API, including adaptive thinking.
-            api_base = require_api_base("anthropic", model_params, model_name_value)
-            prefixed_model = f"anthropic/{model_name_value}"
-        elif provider == ModelProvider.OLLAMA:
-            api_base = require_api_base("ollama", model_params, model_name_value)
-            # Normalize model name: replace hyphen with colon for Ollama models
-            normalized_model_name = model_name_value
-            if "-" in normalized_model_name:
-                normalized_model_name = normalized_model_name.replace("-", ":")
-            prefixed_model = f"ollama/{normalized_model_name}"
-        elif provider == ModelProvider.DATABRICKS:
-            # Use unified Databricks authentication for CrewAI LLM (thread-safe)
-            try:
-                from src.utils.databricks_app_auth import get_model_auth_context
-                from src.utils.user_context import UserContext
-
-                # Get user token from context for OBO authentication
-                user_token = UserContext.get_user_token()
-
-                # Get authentication context (OBO → Service Principal → PAT)
-                auth = await get_model_auth_context(
-                    model_name_value, user_token=user_token, group_id=group_id
-                )
-                if auth:
-                    # Pass authentication directly to CrewAI LLM (thread-safe)
-                    api_key = auth.token
-                    # Routes to /serving-endpoints or /ai-gateway/mlflow/v1 based on the
-                    # AI Gateway toggle; LiteLLM appends /chat/completions either way.
-                    api_base = DatabricksURLUtils.construct_llm_base_url(
-                        auth.workspace_url
-                    )
-                    logger.info(
-                        f"Using Databricks {auth.auth_method} authentication for CrewAI LLM"
-                    )
-                else:
-                    # FAIL CLOSED: no usable Databricks credential resolved for the
-                    # SELECTED workspace (OBO -> SPN -> PAT all unavailable for this
-                    # group_id). Do NOT proceed with api_key=None — that silently
-                    # falls through to litellm's OpenAI placeholder ("OPENAI_API_KEY
-                    # is required"), which is a confusing error for a Databricks model.
-                    # A workspace with no credentials must fail loudly and clearly.
-                    raise ValueError(
-                        f"No Databricks credentials available for workspace '{group_id}'. "
-                        f"Add a Databricks API key (PAT) for this workspace under "
-                        f"Configuration -> API Keys, or run with OBO / Service Principal auth."
-                    )
-
-            except ImportError:
-                # SECURITY: databricks_auth module is required - no fallback allowed
-                logger.error(
-                    "Unified Databricks auth module not available for CrewAI LLM"
-                )
-                raise ImportError(
-                    "databricks_auth module is required for Databricks authentication"
-                )
-
-            prefixed_model = f"databricks/{model_name_value}"
-            is_openai_reasoning = (
-                "gpt-5" in model_name_value.lower()
-                or "gpt5" in model_name_value.lower()
-                or "gpt-6" in model_name_value.lower()
-                or "gpt6" in model_name_value.lower()
-            )
-            # Newer frontier models (GPT-5, Claude Opus 4.7+) reject `temperature`.
-            from src.core.llm.request_params import model_rejects_temperature
-
-            rejects_temperature = model_rejects_temperature(model_name_value)
-
-            # Ensure the model string explicitly includes the provider for CrewAI compatibility
-            # GPT-5 reasoning models need longer timeout (300s) — they can take 2-4 min on complex prompts
-            # Standard Databricks models: 240s (server-side limit is 297s)
-            llm_params: Dict[str, Any] = {
-                "model": prefixed_model,
-                "timeout": 300 if is_openai_reasoning else 297,
-            }
-
-            # `additional_drop_params` used to be set here for GPT-5 (stop,
-            # temperature, presence_penalty, frequency_penalty, logit_bias) and for
-            # any temperature-rejecting model. It was a litellm knob and the engine
-            # ignores it entirely, so it protected nothing. What actually keeps
-            # those params off the wire now:
-            #   - temperature: omitted below when the model rejects it;
-            #   - stop: the engine only sends it when supports_stop_words(), which
-            #     is False for gpt-5 and the o-series;
-            #   - presence_penalty / frequency_penalty / logit_bias: never set by
-            #     kasal, and the engine only forwards params that are not None.
-            if is_openai_reasoning:
-                logger.info(
-                    f"Databricks OpenAI reasoning model: {model_name_value} — 300s timeout set"
-                )
-            elif rejects_temperature:
-                logger.info(
-                    f"Databricks model {model_name_value} rejects temperature — omitting it"
-                )
-
-            # Add temperature only for models that accept it.
-            if temperature is not None and not rejects_temperature:
-                llm_params["temperature"] = temperature
-                logger.info(
-                    f"Setting temperature to {temperature} for model {prefixed_model}"
-                )
-
-            # Add API key and base URL if available
-            if api_key:
-                llm_params["api_key"] = api_key
-            if api_base:
-                llm_params["api_base"] = api_base
-
-            # Add User-Agent header for Databricks API attribution
-            # Using extra_headers instead of user_agent param (which Databricks rejects in body)
-            from src.utils.telemetry import KasalProduct, get_user_agent_header
-
-            llm_params["extra_headers"] = get_user_agent_header(KasalProduct.AGENT)
-
-            # Add max_output_tokens if defined in model config
-            if (
-                "max_output_tokens" in model_config_dict
-                and model_config_dict["max_output_tokens"]
-            ):
-                if is_openai_reasoning:
-                    # Current OpenAI reasoning models require max_completion_tokens
-                    # on the chat-compatible path.
-                    llm_params["max_completion_tokens"] = model_config_dict[
-                        "max_output_tokens"
-                    ]
-                    logger.info(
-                        f"Setting max_completion_tokens to {model_config_dict['max_output_tokens']} for Databricks OpenAI reasoning model {prefixed_model}"
-                    )
-                else:
-                    llm_params["max_tokens"] = model_config_dict["max_output_tokens"]
-                    logger.info(
-                        f"Setting max_tokens to {model_config_dict['max_output_tokens']} for model {prefixed_model}"
-                    )
-
-            logger.info(
-                f"Creating CrewAI LLM with model: {prefixed_model}, has_api_key: {bool(api_key)}, api_base: {api_base}"
-            )
-
-            # Route every Databricks-hosted OpenAI endpoint documented for the
-            # native Responses API through the same adapter. In particular,
-            # GPT-5.6 chat completions reject function tools while reasoning is
-            # enabled; Responses supports both together.
-            # DatabricksResponsesLLM extends OpenAICompletion with:
-            #  - phase preservation (prevents early stopping / skipped tool calls)
-            #  - stop-word suppression (GPT-5 reasoning rejects 'stop')
-            #  - diagnostic logging for tool-calling debugging
-            responses_api_model = _uses_databricks_responses_api(model_name_value)
-            if responses_api_model:
-                from src.services.llm.handlers.databricks_responses_llm import (
-                    DatabricksResponsesLLM,
-                )
-
-                # The Responses API is served under a DIFFERENT base path than chat:
-                # /ai-gateway/openai/v1 (gateway) or /serving-endpoints (otherwise).
-                # `api_base` here is the CHAT base (/ai-gateway/mlflow/v1 when the
-                # gateway is on), which has no /responses route — using it yields a
-                # 404 "Supervisor API is not enabled". Build the Responses base instead.
-                responses_workspace = (
-                    DatabricksURLUtils.extract_workspace_from_endpoint(api_base)
-                )
-                responses_base_url = DatabricksURLUtils.construct_responses_base_url(
-                    responses_workspace
-                )
-                logger.info(
-                    f"Using DatabricksResponsesLLM for Responses API model: {model_name_value} (base_url={responses_base_url})"
-                )
-                return DatabricksResponsesLLM(
-                    model=model_name_value,
-                    api_key=api_key,
-                    base_url=responses_base_url,
-                    timeout=300,
-                    max_tokens=llm_params.get("max_completion_tokens")
-                    or llm_params.get("max_tokens"),
-                    **_responses_output_cap(model_config_dict),
-                )
-
-            # Use DatabricksRetryLLM for all other Databricks models (GPT-OSS, Llama, Claude, etc.)
-            # Provides retry logic for empty responses, rate limits, and message sanitization.
-            # Databricks-specific message sanitization (empty content, Llama format,
-            # Gemini system-prompt merge and $ref resolution) happens inside call().
-            # Declared sampling parameters, filtered by what this endpoint
-            # accepts. One resolve() for every provider — see services/llm/params.
-            llm_params.update(
-                resolve_llm_params(
-                    model_config_dict.get("params"),
-                    unsupported=_refused_params(model_config_dict, model_name_value),
-                )
-            )
-            logger.info(
-                f"Using DatabricksRetryLLM wrapper for Databricks model: {model_name_value}"
-            )
-            return _retry_llm(llm_params)
-        elif provider == ModelProvider.VLLM:
-            # Self-hosted vLLM server — OpenAI-compatible endpoint
-            api_base = require_api_base("vllm", model_params, model_name_value)
-            api_key = await _self_hosted_api_key("vllm", group_id)
-            # No prefix, exactly like the OpenAI branch above. This used to build
-            # "openai/<model>" so litellm would route it, and the register_model
-            # call that went with it is already gone (the transport asks its own
-            # BaseLLM, which reports every model tool-capable and never consults
-            # litellm's registry). What the prefix still did was mislabel the
-            # model: LLM._split_provider_prefix sees a known "openai/" prefix,
-            # sets provider="openai", and strips it back off — so a self-hosted
-            # Qwen reported itself as an OpenAI model in every log and repr, and
-            # the wire value was identical either way. Dropping it leaves
-            # provider unset, which is what every other OpenAI-protocol endpoint
-            # here does; the one consumer (instructor._extract_provider) already
-            # defaults to "openai" for the protocol.
-            prefixed_model = model_name_value
-        elif provider == ModelProvider.CUSTOM:
-            # Custom self-hosted OpenAI-compatible endpoint.
-            api_base = require_api_base("custom", model_params, model_name_value)
-            api_key = await _self_hosted_api_key("kat", group_id)
-            prefixed_model = model_name_value
-        elif provider == ModelProvider.KIMI:
-            # Kimi (Moonshot AI) — OpenAI-compatible endpoint. litellm 1.74.x has no
-            # native "moonshot" provider, so route via the openai/ prefix with an
-            # explicit api_base, exactly like the self-hosted vLLM path.
-            api_key = await _required_provider_key(provider, group_id, "Kimi")
-            api_base = require_api_base("kimi", model_params, model_name_value)
-            prefixed_model = f"openai/{model_name_value}"
-        elif provider == ModelProvider.OPENROUTER:
-            # OpenAI-compatible, by api_base: the model id ("typesafe/jev-router",
-            # "anthropic/...") goes on the wire as-is (see "provider" below).
-            api_key = await _required_provider_key(provider, group_id, "OpenRouter")
-            api_base = require_api_base("openrouter", model_params, model_name_value)
-            prefixed_model = model_name_value
-        elif provider == ModelProvider.GEMINI:
-            # SECURITY: Use group_id parameter for multi-tenant isolation
-            api_key = await ApiKeysService.get_provider_api_key(
-                provider, group_id=group_id
-            )
-            # SECURITY: do NOT write the per-tenant key into the shared process
-            # os.environ — it persists across requests and would leak to other
-            # tenants and to spawned subprocesses (cross-tenant credential bleed).
-            # The key is passed per-request via llm_params["api_key"] below.
-            if not api_key:
-                logger.warning(f"No API key found for Gemini with group_id: {group_id}")
-
-            api_base = require_api_base("gemini", model_params, model_name_value)
-            prefixed_model = f"gemini/{model_name_value}"
-        else:
-            # Default fallback for other providers
-            logger.warning(f"Using default model name format for provider: {provider}")
-            prefixed_model = (
-                f"{provider.lower()}/{model_name_value}"
-                if provider
-                else model_name_value
-            )
-
-        # Configure LLM parameters (for all providers except Databricks which returns early)
-        # 300s across the board: reasoning models can take 2-4 minutes on a complex
-        # prompt, and no provider here is served by an endpoint that caps lower.
-        # (This used to be a ternary whose two branches were both 300, under a
-        # comment claiming 120s for non-GPT-5 models.)
-        llm_params = {
-            "model": prefixed_model,
-            "timeout": 300,
-        }
-        if provider == ModelProvider.OPENROUTER:  # keeps "openai/..." ids intact
-            llm_params["provider"] = "openrouter"
-        if provider == ModelProvider.OPENAI and model_name_value in {
-            "gpt-6-astra",
-            "gpt-6-sol",
-            "gpt-6-luna",
-        }:
-            # GPT-6 tool calls with reasoning use the Responses API.
-            llm_params["api"] = "responses"
-
-        # Temperature is OMITTED — never merely "dropped later" — for models whose
-        # endpoint rejects it. There is no drop_params safety net any more:
-        # `drop_params` / `additional_drop_params` were litellm knobs, and the
-        # engine's LLM neither reads nor forwards them (pydantic `extra="allow"`
-        # swallowed them silently), so every param set here IS sent. Three call
-        # sites used to set them; all are gone.
-        #
-        # Two reasons a model refuses the param:
-        #   - model_rejects_temperature(): the GPT-5 family and Claude Opus 4.7+ /
-        #     Fable 5 return 400 for any temperature. Previously only the Databricks
-        #     branch consulted this, so a DIRECT-OpenAI gpt-5 model was sent
-        #     temperature=0.7 and 400ed ("Only the default (1) is supported").
-        #   - Kimi K2.x: 400s on ANY temperature other than 1 ("invalid temperature:
-        #     only 1 is allowed for this model"). The seeds pass 0.7 and the A2UI
-        #     surface composer passes 0, both of which silently killed surface
-        #     generation. Omitted = server default (1), which is what we want.
-        from src.core.llm.request_params import model_rejects_temperature
-
-        rejects_temperature = (
-            model_rejects_temperature(model_name_value)
-            or provider == ModelProvider.KIMI
+        temperature = catalogue_temperature(
+            temperature, model_config_dict.get("temperature"), model_name_value
         )
-        if temperature is not None and not rejects_temperature:
-            llm_params["temperature"] = temperature
-            logger.info(
-                f"Setting temperature to {temperature} for model {prefixed_model}"
-            )
-        elif temperature is not None:
-            logger.info(
-                f"Model {model_name_value} rejects `temperature` — omitting it "
-                f"(requested {temperature})"
-            )
-        # NOTE for Kimi: `tool_choice` must likewise never be forced — K2.7 cannot
-        # disable thinking, and a forced tool_choice 400s ("tool_choice 'specified'
-        # is incompatible with thinking enabled"). Nothing FORCES tool_choice for
-        # any model now — the two handlers that did (vLLM's opening turn, the
-        # codex counter) are gone. The one handler that still names a value sends
-        # "auto", it serves self-hosted vLLM only, and Kimi has its own branch
-        # returning a plain LLM, so nothing reaches Kimi to strip. Any future
-        # forced-tool path must still exclude it.
+        log_model_choice(provider, model_name_value, model_name)
 
-        # Add API key and base URL if available
-        if api_key:
-            llm_params["api_key"] = api_key
-        if api_base:
-            llm_params["api_base"] = api_base
+        spec = ModelSpec(
+            provider=provider,
+            name=model_name_value,
+            max_output_tokens=model_config_dict.get("max_output_tokens"),
+            extended_thinking=model_config_dict.get("extended_thinking"),
+            thinking_budget_tokens=model_config_dict.get("thinking_budget_tokens"),
+            reasoning_effort=model_config_dict.get("reasoning_effort"),
+        )
+        if provider == ModelProvider.DATABRICKS:
+            return await _databricks_llm(model_config_dict, spec, temperature, group_id)
 
-        # Add max_output_tokens if defined in model config
-        if (
-            "max_output_tokens" in model_config_dict
-            and model_config_dict["max_output_tokens"]
-        ):
-            # GPT-5 and newer OpenAI reasoning models take max_completion_tokens
-            # instead of max_tokens (the engine sends whichever is set, preferring
-            # max_completion_tokens).
-            if provider == ModelProvider.OPENAI and "gpt-5" in model_name_value.lower():
-                llm_params["max_completion_tokens"] = model_config_dict[
-                    "max_output_tokens"
-                ]
-                logger.info(
-                    f"Setting max_completion_tokens to {model_config_dict['max_output_tokens']} for GPT-5 model {prefixed_model}"
-                )
-            else:
-                llm_params["max_tokens"] = model_config_dict["max_output_tokens"]
-                logger.info(
-                    f"Setting max_tokens to {model_config_dict['max_output_tokens']} for model {prefixed_model}"
-                )
-
-        # Declared sampling parameters, filtered by what this endpoint accepts.
-        # Unset stays unset: a model with no `params` sends exactly what it sent
-        # before this existed.
-        llm_params.update(
-            resolve_llm_params(
-                model_config_dict.get("params"),
-                unsupported=_refused_params(model_config_dict, model_name_value),
+        # Every other provider: where it is served, then what to send it.
+        route = await route_provider(
+            RouteRequest(
+                provider, model_name_value, model_config_dict.get("params"), group_id
             )
         )
+        llm_params = provider_params(spec, route, temperature)
+        llm_params.update(_sampling_params(model_config_dict, model_name_value))
+        apply_extended_thinking(llm_params, spec, route.model)
 
-        # Anthropic extended thinking. `ModelConfig.extended_thinking` has existed
-        # (and been editable in the Edit Model dialog) since before this line: it
-        # was stored, seeded and returned by the API, but NOTHING ever read it when
-        # building an LLM, so the toggle silently did nothing.
-        #
-        # Claude takes a token BUDGET, not an effort level — the transport turns
-        # this into `extra_body: {"thinking": {"type": "enabled", "budget_tokens":
-        # N}}` and raises max_tokens to satisfy the endpoint's
-        # `max_tokens > budget_tokens` rule. Only the Claude 4.x line honours it
-        # (see _SUPPORTS_THINKING_BUDGET_RE); for anything else the transport
-        # drops it, so setting it here is safe for every provider.
-        if model_config_dict.get("extended_thinking"):
-            # `thinking_budget_tokens` doubles as the on-switch: the transport
-            # treats any positive value as "thinking on" and then picks the shape
-            # from the model. On adaptive models the number is unused (they reject
-            # a budget) and `thinking_effort` carries the depth instead.
-            llm_params["thinking_budget_tokens"] = int(
-                model_config_dict.get("thinking_budget_tokens")
-                or DEFAULT_THINKING_BUDGET_TOKENS
-            )
-            effort = model_config_dict.get("reasoning_effort")
-            if effort:
-                llm_params["thinking_effort"] = str(effort).strip().lower()
-            from src.core.llm.transport.completion import thinking_mode
-
-            logger.info(
-                f"Extended thinking enabled for {prefixed_model} "
-                f"(mode={thinking_mode(model_name_value)}, "
-                f"budget_tokens={llm_params['thinking_budget_tokens']}, "
-                f"effort={llm_params.get('thinking_effort') or 'endpoint default'})"
-            )
-
-        logger.info(f"Creating LLM with model: {prefixed_model}")
-
-        # Self-hosted vLLM: a subclass that states tool_choice explicitly rather
-        # than inheriting the endpoint's default (see handlers/vllm.py). It used
-        # to pin "required" on the opening turn; it now sends "auto", overridable
-        # per deployment with VLLM_TOOL_CHOICE. Native function calling needs no
-        # help from us — the transport reports every model as tool-capable — and
-        # the max_tokens clamp that also lived there is now
-        # OpenAICompletion._clamp_output_budget, protecting every provider.
-        if provider == ModelProvider.VLLM and (
-            vllm := _vllm_llm(llm_params, model_config_dict)
-        ):
-            return vllm
-
-        return LLM(**llm_params)
+        logger.info(f"Creating LLM with model: {route.model}")
+        return _provider_llm(llm_params, spec, model_config_dict)
 
     @staticmethod
     async def get_llm(

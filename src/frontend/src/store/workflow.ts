@@ -72,7 +72,7 @@ const initialState = {
 
 export const useWorkflowStore = create<WorkflowState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       ...initialState,
       
       setNodes: (nodes) => 

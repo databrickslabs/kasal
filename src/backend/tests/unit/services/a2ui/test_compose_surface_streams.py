@@ -99,9 +99,11 @@ async def _compose(**kw):
 
     surface = await runner.compose_surface(
         "Some prose about swiss chalets in the alps.",
-        query="build a dashboard of nice swiss houses in the alps",
-        on_delta=on_delta,
-        **kw,
+        request=runner.SurfaceRequest(
+            query="build a dashboard of nice swiss houses in the alps",
+            on_delta=on_delta,
+            **kw,
+        ),
     )
     return surface, sent
 

@@ -9,8 +9,7 @@ Supports multiple authentication methods:
 2. Service Principal (ClientSecretCredential) - App Owns Data
 3. Service Account (UsernamePasswordCredential) - User credentials
 
-Supports both direct credential parameters and database-stored credentials
-with project-specific and global fallback options.
+Credentials are passed in directly; nothing is read from a database.
 """
 
 import logging
@@ -66,10 +65,6 @@ class AadService:
             auth_method="service_account"
         )
         token = service.get_access_token()
-
-        # Database credentials (future)
-        service = AadService(project_id="proj123", use_database=True)
-        token = service.get_access_token()
     """
 
     # Power BI API scope
@@ -94,8 +89,6 @@ class AadService:
         username_env: Optional[str] = None,
         password_env: Optional[str] = None,
         auth_method: Optional[str] = None,
-        project_id: Optional[str] = None,
-        use_database: bool = False,
         logger: Optional[logging.Logger] = None,
     ):
         """
@@ -112,8 +105,6 @@ class AadService:
             password_env: IGNORED (credentials are never read from the environment)
             auth_method: Authentication method: 'service_principal', 'service_account', or 'token'
                         If not specified, auto-detected based on provided credentials
-            project_id: Project ID for database credential lookup (future)
-            use_database: Enable database credential lookup (future)
             logger: Optional logger instance
         """
         self.client_id = client_id
@@ -125,8 +116,6 @@ class AadService:
         self.username_env = username_env
         self.password_env = password_env
         self.auth_method = auth_method
-        self.project_id = project_id
-        self.use_database = use_database
         self.logger = logger or logging.getLogger(__name__)
 
     def get_access_token(self) -> str:
@@ -139,8 +128,7 @@ class AadService:
            - 'service_principal': ClientSecretCredential (client_id, client_secret, tenant_id)
            - 'service_account': UsernamePasswordCredential (username, password, client_id, tenant_id)
         3. Auto-detect based on available credentials
-        4. Fetch credentials from database if enabled
-        5. Raise error if no valid credentials found
+        4. Raise error if no valid credentials found
 
         Returns:
             str: Access token for Power BI API
@@ -179,20 +167,12 @@ class AadService:
             credentials = self._get_service_principal_credentials()
             return self._acquire_token_with_client_credential(credentials)
 
-        # Priority 4: Database credentials (future implementation)
-        if self.use_database:
-            self.logger.info("Fetching credentials from database")
-            db_credentials = self._get_credentials_from_database()
-            if db_credentials:
-                return self._acquire_token_with_client_credential(db_credentials)
-
         # No valid authentication method found
         raise ValueError(
             "No credentials available. Provide either:\n"
             "1. Pre-obtained access_token\n"
             "2. Service Principal credentials (client_id, client_secret, tenant_id)\n"
-            "3. Service Account credentials (username, password, client_id, tenant_id)\n"
-            "4. Enable use_database with project_id"
+            "3. Service Account credentials (username, password, client_id, tenant_id)"
         )
 
     def _determine_auth_method(self) -> Optional[str]:
@@ -256,36 +236,6 @@ class AadService:
             "client_secret": self.client_secret,
             "tenant_id": self.tenant_id,
         }
-
-    def _get_credentials_from_database(self) -> Optional[Dict[str, str]]:
-        """
-        Fetch credentials from database.
-
-        Future implementation will:
-        1. Query database for project-specific credentials
-        2. Fall back to global credentials if project-specific not found
-        3. Return credentials dictionary
-
-        Returns:
-            Dict with client_id, client_secret, tenant_id or None
-
-        Raises:
-            NotImplementedError: Database credentials not yet implemented
-        """
-        # TODO: Implement database credential lookup
-        # This would use the repository pattern to query credentials
-        #
-        # Example implementation:
-        # credentials = await credential_repository.get_by_project_id(
-        #     project_id=self.project_id,
-        #     use_global_fallback=True
-        # )
-        # return credentials
-
-        raise NotImplementedError(
-            "Database credential storage not yet implemented. "
-            "Use direct credentials or pre-obtained access token."
-        )
 
     def _acquire_token_with_client_credential(self, credentials: Dict[str, str]) -> str:
         """

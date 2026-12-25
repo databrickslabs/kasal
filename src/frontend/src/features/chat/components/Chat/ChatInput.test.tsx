@@ -5,7 +5,6 @@ import { MCPService } from '../../../../api/tools/MCPService';
 import type { ModelConfigResponse } from '../../types/dispatcher';
 import { uploadKnowledgeFile } from '../../api/knowledge';
 import { useExecutionStore } from '../../store/executionStore';
-import { useAppStore } from '../../store/appStore';
 
 vi.mock('../../api/knowledge', () => ({
   uploadKnowledgeFile: vi.fn(),

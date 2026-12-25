@@ -816,6 +816,7 @@ class DatabricksAppExporter(BaseExporter):
         for name in (
             "__init__.py",
             "compose.py",
+            "json_extract.py",
             "stream.py",
             "incremental_surface.py",
         ):

@@ -20,6 +20,7 @@ from src.services.otel_tracing.mlflow_exporter import (
     _extract_task_name,
     _PairedSpan,
     _span_type_for,
+    _SpanSpec,
 )
 
 # ---------------------------------------------------------------------------
@@ -412,11 +413,13 @@ class TestCreateMlflowSpan:
             client=mock_client,
             trace_id="trace-1",
             parent_id="parent-1",
-            name="test-span",
-            start_time=1000,
-            end_time=2000,
-            outputs={"result": "ok"},
-            attributes={"kasal.event": "test"},
+            spec=_SpanSpec(
+                name="test-span",
+                start_time=1000,
+                end_time=2000,
+                outputs={"result": "ok"},
+                attributes={"kasal.event": "test"},
+            ),
         )
         assert span_id == "span-abc"
 
@@ -429,11 +432,13 @@ class TestCreateMlflowSpan:
             client=mock_client,
             trace_id="trace-1",
             parent_id="parent-1",
-            name="test-span",
-            start_time=1000,
-            end_time=2000,
-            outputs={},
-            attributes={},
+            spec=_SpanSpec(
+                name="test-span",
+                start_time=1000,
+                end_time=2000,
+                outputs={},
+                attributes={},
+            ),
         )
         assert span_id is None
 
@@ -448,11 +453,13 @@ class TestCreateMlflowSpan:
             client=mock_client,
             trace_id="t1",
             parent_id="p1",
-            name="span",
-            start_time=0,
-            end_time=1,
-            outputs={"key": "value"},
-            attributes={},
+            spec=_SpanSpec(
+                name="span",
+                start_time=0,
+                end_time=1,
+                outputs={"key": "value"},
+                attributes={},
+            ),
         )
 
         end_call_kwargs = mock_client.end_span.call_args.kwargs
@@ -469,11 +476,13 @@ class TestCreateMlflowSpan:
             client=mock_client,
             trace_id="t1",
             parent_id="p1",
-            name="span",
-            start_time=0,
-            end_time=1,
-            outputs={},
-            attributes={},
+            spec=_SpanSpec(
+                name="span",
+                start_time=0,
+                end_time=1,
+                outputs={},
+                attributes={},
+            ),
         )
 
         end_call_kwargs = mock_client.end_span.call_args.kwargs

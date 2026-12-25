@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, AsyncIterator, Dict, Optional
 
 from sqlalchemy import MetaData, text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from src.config.settings import settings
@@ -416,50 +416,7 @@ async def init_db(metadata: MetaData) -> None:
         sqlite_db_path: str = settings.SQLITE_DB_PATH or ""  # has a default
         # For PostgreSQL, check if database exists and create if not
         if str(settings.DATABASE_URI).startswith("postgresql"):
-            import asyncpg
-
-            # Extract connection parameters
-            db_name = settings.POSTGRES_DB
-            host = settings.POSTGRES_SERVER
-            port = settings.POSTGRES_PORT
-            user = settings.POSTGRES_USER
-            password = settings.POSTGRES_PASSWORD
-
-            # Defense-in-depth: validate db_name even though it comes from
-            # environment settings, to prevent SQL injection via CREATE DATABASE.
-            _validate_identifier(db_name, "database name")
-
-            try:
-                # First, try to connect to the specified database
-                test_conn = await asyncpg.connect(
-                    host=host, port=port, user=user, password=password, database=db_name
-                )
-                await test_conn.close()
-                logger.info(f"Database '{db_name}' exists and is accessible")
-            except asyncpg.InvalidCatalogNameError:
-                # Database doesn't exist, create it
-                logger.info(f"Database '{db_name}' does not exist. Creating it...")
-
-                # Connect to postgres database to create the new database
-                admin_conn = await asyncpg.connect(
-                    host=host,
-                    port=port,
-                    user=user,
-                    password=password,
-                    database="postgres",  # Connect to default postgres database
-                )
-
-                try:
-                    # Create the database
-                    await admin_conn.execute(_create_database_sql(db_name))
-                    logger.info(f"Database '{db_name}' created successfully")
-                except asyncpg.DuplicateDatabaseError:
-                    logger.info(f"Database '{db_name}' already exists")
-                except Exception as e:
-                    logger.error(f"Error creating database: {e}")
-                    raise
-                finally:
-                    await admin_conn.close()
+            await _ensure_postgres_database()
 
         # For SQLite, ensure database file exists (blocking file I/O: off the loop)
         if str(settings.DATABASE_URI).startswith("sqlite"):
@@ -468,122 +425,15 @@ async def init_db(metadata: MetaData) -> None:
         # Create all tables in a completely separate, isolated transaction
         logger.info("Creating database tables...")
 
-        # For SQLite, we can verify if tables already exist first
-        tables_exist = False
-        if str(settings.DATABASE_URI).startswith("sqlite"):
-            try:
-                tables = await asyncio.to_thread(_sqlite_table_names, sqlite_db_path)
-
-                # SQLite has a sqlite_master table by default
-                if tables and len(tables) > 1:
-                    logger.info("Tables already exist: %s", ", ".join(tables))
-                    tables_exist = True
-            except Exception as e:
-                logger.error(f"Error checking existing tables: {e}")
-
         # Only create tables if they don't already exist
-        if not tables_exist:
-            # Use a fresh engine for initialization with settings optimized for table creation
-            init_engine_opts: Dict[str, Any] = {
-                "echo": SQL_DEBUG,  # Control SQL logging via SQL_DEBUG env var
-                "future": True,
-            }
+        if not await _sqlite_tables_exist(sqlite_db_path):
+            await _create_tables(metadata)
 
-            # For SQLite, don't set isolation_level to avoid errors
-            if not str(settings.DATABASE_URI).startswith("sqlite"):
-                init_engine_opts["isolation_level"] = (
-                    "AUTOCOMMIT"  # Use AUTOCOMMIT for table creation
-                )
-                init_engine_opts["poolclass"] = (
-                    NullPool  # Avoid pooling during init to isolate loop
-                )
-
-            # Create a dedicated engine just for initialization
-            engine_for_init = create_async_engine(
-                str(settings.DATABASE_URI), **init_engine_opts
-            )
-
-            async with engine_for_init.connect() as conn:
-                logger.info("Database connection established")
-
-            # Ensure pgvector extension (PostgreSQL) before table creation
-            if not str(settings.DATABASE_URI).startswith("sqlite"):
-                try:
-                    logger.info("Checking pgvector extension...")
-                    async with engine_for_init.connect() as conn:
-                        result = await conn.execute(
-                            text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
-                        )
-                        extension_exists = result.fetchone() is not None
-                        if not extension_exists:
-                            logger.info("Installing pgvector extension...")
-                            await conn.execute(text(_CREATE_PGVECTOR))
-                            await conn.commit()
-                            logger.info("pgvector extension installed successfully")
-                        else:
-                            logger.info("pgvector extension already installed")
-                except Exception as e:
-                    logger.warning(f"Could not install pgvector extension: {e}")
-                    logger.warning(
-                        "The database will work but documentation embeddings table will not be created"
-                    )
-
-            # Then create tables
-            try:
-                async with engine_for_init.begin() as conn:
-                    await conn.run_sync(metadata.create_all)
-                    logger.info("Tables created successfully")
-            except Exception as table_error:
-                logger.error(f"Error creating tables: {table_error}")
-                import traceback
-
-                logger.error(traceback.format_exc())
-                raise
-
-            await engine_for_init.dispose()
-
-            logger.info("Database tables initialized successfully")
-
-        # Self-heal: create missing tables and add missing columns even when the
-        # tables already existed (create_all is skipped then). DBs created before
-        # these tables/columns were added would otherwise be missing them.
-        try:
-            ensure_engine = create_async_engine(
-                str(settings.DATABASE_URI), future=True, echo=SQL_DEBUG
-            )
-            try:
-                async with ensure_engine.begin() as conn:
-                    await run_schema_self_heal(conn, metadata=metadata)
-            finally:
-                await ensure_engine.dispose()
-        except Exception as ensure_err:
-            logger.warning(f"column ensure skipped: {ensure_err}")
+        await _self_heal_schema(metadata)
 
         # Verify tables were created for SQLite
         if str(settings.DATABASE_URI).startswith("sqlite"):
-            try:
-                logger.info("Verifying tables in: %s", sqlite_db_path)
-                tables = await asyncio.to_thread(_sqlite_table_names, sqlite_db_path)
-
-                if tables is not None:
-                    table_count = len(tables)
-                    logger.info(
-                        "Verified %s tables in database: %s",
-                        table_count,
-                        ", ".join(tables),
-                    )
-                    if table_count == 0:
-                        logger.error("No tables were created in the database!")
-                else:
-                    logger.error(
-                        "Database file not found or empty after initialization: %s",
-                        sqlite_db_path,
-                    )
-            except Exception as e:
-                logger.error(f"Error verifying tables: {e}")
-                import traceback
-
-                logger.error(traceback.format_exc())
+            await _verify_sqlite_tables(sqlite_db_path)
     except Exception as e:
         logger.error(f"Error initializing database: {str(e)}")
         # Print full traceback for debugging
@@ -591,6 +441,189 @@ async def init_db(metadata: MetaData) -> None:
 
         logger.error(traceback.format_exc())
         raise
+
+
+async def _ensure_postgres_database() -> None:
+    """Create the configured PostgreSQL database when it does not exist yet."""
+    import asyncpg
+
+    # Extract connection parameters
+    db_name = settings.POSTGRES_DB
+    server: Dict[str, object] = {
+        "host": settings.POSTGRES_SERVER,
+        "port": settings.POSTGRES_PORT,
+        "user": settings.POSTGRES_USER,
+        "password": settings.POSTGRES_PASSWORD,
+    }
+
+    # Defense-in-depth: validate db_name even though it comes from
+    # environment settings, to prevent SQL injection via CREATE DATABASE.
+    _validate_identifier(db_name, "database name")
+
+    try:
+        # First, try to connect to the specified database
+        test_conn = await asyncpg.connect(**server, database=db_name)
+        await test_conn.close()
+        logger.info(f"Database '{db_name}' exists and is accessible")
+    except asyncpg.InvalidCatalogNameError:
+        # Database doesn't exist, create it
+        logger.info(f"Database '{db_name}' does not exist. Creating it...")
+        await _create_postgres_database(server, db_name)
+
+
+async def _create_postgres_database(server: Dict[str, object], db_name: str) -> None:
+    """CREATE DATABASE ``db_name`` through the server's default database."""
+    import asyncpg
+
+    # Connect to postgres database to create the new database
+    admin_conn = await asyncpg.connect(
+        **server,
+        database="postgres",  # Connect to default postgres database
+    )
+
+    try:
+        # Create the database
+        await admin_conn.execute(_create_database_sql(db_name))
+        logger.info(f"Database '{db_name}' created successfully")
+    except asyncpg.DuplicateDatabaseError:
+        logger.info(f"Database '{db_name}' already exists")
+    except Exception as e:
+        logger.error(f"Error creating database: {e}")
+        raise
+    finally:
+        await admin_conn.close()
+
+
+async def _sqlite_tables_exist(sqlite_db_path: str) -> bool:
+    """For SQLite, whether the tables already exist (never true elsewhere)."""
+    tables_exist = False
+    if str(settings.DATABASE_URI).startswith("sqlite"):
+        try:
+            tables = await asyncio.to_thread(_sqlite_table_names, sqlite_db_path)
+
+            # SQLite has a sqlite_master table by default
+            if tables and len(tables) > 1:
+                logger.info("Tables already exist: %s", ", ".join(tables))
+                tables_exist = True
+        except Exception as e:
+            logger.error(f"Error checking existing tables: {e}")
+    return tables_exist
+
+
+async def _create_tables(metadata: MetaData) -> None:
+    """Create every table on a fresh engine optimized for table creation."""
+    # Use a fresh engine for initialization with settings optimized for table creation
+    init_engine_opts: Dict[str, Any] = {
+        "echo": SQL_DEBUG,  # Control SQL logging via SQL_DEBUG env var
+        "future": True,
+    }
+
+    # For SQLite, don't set isolation_level to avoid errors
+    if not str(settings.DATABASE_URI).startswith("sqlite"):
+        init_engine_opts["isolation_level"] = (
+            "AUTOCOMMIT"  # Use AUTOCOMMIT for table creation
+        )
+        init_engine_opts["poolclass"] = (
+            NullPool  # Avoid pooling during init to isolate loop
+        )
+
+    # Create a dedicated engine just for initialization
+    engine_for_init = create_async_engine(
+        str(settings.DATABASE_URI), **init_engine_opts
+    )
+
+    async with engine_for_init.connect() as conn:
+        logger.info("Database connection established")
+
+    # Ensure pgvector extension (PostgreSQL) before table creation
+    if not str(settings.DATABASE_URI).startswith("sqlite"):
+        await _ensure_pgvector(engine_for_init)
+
+    # Then create tables
+    try:
+        async with engine_for_init.begin() as conn:
+            await conn.run_sync(metadata.create_all)
+            logger.info("Tables created successfully")
+    except Exception as table_error:
+        logger.error(f"Error creating tables: {table_error}")
+        import traceback
+
+        logger.error(traceback.format_exc())
+        raise
+
+    await engine_for_init.dispose()
+
+    logger.info("Database tables initialized successfully")
+
+
+async def _ensure_pgvector(engine_for_init: AsyncEngine) -> None:
+    """Install the pgvector extension when missing; warn when it cannot be."""
+    try:
+        logger.info("Checking pgvector extension...")
+        async with engine_for_init.connect() as conn:
+            result = await conn.execute(
+                text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+            )
+            extension_exists = result.fetchone() is not None
+            if not extension_exists:
+                logger.info("Installing pgvector extension...")
+                await conn.execute(text(_CREATE_PGVECTOR))
+                await conn.commit()
+                logger.info("pgvector extension installed successfully")
+            else:
+                logger.info("pgvector extension already installed")
+    except Exception as e:
+        logger.warning(f"Could not install pgvector extension: {e}")
+        logger.warning(
+            "The database will work but documentation embeddings table will not be created"
+        )
+
+
+async def _self_heal_schema(metadata: MetaData) -> None:
+    """Self-heal: create missing tables and add missing columns.
+
+    Runs even when the tables already existed (create_all is skipped then). DBs
+    created before these tables/columns were added would otherwise be missing
+    them.
+    """
+    try:
+        ensure_engine = create_async_engine(
+            str(settings.DATABASE_URI), future=True, echo=SQL_DEBUG
+        )
+        try:
+            async with ensure_engine.begin() as conn:
+                await run_schema_self_heal(conn, metadata=metadata)
+        finally:
+            await ensure_engine.dispose()
+    except Exception as ensure_err:
+        logger.warning(f"column ensure skipped: {ensure_err}")
+
+
+async def _verify_sqlite_tables(sqlite_db_path: str) -> None:
+    """Log the tables the SQLite file holds after initialization."""
+    try:
+        logger.info("Verifying tables in: %s", sqlite_db_path)
+        tables = await asyncio.to_thread(_sqlite_table_names, sqlite_db_path)
+
+        if tables is not None:
+            table_count = len(tables)
+            logger.info(
+                "Verified %s tables in database: %s",
+                table_count,
+                ", ".join(tables),
+            )
+            if table_count == 0:
+                logger.error("No tables were created in the database!")
+        else:
+            logger.error(
+                "Database file not found or empty after initialization: %s",
+                sqlite_db_path,
+            )
+    except Exception as e:
+        logger.error(f"Error verifying tables: {e}")
+        import traceback
+
+        logger.error(traceback.format_exc())
 
 
 async def get_local_db() -> AsyncGenerator[AsyncSession, None]:

@@ -12,7 +12,6 @@ from .flow import (
 )
 from .persistence import (
     FlowPersistence,
-    PendingFeedbackContext,
     SQLiteFlowPersistence,
     persist,
 )
@@ -20,7 +19,6 @@ from .persistence import (
 __all__ = [
     "Flow",
     "FlowPersistence",
-    "PendingFeedbackContext",
     "SQLiteFlowPersistence",
     "and_",
     "listen",

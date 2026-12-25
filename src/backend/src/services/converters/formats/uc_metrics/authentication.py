@@ -7,7 +7,6 @@ Supports multiple authentication methods:
 1. Personal Access Token (PAT) - Direct API key
 2. OAuth tokens (for user-on-behalf operations)
 3. Service Principal (client credentials)
-4. Database-stored credentials (project-specific with global fallback)
 """
 
 import logging
@@ -77,8 +76,6 @@ class DatabricksAuthService:
         access_token: Optional[str] = None,
         client_id: Optional[str] = None,
         client_secret: Optional[str] = None,
-        project_id: Optional[str] = None,
-        use_database: bool = False,
         logger: Optional[logging.Logger] = None,
     ):
         """
@@ -90,8 +87,6 @@ class DatabricksAuthService:
             access_token: Pre-obtained OAuth access token (bypasses authentication)
             client_id: Service Principal application/client ID
             client_secret: Service Principal client secret
-            project_id: Project ID for database credential lookup (future)
-            use_database: Enable database credential lookup (future)
             logger: Optional logger instance
         """
         self.workspace_url = workspace_url.rstrip("/")
@@ -99,8 +94,6 @@ class DatabricksAuthService:
         self._access_token = access_token
         self.client_id = client_id
         self.client_secret = client_secret
-        self.project_id = project_id
-        self.use_database = use_database
         self.logger = logger or logging.getLogger(__name__)
 
     def get_access_token(self) -> str:
@@ -111,8 +104,7 @@ class DatabricksAuthService:
         1. Use pre-obtained OAuth token if provided
         2. Use Personal Access Token (PAT) if provided
         3. Use Service Principal credentials if provided
-        4. Fetch credentials from database if enabled
-        5. Raise error if no valid credentials found
+        4. Raise error if no valid credentials found
 
         Returns:
             str: Access token for Databricks API
@@ -135,24 +127,12 @@ class DatabricksAuthService:
             self.logger.info("Using Service Principal credentials")
             return self._acquire_token_with_service_principal()
 
-        # Priority 4: Database credentials (future implementation)
-        if self.use_database:
-            self.logger.info("Fetching credentials from database")
-            credentials = self._get_credentials_from_database() or {}
-            if credentials.get("api_key"):
-                return credentials["api_key"]
-            elif credentials.get("client_id") and credentials.get("client_secret"):
-                return self._acquire_token_with_service_principal(
-                    credentials["client_id"], credentials["client_secret"]
-                )
-
         # No valid credentials found
         raise ValueError(
             "No credentials available. Provide either:\n"
             "1. api_key (Personal Access Token)\n"
             "2. Pre-obtained access_token (OAuth)\n"
-            "3. Service Principal (client_id + client_secret)\n"
-            "4. Enable use_database with project_id"
+            "3. Service Principal (client_id + client_secret)"
         )
 
     def _acquire_token_with_service_principal(
@@ -217,36 +197,6 @@ class DatabricksAuthService:
         except requests.exceptions.RequestException as ex:
             self.logger.error(f"Token acquisition failed: {str(ex)}")
             raise Exception(f"Error retrieving access token: {str(ex)}")
-
-    def _get_credentials_from_database(self) -> Optional[Dict[str, str]]:
-        """
-        Fetch credentials from database.
-
-        Future implementation will:
-        1. Query database for project-specific credentials
-        2. Fall back to global credentials if project-specific not found
-        3. Return credentials dictionary
-
-        Returns:
-            Dict with api_key or client_id/client_secret, or None
-
-        Raises:
-            NotImplementedError: Database credentials not yet implemented
-        """
-        # TODO: Implement database credential lookup
-        # This would use the repository pattern to query credentials
-        #
-        # Example implementation:
-        # credentials = await credential_repository.get_databricks_credentials(
-        #     project_id=self.project_id,
-        #     use_global_fallback=True
-        # )
-        # return credentials
-
-        raise NotImplementedError(
-            "Database credential storage not yet implemented. "
-            "Use direct credentials (api_key or service principal)."
-        )
 
     def validate_token(self, token: Optional[str] = None) -> bool:
         """

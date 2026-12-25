@@ -459,9 +459,6 @@ class BaseTool(BaseModel, ABC):
         """Async implementation. Default runs _run in a worker thread."""
         return await asyncio.to_thread(self._run, *args, **kwargs)
 
-    def reset_usage_count(self) -> None:
-        self.current_usage_count = 0
-
     @abstractmethod
     def _run(self, *args: Any, **kwargs: Any) -> Any:
         """Sync implementation of the tool; subclasses must implement."""
@@ -485,29 +482,6 @@ class BaseTool(BaseModel, ABC):
         )
         structured_tool._original_tool = self
         return structured_tool
-
-    @classmethod
-    def from_langchain(cls, tool: Any) -> "BaseTool":
-        """Wrap a langchain-style tool (callable ``func`` attribute)."""
-        if not hasattr(tool, "func") or not callable(tool.func):
-            raise ValueError("The provided tool must have a callable 'func' attribute.")
-        args_schema = getattr(tool, "args_schema", None)
-        if args_schema is None:
-            args_schema = _schema_from_callable(
-                tool.func, f"{sanitize_tool_name(getattr(tool, 'name', 'tool'))}_input"
-            )
-
-        func = tool.func
-
-        class _LangchainTool(cls):  # type: ignore[misc, valid-type]
-            def _run(self, *args: Any, **kwargs: Any) -> Any:
-                return func(*args, **kwargs)
-
-        return _LangchainTool(
-            name=getattr(tool, "name", "Unnamed Tool"),
-            description=getattr(tool, "description", ""),
-            args_schema=args_schema,
-        )
 
     def _set_args_schema(self) -> None:
         if self.args_schema is None:

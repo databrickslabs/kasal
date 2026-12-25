@@ -110,14 +110,6 @@ class TestGetAccessToken:
         with pytest.raises(ValueError, match="No credentials available"):
             service.get_access_token()
 
-    def test_database_raises_not_implemented(self):
-        """Priority 4: use_database -> NotImplementedError"""
-        service = DatabricksAuthService(
-            workspace_url="https://example.cloud.databricks.com", use_database=True
-        )
-        with pytest.raises(NotImplementedError):
-            service.get_access_token()
-
 
 class TestAcquireTokenWithServicePrincipal:
     """Lines 140-201: _acquire_token_with_service_principal"""
@@ -195,19 +187,6 @@ class TestAcquireTokenWithServicePrincipal:
             client_id="override_client", client_secret="override_secret"
         )
         assert token == "custom_token"
-
-
-class TestGetCredentialsFromDatabase:
-    """Line 203-231: _get_credentials_from_database"""
-
-    def test_raises_not_implemented(self):
-        service = DatabricksAuthService(
-            workspace_url="https://example.cloud.databricks.com"
-        )
-        with pytest.raises(
-            NotImplementedError, match="Database credential storage not yet implemented"
-        ):
-            service._get_credentials_from_database()
 
 
 class TestValidateToken:

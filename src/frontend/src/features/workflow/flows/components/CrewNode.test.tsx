@@ -83,198 +83,191 @@ const renderCrewNode = (props = {}) => {
   );
 };
 
-describe('CrewNode', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('CrewNode — Opening the crew in the Agent Builder', () => {
+  it('opens on double-click', () => {
+    renderCrewNode();
+
+    fireEvent.doubleClick(screen.getByText('Test Crew'));
+
+    expect(openCrewInAgentBuilder).toHaveBeenCalledWith('123', 'test_crew');
   });
 
-  describe('Opening the crew in the Agent Builder', () => {
-    it('opens on double-click', () => {
-      renderCrewNode();
+  it('opens from the button revealed on hover', () => {
+    renderCrewNode({ selected: true });
 
-      fireEvent.doubleClick(screen.getByText('Test Crew'));
+    fireEvent.click(screen.getByRole('button', { name: /open in the agent builder/i }));
 
-      expect(openCrewInAgentBuilder).toHaveBeenCalledWith('123', 'test_crew');
-    });
-
-    it('opens from the button revealed on hover', () => {
-      renderCrewNode({ selected: true });
-
-      fireEvent.click(screen.getByRole('button', { name: /open in the agent builder/i }));
-
-      expect(openCrewInAgentBuilder).toHaveBeenCalledWith('123', 'test_crew');
-    });
-
-    it('offers nothing when the node points at no crew', () => {
-      renderCrewNode({
-        selected: true,
-        data: { ...defaultProps.data, crewId: undefined },
-      });
-
-      expect(
-        screen.queryByRole('button', { name: /open in the agent builder/i })
-      ).not.toBeInTheDocument();
-
-      fireEvent.doubleClick(screen.getByText('Test Crew'));
-      expect(openCrewInAgentBuilder).not.toHaveBeenCalled();
-    });
+    expect(openCrewInAgentBuilder).toHaveBeenCalledWith('123', 'test_crew');
   });
 
-  describe('Basic Rendering', () => {
-    it('should render crew name', () => {
-      renderCrewNode();
-      expect(screen.getByText('Test Crew')).toBeInTheDocument();
+  it('offers nothing when the node points at no crew', () => {
+    renderCrewNode({
+      selected: true,
+      data: { ...defaultProps.data, crewId: undefined },
     });
 
-    it('should render "Unnamed Crew" when label is empty', () => {
-      renderCrewNode({
-        data: {
-          ...defaultProps.data,
-          label: '',
-        },
-      });
-      expect(screen.getByText('Unnamed Crew')).toBeInTheDocument();
-    });
+    expect(
+      screen.queryByRole('button', { name: /open in the agent builder/i })
+    ).not.toBeInTheDocument();
 
-    it('should render handles for connections', () => {
-      renderCrewNode();
-      expect(screen.getByTestId('handle-target-top')).toBeInTheDocument();
-      expect(screen.getByTestId('handle-target-left')).toBeInTheDocument();
-      expect(screen.getByTestId('handle-source-bottom')).toBeInTheDocument();
-      expect(screen.getByTestId('handle-source-right')).toBeInTheDocument();
-    });
+    fireEvent.doubleClick(screen.getByText('Test Crew'));
+    expect(openCrewInAgentBuilder).not.toHaveBeenCalled();
+  });
+});
+
+describe('CrewNode — Basic Rendering', () => {
+  it('should render crew name', () => {
+    renderCrewNode();
+    expect(screen.getByText('Test Crew')).toBeInTheDocument();
   });
 
-  describe('Name Truncation', () => {
-    it('should handle short crew names without truncation', () => {
-      renderCrewNode({
-        data: {
-          ...defaultProps.data,
-          label: 'Short',
-        },
-      });
-      const text = screen.getByText('Short');
-      expect(text).toBeInTheDocument();
+  it('should render "Unnamed Crew" when label is empty', () => {
+    renderCrewNode({
+      data: {
+        ...defaultProps.data,
+        label: '',
+      },
     });
-
-    it('should apply truncation styles for long names', () => {
-      const longName = 'This is a very long crew name that should be truncated with ellipsis';
-      renderCrewNode({
-        data: {
-          ...defaultProps.data,
-          label: longName,
-        },
-      });
-      const text = screen.getByText(longName);
-      // Check that the element has overflow hidden styles applied
-      const styles = window.getComputedStyle(text);
-      expect(text).toBeInTheDocument();
-      // The component should have truncation CSS applied
-      expect(text).toHaveStyle({ overflow: 'hidden' });
-    });
-
-    it('should show full name in tooltip', () => {
-      const longName = 'This is a very long crew name that should be truncated';
-      renderCrewNode({
-        data: {
-          ...defaultProps.data,
-          label: longName,
-          crewName: longName,
-        },
-      });
-      // The tooltip should contain the full crew name
-      expect(screen.getByText(longName)).toBeInTheDocument();
-    });
+    expect(screen.getByText('Unnamed Crew')).toBeInTheDocument();
   });
 
-  describe('Task Tooltip', () => {
-    it('should show selected tasks in tooltip when tasks are selected', () => {
-      renderCrewNode({
-        data: {
-          ...defaultProps.data,
-          selectedTasks: [
-            { id: '1', name: 'Task One', description: 'First task' },
-            { id: '2', name: 'Task Two', description: 'Second task' },
-          ],
-        },
-      });
-      // Component renders with tooltip containing task info
-      expect(screen.getByText('Test Crew')).toBeInTheDocument();
-    });
+  it('should render handles for connections', () => {
+    renderCrewNode();
+    expect(screen.getByTestId('handle-target-top')).toBeInTheDocument();
+    expect(screen.getByTestId('handle-target-left')).toBeInTheDocument();
+    expect(screen.getByTestId('handle-source-bottom')).toBeInTheDocument();
+    expect(screen.getByTestId('handle-source-right')).toBeInTheDocument();
+  });
+});
 
-    it('should show crew name in tooltip when no tasks selected', () => {
-      renderCrewNode({
-        data: {
-          ...defaultProps.data,
-          selectedTasks: [],
-        },
-      });
-      expect(screen.getByText('Test Crew')).toBeInTheDocument();
+describe('CrewNode — Name Truncation', () => {
+  it('should handle short crew names without truncation', () => {
+    renderCrewNode({
+      data: {
+        ...defaultProps.data,
+        label: 'Short',
+      },
     });
+    const text = screen.getByText('Short');
+    expect(text).toBeInTheDocument();
   });
 
-  describe('Selection State', () => {
-    it('should apply selected styles when selected', () => {
-      const { container } = renderCrewNode({ selected: true });
-      const box = container.querySelector('[class*="MuiBox-root"]');
-      expect(box).toBeInTheDocument();
+  it('should apply truncation styles for long names', () => {
+    const longName = 'This is a very long crew name that should be truncated with ellipsis';
+    renderCrewNode({
+      data: {
+        ...defaultProps.data,
+        label: longName,
+      },
     });
+    const text = screen.getByText(longName);
+    // Check that the element has overflow hidden styles applied
+    expect(text).toBeInTheDocument();
+    // The component should have truncation CSS applied
+    expect(text).toHaveStyle({ overflow: 'hidden' });
+  });
 
-    it('should not show delete button when not hovered and not selected', () => {
-      renderCrewNode({ selected: false });
-      // Delete button should not be visible initially
+  it('should show full name in tooltip', () => {
+    const longName = 'This is a very long crew name that should be truncated';
+    renderCrewNode({
+      data: {
+        ...defaultProps.data,
+        label: longName,
+        crewName: longName,
+      },
+    });
+    // The tooltip should contain the full crew name
+    expect(screen.getByText(longName)).toBeInTheDocument();
+  });
+});
+
+describe('CrewNode — Task Tooltip', () => {
+  it('should show selected tasks in tooltip when tasks are selected', () => {
+    renderCrewNode({
+      data: {
+        ...defaultProps.data,
+        selectedTasks: [
+          { id: '1', name: 'Task One', description: 'First task' },
+          { id: '2', name: 'Task Two', description: 'Second task' },
+        ],
+      },
+    });
+    // Component renders with tooltip containing task info
+    expect(screen.getByText('Test Crew')).toBeInTheDocument();
+  });
+
+  it('should show crew name in tooltip when no tasks selected', () => {
+    renderCrewNode({
+      data: {
+        ...defaultProps.data,
+        selectedTasks: [],
+      },
+    });
+    expect(screen.getByText('Test Crew')).toBeInTheDocument();
+  });
+});
+
+describe('CrewNode — Selection State', () => {
+  it('should apply selected styles when selected', () => {
+    const { container } = renderCrewNode({ selected: true });
+    const box = container.querySelector('[class*="MuiBox-root"]');
+    expect(box).toBeInTheDocument();
+  });
+
+  it('should not show delete button when not hovered and not selected', () => {
+    renderCrewNode({ selected: false });
+    // Delete button should not be visible initially
+    const deleteButtons = screen.queryAllByRole('button', { name: /delete crew node/i });
+    expect(deleteButtons.length).toBe(0);
+  });
+});
+
+describe('CrewNode — Hover Behavior', () => {
+  it('should show delete button on hover', () => {
+    const { container } = renderCrewNode();
+    const box = container.querySelector('[class*="MuiBox-root"]');
+
+    if (box) {
+      fireEvent.mouseEnter(box);
+      // After hover, delete button should appear
+      const deleteButton = screen.queryByRole('button', { name: /delete crew node/i });
+      expect(deleteButton).toBeInTheDocument();
+    }
+  });
+
+  it('should hide delete button on mouse leave', () => {
+    const { container } = renderCrewNode();
+    const box = container.querySelector('[class*="MuiBox-root"]');
+
+    if (box) {
+      fireEvent.mouseEnter(box);
+      fireEvent.mouseLeave(box);
+      // After leaving, delete button should be hidden
       const deleteButtons = screen.queryAllByRole('button', { name: /delete crew node/i });
       expect(deleteButtons.length).toBe(0);
-    });
+    }
+  });
+});
+
+describe('CrewNode — Node Dimensions', () => {
+  it('should have fixed width of 140px', () => {
+    const { container } = renderCrewNode();
+    const box = container.querySelector('[class*="MuiBox-root"]');
+    expect(box).toHaveStyle({ width: '100%' });
   });
 
-  describe('Hover Behavior', () => {
-    it('should show delete button on hover', () => {
-      const { container } = renderCrewNode();
-      const box = container.querySelector('[class*="MuiBox-root"]');
-
-      if (box) {
-        fireEvent.mouseEnter(box);
-        // After hover, delete button should appear
-        const deleteButton = screen.queryByRole('button', { name: /delete crew node/i });
-        expect(deleteButton).toBeInTheDocument();
-      }
-    });
-
-    it('should hide delete button on mouse leave', () => {
-      const { container } = renderCrewNode();
-      const box = container.querySelector('[class*="MuiBox-root"]');
-
-      if (box) {
-        fireEvent.mouseEnter(box);
-        fireEvent.mouseLeave(box);
-        // After leaving, delete button should be hidden
-        const deleteButtons = screen.queryAllByRole('button', { name: /delete crew node/i });
-        expect(deleteButtons.length).toBe(0);
-      }
-    });
-  });
-
-  describe('Node Dimensions', () => {
-    it('should have fixed width of 140px', () => {
-      const { container } = renderCrewNode();
-      const box = container.querySelector('[class*="MuiBox-root"]');
-      expect(box).toHaveStyle({ width: '100%' });
-    });
-
-    it('should have fixed height of 80px', () => {
-      const { container } = renderCrewNode();
-      const box = container.querySelector('[class*="MuiBox-root"]');
-      expect(box).toHaveStyle({ height: '100%' });
-    });
+  it('should have fixed height of 80px', () => {
+    const { container } = renderCrewNode();
+    const box = container.querySelector('[class*="MuiBox-root"]');
+    expect(box).toHaveStyle({ height: '100%' });
   });
 });
 
 describe('CrewNode Execution Status', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it('should render without status icon when not executing', () => {
     renderCrewNode();
     // No status icon should be present
@@ -341,10 +334,6 @@ describe('CrewNode - Animation Definitions', () => {
  * Tests for all execution status styles and icons
  */
 describe('CrewNode - Complete Status Coverage', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it('should render with failed status data', () => {
     const { container } = renderCrewNode();
 
@@ -554,10 +543,6 @@ describe('CrewNode - Handle Layout Configurations', () => {
  * Tests for all status style branches including failed and pending
  */
 describe('CrewNode - All Status Styles', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it('should apply failed status border color', () => {
     // Import and mock at the top of the test file would be better,
     // but for now we test that the component renders with different states
@@ -601,10 +586,6 @@ describe('CrewNode - All Status Styles', () => {
  * Tests for all status icon branches
  */
 describe('CrewNode - All Status Icons', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
   it('should render icon for completed status', () => {
     // Test component renders with data that would trigger completed icon
     renderCrewNode({

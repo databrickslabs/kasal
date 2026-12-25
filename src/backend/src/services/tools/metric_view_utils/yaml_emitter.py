@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import logging
 import re
+from typing import TypedDict, Unpack
 
 from .data_classes import MetricViewSpec, TranslationResult
 from .join_alias_collisions import unshadow_join_aliases
@@ -34,6 +35,7 @@ from .yaml_annotations import (
 from .yaml_annotations import _provenance_suffix as _provenance_suffix
 from .yaml_annotations import _usage_suffix as _usage_suffix
 from .yaml_annotations import _visual_usage_suffix as _visual_usage_suffix
+from .yaml_dimensions import finish_dimensions, render_dimensions
 from .yaml_known_columns import drop_phantom_dimensions
 from .yaml_known_columns import known_source_columns as _known_source_columns
 from .yaml_known_columns import unknown_column_refs
@@ -49,8 +51,8 @@ from .yaml_measure_render import (
 from .yaml_scalars import _yaml_needs_quoting as _yaml_needs_quoting
 from .yaml_scalars import (
     _yaml_scalar,
-    _yaml_val,
 )
+from .yaml_scalars import _yaml_val as _yaml_val
 from .yaml_scalars import is_pbi_auto_date_table as _is_pbi_auto_date_table
 from .yaml_scalars import (
     uc_yaml_name,
@@ -111,11 +113,11 @@ def _check_metadata_limits(spec: MetricViewSpec) -> list[str]:
         warnings.append(f"Too many joins: {len(spec.joins)} > {MAX_JOINS}")
     if spec.comment and len(spec.comment) > MAX_COMMENT_LENGTH:
         warnings.append(f"Comment too long: {len(spec.comment)} > {MAX_COMMENT_LENGTH}")
-    for m in spec.measures:
-        if m.sql_expr and len(m.sql_expr) > MAX_EXPR_LENGTH:
-            warnings.append(
-                f"Expression too long for {m.measure_name}: {len(m.sql_expr)} > {MAX_EXPR_LENGTH}"
-            )
+    warnings.extend(
+        f"Expression too long for {m.measure_name}: {len(m.sql_expr)} > {MAX_EXPR_LENGTH}"
+        for m in spec.measures
+        if m.sql_expr and len(m.sql_expr) > MAX_EXPR_LENGTH
+    )
     return warnings
 
 
@@ -203,28 +205,6 @@ def _clean_filter_prefixes(
         return f"FILTER (WHERE {filter_body})"  # de-duplicates predicates already in expr — nosemgrep: tmp.databricks.sql-injection.fstring-where
 
     return re.sub(r"FILTER\s*\(WHERE\s+(.*?)\)", _strip_in_filter, expr)
-
-
-def _render_dimensions(lines: list[str], dimensions: list[dict]) -> None:
-    """Append the ``dimensions:`` block (nothing when there are none)."""
-    if not dimensions:
-        return
-    lines.append("")
-    lines.append("# \u2500\u2500\u2500 Dimensions " + "\u2500" * 63)
-    lines.append("")
-    lines.append("dimensions:")
-    for d in dimensions:
-        lines.append(f'  - name: {d["name"]}')
-        expr = d["expr"]
-        lines.append(f"    expr: {_yaml_scalar(expr, indent=4)}")
-        if d.get("comment"):
-            lines.append(f'    comment: {_yaml_val(d["comment"])}')
-        if d.get("display_name"):
-            lines.append(f'    display_name: {_yaml_val(d["display_name"])}')
-        if d.get("synonyms"):
-            lines.append("    synonyms:")
-            for syn in d["synonyms"]:
-                lines.append(f"      - {_yaml_val(syn)}")
 
 
 def _drop_unusable_joins(spec: MetricViewSpec, known_missing: set) -> None:
@@ -386,39 +366,49 @@ def _record_dropped(spec: MetricViewSpec, dropped: dict[str, str] | None) -> Non
             dropped.setdefault(measure.measure_name, str(measure.skip_reason))
 
 
-def emit_yaml(
-    spec: MetricViewSpec,
-    measure_metadata: dict | None = None,
-    dimension_metadata: dict | None = None,
-    dimension_order: list[str] | None = None,
-    column_alias_map: dict | None = None,
-    known_missing_tables: set | None = None,
-    fact_join_map: dict | None = None,
-    percentage_multiplier_patterns: list[str] | None = None,
-    budget_suffix: str | None = None,
-    pbi_format_strings: dict[str, str] | None = None,
-    findings: list | None = None,
-    dropped: dict[str, str] | None = None,
-) -> str:
-    """Emit UC Metric View YAML from a MetricViewSpec."""
-    spec = copy.deepcopy(spec)
+class EmitOptions(TypedDict, total=False):
+    """The optional keyword inputs of ``emit_yaml``; each defaults to none."""
 
-    # Check metadata limits (warn, don't block)
-    limit_warnings = _check_metadata_limits(spec)
-    for w in limit_warnings:
-        logger.warning(f"[UCMV] Metadata limit exceeded: {w}")
+    measure_metadata: dict | None
+    dimension_metadata: dict | None
+    dimension_order: list[str] | None
+    column_alias_map: dict | None
+    known_missing_tables: set | None
+    fact_join_map: dict | None
+    percentage_multiplier_patterns: list[str] | None
+    budget_suffix: str | None
+    pbi_format_strings: dict[str, str] | None
+    findings: list | None
+    dropped: dict[str, str] | None
 
-    budget_suffix = budget_suffix or "_bp"
-    _COLUMN_ALIAS_MAP = column_alias_map or {}
-    _KNOWN_MISSING_TABLES = known_missing_tables or set()
-    _FACT_JOIN_MAP = fact_join_map or {}
 
+_EMIT_OPTION_NAMES = EmitOptions.__optional_keys__
+
+# The buckets a measure is emitted in: (base, DAX-translated, SWITCH decomposition,
+# implicit visual column).
+_Buckets = tuple[
+    list[TranslationResult],
+    list[TranslationResult],
+    list[TranslationResult],
+    list[TranslationResult],
+]
+
+_OWN_SECTION_CATEGORIES = ("base", "switch_decomposition", "implicit_visual_column")
+
+
+def _catalog_schema(source_table: str) -> tuple[str, str]:
+    """The catalog and schema of a qualified source table ("" for an unqualified one)."""
+    parts = source_table.split(".")
+    if len(parts) >= 2:
+        return parts[0], parts[1]
+    return "", ""
+
+
+def _guard_source(spec: MetricViewSpec, catalog: str, schema: str) -> None:
+    """Make the source filter Spark SQL and drop a dangerous inline source SQL."""
     # Apply T-SQL -> Spark SQL compatibility to source_filter BEFORE emitting YAML
-    _parts = spec.source_table.split(".")
-    _cat = _parts[0] if len(_parts) >= 2 else ""
-    _sch = _parts[1] if len(_parts) >= 2 else ""
     if spec.source_filter:
-        spec.source_filter = spark_sql_compat(spec.source_filter, _cat, _sch)
+        spec.source_filter = spark_sql_compat(spec.source_filter, catalog, schema)
 
     # SEC #6: dangerous-SQL check on the inline source_sql BEFORE it is emitted
     # into the view body (defense-in-depth for non-deployer consumers that render
@@ -434,130 +424,141 @@ def emit_yaml(
         )
         spec.source_sql = ""
 
-    _FACT_JOIN_MAP = _settle_joins(spec, _KNOWN_MISSING_TABLES, _FACT_JOIN_MAP)
 
-    lines: list[str] = []
+def _render_header(lines: list[str], spec: MetricViewSpec) -> None:
+    """Append the version, the source (inline SQL, or the table and its filter) and the
+    view comment."""
     lines.append("version: '1.1'")
     lines.append("")
     if spec.source_sql:
         lines.append("source: |-")
-        for sql_line in spec.source_sql.split("\n"):
-            lines.append(f"  {sql_line}")
+        lines.extend(f"  {sql_line}" for sql_line in spec.source_sql.split("\n"))
     else:
         lines.append(f"source: {_yaml_scalar(uc_yaml_name(spec.source_table))}")
         if spec.source_filter:
             lines.append(f"filter: {_yaml_scalar(spec.source_filter, indent=0)}")
     lines.append("")
     lines.append("comment: |-")
-    for comment_line in _fit_comment(spec.comment).split("\n"):
-        lines.append(f"  {comment_line}")
-    parameters_at = len(
-        lines
-    )  # the block is set in after the measures (slicer_parameter_yaml)
+    lines.extend(
+        f"  {comment_line}" for comment_line in _fit_comment(spec.comment).split("\n")
+    )
 
+
+def _expand_calc_columns(on_clause: str, calc_col_exprs: dict[str, str]) -> str:
+    """Expand calculated column refs in an ON clause (e.g. source.plant_workcenter_key
+    -> CONCAT(source.plant, '/', source.workcenter))."""
+    for calc_name, calc_expr in calc_col_exprs.items():
+        on_clause = re.sub(rf"\bsource\.{re.escape(calc_name)}\b", calc_expr, on_clause)
+    return on_clause
+
+
+def _render_joins(lines: list[str], spec: MetricViewSpec) -> None:
+    """Append the ``joins:`` block (nothing when there are none)."""
     # Build calculated-column expansion map: source.<calc_name> -> actual expression
     # e.g. source.plant_workcenter_key -> CONCAT(source.plant, '/', source.workcenter)
-    _calc_col_exprs: dict[str, str] = {}
-    for d in spec.dimensions:
-        comment = d.get("comment", "")
-        if comment.startswith("Calculated:"):
-            _calc_col_exprs[d["name"]] = d["expr"]
+    calc_col_exprs = {
+        d["name"]: d["expr"]
+        for d in spec.dimensions
+        if d.get("comment", "").startswith("Calculated:")
+    }
+    if not spec.joins:
+        return
+    lines.append("")
+    lines.append("# \u2500\u2500\u2500 Joins " + "\u2500" * 68)
+    lines.append("")
+    lines.append("joins:")
+    for j in spec.joins:
+        lines.append(f'  - name: {j["name"]}')
+        lines.append(f'    source: {_yaml_scalar(uc_yaml_name(j["source"]), indent=4)}')
+        on_str = _expand_calc_columns(
+            str(j.get("join_on") or j.get("on") or ""), calc_col_exprs
+        )
+        # YAML 1.1 treats bare 'on' as boolean True — must quote the key
+        lines.append(f'    "on": {_yaml_scalar(on_str, indent=4)}')
+        if j.get("join_type"):
+            lines.append(f'    type: {j["join_type"]}')
 
-    # Joins
-    if spec.joins:
-        lines.append("")
-        lines.append("# \u2500\u2500\u2500 Joins " + "\u2500" * 68)
-        lines.append("")
-        lines.append("joins:")
-        for j in spec.joins:
-            lines.append(f'  - name: {j["name"]}')
-            lines.append(
-                f'    source: {_yaml_scalar(uc_yaml_name(j["source"]), indent=4)}'
-            )
-            on_clause = j.get("join_on") or j.get("on") or ""
-            # Expand calculated column refs in ON clause (e.g. source.plant_workcenter_key
-            # -> CONCAT(source.plant, '/', source.workcenter))
-            on_str = str(on_clause)
-            for calc_name, calc_expr in _calc_col_exprs.items():
-                on_str = re.sub(
-                    rf"\bsource\.{re.escape(calc_name)}\b", calc_expr, on_str
-                )
-            # YAML 1.1 treats bare 'on' as boolean True — must quote the key
-            lines.append(f'    "on": {_yaml_scalar(on_str, indent=4)}')
-            if j.get("join_type"):
-                lines.append(f'    type: {j["join_type"]}')
 
-    # Measures — split into base and DAX-translated sections (needed for dimension validation below)
-    base_measures = [m for m in spec.measures if m.category == "base"]
-    dax_measures = [
-        m
-        for m in spec.measures
-        if m.category not in ("base", "switch_decomposition", "implicit_visual_column")
-    ]
-    switch_measures = [m for m in spec.measures if m.category == "switch_decomposition"]
+def _bucket_measures(measures: list[TranslationResult]) -> _Buckets:
+    """Split the measures into the sections they are emitted in."""
+    base_measures = [m for m in measures if m.category == "base"]
+    dax_measures = [m for m in measures if m.category not in _OWN_SECTION_CATEGORIES]
+    switch_measures = [m for m in measures if m.category == "switch_decomposition"]
     # Raw columns with PBI's own implicit aggregation, drawn/filtered in a
     # visual with no named DAX measure — kept in its OWN bucket (not lumped
     # into dax_measures) so the emitted YAML clearly separates "this came
     # from DAX translation" from "this is a column PBI itself aggregates,
     # included only because the report visibly uses it" (see the comment
     # each one carries — always includes _visual_usage_suffix's "Used on:").
-    implicit_measures = [
-        m for m in spec.measures if m.category == "implicit_visual_column"
-    ]
+    implicit_measures = [m for m in measures if m.category == "implicit_visual_column"]
+    return base_measures, dax_measures, switch_measures, implicit_measures
 
-    # Rewrite known MQuery column aliases -> physical columns (e.g. nr_of_deliveries_final -> nr_of_deliveries)
-    for m in base_measures + dax_measures + switch_measures + implicit_measures:
+
+def _rename_source_columns(expr: str, renames: dict) -> str:
+    """``source.<old>`` -> ``source.<new>`` for each pair of ``renames``."""
+    for old_name, new_name in renames.items():
+        expr = re.sub(rf"\bsource\.{re.escape(old_name)}\b", f"source.{new_name}", expr)
+    return expr
+
+
+def _apply_column_aliases(
+    spec: MetricViewSpec, measures: list[TranslationResult], column_alias_map: dict
+) -> None:
+    """Rewrite known MQuery column aliases -> physical columns (e.g.
+    nr_of_deliveries_final -> nr_of_deliveries), in the measures and the dimensions."""
+    if not column_alias_map:
+        return
+    for m in measures:
         if m.sql_expr:
-            for alias_name, phys_name in _COLUMN_ALIAS_MAP.items():
-                m.sql_expr = re.sub(
-                    rf"\bsource\.{re.escape(alias_name)}\b",
-                    f"source.{phys_name}",
-                    m.sql_expr,
-                )
-    # Also rewrite in dimensions
+            m.sql_expr = _rename_source_columns(m.sql_expr, column_alias_map)
     for d in spec.dimensions:
-        for alias_name, phys_name in _COLUMN_ALIAS_MAP.items():
-            d["expr"] = re.sub(
-                rf"\bsource\.{re.escape(alias_name)}\b",
-                f"source.{phys_name}",
-                d["expr"],
-            )
+        d["expr"] = _rename_source_columns(d["expr"], column_alias_map)
 
-    # Rewrite measure-name-as-column refs: source.{measure_name} -> source.{physical_col}
-    # DAX may use SUM(source.<alias>) where alias is a measure name, not a physical column.
-    _measure_to_phys: dict[str, str] = {}
+
+def _measure_physical_columns(base_measures: list[TranslationResult]) -> dict[str, str]:
+    """Each base measure named unlike the column it reads -> that physical column."""
+    measure_to_phys: dict[str, str] = {}
     for m in base_measures:
         if m.sql_expr:
             col_match = re.search(r"source\.(\w+)", m.sql_expr)
             if col_match and col_match.group(1) != m.measure_name:
-                _measure_to_phys[m.measure_name] = col_match.group(1)
-    if _measure_to_phys:
-        for m in dax_measures + switch_measures:
-            if m.sql_expr:
-                for mname, phys in _measure_to_phys.items():
-                    m.sql_expr = re.sub(
-                        rf"\bsource\.{re.escape(mname)}\b", f"source.{phys}", m.sql_expr
-                    )
+                measure_to_phys[m.measure_name] = col_match.group(1)
+    return measure_to_phys
 
-    # Fix cross-table column refs: source.col -> alias.col when col belongs
-    # to a joined fact table, not the source table.
-    fact_key = spec.fact_table_key
-    _all = base_measures + dax_measures + switch_measures + implicit_measures
-    rewrite_cross_table_refs(spec, _all, _FACT_JOIN_MAP)
 
-    # Clean FILTER clause prefixes: UC MV FILTER uses bare column names
+def _rewrite_measure_name_columns(
+    base_measures: list[TranslationResult], measures: list[TranslationResult]
+) -> None:
+    """Rewrite measure-name-as-column refs: source.{measure_name} -> source.{physical_col}.
+    DAX may use SUM(source.<alias>) where alias is a measure name, not a physical column.
+    """
+    measure_to_phys = _measure_physical_columns(base_measures)
+    if not measure_to_phys:
+        return
+    for m in measures:
+        if m.sql_expr:
+            m.sql_expr = _rename_source_columns(m.sql_expr, measure_to_phys)
+
+
+def _clean_measure_filters(
+    spec: MetricViewSpec, measures: list[TranslationResult], fact_join_map: dict
+) -> None:
+    """Clean FILTER clause prefixes: UC MV FILTER uses bare column names."""
     # Collect valid join aliases from the spec's declared joins
-    _join_aliases = {j["name"].lower() for j in spec.joins} if spec.joins else set()
-    for m in _all:
+    join_aliases = {j["name"].lower() for j in spec.joins} if spec.joins else set()
+    for m in measures:
         if m.sql_expr and "FILTER" in m.sql_expr:
             m.sql_expr = _clean_filter_prefixes(
-                m.sql_expr, fact_key, _join_aliases, _FACT_JOIN_MAP
+                m.sql_expr, spec.fact_table_key, join_aliases, fact_join_map
             )
-    # A bare name a dimension shadows reads the table the DAX names (fact or dimension).
-    bind_measure_columns(spec, _all)
 
+
+def _normalise_measure_sql(buckets: _Buckets, catalog: str, schema: str) -> None:
+    """Strip what UC MV cannot parse from the measure SQL, then make it Spark SQL."""
+    base_measures = buckets[0]
+    measures = [m for bucket in buckets for m in bucket]
     # Strip SQL single-line comments (-- ...) from expressions — breaks YAML parser
-    for m in base_measures + dax_measures + switch_measures + implicit_measures:
+    for m in measures:
         if m.sql_expr and "--" in m.sql_expr:
             m.sql_expr = re.sub(r"--\s*\w[^\n)]*", "", m.sql_expr).strip()
 
@@ -567,161 +568,174 @@ def emit_yaml(
             m.sql_expr = re.sub(r"\s+[Aa][Ss]\s+\w+\s*$", "", m.sql_expr).strip()
 
     # Apply T-SQL -> Spark SQL compatibility to all measure expressions
-    for m in base_measures + dax_measures + switch_measures + implicit_measures:
+    for m in measures:
         if m.sql_expr:
-            m.sql_expr = spark_sql_compat(m.sql_expr, _cat, _sch)
+            m.sql_expr = spark_sql_compat(m.sql_expr, catalog, schema)
 
-    _drop_unemittable_measures(
-        spec, (base_measures, dax_measures, switch_measures, implicit_measures)
-    )
 
-    # Security: validate source_filter and source_sql
+def _bind_measure_sql(
+    spec: MetricViewSpec,
+    buckets: _Buckets,
+    column_alias_map: dict,
+    fact_join_map: dict,
+) -> None:
+    """Point every measure's column references at the columns the view reads."""
+    base_measures, dax_measures, switch_measures, _implicit = buckets
+    measures = [m for bucket in buckets for m in bucket]
+    _apply_column_aliases(spec, measures, column_alias_map)
+    _rewrite_measure_name_columns(base_measures, dax_measures + switch_measures)
+    # Fix cross-table column refs: source.col -> alias.col when col belongs
+    # to a joined fact table, not the source table.
+    rewrite_cross_table_refs(spec, measures, fact_join_map)
+    _clean_measure_filters(spec, measures, fact_join_map)
+    # A bare name a dimension shadows reads the table the DAX names (fact or dimension).
+    bind_measure_columns(spec, measures)
+
+
+def _guard_source_filter(spec: MetricViewSpec) -> None:
+    """Security: drop a source filter that holds a dangerous SQL pattern."""
     if spec.source_filter and not _check_dangerous_sql(spec.source_filter):
         logger.warning(
             f"[SECURITY] Dangerous SQL in source_filter: {spec.source_filter[:100]}"
         )
         spec.source_filter = ""
 
+
+def _drop_unknown_source_columns(
+    spec: MetricViewSpec,
+    measure_lists: tuple[list[TranslationResult], ...],
+    known_source_cols: set[str],
+) -> None:
+    """Drop a measure whose ``source.<column>`` names a column the source lacks (a
+    dimension-table column, an MQuery computed column)."""
+    for measure_list in measure_lists:
+        drop_idx = []
+        for i, m in enumerate(measure_list):
+            if not m.sql_expr:
+                continue
+            src_refs = set(re.findall(r"\bsource\.(\w+)", m.sql_expr))
+            unknown = unknown_column_refs(src_refs, known_source_cols)
+            if unknown:
+                m.is_translatable = False
+                m.skip_reason = f"References unknown source columns: {unknown}"
+                m.sql_expr = None
+                spec.untranslatable.append(m)
+                drop_idx.append(i)
+        for i in reversed(drop_idx):
+            measure_list.pop(i)
+
+
+def _drop_unresolvable_measures(spec: MetricViewSpec, buckets: _Buckets) -> None:
+    """Drop the measures whose references the view cannot resolve."""
+    base_measures, dax_measures, switch_measures, implicit_measures = buckets
     refs = (dax_measures, switch_measures, implicit_measures)
     spell_spec_columns(spec, refs)
     drop_undeclared_alias_measures(spec, refs)
 
     # Validate source.column refs against known columns — drop measures with
     # unresolvable references (dimension-table columns, MQuery computed columns).
-    _known_source_cols = _known_source_columns(
+    known_source_cols = _known_source_columns(
         spec, base_measures, implicit_measures, switch_measures
     )
-    if _known_source_cols:
-        for measure_list in (dax_measures, switch_measures, implicit_measures):
-            drop_idx = []
-            for i, m in enumerate(measure_list):
-                if m.sql_expr:
-                    src_refs = set(re.findall(r"\bsource\.(\w+)", m.sql_expr))
-                    unknown = unknown_column_refs(src_refs, _known_source_cols)
-                    if unknown:
-                        m.is_translatable = False
-                        m.skip_reason = f"References unknown source columns: {unknown}"
-                        m.sql_expr = None
-                        spec.untranslatable.append(m)
-                        drop_idx.append(i)
-            for i in reversed(drop_idx):
-                measure_list.pop(i)
+    if known_source_cols:
+        _drop_unknown_source_columns(spec, refs, known_source_cols)
 
-    drop_dangling_measure_refs(
-        spec, base_measures, (dax_measures, switch_measures, implicit_measures)
-    )
+    drop_dangling_measure_refs(spec, base_measures, refs)
 
-    if _known_source_cols:
+    if known_source_cols:
         _drop_unknown_filter_columns(
             spec,
-            (dax_measures, switch_measures, implicit_measures),
-            _known_source_cols | {str(p["name"]) for p in spec.parameters},
+            refs,
+            known_source_cols | {str(p["name"]) for p in spec.parameters},
         )
 
-    # Handle empty measures: if ALL measures were dropped, skip the view entirely
-    if (
-        not base_measures
-        and not dax_measures
-        and not switch_measures
-        and not implicit_measures
-    ):
-        _record_dropped(spec, dropped)
-        return ""
 
-    drop_phantom_dimensions(
-        spec, base_measures, implicit_measures, dax_measures, switch_measures
-    )
-
-    # Enrich dimensions and measures with metadata (display_name, synonyms, format)
-    _meta_gen = MetadataGenerator(pbi_format_strings=pbi_format_strings)
-    _dm = dimension_metadata or {}
-    for d in spec.dimensions:
-        d_name = d["name"]
-        # Per-table dimension metadata overrides have priority
-        if d_name in _dm:
-            d_override = _dm[d_name]
-            if "display_name" not in d or d_override.get("display_name"):
-                d["display_name"] = d_override.get(
-                    "display_name", d.get("display_name", "")
-                )
-            if "comment" not in d or d_override.get("comment"):
-                d["comment"] = d_override.get("comment", d.get("comment", ""))
-            if d_override.get("synonyms"):
-                d["synonyms"] = d_override["synonyms"]
-        elif "display_name" not in d:
-            meta = _meta_gen.get_dimension_meta(d_name)
-            d.update(meta)
-
-    # Apply dimension ordering if specified
-    if dimension_order:
-        order_map = {name: i for i, name in enumerate(dimension_order)}
-        spec.dimensions.sort(key=lambda d: order_map.get(d["name"], 999))
-
-    # Filter out empty/phantom dimensions before emission
-    spec.dimensions = [
-        d
-        for d in spec.dimensions
-        if d.get("name") and d.get("expr") and d["expr"] != "source."
-    ]
-
-    # Deduplicate dimensions by name (CORRECTNESS: a metric view rejects repeated dimension
-    # names). Seen when one calendar is reached via several join aliases (dim_calendar,
-    # dim_calendar_dummy, ... all map to `date`). Keep the FIRST occurrence (richest
-    # metadata, earliest join precedence).
-    if spec.dimensions:
-        _seen_dim_names: set[str] = set()
-        _deduped_dims = []
-        for d in spec.dimensions:
-            nm = d["name"]
-            if nm in _seen_dim_names:
-                continue
-            _seen_dim_names.add(nm)
-            _deduped_dims.append(d)
-        spec.dimensions = _deduped_dims
-
-    # Drop dimensions that collide by name with an emitted measure: a UCMV cannot declare
-    # both (validation fails). A source column (`kbi_value`, `ebit`) passed through and
-    # aggregated as well is dropped as the dimension: the measure is the KPI, and it is
-    # the one that stays.
-    if spec.dimensions:
-        _measure_names = {
-            m.measure_name
-            for m in (
-                base_measures + dax_measures + switch_measures + implicit_measures
-            )
-        }
-        if _measure_names:
-            spec.dimensions = [
-                d for d in spec.dimensions if d["name"] not in _measure_names
-            ]
-
-    # Dimensions
-    _render_dimensions(lines, spec.dimensions)
+def _render_body(
+    lines: list[str],
+    spec: MetricViewSpec,
+    buckets: _Buckets,
+    meta_gen: MetadataGenerator,
+    options: EmitOptions,
+) -> None:
+    """Append the dimensions, the measure sections and the untranslated measures."""
+    render_dimensions(lines, spec.dimensions)
 
     lines.append("")
 
     render_measure_sections(
         lines,
         spec,
-        (base_measures, dax_measures, switch_measures, implicit_measures),
-        measure_metadata or {},
-        _meta_gen,
-        budget_suffix,
-        percentage_multiplier_patterns,
-        findings,
+        buckets,
+        options.get("measure_metadata") or {},
+        meta_gen,
+        options.get("budget_suffix") or "_bp",
+        options.get("percentage_multiplier_patterns"),
+        options.get("findings"),
     )
 
     # Untranslatable measures as comments (see render_untranslatable_comments).
     if spec.untranslatable:
         render_untranslatable_comments(lines, spec)
 
-    insert_parameter_block(
-        lines,
-        parameters_at,
+
+def emit_yaml(spec: MetricViewSpec, **options: Unpack[EmitOptions]) -> str:
+    """Emit UC Metric View YAML from a MetricViewSpec."""
+    for name in options:
+        if name not in _EMIT_OPTION_NAMES:
+            raise TypeError(f"emit_yaml() got an unexpected keyword argument '{name}'")
+    spec = copy.deepcopy(spec)
+
+    # Check metadata limits (warn, don't block)
+    for w in _check_metadata_limits(spec):
+        logger.warning(f"[UCMV] Metadata limit exceeded: {w}")
+
+    catalog, schema = _catalog_schema(spec.source_table)
+    _guard_source(spec, catalog, schema)
+    fact_join_map = _settle_joins(
         spec,
-        base_measures + dax_measures + switch_measures + implicit_measures,
+        options.get("known_missing_tables") or set(),
+        options.get("fact_join_map") or {},
     )
 
-    _record_dropped(spec, dropped)
+    lines: list[str] = []
+    _render_header(lines, spec)
+    # The parameters block is set in here after the measures (slicer_parameter_yaml).
+    parameters_at = len(lines)
+    _render_joins(lines, spec)
+
+    # Measures — split into sections (needed for dimension validation below)
+    buckets = _bucket_measures(spec.measures)
+    _bind_measure_sql(
+        spec, buckets, options.get("column_alias_map") or {}, fact_join_map
+    )
+    _normalise_measure_sql(buckets, catalog, schema)
+    _drop_unemittable_measures(spec, buckets)
+    _guard_source_filter(spec)
+    _drop_unresolvable_measures(spec, buckets)
+
+    # Handle empty measures: if ALL measures were dropped, skip the view entirely
+    if not any(buckets):
+        _record_dropped(spec, options.get("dropped"))
+        return ""
+
+    base_measures, dax_measures, switch_measures, implicit_measures = buckets
+    drop_phantom_dimensions(
+        spec, base_measures, implicit_measures, dax_measures, switch_measures
+    )
+
+    meta_gen = MetadataGenerator(pbi_format_strings=options.get("pbi_format_strings"))
+    finish_dimensions(
+        spec,
+        {m.measure_name for bucket in buckets for m in bucket},
+        meta_gen,
+        options.get("dimension_metadata") or {},
+        options.get("dimension_order"),
+    )
+    _render_body(lines, spec, buckets, meta_gen, options)
+    insert_parameter_block(
+        lines, parameters_at, spec, [m for bucket in buckets for m in bucket]
+    )
+
+    _record_dropped(spec, options.get("dropped"))
     lines.append("")
     return "\n".join(lines)

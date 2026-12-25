@@ -246,41 +246,16 @@ async def test_enable_lakebase_auto_resolve_no_instance_raises_bad_request():
         )
 
 
-# ── debug endpoints: non-debug mode ──────────────────────────────────────────
+# ── removed debug endpoints ───────────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
-async def test_debug_permissions_returns_404_when_not_debug():
-    """debug_permissions raises 404 when DEBUG_MODE is False."""
-    from fastapi import HTTPException
+@pytest.mark.parametrize("path", ["/debug-permissions", "/debug-headers"])
+def test_the_removed_debug_endpoints_stay_removed(path):
+    """debug-permissions minted a service-principal token outside the auth chain
+    and returned the app's raw ACL; debug-headers echoed token prefixes and
+    cookies. Both were reachable by any member once DEBUG_MODE was on."""
+    from src.api.database_management_router import router
 
-    from src.api.database_management_router import debug_permissions
-    from src.config.settings import settings as app_settings
-
-    orig = app_settings.DEBUG_MODE
-    app_settings.DEBUG_MODE = False
-    try:
-        with pytest.raises(HTTPException) as exc_info:
-            await debug_permissions(session=AsyncMock(), group_context=Ctx())
-        assert exc_info.value.status_code == 404
-    finally:
-        app_settings.DEBUG_MODE = orig
-
-
-@pytest.mark.asyncio
-async def test_debug_headers_returns_404_when_not_debug():
-    """debug_headers raises 404 when DEBUG_MODE is False."""
-    from fastapi import HTTPException
-
-    from src.api.database_management_router import debug_headers
-    from src.config.settings import settings as app_settings
-
-    orig = app_settings.DEBUG_MODE
-    app_settings.DEBUG_MODE = False
-    try:
-        req = SimpleNamespace(headers={})
-        with pytest.raises(HTTPException) as exc_info:
-            await debug_headers(request=req, group_context=Ctx())
-        assert exc_info.value.status_code == 404
-    finally:
-        app_settings.DEBUG_MODE = orig
+    paths = {r.path for r in router.routes}
+    assert "/database-management/check-permission" in paths  # paths carry the prefix
+    assert "/database-management" + path not in paths

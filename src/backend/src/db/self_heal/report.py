@@ -177,8 +177,3 @@ def schema_heal_summary() -> dict[str, Union[str, list[str]]]:
         "failed_steps": failed,
         "databases": sorted({r.dialect for r in reports}),
     }
-
-
-def last_reports() -> dict[str, HealReport]:
-    """The last pass per database (a copy)."""
-    return dict(_last_reports)

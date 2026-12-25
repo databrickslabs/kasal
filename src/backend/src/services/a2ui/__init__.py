@@ -20,6 +20,8 @@ with an answer to render all want it, and none of them are the engine.
 """
 
 from src.services.a2ui.runner import (
+    SurfaceRequest,
+    SurfaceScope,
     a2ui_enabled,
     compose_surface,
     crew_intent_text,
@@ -27,6 +29,8 @@ from src.services.a2ui.runner import (
 )
 
 __all__ = [
+    "SurfaceRequest",
+    "SurfaceScope",
     "a2ui_enabled",
     "compose_surface",
     "crew_intent_text",

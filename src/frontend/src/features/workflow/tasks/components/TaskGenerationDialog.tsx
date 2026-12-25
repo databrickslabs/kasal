@@ -41,7 +41,7 @@ const TaskGenerationDialog: React.FC<TaskGenerationDialogProps> = ({
   // API key related state
   const [isApiKeyError, setIsApiKeyError] = useState<boolean>(false);
   const [missingProvider, setMissingProvider] = useState<string>('');
-  const { secrets: _apiKeys, fetchAPIKeys } = useAPIKeysStore(useShallow(state => ({
+  const { fetchAPIKeys } = useAPIKeysStore(useShallow(state => ({
     secrets: state.secrets,
     fetchAPIKeys: state.fetchAPIKeys,
   })));

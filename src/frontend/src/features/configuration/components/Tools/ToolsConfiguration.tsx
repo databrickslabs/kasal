@@ -239,7 +239,6 @@ export default function ToolsConfiguration({ mode = 'auto' }: { mode?: 'system' 
     if (isWorkspaceAdmin) {
       void loadWorkspaceData();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isSystemAdmin, isWorkspaceAdmin]);
 
   // Ensure we have titles for added tools; fetch any missing from backend
@@ -366,7 +365,7 @@ export default function ToolsConfiguration({ mode = 'auto' }: { mode?: 'system' 
       if (keyName) {
         window.dispatchEvent(new CustomEvent('kasal:api-keys:focus-key', { detail: { name: keyName } }));
       }
-    } catch (e) { /* no-op */ }
+    } catch { /* no-op */ }
   };
 
   if (loading) {

@@ -12,10 +12,8 @@ import {
   Avatar,
   ListItemIcon,
   ListItemText,
-  Divider
 } from '@mui/material';
 import {
-  WorkspacesOutlined as WorkspacesIcon,
   AccountCircleOutlined as ProfileIcon,
   GroupsOutlined as GroupsIcon
 } from '@mui/icons-material';

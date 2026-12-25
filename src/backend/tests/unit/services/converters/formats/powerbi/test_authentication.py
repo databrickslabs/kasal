@@ -92,8 +92,6 @@ class TestAadService:
             username_env="USER_ENV",
             password_env="PASS_ENV",
             auth_method="service_account",
-            project_id="proj123",
-            use_database=True,
             logger=mock_logger,
         )
 
@@ -106,8 +104,6 @@ class TestAadService:
         assert service.username_env == "USER_ENV"
         assert service.password_env == "PASS_ENV"
         assert service.auth_method == "service_account"
-        assert service.project_id == "proj123"
-        assert service.use_database is True
         assert service.logger == mock_logger
 
     def test_initialization_creates_default_logger(self):
@@ -231,14 +227,14 @@ class TestAadService:
         with pytest.raises(Exception, match="Error retrieving access token"):
             service_with_credentials.get_access_token()
 
-    def test_get_access_token_database_not_implemented(self, mock_logger):
-        """Test database credential lookup raises NotImplementedError"""
-        service = AadService(use_database=True, logger=mock_logger)
+    def test_no_credentials_error_lists_only_real_options(self, mock_logger):
+        """The error must not point at database credentials: that option was a stub
+        that always raised NotImplementedError, and it has been removed."""
+        service = AadService(logger=mock_logger)
 
-        with pytest.raises(
-            NotImplementedError, match="Database credential storage not yet implemented"
-        ):
+        with pytest.raises(ValueError, match="No credentials available") as err:
             service.get_access_token()
+        assert "database" not in str(err.value).lower()
 
     # ========== Auth Method Detection Tests ==========
 
@@ -435,15 +431,6 @@ class TestAadService:
         """Test validating None token"""
         is_valid = service_empty.validate_token(None)
         assert is_valid is False
-
-    # ========== Database Credentials Tests ==========
-
-    def test_get_credentials_from_database_not_implemented(self, service_empty):
-        """Test _get_credentials_from_database raises NotImplementedError"""
-        with pytest.raises(
-            NotImplementedError, match="Database credential storage not yet implemented"
-        ):
-            service_empty._get_credentials_from_database()
 
     # ========== Integration Tests ==========
 

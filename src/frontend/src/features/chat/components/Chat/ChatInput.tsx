@@ -218,7 +218,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Viewport-anchored fixed coords for each pop-up menu (escape overflow-hidden).
-  const preferExisting = useExecutionStore((s) => s.preferExisting);
+  useExecutionStore((s) => s.preferExisting);
   // A capability that holds a conversation keeps the next turn even when the
   // message is a fragment. Shown, and leavable — stickiness the user cannot see
   // or refuse is indistinguishable from a bug.

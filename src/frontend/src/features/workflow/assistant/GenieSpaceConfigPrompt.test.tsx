@@ -154,18 +154,11 @@ describe('GenieSpaceConfigPrompt', () => {
     const heading = screen.getByText('GenieTool Configuration');
     const wrapper = heading.parentElement!;
 
-    const keyDownEvent = new KeyboardEvent('keydown', {
-      key: 'Enter',
-      bubbles: true,
-      cancelable: true,
-    });
-    const stopSpy = vi.spyOn(keyDownEvent, 'stopPropagation');
-
     // We cannot spy on React's synthetic event stopPropagation directly, but
     // we can verify the wrapper calls stopPropagation by using fireEvent and
     // checking the component's onKeyDown handler.
     // Use fireEvent instead, which creates a synthetic event:
-    const stopped = fireEvent.keyDown(wrapper, { key: 'Enter' });
+    fireEvent.keyDown(wrapper, { key: 'Enter' });
 
     // fireEvent returns false when event.preventDefault() was called, true otherwise.
     // Since our component calls stopPropagation (not preventDefault), `stopped` may be

@@ -22,13 +22,3 @@ export const mockApiClient = {
 export const mockConfig = {
   apiUrl: 'http://localhost:8000/api/v1',
 };
-
-// Helper to reset all mocks
-export const resetApiMocks = () => {
-  mockApiClient.get.mockReset();
-  mockApiClient.post.mockReset();
-  mockApiClient.put.mockReset();
-  mockApiClient.delete.mockReset();
-  mockApiClient.patch.mockReset();
-  mockApiClient.request.mockReset();
-};

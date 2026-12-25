@@ -10,10 +10,10 @@ backslash in a value as an escape or a group reference.
 from src.services.converters.formats.sql.helpers.sql_aggregations import (
     SQLFilterProcessor,
 )
-from src.services.converters.formats.sql.helpers.sql_literals import string_literal
-from src.services.converters.formats.sql.helpers.sql_structures import (
-    SQLStructureExpander,
+from src.services.converters.formats.sql.helpers.sql_filters import (
+    substitute_filter_variables,
 )
+from src.services.converters.formats.sql.helpers.sql_literals import string_literal
 from src.services.converters.formats.sql.models import SQLDialect
 
 
@@ -28,10 +28,11 @@ def test_nul_is_dropped_rather_than_refused():
 
 
 def test_a_structure_filter_variable_is_escaped_and_its_backslash_stays_text():
-    expander = SQLStructureExpander(dialect=SQLDialect.DATABRICKS)
-    out = expander._substitute_variables_in_filter(
+    out = substitute_filter_variables(
         "region = $var_r AND code IN $var_codes",
         {"r": "O'Neil \\1", "codes": ["a'b", "c"]},
+        None,
+        SQLDialect.DATABRICKS,
     )
     assert out == "region = 'O\\'Neil \\\\1' AND code IN ('a\\'b', 'c')"
 

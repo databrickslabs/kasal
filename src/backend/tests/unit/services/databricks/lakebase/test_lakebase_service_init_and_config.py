@@ -752,7 +752,7 @@ class TestMigrateExistingDataStreamSequenceReset:
     ):
         """If reset_sequences_sync raises, a warning event should be yielded."""
         mock_mig = self._make_mig_service(
-            reset_side_effect=Exception("connection lost")
+            reset_side_effect=RuntimeError("cannot schedule new futures after shutdown")
         )
         svc, _ = self._setup_service_and_mocks(
             MockMigSvc, mock_create_engine, mock_settings, mock_mig

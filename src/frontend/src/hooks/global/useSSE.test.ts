@@ -4,7 +4,7 @@
  * Tests the SSE connection functionality including connection management,
  * event handling, reconnection logic, and cleanup.
  */
-import { renderHook, act, waitFor } from '@testing-library/react';
+import { renderHook, act } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 
 import { useSSE, useExecutionSSE, useGlobalExecutionSSE } from './useSSE';

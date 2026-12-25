@@ -103,18 +103,6 @@ async def test_find_by_dataset_group_scoped(repo):
 
 
 @pytest.mark.asyncio
-async def test_get_latest_for_dataset(repo):
-    await repo.create(_payload(summary="older"))
-    await repo.create(_payload(summary="newer"))
-    await repo.session.commit()
-    latest = await repo.get_latest_for_dataset("ds-1")
-    assert latest is not None
-    # Newest-first ordering — the second insert is the latest.
-    rows = await repo.find_by_dataset("ds-1")
-    assert rows[0].id >= rows[-1].id
-
-
-@pytest.mark.asyncio
 async def test_find_by_group_pagination(repo):
     for _ in range(3):
         await repo.create(_payload())

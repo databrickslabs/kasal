@@ -19,19 +19,7 @@ import {
   Box,
   Snackbar,
   Alert,
-  Paper,
-  Typography,
-  List,
-  ListItem,
-  ListItemButton,
-  ListItemText,
-  IconButton,
-  Tooltip,
-  Divider,
-  CircularProgress
 } from '@mui/material';
-import AddIcon from '@mui/icons-material/Add';
-import RefreshIcon from '@mui/icons-material/Refresh';
 import { useThemeManager } from '../../../../hooks/workflow/useThemeManager';
 import FlowCanvasControls from './FlowCanvasControls';
 import useShortcuts from '../../../../hooks/global/useShortcuts';
@@ -79,8 +67,6 @@ interface FlowCanvasProps {
   onSelectionChange?: (params: OnSelectionChangeParams) => void;
   onPaneContextMenu?: (event: React.MouseEvent) => void;
   onInit?: (instance: ReactFlowInstance) => void;
-  showRunHistory?: boolean;
-  executionHistoryHeight?: number;
 }
 
 // Global error handler for ResizeObserver errors
@@ -115,13 +101,11 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
   onSelectionChange,
   onPaneContextMenu,
   onInit,
-  showRunHistory = false,
-  executionHistoryHeight = 0
 }) => {
   const { isDarkMode } = useThemeManager();
   // Reactive so edge attachment points re-derive when the layout is toggled.
   const layoutOrientation = useUILayoutStore(state => state.layoutOrientation);
-  const [controlsVisible, _setControlsVisible] = useState(false);
+  const [controlsVisible] = useState(false);
   const reactFlowInstanceRef = useRef<ReactFlowInstance | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -551,7 +535,7 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
   }, [onNodesChange, onEdgesChange, showTemporaryNotification, edges]);
 
   // Initialize shortcuts
-  const { shortcuts: _shortcuts } = useShortcuts({
+  useShortcuts({
     flowInstance: reactFlowInstanceRef.current,
     onDeleteSelected: handleDeleteSelected,
     onClearCanvas: handleClearCanvas,

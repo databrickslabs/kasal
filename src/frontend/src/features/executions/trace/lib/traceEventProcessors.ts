@@ -170,6 +170,97 @@ export function formatMemoryType(type: string): string {
 }
 
 // ============================================================================
+// LLM / Memory Row Helpers
+// ============================================================================
+
+interface PurposeLabels {
+  compose: string;
+  memory: string;
+  fallback: string;
+}
+
+const REQUEST_LABELS: PurposeLabels = {
+  compose: 'A2UI Compose Request',
+  memory: 'Memory Labelling',
+  fallback: 'LLM Request',
+};
+
+const RESPONSE_LABELS: PurposeLabels = {
+  compose: 'A2UI Compose Response',
+  memory: 'Memory Labels',
+  fallback: 'LLM Response',
+};
+
+/**
+ * Whose call this is. Both A2UI composition and memory labelling fire AFTER the
+ * task finished, so an unlabelled row reads as the agent still working.
+ */
+function llmPurposeLabel(
+  metadata: Record<string, unknown> | null,
+  labels: PurposeLabels,
+): string {
+  if (metadata?.llm_purpose === 'a2ui_compose') {
+    const attempt = metadata.attempt as number | undefined;
+    return `${labels.compose}${attempt ? ` #${attempt}` : ''}`;
+  }
+  return isMemoryLabelling(metadata) ? labels.memory : labels.fallback;
+}
+
+/** Length of an output's text: the string itself, or its `content` field. */
+function outputContentLength(output: Trace['output']): number {
+  if (!output) return 0;
+  if (typeof output === 'string') return output.length;
+  if (typeof output === 'object' && 'content' in output) {
+    return String((output as Record<string, unknown>).content || '').length;
+  }
+  return 0;
+}
+
+/**
+ * The true size of an LLM response: metadata first (output_length from the
+ * backend, or content_chars recorded when the list response trimmed this row),
+ * then the output itself.
+ */
+function llmResponseLength(trace: Trace, metadata: Record<string, unknown> | null): number {
+  if (metadata?.content_chars) return metadata.content_chars as number;
+  if (metadata?.output_length) return metadata.output_length as number;
+  return outputContentLength(trace.output);
+}
+
+/**
+ * Flag reasoning in the row itself so it is discoverable without opening the
+ * detail pane — otherwise the only hint that a model exposed its thinking is a
+ * collapsed section one click away. The REDACTED sentinel gets its own wording:
+ * the model did think, the provider just withheld it, and saying plain
+ * "reasoning" would promise text the pane cannot show.
+ */
+function reasoningSuffix(metadata: Record<string, unknown> | null): string {
+  const rawReasoning = typeof metadata?.reasoning === 'string'
+    ? (metadata.reasoning as string).trim()
+    : '';
+  if (!rawReasoning) return '';
+  return isRedactedReasoning(rawReasoning) ? ' · reasoning hidden' : ' · reasoning';
+}
+
+/** The noun a memory row without an explicit operation gets from its event context. */
+function memoryContextNoun(eventContext: string | undefined | null): string {
+  if (!eventContext) return 'Operation';
+  if (eventContext.includes('query')) return 'Query';
+  if (eventContext.includes('sav')) return 'Save';
+  return 'Operation';
+}
+
+/** Build a memory_operation description from the available info. */
+function memoryOperationDescription(trace: Trace, memoryType: string, operation: string): string {
+  if (operation && memoryType) {
+    const opLabel = operation.includes('query') || operation.includes('retriev') ? 'Read' : 'Write';
+    return `Memory ${opLabel} (${memoryType})`;
+  }
+  const noun = memoryContextNoun(trace.event_context);
+  return memoryType ? `Memory ${noun} (${memoryType})` : `Memory ${noun}`;
+}
+
+// ============================================================================
 // ProcessedEvent Interface
 // ============================================================================
 
@@ -213,12 +304,7 @@ export const EVENT_PROCESSORS: Record<string, EventProcessor> = {
     // Whose call this is. Both of these fire AFTER the task finished, so an
     // unlabelled row reads as the agent still working: the memory layer tagging
     // the record it just saved, and A2UI composing the answer into a surface.
-    const attempt = metadata?.attempt as number | undefined;
-    const label = metadata?.llm_purpose === 'a2ui_compose'
-      ? `A2UI Compose Request${attempt ? ` #${attempt}` : ''}`
-      : isMemoryLabelling(metadata)
-        ? 'Memory Labelling'
-        : 'LLM Request';
+    const label = llmPurposeLabel(metadata, REQUEST_LABELS);
 
     let description = label;
     if (modelName) {
@@ -271,48 +357,14 @@ export const EVENT_PROCESSORS: Record<string, EventProcessor> = {
 
   // LLM Response
   llm_response: (trace: Trace): ProcessedEvent => {
-    let outputLen = 0;
     const metadata = parseTraceMetadata(trace);
+    const outputLen = llmResponseLength(trace, metadata);
 
-    // Check metadata for the true size (output_length from the backend, or
-    // content_chars recorded when the list response trimmed this row).
-    if (metadata?.content_chars) {
-      outputLen = metadata.content_chars as number;
-    } else if (metadata?.output_length) {
-      outputLen = metadata.output_length as number;
-    } else {
-      // Calculate from output
-      if (trace.output) {
-        if (typeof trace.output === 'string') {
-          outputLen = trace.output.length;
-        } else if (typeof trace.output === 'object' && 'content' in trace.output) {
-          outputLen = String((trace.output as Record<string, unknown>).content || '').length;
-        }
-      }
-    }
-
-    const attempt = metadata?.attempt as number | undefined;
     // Set only when a router (Jev Router) answered with a different model than
     // the request named, so the row says which model actually replied.
     const served = String(getField(trace, 'served_model') || '');
-    const label = (metadata?.llm_purpose === 'a2ui_compose'
-      ? `A2UI Compose Response${attempt ? ` #${attempt}` : ''}`
-      : isMemoryLabelling(metadata)
-        ? 'Memory Labels'
-        : 'LLM Response') + (served ? ` — ${served}` : '');
-    // Flag reasoning in the row itself so it is discoverable without opening
-    // the detail pane — otherwise the only hint that a model exposed its
-    // thinking is a collapsed section one click away. The REDACTED sentinel gets
-    // its own wording: the model did think, the provider just withheld it, and
-    // saying plain "reasoning" would promise text the pane cannot show.
-    const rawReasoning = typeof metadata?.reasoning === 'string'
-      ? (metadata.reasoning as string).trim()
-      : '';
-    const suffix = !rawReasoning
-      ? ''
-      : isRedactedReasoning(rawReasoning)
-        ? ' · reasoning hidden'
-        : ' · reasoning';
+    const label = llmPurposeLabel(metadata, RESPONSE_LABELS) + (served ? ` — ${served}` : '');
+    const suffix = reasoningSuffix(metadata);
     const description = outputLen > 0
       ? `${label} (${outputLen.toLocaleString()} chars)${suffix}`
       : `${label}${suffix}`;
@@ -412,25 +464,10 @@ export const EVENT_PROCESSORS: Record<string, EventProcessor> = {
     const memoryType = (metadata?.memory_type as string) || (extra?.memory_type as string) || '';
     const operation = (metadata?.operation as string) || (extra?.operation as string) || '';
 
-    // Build description from available info
-    if (operation && memoryType) {
-      const opLabel = operation.includes('query') || operation.includes('retriev') ? 'Read' : 'Write';
-      return { type: 'memory_operation', description: `Memory ${opLabel} (${memoryType})` };
-    } else if (trace.event_context) {
-      if (trace.event_context.includes('query')) {
-        const desc = memoryType ? `Memory Query (${memoryType})` : 'Memory Query';
-        return { type: 'memory_operation', description: desc };
-      } else if (trace.event_context.includes('sav')) {
-        const desc = memoryType ? `Memory Save (${memoryType})` : 'Memory Save';
-        return { type: 'memory_operation', description: desc };
-      } else {
-        const desc = memoryType ? `Memory Operation (${memoryType})` : 'Memory Operation';
-        return { type: 'memory_operation', description: desc };
-      }
-    } else {
-      const desc = memoryType ? `Memory Operation (${memoryType})` : 'Memory Operation';
-      return { type: 'memory_operation', description: desc };
-    }
+    return {
+      type: 'memory_operation',
+      description: memoryOperationDescription(trace, memoryType, operation),
+    };
   },
 
   // Memory Backend Error

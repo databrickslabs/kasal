@@ -49,7 +49,7 @@ const EnhancedScheduleDialog: React.FC<EnhancedScheduleDialogProps> = ({
   onCronExpressionChange,
   onScheduleJob,
 }) => {
-  const { t: _t } = useTranslation();
+  useTranslation();
   const [cronMode, setCronMode] = useState<CronMode>('visual');
   const [frequency, setFrequency] = useState('daily');
   const [selectedTime, setSelectedTime] = useState({ hour: '0', minute: '0' });

@@ -3,7 +3,8 @@
  *
  * Sessions/messages persist through /chat-history instead of IndexedDB;
  * these tests verify the wire mapping both ways, UTC timestamp handling,
- * and the one-time IndexedDB -> server migration.
+ * and the one-time IndexedDB -> server migration. The per-session preview
+ * and running-job marker endpoints are in sessionApi.preview.test.ts.
  */
 import { describe, it, expect, vi, beforeEach, Mock } from 'vitest';
 
@@ -29,6 +30,24 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
 });
+
+// Write-ordering helpers. Regression: the store persists fire-and-forget, and a
+// trace pill's promoting PUT fires milliseconds after its create POST (same poll
+// batch). Unordered, the PUT reached the backend before the create committed and
+// 404'd ("Chat message not found") — losing the pill's tool_result context on
+// reload. Writes to the same message id must run strictly in order.
+const deferred = () => {
+  let resolve!: (v: unknown) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+const traceMsg = {
+  id: 'm-pill', role: 'assistant' as const, content: '', timestamp: new Date(),
+  resultType: 'trace', resultData: { kind: 'tool_call' },
+};
 
 describe('sessionApi - adapter contract', () => {
   it('initDb kicks off the background migration and swallows its failures', async () => {
@@ -133,7 +152,7 @@ describe('sessionApi - sessions', () => {
   });
 });
 
-describe('sessionApi - messages', () => {
+describe('sessionApi - message loading', () => {
   it('maps wire messages to ChatMessage with extras unpacked', async () => {
     mockGet.mockResolvedValue({
       data: {
@@ -179,7 +198,9 @@ describe('sessionApi - messages', () => {
       params: { page: 0, per_page: 100, preview_chars: 20000, result_preview_chars: 200000 },
     });
   });
+});
 
+describe('sessionApi - message paging and healing', () => {
   it('pages through sessions longer than 100 messages (regression: a single page-0 fetch dropped the newest turns)', async () => {
     const wireMsg = (i: number) => ({
       id: `m${i}`, session_id: 's1', message_type: 'user',
@@ -231,7 +252,9 @@ describe('sessionApi - messages', () => {
     expect(healed.resultData).toEqual(surface);
     expect(other.resultType).toBeUndefined();
   });
+});
 
+describe('sessionApi - message roles and persistence', () => {
   it('maps user and system wire types to their roles', async () => {
     mockGet.mockResolvedValue({
       data: {
@@ -266,7 +289,9 @@ describe('sessionApi - messages', () => {
       generation_result: { __chatmode: { attachments: ['doc.pdf'] } },
     });
   });
+});
 
+describe('sessionApi - message extras round-trip', () => {
   it('round-trips executionId through the __chatmode extras (preview-derive anchor)', async () => {
     // Unpack: an executionId in the wire extras lands on the ChatMessage so the
     // preview pane can later derive the deliverable from that execution.result.
@@ -324,7 +349,9 @@ describe('sessionApi - messages', () => {
       generation_result: { __chatmode: { usedWorkspaceMemory: false } },
     });
   });
+});
 
+describe('sessionApi - message writes', () => {
   it('skips empty-content messages (backend requires content)', async () => {
     await api.addMessageToSession('s1', {
       id: 'm1', role: 'assistant', content: '', timestamp: new Date(),
@@ -361,7 +388,9 @@ describe('sessionApi - messages', () => {
     await api.updateMessageInSession('s1', 'm1', { isStreaming: false });
     expect(mockPut).not.toHaveBeenCalled();
   });
+});
 
+describe('sessionApi - streaming placeholders', () => {
   it('creates a streaming placeholder row even though it has no text', async () => {
     // The row must exist: dispatch rewrites it in place ("Running **X**"), and
     // a PUT against a row that was never created is lost. It is stored EMPTY —
@@ -388,7 +417,9 @@ describe('sessionApi - messages', () => {
 
     expect(mockPost).not.toHaveBeenCalled();
   });
+});
 
+describe('sessionApi - cleared and envelope updates', () => {
   it('persists a CLEARED content, not just a non-empty one', async () => {
     // The dispatcher posts a "Thinking..." placeholder and blanks it once the
     // answer arrives. A truthiness test skipped that write, so storage kept the
@@ -465,7 +496,9 @@ describe('sessionApi - migration', () => {
     expect(await api.migrateLocalSessionsToServer()).toBe(0);
     expect(mockGet).not.toHaveBeenCalled();
   });
+});
 
+describe('sessionApi - migration workspace scoping', () => {
   it('migrates only the current workspace sessions (plus untagged), defaulting empty titles', async () => {
     localStorage.setItem('selectedGroupId', 'g1');
     // A corrupt migrated-ids flag falls back to an empty set instead of throwing.
@@ -554,25 +587,7 @@ describe('sessionApi - card message persistence', () => {
   });
 });
 
-describe('sessionApi - per-message write ordering', () => {
-  // Regression: the store persists fire-and-forget, and a trace pill's
-  // promoting PUT fires milliseconds after its create POST (same poll batch).
-  // Unordered, the PUT reached the backend before the create committed and
-  // 404'd ("Chat message not found") — losing the pill's tool_result context
-  // on reload. Writes to the same message id must run strictly in order.
-  const deferred = () => {
-    let resolve!: (v: unknown) => void;
-    let reject!: (e: unknown) => void;
-    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-    return { promise, resolve, reject };
-  };
-  const flush = () => new Promise((r) => setTimeout(r, 0));
-
-  const traceMsg = {
-    id: 'm-pill', role: 'assistant' as const, content: '', timestamp: new Date(),
-    resultType: 'trace', resultData: { kind: 'tool_call' },
-  };
-
+describe('sessionApi - per-message write coalescing', () => {
   it('coalesces a streaming burst and flushes on a terminal transient update', async () => {
     vi.useFakeTimers();
     try {
@@ -623,7 +638,9 @@ describe('sessionApi - per-message write ordering', () => {
     expect(mockPut).toHaveBeenCalledTimes(2);
     expect(mockPut).toHaveBeenLastCalledWith('/chat-history/messages/retry', { content: 'final' });
   });
+});
 
+describe('sessionApi - per-message write ordering', () => {
   it('an update PUT waits for the pending create POST of the same message', async () => {
     const create = deferred();
     mockPost.mockReturnValue(create.promise);
@@ -662,7 +679,9 @@ describe('sessionApi - per-message write ordering', () => {
 
     expect(mockPut).toHaveBeenCalledWith('/chat-history/messages/m-pill', { content: 'x' });
   });
+});
 
+describe('sessionApi - per-message write independence', () => {
   it('writes to different message ids do not wait on each other', async () => {
     const create = deferred();
     mockPost.mockReturnValue(create.promise);
@@ -691,90 +710,6 @@ describe('sessionApi - per-message write ordering', () => {
 
     expect(mockPut).toHaveBeenCalledTimes(2);
     expect(mockPut).toHaveBeenNthCalledWith(2, '/chat-history/messages/m1', { content: 'v2' });
-  });
-});
-
-describe('sessionApi - preview (server-backed, replaces IndexedDB)', () => {
-  it('saves a preview via PUT', async () => {
-    mockPut.mockResolvedValue({ data: {} });
-    await api.saveSessionPreview('s1', { type: 'ui', data: '{"messages":[]}', title: 'Deck' });
-    expect(mockPut).toHaveBeenCalledWith('/chat-history/sessions/s1/preview', {
-      type: 'ui', data: '{"messages":[]}', title: 'Deck',
-    });
-  });
-
-  it('sends a null title when absent', async () => {
-    mockPut.mockResolvedValue({ data: {} });
-    await api.saveSessionPreview('s1', { type: 'ui', data: 'x' });
-    expect(mockPut).toHaveBeenCalledWith('/chat-history/sessions/s1/preview', {
-      type: 'ui', data: 'x', title: null,
-    });
-  });
-
-  it('reads a stored preview (maps wire -> StoredPreview)', async () => {
-    mockGet.mockResolvedValue({ data: { type: 'ui', data: '{"a":1}', title: 'T' } });
-    const p = await api.getSessionPreview('s1');
-    expect(mockGet).toHaveBeenCalledWith('/chat-history/sessions/s1/preview');
-    expect(p).toEqual({ sessionId: 's1', type: 'ui', data: '{"a":1}', title: 'T' });
-  });
-
-  it('restores a legacy preview with missing type/title and tolerates an absent row', async () => {
-    mockGet.mockResolvedValueOnce({ data: { type: null, data: 'saved content', title: null } });
-    expect(await api.getSessionPreview('s1')).toEqual({ sessionId: 's1', type: 'ui', data: 'saved content' });
-    mockGet.mockResolvedValueOnce({ data: null });
-    expect(await api.getSessionPreview('s1')).toBeUndefined();
-  });
-
-  it('returns undefined when there is no preview (null data)', async () => {
-    mockGet.mockResolvedValue({ data: { type: null, data: null, title: null } });
-    expect(await api.getSessionPreview('s1')).toBeUndefined();
-  });
-
-  it('reads are resilient — undefined on error', async () => {
-    mockGet.mockRejectedValue(new Error('boom'));
-    expect(await api.getSessionPreview('s1')).toBeUndefined();
-  });
-
-  it('writes are best-effort — never throw', async () => {
-    mockPut.mockRejectedValue(new Error('down'));
-    await expect(api.saveSessionPreview('s1', { type: 'ui', data: 'x' })).resolves.toBeUndefined();
-    mockDelete.mockRejectedValue(new Error('down'));
-    await expect(api.deleteSessionPreview('s1')).resolves.toBeUndefined();
-  });
-
-  it('deletes the preview via DELETE', async () => {
-    mockDelete.mockResolvedValue({ data: {} });
-    await api.deleteSessionPreview('s1');
-    expect(mockDelete).toHaveBeenCalledWith('/chat-history/sessions/s1/preview');
-  });
-});
-
-describe('sessionApi - running-job marker (server-backed, replaces IndexedDB)', () => {
-  it('sets the marker via PUT', async () => {
-    mockPut.mockResolvedValue({ data: {} });
-    await api.setSessionRunningJob('s1', 'job-1');
-    expect(mockPut).toHaveBeenCalledWith('/chat-history/sessions/s1/running-job', { job_id: 'job-1' });
-  });
-
-  it('reads the marker', async () => {
-    mockGet.mockResolvedValue({ data: { job_id: 'job-9' } });
-    expect(await api.getSessionRunningJob('s1')).toBe('job-9');
-    expect(mockGet).toHaveBeenCalledWith('/chat-history/sessions/s1/running-job');
-  });
-
-  it('returns null when no job, and on error', async () => {
-    mockGet.mockResolvedValue({ data: { job_id: null } });
-    expect(await api.getSessionRunningJob('s1')).toBeNull();
-    mockGet.mockRejectedValue(new Error('boom'));
-    expect(await api.getSessionRunningJob('s2')).toBeNull();
-  });
-
-  it('clears via DELETE; writes never throw', async () => {
-    mockDelete.mockResolvedValue({ data: {} });
-    await api.clearSessionRunningJob('s1');
-    expect(mockDelete).toHaveBeenCalledWith('/chat-history/sessions/s1/running-job');
-    mockPut.mockRejectedValue(new Error('down'));
-    await expect(api.setSessionRunningJob('s1', 'j')).resolves.toBeUndefined();
   });
 });
 

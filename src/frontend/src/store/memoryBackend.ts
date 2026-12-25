@@ -5,7 +5,6 @@
 import { create } from 'zustand';
 import {
   MemoryBackendConfig,
-  MemoryBackendType,
   MemoryTuningConfig,
   DatabricksMemoryConfig,
   LakebaseMemoryConfig,

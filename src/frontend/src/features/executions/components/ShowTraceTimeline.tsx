@@ -94,7 +94,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
         if (!workspaceUrl && envHost) {
           workspaceUrl = envHost.startsWith('http') ? envHost : `https://${envHost}`;
         }
-      } catch (e) {
+      } catch {
         console.warn('Unable to get Databricks environment info');
       }
 
@@ -105,7 +105,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
           try {
             const resp = await apiClient.get('/databricks/workspace-url');
             workspaceUrl = resp.data?.workspace_url || '';
-          } catch (e) {
+          } catch {
             console.warn('Unable to determine Databricks workspace URL');
           }
         }
@@ -120,7 +120,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
       try {
         const expResp = await apiClient.get('/mlflow/experiment-info');
         experimentId = expResp?.data?.experiment_id || undefined;
-      } catch (e) {
+      } catch {
         console.warn('Unable to resolve MLflow experiment id');
       }
 
@@ -144,7 +144,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
       const resp = await apiClient.get('/mlflow/trace-link', { params: { job_id: run.job_id } });
       const url = resp?.data?.url as string | undefined;
       if (url) return url;
-    } catch (e) {
+    } catch {
       // ignore and fallback
     }
 
@@ -158,7 +158,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
         if (!workspaceUrl && envHost) {
           workspaceUrl = envHost.startsWith('http') ? envHost : `https://${envHost}`;
         }
-      } catch (e) {
+      } catch {
         console.warn('Unable to get Databricks environment info');
       }
 
@@ -169,7 +169,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
           try {
             const resp = await apiClient.get('/databricks/workspace-url');
             workspaceUrl = resp.data?.workspace_url || '';
-          } catch (e) {
+          } catch {
             console.warn('Unable to determine Databricks workspace URL');
           }
         }
@@ -184,7 +184,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
       try {
         const expResp = await apiClient.get('/mlflow/experiment-info');
         experimentId = expResp?.data?.experiment_id || undefined;
-      } catch (e) {
+      } catch {
         console.warn('Unable to resolve MLflow experiment id');
       }
 
@@ -217,7 +217,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
       try {
         const resp = await apiClient.get('/mlflow/evaluation-status');
         setEvaluationEnabled(!!resp?.data?.enabled);
-      } catch (e) {
+      } catch {
         setEvaluationEnabled(false);
       }
     })();
@@ -247,7 +247,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
         if (!workspaceUrl && envHost) {
           workspaceUrl = envHost.startsWith('http') ? envHost : `https://${envHost}`;
         }
-      } catch (e) { console.warn('Unable to get Databricks environment info for evaluation'); }
+      } catch { console.warn('Unable to get Databricks environment info for evaluation'); }
       if (!workspaceUrl || workspaceUrl === 'compute' || !workspaceUrl.includes('.')) {
         if (typeof window !== 'undefined' && window.location.hostname.includes('databricks')) {
           workspaceUrl = `https://${window.location.hostname}`;
@@ -255,7 +255,7 @@ const ShowTraceTimeline: React.FC<ShowTraceProps> = ({
           try {
             const resp = await apiClient.get('/databricks/workspace-url');
             workspaceUrl = resp.data?.workspace_url || '';
-          } catch (e) { console.warn('Unable to determine Databricks workspace URL'); }
+          } catch { console.warn('Unable to determine Databricks workspace URL'); }
         }
       }
       if (!workspaceUrl) return;

@@ -9,7 +9,7 @@ import json
 import logging
 import traceback
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -323,6 +323,10 @@ class CrewGeneratorRepository:
         """
         Create tasks in the database.
 
+        A task goes to the agent the plan named (matched exactly, then ignoring
+        case, then by the best partial match); a task with no matching agent is
+        dealt round-robin across the crew's agents.
+
         Args:
             tasks_data: List of task data dictionaries
             agent_name_to_id: Dictionary mapping agent names to IDs
@@ -331,154 +335,68 @@ class CrewGeneratorRepository:
         Returns:
             List of created Task models
         """
-        logger.info(f"Creating {len(tasks_data)} tasks in the database")
-        logger.info(f"Agent name to ID mapping: {json.dumps(agent_name_to_id)}")
-
-        created_tasks = []
-
-        # Variable to distribute tasks in round-robin fashion if no agent specified
-        round_robin_idx = 0
+        logger.info("Creating %d tasks in the database", len(tasks_data))
+        logger.info("Agent name to ID mapping: %s", json.dumps(agent_name_to_id))
         agent_ids = list(agent_name_to_id.values())
-
+        created_tasks = []
+        round_robin_idx = 0
         for i, task_data in enumerate(tasks_data):
             task_name = self._safe_get_attr(task_data, "name", f"Unknown Task {i}")
-            logger.info(f"Processing task {i+1}: '{task_name}'")
-
-            # Check for agent name in either field
-            agent_name = self._safe_get_attr(task_data, "agent")
-
-            if not agent_name:
-                agent_name = self._safe_get_attr(task_data, "assigned_agent")
-
-            # Log the agent assignment from LLM
-            if agent_name:
-                logger.info(f"LLM assigned task '{task_name}' to agent '{agent_name}'")
-            else:
-                logger.warning(f"TASK {i+1}: '{task_name}' HAS NO AGENT ASSIGNMENT")
-
-            # Look up the agent's database ID using the name
-            agent_id = None
-            best_match = False
-
-            # Try exact match first
-            if agent_name and agent_name in agent_name_to_id:
-                agent_id = agent_name_to_id[agent_name]
-                logger.info(
-                    f"Found exact agent ID match for '{agent_name}': {agent_id}"
-                )
-            # Try case-insensitive match if exact match fails
-            elif agent_name:
-                # Try to find a case-insensitive match
-                for known_agent_name in agent_name_to_id:
-                    if agent_name.lower() == known_agent_name.lower():
-                        agent_id = agent_name_to_id[known_agent_name]
-                        logger.info(
-                            f"Found case-insensitive match for '{agent_name}' -> '{known_agent_name}': {agent_id}"
-                        )
-                        break
-
-                # If still no match, try partial match using a scoring system
-                if not agent_id:
-                    best_match = True
-                    best_match_score = 0
-                    best_match_name = None
-
-                    for known_agent_name in agent_name_to_id:
-                        # Calculate similarity score
-                        score = 0
-
-                        # Check if one is substring of the other (higher weight for this)
-                        if agent_name.lower() in known_agent_name.lower():
-                            score += 5
-                        if known_agent_name.lower() in agent_name.lower():
-                            score += 4
-
-                        # Check for common words
-                        agent_words = agent_name.lower().split()
-                        known_words = known_agent_name.lower().split()
-                        common_words = set(agent_words).intersection(set(known_words))
-                        score += len(common_words) * 3
-
-                        # Update best match if we found a better score
-                        if score > best_match_score:
-                            best_match_score = score
-                            best_match_name = known_agent_name
-
-                    # Only consider it a match if the score is above threshold
-                    if best_match_score > 2 and best_match_name:
-                        agent_id = agent_name_to_id[best_match_name]
-                        logger.info(
-                            f"Found best match for '{agent_name}' -> '{best_match_name}' with score {best_match_score}: {agent_id}"
-                        )
-                    else:
-                        best_match = False
-                        logger.warning(
-                            f"No good match found for '{agent_name}'. Using round-robin assignment."
-                        )
-
-                # If still no match, log the issue
-                if not agent_id:
-                    logger.warning(
-                        f"Could not find agent ID for '{agent_name}'. Agent name not in database."
-                    )
-                    logger.info(f"Available agents: {list(agent_name_to_id.keys())}")
-
-            # If no agent assigned or found, use round-robin assignment
-            if not agent_id and agent_ids:
-                if round_robin_idx >= len(agent_ids):
-                    round_robin_idx = 0
-                agent_id = agent_ids[round_robin_idx]
-                round_robin_idx += 1
-                logger.info(
-                    f"Assigned task '{task_name}' to agent ID {agent_id} using round-robin"
-                )
-            elif not agent_id:
-                logger.warning(
-                    f"No agent assigned to task '{task_name}' and no agents available"
-                )
-
-            # Create the task with the correct agent_id and group context
-            task = Task(
-                id=str(uuid.uuid4()),
-                name=task_name,
-                description=self._safe_get_attr(task_data, "description"),
-                expected_output=self._safe_get_attr(task_data, "expected_output"),
-                tools=self._safe_get_attr(task_data, "tools", []),
-                agent_id=agent_id,  # Set the agent_id based on the lookup or round-robin
-                async_execution=self._safe_get_attr(
-                    task_data, "async_execution", False
-                ),
-                output=self._safe_get_attr(task_data, "output"),
-                human_input=self._safe_get_attr(task_data, "human_input", False),
-                markdown=self._safe_get_attr(task_data, "markdown", False),
-                # LLM guardrail configuration (AI-powered output validation)
-                llm_guardrail=self._safe_get_attr(task_data, "llm_guardrail"),
-                # Add group context fields
-                group_id=group_context.primary_group_id if group_context else None,
-                created_by_email=group_context.group_email if group_context else None,
+            agent_name = self._safe_get_attr(task_data, "agent") or self._safe_get_attr(
+                task_data, "assigned_agent"
             )
-
-            # Store the task in the database
+            if not agent_name:
+                logger.warning(
+                    "Task %d: '%s' has no agent assignment", i + 1, task_name
+                )
+            agent_id, how = _match_agent(agent_name, agent_name_to_id)
+            if not agent_id and agent_ids:
+                agent_id = agent_ids[round_robin_idx % len(agent_ids)]
+                round_robin_idx += 1
+                how = "round-robin"
+            task = self._task_row(task_data, task_name, agent_id, group_context)
             await self.create(task)
-
-            # Log the task creation result
             if agent_id:
-                if best_match:
-                    logger.info(
-                        f"Task created: '{task.name}' (ID: {task.id}) assigned to agent ID: {agent_id} using best match"
-                    )
-                else:
-                    logger.info(
-                        f"Task created: '{task.name}' (ID: {task.id}) assigned to agent ID: {agent_id}"
-                    )
+                logger.info(
+                    "Task created: '%s' (ID: %s) assigned to agent ID %s (%s)",
+                    task.name,
+                    task.id,
+                    agent_id,
+                    how,
+                )
             else:
                 logger.warning(
-                    f"Task created: '{task.name}' (ID: {task.id}) with NO agent assignment"
+                    "Task created: '%s' (ID: %s) with NO agent: the crew has none",
+                    task.name,
+                    task.id,
                 )
-
             created_tasks.append(task)
-
         return created_tasks
+
+    def _task_row(
+        self,
+        task_data: object,
+        task_name: str,
+        agent_id: Optional[str],
+        group_context: Optional["GroupContext"],
+    ) -> Task:
+        """The ``Task`` row for one planned task."""
+        return Task(
+            id=str(uuid.uuid4()),
+            name=task_name,
+            description=self._safe_get_attr(task_data, "description"),
+            expected_output=self._safe_get_attr(task_data, "expected_output"),
+            tools=self._safe_get_attr(task_data, "tools", []),
+            agent_id=agent_id,
+            async_execution=self._safe_get_attr(task_data, "async_execution", False),
+            output=self._safe_get_attr(task_data, "output"),
+            human_input=self._safe_get_attr(task_data, "human_input", False),
+            markdown=self._safe_get_attr(task_data, "markdown", False),
+            # LLM guardrail configuration (AI-powered output validation)
+            llm_guardrail=self._safe_get_attr(task_data, "llm_guardrail"),
+            group_id=group_context.primary_group_id if group_context else None,
+            created_by_email=group_context.group_email if group_context else None,
+        )
 
     async def _create_task_dependencies(
         self, created_tasks: List[Task], tasks_data: List[Any]
@@ -491,123 +409,43 @@ class CrewGeneratorRepository:
             tasks_data: List of the original task data dictionaries from the service,
                         potentially containing a '_context_refs' list.
         """
-        logger.info("Creating task dependencies in the database")
-
-        # Create maps for easy lookup
         task_name_to_db_task = {task.name: task for task in created_tasks}
-        {task.id: task for task in created_tasks}
-
-        logger.info(f"Task name map created with {len(task_name_to_db_task)} entries.")
-
-        # Use the existing session instead of creating a new one
-        TaskRepository(self.session)
         tasks_to_update = []
-
         for task_data in tasks_data:
             task_name = self._safe_get_attr(task_data, "name", "")
-
-            # Find the corresponding database task object
             db_task = task_name_to_db_task.get(task_name)
             if not db_task:
                 logger.warning(
-                    f"Could not find database task for name '{task_name}' when processing dependencies."
+                    "No database task named '%s' to set dependencies on", task_name
                 )
                 continue
-
-            logger.info(
-                f"Processing dependencies for task '{task_name}' (ID: {db_task.id})"
-            )
-
-            # Get the raw context references stored by the service
             context_refs = self._safe_get_attr(task_data, "_context_refs", [])
-
             if context_refs and isinstance(context_refs, list):
-                logger.info(
-                    f"Task '{task_name}' has {len(context_refs)} raw context refs: {json.dumps(context_refs)}"
+                dependency_ids = _resolve_context_refs(
+                    task_name, db_task.id, context_refs, task_name_to_db_task
                 )
-
-                resolved_dependency_ids = []
-
-                for ref in context_refs:
-                    # References could be names or potentially other identifiers
-                    # Assuming they are names for now based on typical LLM output
-                    ref_name = str(ref)  # Ensure it's a string
-                    logger.info(
-                        f"Looking up dependency ref '{ref_name}' for task '{task_name}'"
-                    )
-
-                    # Resolve the reference name to a database task ID
-                    dependency_task = task_name_to_db_task.get(ref_name)
-                    if dependency_task:
-                        dependency_id = dependency_task.id
-                        # Ensure we don't add self-dependency (shouldn't happen ideally)
-                        if dependency_id != db_task.id:
-                            resolved_dependency_ids.append(dependency_id)
-                            logger.info(
-                                f"Resolved dependency: Task '{task_name}' depends on '{ref_name}' (ID: {dependency_id})"
-                            )
-                        else:
-                            logger.warning(
-                                f"Skipping self-dependency for task '{task_name}' from ref '{ref_name}'"
-                            )
-                    else:
-                        logger.warning(
-                            f"Could not resolve context ref '{ref_name}' for task '{task_name}' - task name not found in created tasks."
-                        )
-
-                # Update task object if dependencies were resolved
-                if resolved_dependency_ids:
-                    # Ensure no duplicates
-                    unique_dependency_ids = list(set(resolved_dependency_ids))
-                    if len(unique_dependency_ids) != len(resolved_dependency_ids):
-                        logger.info(
-                            f"Removed duplicate dependency IDs for task '{task_name}'"
-                        )
-
-                    logger.info(
-                        f"Updating task '{task_name}' (ID: {db_task.id}) context in DB with {len(unique_dependency_ids)} resolved dependency IDs: {unique_dependency_ids}"
-                    )
-                    # Prepare update data
-                    db_task.context = (
-                        unique_dependency_ids  # Update the ORM object directly
-                    )
-                    tasks_to_update.append(
-                        db_task
-                    )  # Add to list for bulk update/commit
-
+                if dependency_ids:
+                    db_task.context = dependency_ids
+                    tasks_to_update.append(db_task)
                 else:
                     logger.warning(
-                        f"Task '{task_name}' had context refs but none could be resolved to valid task IDs."
+                        "Task '%s' had context refs but none named another task",
+                        task_name,
                     )
-            else:
-                logger.info(f"Task '{task_name}' has no context refs.")
-                # Ensure context is an empty list if no refs were provided or resolved
-                if db_task.context is None or db_task.context != []:
-                    db_task.context = []
-                    tasks_to_update.append(db_task)
-                    logger.info(
-                        f"Ensured context is empty for task '{task_name}' (ID: {db_task.id})"
-                    )
-
-        # Add all updates to session and flush
-        if tasks_to_update:
-            try:
-                logger.info(
-                    f"Flushing context updates for {len(tasks_to_update)} tasks."
-                )
-                self.session.add_all(tasks_to_update)
-                await self.session.flush()  # Just flush, let session manager commit
-                logger.info("Successfully flushed task dependency updates.")
-            except Exception as e:
-                # Don't rollback here - let the session manager handle it
-                logger.error(f"Error flushing task dependency updates: {e}")
-                logger.error(traceback.format_exc())
-                # Re-raise to let the caller handle it
-                raise
-        else:
-            logger.info("No task context updates needed.")
-
-        logger.info("Finished processing task dependencies")
+            elif db_task.context is None or db_task.context != []:
+                # No refs: the context is an empty list, never NULL.
+                db_task.context = []
+                tasks_to_update.append(db_task)
+        if not tasks_to_update:
+            return
+        logger.info("Flushing context updates for %d tasks", len(tasks_to_update))
+        try:
+            self.session.add_all(tasks_to_update)
+            await self.session.flush()  # the session's owner commits
+        except Exception:
+            # No rollback here: the session's owner decides.
+            logger.exception("Error flushing task dependency updates")
+            raise
 
     async def create_single_agent(
         self, agent_data: Dict[str, Any], group_context: Optional["GroupContext"] = None
@@ -777,3 +615,61 @@ class CrewGeneratorRepository:
         except Exception as e:
             logger.error(f"Error updating task dependencies: {e}")
             raise KasalError(f"Failed to update task dependencies: {e}")
+
+
+def _partial_match_score(name: str, known: str) -> int:
+    """How alike two lower-cased agent names are: containment, then shared words."""
+    score = 0
+    if name in known:
+        score += 5
+    if known in name:
+        score += 4
+    return score + 3 * len(set(name.split()) & set(known.split()))
+
+
+def _match_agent(
+    agent_name: object, agent_name_to_id: Dict[str, str]
+) -> Tuple[Optional[str], str]:
+    """The id of the agent a task names, and how it was matched; ``(None, "")``
+    when the name is empty, not text, or matches no agent well enough (a score
+    above 2)."""
+    if not isinstance(agent_name, str) or not agent_name:
+        return None, ""
+    if agent_name in agent_name_to_id:
+        return agent_name_to_id[agent_name], "exact"
+    lowered = agent_name.lower()
+    for known, agent_id in agent_name_to_id.items():
+        if known.lower() == lowered:
+            return agent_id, "case-insensitive"
+    best_name, best_score = None, 0
+    for known in agent_name_to_id:
+        score = _partial_match_score(lowered, known.lower())
+        if score > best_score:
+            best_name, best_score = known, score
+    if best_name and best_score > 2:
+        return agent_name_to_id[best_name], f"best match '{best_name}' ({best_score})"
+    logger.warning(
+        "No agent matches '%s' (available: %s); dealing the task round-robin",
+        agent_name,
+        list(agent_name_to_id),
+    )
+    return None, ""
+
+
+def _resolve_context_refs(
+    task_name: str, task_id: str, refs: Sequence[object], by_name: Dict[str, Task]
+) -> List[str]:
+    """The ids of the tasks ``refs`` name, in order and each once; a ref naming
+    no task, or the task itself, is skipped."""
+    resolved: List[str] = []
+    for ref in refs:
+        dependency = by_name.get(str(ref))
+        if dependency is None:
+            logger.warning(
+                "Context ref '%s' of task '%s' names no created task", ref, task_name
+            )
+        elif dependency.id == task_id:
+            logger.warning("Skipping self-dependency of task '%s'", task_name)
+        else:
+            resolved.append(dependency.id)
+    return list(dict.fromkeys(resolved))

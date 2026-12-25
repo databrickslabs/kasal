@@ -128,7 +128,7 @@ const ScheduleDialog: React.FC<ScheduleDialogProps & { embedded?: boolean }> = (
 
   const [selectedSchedule, setSelectedSchedule] = useState<Schedule | null>(null);
   const [isConfigViewerOpen, setIsConfigViewerOpen] = useState(false);
-  const [_inputs, setInputs] = useState<Record<string, unknown>>({});
+  const [, setInputs] = useState<Record<string, unknown>>({});
   const [error, setError] = useState<string | null>(null);
   const editingSchedule = schedules.find(s => s.id === editingScheduleId);
   // A schedule keeps its zone. One saved before schedules had a zone stays on

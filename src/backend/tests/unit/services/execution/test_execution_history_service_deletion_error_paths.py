@@ -4,8 +4,7 @@ Targets uncovered lines: _mask_inputs_sensitive_data, get_execution_by_id,
 check_execution_exists, get_execution_outputs, get_debug_outputs,
 delete_all_executions, delete_execution, delete_execution_by_job_id,
 get_execution_by_job_id, get_checkpoints_for_flow, expire_checkpoint,
-set_checkpoint_active, mark_checkpoint_resumed, update_result,
-get_execution_groups_with_counts.
+set_checkpoint_active, mark_checkpoint_resumed, update_result.
 """
 
 import uuid
@@ -714,34 +713,6 @@ async def test_update_result_generic_error():
     )
     with pytest.raises(RuntimeError):
         await svc.update_result("job-1", {})
-
-
-# ---------------------------------------------------------------------------
-# get_execution_groups_with_counts
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_get_execution_groups_with_counts_success():
-    session = AsyncMock()
-    svc = make_service(session=session)
-
-    svc.history_repo.count_by_group = AsyncMock(
-        return_value=[("group-1", 5), ("group-2", 3)]
-    )
-
-    result = await svc.get_execution_groups_with_counts()
-    assert len(result) == 2
-    assert result[0] == ("group-1", 5)
-
-
-@pytest.mark.asyncio
-async def test_get_execution_groups_with_counts_error():
-    session = AsyncMock()
-    svc = make_service(session=session)
-    svc.history_repo.count_by_group = AsyncMock(side_effect=RuntimeError("db error"))
-    with pytest.raises(RuntimeError):
-        await svc.get_execution_groups_with_counts()
 
 
 # ---------------------------------------------------------------------------

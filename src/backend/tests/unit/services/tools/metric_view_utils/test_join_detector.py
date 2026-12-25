@@ -520,6 +520,27 @@ class TestP4RichJoinSql:
             joins[0]["join_on"] == "LPAD(source.comp_code, 4, '0') = dim_geo.comp_code"
         )
 
+    @pytest.mark.parametrize(
+        "char,written", [("'", "'\\''"), ("\\", "'\\\\'"), ("", "'0'"), ("\x00", "'0'")]
+    )
+    def test_the_pad_character_is_written_as_a_literal(self, char, written):
+        """A quote or backslash in ``pad_key.char`` used to end the literal."""
+        jkm = {
+            "Dim_Geo": {
+                "alias": "dim_geo",
+                "join_key": "comp_code",
+                "source_table": "cat.sch.dim_geo",
+                "pad_key": {"len": 4, "char": char},
+            }
+        }
+        det, tables = self._detector(jkm)
+        joins = det.detect(
+            "fact", [{"dax_expression": "SUM(Dim_Geo[x])"}], tables["fact"]
+        )
+        assert joins[0]["join_on"] == (
+            f"LPAD(source.comp_code, 4, {written}) = dim_geo.comp_code"
+        )
+
     def test_no_pad_when_not_configured(self):
         jkm = {
             "Dim_Geo": {
