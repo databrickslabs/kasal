@@ -68,7 +68,6 @@ export function useTeamspaceLoaders(s: TeamspaceState, isSystemAdmin: boolean) {
     try {
       const groupService = GroupService.getInstance();
       const usersData = await groupService.getGroupUsers(groupId);
-      console.log('Loaded users for group', groupId, ':', usersData);
       setGroupUsers(usersData);
     } catch (error) {
       console.error('Error loading workspace members:', error);

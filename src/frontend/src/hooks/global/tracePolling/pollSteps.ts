@@ -87,7 +87,6 @@ export function applyCrewNodeStates(
 
   if (changed) {
     useFlowExecutionStore.setState({ crewNodeStates: newCrewNodeStates });
-    console.log('[TracePolling] Updated crew node states:', Object.keys(crewStates));
   }
 }
 
@@ -102,7 +101,6 @@ function applyTaskStates(taskStates: Record<string, ServerTaskState>): void {
       failed_at: serverState.failed_at,
     });
   }
-  console.log('[TracePolling] Updated task states:', Object.keys(taskStates).length, 'tasks');
 }
 
 /** Read GET /traces/job/{id}/task-states and apply it. Non-fatal. */

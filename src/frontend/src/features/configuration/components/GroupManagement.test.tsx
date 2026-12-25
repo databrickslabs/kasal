@@ -262,7 +262,7 @@ describe('GroupManagement', () => {
     const refreshSelector = mockedStore.mock.calls.find(
       (call) => {
         if (typeof call[0] === 'function') {
-          return call[0]({ refresh: mocks.mockRefreshGroupStore } as any) === mocks.mockRefreshGroupStore;
+          return (call[0] as (state: unknown) => unknown)({ refresh: mocks.mockRefreshGroupStore }) === mocks.mockRefreshGroupStore;
         }
         return false;
       }

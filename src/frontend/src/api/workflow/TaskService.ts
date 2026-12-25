@@ -70,11 +70,6 @@ export class TaskService {
   static async getTask(id: string): Promise<Task | null> {
     try {
       const response = await apiClient.get<Task>(`/tasks/${id}`);
-      console.log('Fetched task:', response.data);
-      console.log('Task tool_configs:', response.data?.tool_configs);
-      if (response.data?.tool_configs?.GenieTool) {
-        console.log('GenieTool config in fetched task:', response.data.tool_configs.GenieTool);
-      }
       return response.data;
     } catch (error) {
       console.error('Error fetching task:', error);
@@ -139,7 +134,6 @@ export class TaskService {
       
       // If agent_id isn't in the response but was in our request, add it back
       if ((!responseData.agent_id || responseData.agent_id === '') && finalTaskData.agent_id) {
-        console.log('TaskService - Adding missing agent_id to response:', finalTaskData.agent_id);
         responseData.agent_id = finalTaskData.agent_id;
       }
 
@@ -185,7 +179,6 @@ export class TaskService {
   static async deleteTask(id: string): Promise<void> {
     try {
       await apiClient.delete(`/tasks/${id}`);
-      console.log('Deleted task:', id);
     } catch (error) {
       console.error('Error deleting task:', error);
     }
@@ -194,7 +187,6 @@ export class TaskService {
   static async deleteAllTasks(): Promise<void> {
     try {
       await apiClient.delete('/tasks');
-      console.log('Deleted all tasks');
     } catch (error) {
       console.error('Error deleting all tasks:', error);
     }

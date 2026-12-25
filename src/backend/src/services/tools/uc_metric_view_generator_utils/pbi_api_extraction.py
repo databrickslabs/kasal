@@ -26,7 +26,7 @@ from types import ModuleType
 from src.services.powerbi.http_retry import send_with_throttle_retry
 
 from .pbi_extraction_fallbacks import extract_measures_fallback, extract_mquery_fallback
-from .shared_types import RunAsync
+from .shared_types import RawInputs, RunAsync
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,24 @@ def api_relationships(extracted: dict[str, object], supplied: object) -> object:
         )
     found = extracted.get("relationships")
     return json.dumps(found) if found else supplied
+
+
+def merge_extracted(raw: RawInputs, extracted: dict[str, object]) -> None:
+    """Fill the inputs the caller left empty from an API extraction (``raw`` is changed).
+
+    Measures and MQuery only replace the empty default, scan data only an absent value.
+
+    Raises:
+        PbiExtractionError: see :func:`api_relationships`.
+    """
+    if extracted.get("measures") and raw.measures == "[]":
+        raw.measures = json.dumps(extracted["measures"])
+    if extracted.get("mquery") and raw.mquery == "[]":
+        raw.mquery = json.dumps(extracted["mquery"])
+    # Raises when the API call failed and the caller gave no relationships.
+    raw.relationships = api_relationships(extracted, raw.relationships)
+    if extracted.get("scan_data") and not raw.scan:
+        raw.scan = json.dumps(extracted["scan_data"])
 
 
 ALLOWED_PBI_DOMAINS = frozenset(

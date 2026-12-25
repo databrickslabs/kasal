@@ -13,7 +13,8 @@ vi.mock('../../../../api/execution/ScheduleService', () => ({
   },
 }));
 
-import ScheduleRunDialog, { composeCron, describeChoice } from './ScheduleRunDialog';
+import { composeCron, describeChoice } from './scheduleRunDialogUtils';
+import ScheduleRunDialog from './ScheduleRunDialog';
 
 describe('composeCron / describeChoice', () => {
   it('composes the five choices', () => {

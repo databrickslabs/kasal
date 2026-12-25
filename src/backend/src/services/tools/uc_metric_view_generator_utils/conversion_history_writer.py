@@ -9,10 +9,34 @@ generation itself.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from .shared_types import execution_id_for
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DaxHistoryRecord:
+    """What one generator run stores (``save_dax_to_conversion_history``).
+
+    The ids, catalog and schema are stored as the run was given them.
+    """
+
+    raw_dax: list[dict[str, object]]
+    yaml_output: object
+    sql_output: object
+    workspace_id: object
+    dataset_id: object
+    catalog: object
+    schema: object
+    untranslatable_items: list[dict[str, object]] | None = None
+    pbi_ucmv_mapping: dict | None = None
+    live_connections: dict | None = None
+    source_layer_ddl: dict | None = None
+    pbi_only_ingestion_tasks: list | None = None
+    pbi_validation: dict | None = None
+    reconciliation_skipped: str | None = None
 
 
 def untranslatable_record(items: object) -> dict[str, object]:
@@ -47,22 +71,7 @@ def current_capability_fingerprint() -> str:
 
 
 async def save_dax_to_conversion_history(
-    tool: object,
-    *,
-    raw_dax: list[dict[str, object]],
-    yaml_output: object,
-    sql_output: object,
-    workspace_id: str | None,
-    dataset_id: str | None,
-    catalog: str | None,
-    schema: str | None,
-    untranslatable_items: list[dict[str, object]] | None = None,
-    pbi_ucmv_mapping: dict | None = None,
-    live_connections: dict | None = None,
-    source_layer_ddl: dict | None = None,
-    pbi_only_ingestion_tasks: list | None = None,
-    pbi_validation: dict | None = None,
-    reconciliation_skipped: str | None = None,
+    tool: object, dax_record: DaxHistoryRecord
 ) -> None:
     """Persist the full raw DAX extract to conversion_history (fail-open).
 
@@ -75,6 +84,20 @@ async def save_dax_to_conversion_history(
     persisted in ``output_data`` alongside ``yaml``/``sql`` so the "Download
     Mapping" artifact is retrievable by ``execution_id`` after the run.
     """
+    raw_dax, yaml_output = dax_record.raw_dax, dax_record.yaml_output
+    sql_output, catalog, schema = (
+        dax_record.sql_output,
+        dax_record.catalog,
+        dax_record.schema,
+    )
+    workspace_id, dataset_id = dax_record.workspace_id, dax_record.dataset_id
+    untranslatable_items = dax_record.untranslatable_items
+    pbi_ucmv_mapping = dax_record.pbi_ucmv_mapping
+    live_connections = dax_record.live_connections
+    source_layer_ddl = dax_record.source_layer_ddl
+    pbi_only_ingestion_tasks = dax_record.pbi_only_ingestion_tasks
+    pbi_validation = dax_record.pbi_validation
+    reconciliation_skipped = dax_record.reconciliation_skipped
     try:
         from src.schemas.conversion import ConversionHistoryCreate
         from src.services.tools.tool_session_provider import ToolSessionProvider

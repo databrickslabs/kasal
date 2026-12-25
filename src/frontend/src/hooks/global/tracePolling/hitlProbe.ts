@@ -89,7 +89,6 @@ export async function probePendingApproval(
     await attachOutputPreview(detail, gateConfig, pending, signal);
 
     if (signal.aborted) return;
-    console.log(`[TracePolling] Pending HITL approval ${key} for job ${jobId} — dispatching hitlRequest`);
     seen.add(key);
     window.dispatchEvent(new CustomEvent('hitlRequest', { detail }));
   } catch {

@@ -19,7 +19,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import yaml
 
-from src.services.tools.metric_view_utils.slicer_parameters import plan_view
+from src.services.tools.metric_view_utils.slicer_parameters import (
+    SlicerScope,
+    plan_view,
+)
 from src.services.tools.metric_view_utils.slicer_selection_rows import (
     facts_read,
     rehome_candidates,
@@ -209,11 +212,13 @@ def test_the_plan_declines_a_measure_that_reads_another_fact():
         "Fact_Orders",
         [r for r in rows if r["proposed_allocation"] == "Fact_Orders"],
         rows,
-        connected={"Fact_Orders", "Fact_Returns", "Dim_Calendar"},
-        taken_names=set(),
-        llm_enabled=False,
-        trivial_only=False,
-        fact_keys=_FACTS,
+        SlicerScope(
+            connected={"Fact_Orders", "Fact_Returns", "Dim_Calendar"},
+            taken_names=set(),
+            llm_enabled=False,
+            trivial_only=False,
+            fact_keys=_FACTS,
+        ),
     )
     for name in ("Picker On Orders", "Picker Inline", "Picker Nested"):
         assert name not in plan.candidates

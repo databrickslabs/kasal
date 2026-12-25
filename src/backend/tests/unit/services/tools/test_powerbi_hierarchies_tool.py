@@ -12,6 +12,7 @@ from src.services.tools.powerbi_hierarchies_tool import (
     PowerBIHierarchiesSchema,
     PowerBIHierarchiesTool,
 )
+from src.services.tools.powerbi_hierarchies_utils.models import HierarchyRequest
 
 
 class TestPowerBIHierarchiesSchema:
@@ -99,17 +100,19 @@ FROM sales_table;
             mock_extract.return_value = mock_result
 
             result = await tool._extract_hierarchies(
-                workspace_id="workspace123",
-                dataset_id="dataset456",
+                request=HierarchyRequest(
+                    workspace_id="workspace123",
+                    dataset_id="dataset456",
+                    target_catalog="main",
+                    target_schema="default",
+                    skip_system_tables=True,
+                    include_hidden=False,
+                ),
                 auth_config={
                     "tenant_id": "tenant789",
                     "client_id": "client012",
                     "client_secret": "secret345",
                 },
-                target_catalog="main",
-                target_schema="default",
-                skip_system_tables=True,
-                include_hidden=False,
             )
 
             assert "Date Hierarchy" in result
@@ -149,3 +152,16 @@ FROM sales_table;
         assert "error" in result.lower()
         # Auth validation happens, should see Invalid credentials message
         assert "error" in result.lower()
+
+
+def test_a_resolved_parameter_value_is_never_logged(caplog):
+    """An execution input can be a credential; only its name is logged."""
+    tool = PowerBIHierarchiesTool()
+    with caplog.at_level("DEBUG", logger="src.services.tools.powerbi_hierarchies_tool"):
+        resolved = tool._resolve_parameter(
+            "{client_secret}", {"client_secret": "s3cr3t"}
+        )
+
+    assert resolved == "s3cr3t"
+    assert "{client_secret}" in caplog.text
+    assert "s3cr3t" not in caplog.text

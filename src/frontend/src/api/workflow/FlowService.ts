@@ -32,12 +32,6 @@ export interface FlowGenerationRequest {
   tools?: string[];
 }
 
-/** `formatFlowId`, logging when it had to put the dashes back. */
-function formatLoggedFlowId(id: string, purpose: string): string {
-  const formattedId = formatFlowId(id);
-  if (formattedId !== id) console.log(`Converting string ID ${id} to proper UUID format${purpose}`);
-  return formattedId;
-}
 
 /** A crew id the backend accepts: a numeric id is replaced by a fresh UUID. */
 function crewIdForSave(crewId: FlowSaveData['crew_id'] | number): string {
@@ -153,8 +147,7 @@ export class FlowService {
         console.error('Invalid flow ID provided:', id);
         return null;
       }
-      const formattedId = formatLoggedFlowId(id, '');
-      console.log(`Fetching flow with formatted UUID: ${formattedId}`);
+      const formattedId = formatFlowId(id);
       const response = await apiClient.get(`/flows/${formattedId}`);
 
       const flowData = response.data;
@@ -197,8 +190,7 @@ export class FlowService {
 
   static async updateFlow(id: string, flow: FlowSaveData): Promise<Flow> {
     try {
-      const formattedId = formatLoggedFlowId(id, ' for update');
-      console.log(`Updating flow with UUID: ${formattedId}`);
+      const formattedId = formatFlowId(id);
 
       // No flowConfig means "leave the stored one alone": the backend writes
       // `flow_config` whenever it is present, so sending `{}` used to wipe it.
@@ -209,10 +201,8 @@ export class FlowService {
         ...(flow.edges ? { edges: normaliseFlowEdges(flow.edges) } : {}),
         ...(flow_config ? { flow_config } : {})
       };
-      console.log('Sending flow update data:', data);
 
       const response = await apiClient.put(`/flows/${formattedId}`, data);
-      console.log('Flow updated successfully:', response.data);
       return adoptFlowConfig(response.data);
     } catch (error: unknown) {
       console.error('Error updating flow:', error);
@@ -297,9 +287,8 @@ export class FlowService {
 
   static async deleteFlow(id: string): Promise<boolean> {
     try {
-      const formattedId = formatLoggedFlowId(id, ' for deletion');
+      const formattedId = formatFlowId(id);
       // Always use force delete to avoid foreign key constraint issues
-      console.log(`Force deleting flow with UUID: ${formattedId}`);
       await apiClient.delete(`/flows/${formattedId}?force=true`);
 
       // Signal UI to refresh the flows list

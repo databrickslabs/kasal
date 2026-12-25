@@ -24,11 +24,11 @@ export interface ConversionHistory {
   execution_id?: string;
   source_format: string;
   target_format: string;
-  input_data?: Record<string, any>;
-  output_data?: Record<string, any>;
+  input_data?: Record<string, unknown>;
+  output_data?: Record<string, unknown>;
   input_summary?: string;
   output_summary?: string;
-  configuration?: Record<string, any>;
+  configuration?: Record<string, unknown>;
   status: ConversionStatus;
   measure_count?: number;
   job_id?: string;
@@ -46,23 +46,23 @@ export interface ConversionHistoryCreate {
   execution_id?: string;
   source_format: string;
   target_format: string;
-  input_data?: Record<string, any>;
-  output_data?: Record<string, any>;
+  input_data?: Record<string, unknown>;
+  output_data?: Record<string, unknown>;
   input_summary?: string;
   output_summary?: string;
-  configuration?: Record<string, any>;
+  configuration?: Record<string, unknown>;
   status?: ConversionStatus;
   measure_count?: number;
   error_message?: string;
   warnings?: string[];
   execution_time_ms?: number;
   converter_version?: string;
-  extra_metadata?: Record<string, any>;
+  extra_metadata?: Record<string, unknown>;
 }
 
 export interface ConversionHistoryUpdate {
   status?: ConversionStatus;
-  output_data?: Record<string, any>;
+  output_data?: Record<string, unknown>;
   output_summary?: string;
   error_message?: string;
   warnings?: string[];
@@ -125,10 +125,10 @@ export interface ConversionJob {
   description?: string;
   source_format: string;
   target_format: string;
-  configuration: Record<string, any>;
+  configuration: Record<string, unknown>;
   status: JobStatus;
   progress?: number;
-  result?: Record<string, any>;
+  result?: Record<string, unknown>;
   error_message?: string;
   execution_id?: string;
   history_id?: number;
@@ -146,9 +146,9 @@ export interface ConversionJobCreate {
   description?: string;
   source_format: string;
   target_format: string;
-  configuration: Record<string, any>;
+  configuration: Record<string, unknown>;
   execution_id?: string;
-  extra_metadata?: Record<string, any>;
+  extra_metadata?: Record<string, unknown>;
 }
 
 export interface ConversionJobUpdate {
@@ -156,7 +156,7 @@ export interface ConversionJobUpdate {
   description?: string;
   status?: JobStatus;
   progress?: number;
-  result?: Record<string, any>;
+  result?: Record<string, unknown>;
   error_message?: string;
 }
 
@@ -179,13 +179,13 @@ export interface SavedConverterConfiguration {
   description?: string;
   source_format: string;
   target_format: string;
-  configuration: Record<string, any>;
+  configuration: Record<string, unknown>;
   is_public: boolean;
   is_template: boolean;
   tags?: string[];
   use_count: number;
   last_used_at?: string;
-  extra_metadata?: Record<string, any>;
+  extra_metadata?: Record<string, unknown>;
   group_id?: string;
   created_by_email: string;
   created_at: string;
@@ -197,20 +197,20 @@ export interface SavedConfigurationCreate {
   description?: string;
   source_format: string;
   target_format: string;
-  configuration: Record<string, any>;
+  configuration: Record<string, unknown>;
   is_public?: boolean;
   is_template?: boolean;
   tags?: string[];
-  extra_metadata?: Record<string, any>;
+  extra_metadata?: Record<string, unknown>;
 }
 
 export interface SavedConfigurationUpdate {
   name?: string;
   description?: string;
-  configuration?: Record<string, any>;
+  configuration?: Record<string, unknown>;
   is_public?: boolean;
   tags?: string[];
-  extra_metadata?: Record<string, any>;
+  extra_metadata?: Record<string, unknown>;
 }
 
 export interface SavedConfigurationFilter {
@@ -235,7 +235,7 @@ export interface SavedConfigurationListResponse {
 // - user_oauth: Interactive OAuth sign-in with Microsoft
 export type PowerBIAuthMethod = 'service_principal' | 'service_account' | 'user_oauth';
 
-export interface MeasureConversionConfig {
+export type MeasureConversionConfig = {
   // Inbound Selection
   inbound_connector: InboundFormat;
 
@@ -276,7 +276,7 @@ export interface MeasureConversionConfig {
   // General
   definition_name?: string;
   result_as_answer?: boolean;
-}
+};
 
 // ===== UI State Types =====
 
@@ -284,7 +284,7 @@ export interface ConverterFormState {
   config: MeasureConversionConfig;
   isLoading: boolean;
   error?: string;
-  result?: any;
+  result?: unknown;
 }
 
 export interface ConverterDashboardFilters {

@@ -58,7 +58,6 @@ export function streamExecution(
     if (closed) return;
 
     const sseUrl = buildSseUrl(`/sse/executions/${jobId}/stream`);
-    console.log('[SSE] Connecting to execution stream:', sseUrl, `(attempt ${reconnectAttempts + 1})`);
     eventSource = new EventSource(sseUrl);
 
     // EventSource only delivers a NAMED event to a listener registered for that
@@ -80,7 +79,6 @@ export function streamExecution(
     for (const type of eventTypes) {
       eventSource.addEventListener(type, (e: Event) => {
         const me = e as MessageEvent;
-        console.log(`[SSE] Event received: "${type}", raw data:`, me.data?.slice?.(0, 300) || me.data);
         try {
           const data = JSON.parse(me.data);
           onEvent({ event: type, data });
@@ -101,7 +99,6 @@ export function streamExecution(
     eventSource.addEventListener('error', (e: Event) => {
       const me = e as MessageEvent;
       if (me.data == null) return; // transport error — let onerror reconnect
-      console.log('[SSE] Event received: "error", raw data:', me.data?.slice?.(0, 300) || me.data);
       try {
         onEvent({ event: 'error', data: JSON.parse(me.data) });
       } catch {
@@ -110,12 +107,10 @@ export function streamExecution(
     });
 
     eventSource.onopen = () => {
-      console.log('[SSE] Connection established for', jobId);
       reconnectAttempts = 0; // Reset on successful connection
     };
 
     eventSource.onmessage = (e: MessageEvent) => {
-      console.log('[SSE] Generic message:', e.data?.slice?.(0, 300) || e.data);
       try {
         const data = JSON.parse(e.data);
         onEvent({ event: 'message', data });
@@ -125,7 +120,6 @@ export function streamExecution(
     };
 
     eventSource.onerror = (e) => {
-      console.log('[SSE] EventSource error, readyState:', eventSource?.readyState, e);
 
       // Close the current errored connection
       if (eventSource) {
@@ -139,10 +133,8 @@ export function streamExecution(
       if (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
         reconnectAttempts++;
         const delay = RECONNECT_BASE_DELAY * Math.pow(2, reconnectAttempts - 1);
-        console.log(`[SSE] Reconnect attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS} in ${delay}ms`);
         reconnectTimeout = setTimeout(connect, delay);
       } else {
-        console.log('[SSE] Max reconnect attempts reached, giving up SSE');
         if (onError) onError(e);
       }
     };
@@ -151,7 +143,6 @@ export function streamExecution(
   connect();
 
   return () => {
-    console.log('[SSE] Closing execution stream for', jobId);
     closed = true;
     if (reconnectTimeout) {
       clearTimeout(reconnectTimeout);
@@ -224,13 +215,12 @@ export function streamGeneration(
       const status = data.status as string | undefined;
       if (status && status !== 'pending') {
         const eventName = status === 'failed' ? 'generation_failed' : 'generation_complete';
-        console.log(`[SSE] Generation recovered via result poll: ${eventName}`, generationId);
         forward({ event: eventName, data });
         return;
       }
     } catch (err) {
       // Endpoint unreachable / transient — keep polling until the cap.
-      console.log('[SSE] Generation result poll failed (will retry):', err);
+      console.warn('[SSE] Generation result poll failed (will retry):', err);
     } finally {
       pollInFlight = false;
     }
@@ -239,8 +229,6 @@ export function streamGeneration(
     if (pollAttempts < POLL_MAX_ATTEMPTS) {
       pollAttempts++;
       pollTimer = setTimeout(pollOnce, POLL_INTERVAL);
-    } else {
-      console.log('[SSE] Generation result poll gave up after max attempts', generationId);
     }
   }
 
@@ -269,7 +257,6 @@ export function streamGeneration(
     if (closed) return;
 
     const sseUrl = buildSseUrl(`/sse/generations/${generationId}/stream`);
-    console.log('[SSE] Connecting to generation stream:', sseUrl, `(attempt ${reconnectAttempts + 1})`);
     eventSource = new EventSource(sseUrl);
 
     const eventTypes = [
@@ -289,7 +276,6 @@ export function streamGeneration(
     for (const type of eventTypes) {
       eventSource.addEventListener(type, (e: Event) => {
         const me = e as MessageEvent;
-        console.log(`[SSE] Generation event: "${type}", raw data:`, me.data?.slice?.(0, 500) || me.data);
         try {
           const data = JSON.parse(me.data);
           forward({ event: type, data });
@@ -301,12 +287,10 @@ export function streamGeneration(
     }
 
     eventSource.onopen = () => {
-      console.log('[SSE] Generation connection established for', generationId);
       reconnectAttempts = 0;
     };
 
     eventSource.onmessage = (e: MessageEvent) => {
-      console.log('[SSE] Generation generic message:', e.data?.slice?.(0, 300) || e.data);
       try {
         const data = JSON.parse(e.data);
         forward({ event: 'message', data });
@@ -316,7 +300,6 @@ export function streamGeneration(
     };
 
     eventSource.onerror = (e) => {
-      console.log('[SSE] Generation EventSource error, readyState:', eventSource?.readyState, e);
 
       if (eventSource) {
         eventSource.close();
@@ -332,10 +315,8 @@ export function streamGeneration(
       if (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
         reconnectAttempts++;
         const delay = RECONNECT_BASE_DELAY * Math.pow(2, reconnectAttempts - 1);
-        console.log(`[SSE] Generation reconnect attempt ${reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS} in ${delay}ms`);
         reconnectTimeout = setTimeout(connect, delay);
       } else {
-        console.log('[SSE] Generation max reconnect attempts reached; relying on result poll');
         if (onError) onError(e);
       }
     };
@@ -356,7 +337,6 @@ export function streamGeneration(
   }
 
   return () => {
-    console.log('[SSE] Closing generation stream for', generationId);
     closed = true;
     stopPolling();
     if (reconnectTimeout) {

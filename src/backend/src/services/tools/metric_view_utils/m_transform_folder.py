@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
 from .data_classes import MStep
-from .dax_condition_sql import _sql_str_literal
 from .m_column_expressions import (
     keep_one_row_per_key,
     quote_references,
     sql_ident,
     star_select_list,
+)
+from .m_column_transforms import (
+    ColumnTransformState,
+    build_column_transforms,
+    duplicate_sources,
+    removed_columns,
+    todo_note,
 )
 from .m_sql_formatter import (
     _compact_where,
@@ -34,34 +41,64 @@ _COLUMN_TRANSFORM_STEPS = frozenset(
         "AddColumn",
     }
 )
-# Steps recognized structurally but NOT deterministically translatable to SQL.
-# Table.Combine appends hard-coded records (needs VALUES the tool can't infer);
-# Table.Group / Table.Distinct-on-a-key-subset change grain (a first-row pick is
-# non-deterministic); joins need a partner table. Emitted as `-- TODO:` so the
-# reviewer sees the step instead of it vanishing.
-_UNTRANSLATABLE_STEPS = frozenset(
-    {
-        "Combine",
-        "Group",
-        "Pivot",
-        "Unpivot",
-        "Join",
-        "NestedJoin",
-        "AddIndexColumn",
-        "FillDown",
-        "FillUp",
-        "Sort",
-        "Buffer",
-    }
-)
+# Every other recognized step (``Table.Combine`` appended rows, ``Table.Group``, joins,
+# sorts, fills, a ``Table.SelectColumns`` projection, an unknown ``Table.*`` op) is NOT
+# deterministically translatable to SQL. It is emitted as a ``-- TODO:`` so the reviewer
+# sees the step instead of it vanishing (``_StepPlan.sort``).
 
 
-def _todo_note(step: MStep) -> str:
-    """Render an M step that could not be translated as a one-line SQL comment."""
-    compact = " ".join(step.raw_expression.split())
-    if len(compact) > 240:
-        compact = compact[:237] + "..."
-    return f"-- TODO: M step not translatable to SQL, apply manually: {compact}"
+@dataclass
+class _StepPlan:
+    """The steps of one table, sorted by how they fold into the SQL."""
+
+    select_rows: list[MStep] = field(default_factory=list)
+    column_transforms: list[MStep] = field(default_factory=list)
+    remove_columns: list[MStep] = field(default_factory=list)
+    rename_map: dict[str, str] = field(default_factory=dict)
+    distinct_all: bool = False
+    distinct_keys: list[str] = field(default_factory=list)
+    todos: list[str] = field(default_factory=list)
+
+    def sort(self, step: MStep) -> None:
+        st = step.step_type
+        if st == "SelectRows":
+            self.select_rows.append(step)
+        elif st in _COLUMN_TRANSFORM_STEPS:
+            self.column_transforms.append(step)
+        elif st == "RemoveColumns":
+            self.remove_columns.append(step)
+        elif st == "RenameColumns":
+            renames = re.findall(r'\{"([^"]+)",\s*"([^"]+)"\}', step.raw_expression)
+            self.rename_map.update(renames)
+        elif st == "Distinct":
+            self._sort_distinct(step)
+        elif st:
+            # Untranslatable, a projection (harmless to omit: the metric view selects
+            # the columns it needs, but the reviewer should know the PBI table was
+            # narrowed) or an unknown Table.* op: never silently dropped.
+            self.todos.append(todo_note(step))
+
+    def _sort_distinct(self, step: MStep) -> None:
+        """Full-row Table.Distinct(t) → SELECT DISTINCT; a keyed Table.Distinct(t,
+        {"col"}) keeps one row per key; any other keyed form is a TODO."""
+        keyed = re.search(
+            r"Table\.Distinct\s*\([^,]+,\s*\{([^}]*)\}\s*\)",
+            step.raw_expression,
+        )
+        keys = re.findall(r'"([A-Za-z_]\w*)"', keyed.group(1)) if keyed else []
+        if keys:
+            self.distinct_keys = keys
+        elif re.search(r"Table\.Distinct\s*\([^,]+,", step.raw_expression):
+            self.todos.append(todo_note(step))
+        else:
+            self.distinct_all = True
+
+
+def _is_in_keyword(body: str, i: int) -> bool:
+    """Whether the ``in`` at ``i`` is a whole word, not part of an identifier."""
+    word_start = i == 0 or not body[i - 1].isalnum()
+    word_end = i + 2 >= len(body) or not body[i + 2].isalnum()
+    return body[i : i + 2] == "in" and word_start and word_end
 
 
 class MTransformFolder:
@@ -80,89 +117,56 @@ class MTransformFolder:
         self._added_columns: set[str] = set()
         if not m_steps:
             return base_sql
+        plan = _StepPlan(todos=self.transform_todos)
+        for step in m_steps:
+            plan.sort(step)
+        where_conditions = self._where_conditions(plan.select_rows)
+        col_exprs = quote_references(
+            self._build_column_transforms(
+                plan.column_transforms, plan.rename_map, plan.remove_columns
+            )
+        )
+        self._renames = dict(plan.rename_map)
+        self._duplicates = duplicate_sources(plan.column_transforms)
+        base_sql = self._apply_plan(
+            base_sql, plan, (where_conditions, col_exprs), pbi_columns
+        )
+        if self.transform_todos:
+            base_sql = base_sql + "\n" + "\n".join(self.transform_todos)
+        return base_sql
 
-        select_rows = []
-        column_transforms = []
-        remove_columns = []
-        rename_map = {}
-        distinct_all = False
-        distinct_keys: list[str] = []
-
-        i = 0
-        while i < len(m_steps):
-            step = m_steps[i]
-            st = step.step_type
-            if st == "SelectRows":
-                select_rows.append(step)
-            elif st in _COLUMN_TRANSFORM_STEPS:
-                column_transforms.append(step)
-            elif st == "RemoveColumns":
-                remove_columns.append(step)
-            elif st == "RenameColumns":
-                renames = re.findall(r'\{"([^"]+)",\s*"([^"]+)"\}', step.raw_expression)
-                for old_name, new_name in renames:
-                    rename_map[old_name] = new_name
-            elif st == "Distinct":
-                # Full-row Table.Distinct(t) → SELECT DISTINCT; a keyed
-                # Table.Distinct(t, {"col"}) keeps the first row per key (a
-                # non-deterministic pick) → not translatable, emit a TODO.
-                keyed = re.search(
-                    r"Table\.Distinct\s*\([^,]+,\s*\{([^}]*)\}\s*\)",
-                    step.raw_expression,
-                )
-                keys = re.findall(r'"([A-Za-z_]\w*)"', keyed.group(1)) if keyed else []
-                if keys:
-                    distinct_keys = keys
-                elif re.search(r"Table\.Distinct\s*\([^,]+,", step.raw_expression):
-                    self.transform_todos.append(_todo_note(step))
-                else:
-                    distinct_all = True
-            elif st in _UNTRANSLATABLE_STEPS:
-                self.transform_todos.append(_todo_note(step))
-            elif st == "SelectColumns":
-                # A projection — harmless to omit from the emitted source (the
-                # metric view selects the columns it needs), but surface it so the
-                # reviewer knows the PBI table was narrowed.
-                self.transform_todos.append(_todo_note(step))
-            elif st:
-                # Unknown Table.* op — never silently drop it.
-                self.transform_todos.append(_todo_note(step))
-            i += 1
-
+    def _where_conditions(self, select_rows: list[MStep]) -> list[str]:
+        """The SQL predicates of the ``Table.SelectRows`` filters. A filter that does not
+        lower to SQL (e.g. a List.Contains against a buffer of another table's rows) is
+        kept as a TODO."""
         where_conditions = []
         for step in select_rows:
             cond = self._parse_select_rows(step)
             if cond:
                 where_conditions.append(cond)
             else:
-                # A filter we could not lower to SQL (e.g. a List.Contains against
-                # a buffer of another table's rows) — keep it as a TODO.
-                self.transform_todos.append(_todo_note(step))
+                self.transform_todos.append(todo_note(step))
+        return where_conditions
 
-        col_exprs = quote_references(
-            self._build_column_transforms(column_transforms, rename_map, remove_columns)
-        )
-
-        self._renames = dict(rename_map)
-        self._duplicates = {
-            new: src
-            for step in column_transforms
-            for src, new in re.findall(
-                r'DuplicateColumn\([^,]+,\s*"([^"]+)"\s*,\s*"([^"]+)"',
-                step.raw_expression,
-            )
-        }
-        if col_exprs or rename_map:
-            # Power Query steps act on the query's RESULT: over a UNION they wrap the whole
-            # union. Writing them into the first arm only left the arms with different
-            # columns (and a split/renamed column read where it does not exist).
+    def _apply_plan(
+        self,
+        base_sql: str,
+        plan: _StepPlan,
+        folded: tuple[list[str], dict],
+        pbi_columns: list,
+    ) -> str:
+        """The base SQL with the filters, column expressions and dedup of ``plan``."""
+        where_conditions, col_exprs = folded
+        if col_exprs or plan.rename_map:
+            # Power Query steps act on the query's RESULT: over a UNION they wrap the
+            # whole union. Writing them into the first arm only left the arms with
+            # different columns (and a split/renamed column read where it does not exist).
             base_sql = self._apply_with_wrapper(
                 base_sql, where_conditions, col_exprs, pbi_columns
             )
         elif where_conditions:
             base_sql = self._apply_where_only(base_sql, where_conditions)
-
-        if distinct_all:
+        if plan.distinct_all:
             base_sql = re.sub(
                 r"^(\s*)SELECT\b",
                 r"\1SELECT DISTINCT",
@@ -170,13 +174,8 @@ class MTransformFolder:
                 count=1,
                 flags=re.IGNORECASE,
             )
-
-        if distinct_keys:
-            base_sql = keep_one_row_per_key(base_sql, distinct_keys)
-
-        if self.transform_todos:
-            base_sql = base_sql + "\n" + "\n".join(self.transform_todos)
-
+        if plan.distinct_keys:
+            base_sql = keep_one_row_per_key(base_sql, plan.distinct_keys)
         return base_sql
 
     def fold_from_mquery(
@@ -254,12 +253,7 @@ class MTransformFolder:
                 depth += 1
             elif c in ")]}":
                 depth -= 1
-            elif (
-                depth == 0
-                and body[i : i + 2] == "in"
-                and (i == 0 or not body[i - 1].isalnum())
-                and (i + 2 >= n or not body[i + 2].isalnum())
-            ):
+            elif depth == 0 and _is_in_keyword(body, i):
                 last_in = i
             i += 1
         return body[:last_in] if last_in >= 0 else body
@@ -394,187 +388,20 @@ class MTransformFolder:
     def _build_column_transforms(
         self, transforms: list, rename_map: dict, remove_columns: list
     ) -> dict:
-        """Build a dict of column_name → SQL expression for transforms."""
-        col_exprs: dict[str, str | None] = {}
-        active_renames: dict[str, str] = dict(rename_map)
-        dup_source = None
+        """Build a dict of column_name → SQL expression for transforms
+        (``m_column_transforms``); ``None`` marks a removed column."""
+        state = ColumnTransformState(
+            col_exprs={},
+            renames=dict(rename_map),
+            remove=removed_columns(remove_columns),
+            added=self.__dict__.setdefault("_added_columns", set()),
+            note_todo=self._note_todo,
+        )
+        return build_column_transforms(transforms, state)
 
-        remove_set: set[str] = set()
-        for step in remove_columns:
-            for rm in re.finditer(r'"([^"]+)"', step.raw_expression.split("{", 1)[-1]):
-                remove_set.add(rm.group(1))
-
-        added = self.__dict__.setdefault("_added_columns", set())
-        for step in transforms:
-            if step.step_type == "AddColumn":
-                self._add_columns(step, col_exprs, added)
-                continue
-            if step.step_type == "ReplaceValue":
-                m = re.search(
-                    r'Table\.ReplaceValue\([^,]+,\s*(null|"[^"]*")\s*,\s*"([^"]*)"\s*,'
-                    r'\s*Replacer\.(\w+)\s*,\s*\{"([^"]+)"\}',
-                    step.raw_expression,
-                )
-                if m:
-                    old_val = m.group(1)
-                    new_val = m.group(2)
-                    replacer_type = m.group(3)
-                    col = m.group(4)
-                    if old_val == "null" and replacer_type == "ReplaceValue":
-                        if col in col_exprs and col_exprs[col] is not None:
-                            col_exprs[col] = (
-                                f"COALESCE({col_exprs[col]}, {_sql_str_literal(new_val)})"
-                            )
-                        else:
-                            col_exprs[col] = (
-                                f"COALESCE({col}, {_sql_str_literal(new_val)})"
-                            )
-                    elif replacer_type == "ReplaceText":
-                        old_str = old_val.strip('"')
-                        # Nest onto any prior expression for this column so chained
-                        # replaces compose (Baltics→Estonia THEN Rep.of Ireland→
-                        # Ireland) instead of the later one clobbering the earlier.
-                        base = (
-                            col_exprs[col]
-                            if col in col_exprs and col_exprs[col] is not None
-                            else col
-                        )
-                        col_exprs[col] = (
-                            f"REPLACE({base}, {_sql_str_literal(old_str)}, "
-                            f"{_sql_str_literal(new_val)})"
-                        )
-
-            elif step.step_type == "ReplaceValueAccumulate":
-                # List.Accumulate({{"ROI","IE"},{"CR","HR"},…}, state,
-                #   (s,c)=>Table.ReplaceValue(s, c{0}, c{1}, Replacer.ReplaceText, {"col"}))
-                # = fold each code pair into a nested REPLACE() on the target column
-                # (the classic "these codes differ between this table and the fact"
-                # remap). Deterministic; PBI applies the pairs left-to-right.
-                colm = re.search(
-                    r'Replacer\.\w+\s*,\s*\{"([^"]+)"\}', step.raw_expression
-                )
-                pairs = re.findall(
-                    r'\{\s*"([^"]*)"\s*,\s*"([^"]*)"\s*\}', step.raw_expression
-                )
-                if colm and pairs:
-                    col = colm.group(1)
-                    expr = (
-                        col_exprs[col]
-                        if col in col_exprs and col_exprs[col] is not None
-                        else col
-                    )
-                    for old_code, new_code in pairs:
-                        expr = (
-                            f"REPLACE({expr}, {_sql_str_literal(old_code)}, "
-                            f"{_sql_str_literal(new_code)})"
-                        )
-                    col_exprs[col] = expr
-
-            elif step.step_type == "DuplicateColumn":
-                m = re.search(
-                    r'Table\.DuplicateColumn\([^,]+,\s*"([^"]+)",\s*"([^"]+)"',
-                    step.raw_expression,
-                )
-                if m:
-                    dup_source = m.group(1)
-
-            elif step.step_type == "SplitColumn" and dup_source:
-                positions_match = re.search(
-                    r"SplitTextByPositions\(\{([\d,\s]+)\}",  # optional ", false" follows
-                    step.raw_expression,
-                )
-                names_match = re.search(
-                    r",\s*\{([^}]+)\}\s*\)\s*$", step.raw_expression
-                )
-                names = (
-                    re.findall(r'"([^"]+)"', names_match.group(1))
-                    if names_match
-                    else []
-                )
-                if positions_match and names:
-                    positions = [
-                        int(p.strip()) for p in positions_match.group(1).split(",")
-                    ]
-                    for i, name in enumerate(names):
-                        final_name = active_renames.get(name, name)
-                        start = positions[i] + 1
-                        length = (
-                            (positions[i + 1] - positions[i])
-                            if (i + 1) < len(positions)
-                            else None
-                        )
-                        if name in active_renames:
-                            if length:
-                                col_exprs[final_name] = (
-                                    f"SUBSTRING({dup_source}, {start}, {length})"
-                                )
-                            else:
-                                col_exprs[final_name] = (
-                                    f"SUBSTRING({dup_source}, {start})"
-                                )
-                        else:
-                            remove_set.add(name)
-                dup_source = None
-
-            elif step.step_type == "TransformColumnTypes":
-                for m in re.finditer(
-                    r'\{"([^"]+)",\s*([\w.]+)\.Type\}', step.raw_expression
-                ):
-                    col = m.group(1)
-                    # A split part renamed later (Year.1 -> Year) is cast under its final name.
-                    if active_renames.get(col) in col_exprs:
-                        col = active_renames[col]
-                    type_name = m.group(2)
-                    sql_type = "BIGINT" if type_name == "Int64" else "STRING"
-                    if col in col_exprs and col_exprs[col] is not None:
-                        col_exprs[col] = f"CAST({col_exprs[col]} AS {sql_type})"
-                    else:
-                        col_exprs[col] = f"CAST({col} AS {sql_type})"
-
-            elif step.step_type == "TransformColumns":
-                # The entry may carry a type after the function: {"c", each ..., type text}.
-                m = re.search(
-                    r'\{"([^"]+)",\s*each\s+if\s+Text\.StartsWith\(_,\s*"([^"]+)"\)\s+then\s+"([^"]+)"\s+else\s+_\s*(?:,\s*[\w. ]+)?\}',
-                    step.raw_expression,
-                )
-                if m:
-                    col = m.group(1)
-                    prefix = m.group(2)
-                    replacement = m.group(3)
-                    base = col_exprs.get(col) or col
-                    # M text inside SQL quotes: escaped literals, never raw '{v}'.
-                    col_exprs[col] = (
-                        f"CASE WHEN {base} LIKE {_sql_str_literal(prefix + '%')} "  # literals escaped — nosemgrep: tmp.databricks.sql-injection.fstring-like
-                        f"THEN {_sql_str_literal(replacement)} ELSE {base} END"
-                    )
-                else:  # a value transform not reproduced: named, never dropped silently
-                    self.__dict__.setdefault("transform_todos", []).append(
-                        _todo_note(step)
-                    )
-
-        for col in remove_set:
-            col_exprs[col] = None
-
-        return col_exprs
-
-    def _add_columns(
-        self, step: MStep, col_exprs: dict[str, str | None], added: set[str]
-    ) -> None:
-        """``Table.AddColumn``: a new column from an ``each`` expression. One that does
-        not translate is a TODO, never dropped silently."""
-        from .generated_table_emitter import _find_addcols
-        from .m_column_expressions import m_column_expression_to_sql
-
-        found = _find_addcols(step.raw_expression)
-        for name, body in found:
-            sql = m_column_expression_to_sql(body)
-            if sql is None or not re.match(r"^[A-Za-z_]\w*$", name):
-                self.__dict__.setdefault("transform_todos", []).append(_todo_note(step))
-                return
-            col_exprs[name] = sql
-            added.add(name)
-        if not found:
-            self.__dict__.setdefault("transform_todos", []).append(_todo_note(step))
+    def _note_todo(self, step: MStep) -> None:
+        """Record a step that is not reproduced (``transform_todos``), never dropped."""
+        self.__dict__.setdefault("transform_todos", []).append(todo_note(step))
 
     def _apply_with_wrapper(
         self, base_sql: str, where_conditions: list, col_exprs: dict, pbi_columns: list

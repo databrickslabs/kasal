@@ -192,7 +192,6 @@ const AgentGenerationDialog: React.FC<AgentGenerationDialogProps> = ({
 
     try {
       // First refresh API keys
-      console.log('Refreshing API keys before generation...');
       await fetchAPIKeys();
       
       // Get the latest API keys from the store
@@ -203,14 +202,12 @@ const AgentGenerationDialog: React.FC<AgentGenerationDialogProps> = ({
         const modelInfo = models[dialogModel];
         const provider = modelInfo?.provider?.toLowerCase() || 'openai';
         
-        console.log(`Using model: ${dialogModel}, provider: ${provider}`);
         
         // Check if API key is optional for this provider
         const isOptional = await ApiKeyUtils.isApiKeyOptional(provider);
         if (!isOptional) {
           // Check if API key is configured using the latest keys
           const isConfigured = await ApiKeyUtils.isApiKeyConfigured(provider, latestApiKeys);
-          console.log('Key configuration check result:', isConfigured);
           
           if (!isConfigured) {
             setIsApiKeyError(true);
@@ -222,11 +219,9 @@ const AgentGenerationDialog: React.FC<AgentGenerationDialogProps> = ({
         }
       }
       
-      console.log(`Generating agent with model: ${dialogModel} and tools:`, selectedTools);
       // Ensure all tools are strings before sending to the backend
       const agent = await GenerateService.generateAgent(prompt, dialogModel, selectedTools);
       if (agent) {
-        console.log('Generated agent structure:', JSON.stringify(agent, null, 2));
         onAgentGenerated(agent);
         // After generating the agent, it will be automatically added to canvas
         // via the onAgentGenerated handler in CrewCanvas

@@ -5,7 +5,7 @@ import { usePermissionStore } from '../../../store/permissions';
 import type { Run } from '../../../api/execution/ExecutionHistoryService';
 vi.mock('./CheckpointDialog', () => ({ default: ({ open, onResumed }: { open: boolean; onResumed: () => void }) => open ? <button onClick={onResumed}>Resume checkpoint</button> : null }));
 vi.mock('./ExecutionStopButton', () => ({ default: () => null }));
-vi.mock('../../../utils/pdfGenerator', () => ({ generateRunPDF: vi.fn() }));
+vi.mock('../../../utils/runPdfExport', () => ({ generateRunPDF: vi.fn() }));
 const setup = (status: string) => {
   const run = { id: 'run-1', job_id: 'job-1', run_name: 'Research', status } as Run;
   const callbacks = { onViewResult: vi.fn(), onShowTrace: vi.fn(), onShowLogs: vi.fn(), onSchedule: vi.fn(), onDelete: vi.fn(), onStatusChange: vi.fn(), onShowDetails: vi.fn() };

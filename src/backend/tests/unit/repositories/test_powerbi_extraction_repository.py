@@ -145,14 +145,20 @@ class TestToolPersistenceHook:
         )
 
         # Should complete without raising.
+        from src.services.tools.pipeline_config_generator_utils.persistence import (
+            ExtractionRecord,
+        )
+
         await tool._save_powerbi_extraction(
-            relationships=[],
-            measures=[],
-            admin_tables={},
-            report_def=None,
-            config={},
-            warnings=[],
-            workspace_id="ws",
-            dataset_id="ds",
-            report_id=None,
+            ExtractionRecord(
+                relationships=[],
+                measures=[],
+                admin_tables={},
+                report_def=None,
+                config={},
+                warnings=[],
+                workspace_id="ws",
+                dataset_id="ds",
+                report_id=None,
+            )
         )

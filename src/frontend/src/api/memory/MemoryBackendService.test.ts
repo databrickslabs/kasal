@@ -2,7 +2,7 @@ import { vi, Mock, beforeEach, afterEach, describe, it, expect } from 'vitest';
 import { MemoryBackendService } from './MemoryBackendService';
 import { apiClient } from '../../shared/api/client';
 import { MemoryBackendConfig, MemoryBackendType } from '../../types/config/memoryBackend';
-import { AxiosError } from 'axios';
+import { AxiosError, AxiosHeaders } from 'axios';
 
 vi.mock('../../shared/api/client', () => ({
   apiClient: {
@@ -69,7 +69,7 @@ describe('MemoryBackendService', () => {
         status: 400,
         statusText: 'Bad Request',
         headers: {},
-        config: { headers: {} } as any,
+        config: { headers: new AxiosHeaders() },
       };
       (apiClient.post as Mock).mockRejectedValue(mockError);
 
@@ -124,7 +124,7 @@ describe('MemoryBackendService', () => {
         status: 403,
         statusText: 'Forbidden',
         headers: {},
-        config: { headers: {} } as any,
+        config: { headers: new AxiosHeaders() },
       };
       (apiClient.post as Mock).mockRejectedValue(mockError);
 
@@ -213,7 +213,7 @@ describe('MemoryBackendService', () => {
         status: 500,
         statusText: 'Internal Server Error',
         headers: {},
-        config: { headers: {} } as any,
+        config: { headers: new AxiosHeaders() },
       };
       (apiClient.post as Mock).mockRejectedValue(mockError);
 

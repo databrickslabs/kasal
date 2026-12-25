@@ -249,11 +249,6 @@ export class CanvasLayoutManager {
 
     const currentLayout = this.uiState?.layoutOrientation || 'horizontal';
 
-    console.log('[CanvasLayoutManager] Getting manager node position:', {
-      layout: currentLayout,
-      agentCount: agentNodes.length,
-      availableArea
-    });
 
     if (agentNodes.length === 0) {
       // No agents yet - place manager at default position
@@ -284,14 +279,6 @@ export class CanvasLayoutManager {
       // Don't clamp the Y position - allow negative values to position manager above agents
       // The manager MUST be above the agents in hierarchical mode
 
-      console.log('[CanvasLayoutManager] Vertical manager position calculation:', {
-        minAgentY,
-        avgAgentX,
-        managerHeight: managerDims.height,
-        spacing,
-        calculatedY: managerY,
-        finalY: Math.round(managerY)
-      });
 
       return {
         x: Math.round(avgAgentX),
@@ -308,14 +295,6 @@ export class CanvasLayoutManager {
 
       // Don't clamp the X position - allow negative values to position manager to the left
 
-      console.log('[CanvasLayoutManager] Horizontal manager position calculation:', {
-        minAgentX,
-        avgAgentY,
-        managerWidth: managerDims.width,
-        spacing,
-        calculatedX: managerX,
-        finalX: Math.round(managerX)
-      });
 
       return {
         x: Math.round(managerX),
@@ -346,7 +325,6 @@ export class CanvasLayoutManager {
     const isNarrowCanvas = availableArea.width < 600;
     const reducedSpacing = isNarrowCanvas ? Math.max(20, this.minNodeSpacing / 2) : this.minNodeSpacing;
 
-    console.log(`[CanvasLayout] Available area: ${availableArea.width}x${availableArea.height}, isNarrow: ${isNarrowCanvas}, spacing: ${reducedSpacing}`);
 
     // For narrow canvases, use a more compact layout strategy
     if (isNarrowCanvas) {
@@ -419,7 +397,6 @@ export class CanvasLayoutManager {
     const shouldAutoFit = totalLayoutWidth > availableArea.width ||
                          layoutBounds.height > availableArea.height;
 
-    console.log(`[CanvasLayout] Layout bounds: ${layoutBounds.width}x${layoutBounds.height}, shouldAutoFit: ${shouldAutoFit}`);
 
     return {
       agentPositions,
@@ -509,7 +486,6 @@ export class CanvasLayoutManager {
     const shouldAutoFit = layoutBounds.width > availableArea.width ||
                          layoutBounds.height > availableArea.height;
 
-    console.log(`[CompactLayout] Agents column, tasks column vertically stacked: ${layoutBounds.width}x${layoutBounds.height}, shouldAutoFit: ${shouldAutoFit}`);
 
     return {
       agentPositions,

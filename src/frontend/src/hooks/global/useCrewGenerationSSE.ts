@@ -132,7 +132,6 @@ export function useCrewGenerationSSE(
     const url = withLocalSseContext(
       `${config.apiUrl}/sse/generations/${generationId}/stream`,
     );
-    console.log(`[CrewGenSSE] Connecting to ${url}`);
 
     const es = new EventSource(url);
     eventSourceRef.current = es;
@@ -148,7 +147,6 @@ export function useCrewGenerationSSE(
     };
 
     es.addEventListener('connected', () => {
-      console.log('[CrewGenSSE] Connected');
       setStatus('streaming');
     });
 

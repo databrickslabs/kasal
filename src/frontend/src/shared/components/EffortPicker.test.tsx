@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import EffortPicker, { effortChoices } from './EffortPicker';
+import { effortChoices } from './effortPickerUtils';
 import { apiClient } from '../api/client';
+import EffortPicker from './EffortPicker';
 
 vi.mock('../api/client', () => ({ apiClient: { get: vi.fn() } }));
 const profiles = Object.fromEntries(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].map(tier => [tier, {

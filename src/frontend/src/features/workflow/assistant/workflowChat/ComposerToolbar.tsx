@@ -45,9 +45,6 @@ function ComposerKnowledgeUpload({ chat }: ChatProps) {
         !hasNodeType(nodes, 'agentNode') ||
         !hasNodeType(nodes, 'taskNode')
       }
-      onFilesUploaded={(files) => {
-        console.log('Knowledge files uploaded:', files);
-      }}
       // Bound to this canvas; they read it as each file lands.
       {...chat.knowledgeUploadWiring}
       availableAgents={agentsOnCanvas(nodes)}

@@ -29,6 +29,7 @@ from src.services.tools.metric_view_utils.selection_measures import (
 from src.services.tools.metric_view_utils.slicer_parameter_dax import DispatchDecline
 from src.services.tools.metric_view_utils.slicer_parameters import (
     SlicerReport,
+    SlicerScope,
     connected_tables,
     finish_view,
     plan_view,
@@ -65,10 +66,12 @@ def _run(extra, relationships=RELATIONSHIPS, inject=None):
         "Orders",
         rows,
         rows,
-        connected=connected_tables(relationships),
-        taken_names=set(),
-        llm_enabled=False,
-        trivial_only=False,
+        SlicerScope(
+            connected=connected_tables(relationships),
+            taken_names=set(),
+            llm_enabled=False,
+            trivial_only=False,
+        ),
     )
     spec = MetricViewSpec(
         fact_table_key="Orders",
@@ -642,7 +645,9 @@ def test_a_comparison_over_a_selection_measure_is_re_offered_and_inherits_the_di
         "CASE WHEN COALESCE(MEASURE(revenue_by_level), 0) > 0 "
         "THEN MEASURE(units) ELSE MEASURE(revenue) END"
     )
-    assert flag.stated_difference == ""  # the selection's difference is inherited, not set here
+    assert (
+        flag.stated_difference == ""
+    )  # the selection's difference is inherited, not set here
     inherit_differences({"Orders": spec})
     assert flag.stated_difference.startswith(PREFIX)
     assert "through [Revenue By Level]" in flag.stated_difference
@@ -665,4 +670,6 @@ def test_an_equality_over_a_selection_measure_is_held_not_translated():
 
 def test_a_condition_on_a_measure_value_is_refused_and_says_why():
     with pytest.raises(DispatchDecline, match="no query context to read"):
-        parse_grouping("IF(ISBLANK([Revenue]) || ISFILTERED(Orders[Region]), [Units], [Revenue])")
+        parse_grouping(
+            "IF(ISBLANK([Revenue]) || ISFILTERED(Orders[Region]), [Units], [Revenue])"
+        )

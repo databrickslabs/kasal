@@ -20,9 +20,11 @@ import { assessChatModeTrifecta } from '../../../../utils/toolCapabilityManifest
  */
 const AMBER = '#d97706';
 
+const NO_ENDPOINTS: never[] = [];
+
 const TrifectaNotice: React.FC = () => {
   const mcpServers = useExecutionStore((s) => s.selectedMcpServers);
-  const agentBricksEndpoints = useExecutionStore((s) => s.selectedAgentBricksEndpoints) ?? [];
+  const agentBricksEndpoints = useExecutionStore((s) => s.selectedAgentBricksEndpoints) ?? NO_ENDPOINTS;
   const [dismissedSig, setDismissedSig] = useState<string | null>(null);
 
   const assessment = useMemo(

@@ -17,7 +17,6 @@ export async function detectDatabricksVolume(run: Run | undefined): Promise<Data
   try {
     // Check if we have run information with task configuration
     if (!run) {
-      console.log('No run information available');
       return null;
     }
 
@@ -25,7 +24,6 @@ export async function detectDatabricksVolume(run: Run | undefined): Promise<Data
     const globalConfig = await databricksService.getDatabricksConfig();
 
     if (!globalConfig) {
-      console.log('No Databricks configuration found');
       return null;
     }
 
@@ -33,7 +31,6 @@ export async function detectDatabricksVolume(run: Run | undefined): Promise<Data
     const volumePath = resolveVolumePath(run, globalConfig);
 
     if (!volumePath) {
-      console.log('No volume configuration detected');
       return null;
     }
 
@@ -43,10 +40,6 @@ export async function detectDatabricksVolume(run: Run | undefined): Promise<Data
       path: `/Volumes/${volumePath.replace(/\./g, '/')}/${executionName}`,
       workspaceUrl,
     };
-    console.log('Databricks volume detected:', {
-      path: info.path,
-      workspaceUrl: info.workspaceUrl
-    });
     return info;
   } catch (error) {
     console.error('Error checking for Databricks volume info:', error);

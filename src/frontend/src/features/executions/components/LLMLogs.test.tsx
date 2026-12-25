@@ -13,7 +13,7 @@ const mockGetLLMLogs = vi.fn();
 
 vi.mock('../../../api/execution/LogService', () => ({
   default: {
-    getLLMLogs: (...args: any[]) => mockGetLLMLogs(...args),
+    getLLMLogs: (...args: unknown[]) => mockGetLLMLogs(...args),
   },
 }));
 

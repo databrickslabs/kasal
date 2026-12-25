@@ -42,7 +42,6 @@ export const useAgentNodeEditing = (data: AgentNodeData) => {
       // Use store to get agent data (will fetch if not cached)
       const response = await getAgent(agentIdToUse as string);
       if (response) {
-        console.log(`Got agent ${response.name} with ${response.knowledge_sources?.length || 0} knowledge sources`);
         setAgentData(response);
         setIsEditing(true);
       }

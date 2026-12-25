@@ -90,7 +90,6 @@ export class MCPService {
   async getMcpServers(): Promise<MCPServerListResponse> {
     try {
       const response = await apiClient.get<MCPServerListResponse>('/mcp/servers');
-      console.log('Fetched MCP servers:', response.data);
       return response.data;
     } catch (error) {
       console.error('Error fetching MCP servers:', error);
@@ -126,7 +125,6 @@ export class MCPService {
   async createMcpServer(server: Omit<MCPServerConfig, 'id'>): Promise<MCPServerConfig> {
     try {
       const response = await apiClient.post<MCPServerConfig>('/mcp/servers', server);
-      console.log('Created MCP server:', response.data);
       return response.data;
     } catch (error) {
       console.error('Error creating MCP server:', error);
@@ -144,7 +142,6 @@ export class MCPService {
   async updateMcpServer(id: string, server: Partial<MCPServerConfig>): Promise<MCPServerConfig> {
     try {
       const response = await apiClient.put<MCPServerConfig>(`/mcp/servers/${id}`, server);
-      console.log('Updated MCP server:', response.data);
       return response.data;
     } catch (error) {
       console.error(`Error updating MCP server with ID ${id}:`, error);
@@ -161,7 +158,6 @@ export class MCPService {
   async deleteMcpServer(id: string): Promise<boolean> {
     try {
       await apiClient.delete(`/mcp/servers/${id}`);
-      console.log(`Deleted MCP server with ID ${id}`);
       return true;
     } catch (error) {
       console.error(`Error deleting MCP server with ID ${id}:`, error);
@@ -180,7 +176,6 @@ export class MCPService {
       const response = await apiClient.patch<{ message: string; enabled: boolean }>(
         `/mcp/servers/${id}/toggle-enabled`
       );
-      console.log(`Toggled MCP server ${id} enabled state:`, response.data);
       return { enabled: response.data.enabled };
     } catch (error) {
       console.error(`Error toggling MCP server ${id} enabled state:`, error);
@@ -199,7 +194,6 @@ export class MCPService {
       const response = await apiClient.patch<{ message: string; enabled: boolean }>(
         `/mcp/servers/${id}/toggle-global-enabled`
       );
-      console.log(`Toggled MCP server ${id} global enabled state:`, response.data);
       return { enabled: response.data.enabled };
     } catch (error) {
       console.error(`Error toggling MCP server ${id} global enabled state:`, error);

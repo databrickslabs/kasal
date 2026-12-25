@@ -1,3 +1,4 @@
+import { omitKeys } from '../../../utils/omitKeys';
 import React, { useMemo, memo, useRef } from 'react';
 import { Dialog, Box, useTheme } from '@mui/material';
 import type { Theme } from '@mui/material';
@@ -7,8 +8,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
-import { sanitizeUrl } from '../../workflow/assistant/components/MessageRenderer';
-import { bodyChars } from '../../../shared/ui/OversizedBody';
+import { sanitizeUrl } from '../../workflow/assistant/components/messageRendererUtils';
+import { bodyChars } from '../../../shared/ui/oversizedBodyUtils';
 import { toSurface } from '../../chat/utils/surfaceAdapter';
 // PreviewPanel + the shared A2UI renderer are styled by the chat-mode CSS, scoped
 // under the `.kasal-chat-root` class (Tailwind `important: '.kasal-chat-root'`).
@@ -58,7 +59,9 @@ function renderMarkdown(text: string, variant: MarkdownVariant, theme: Theme): R
         disallowedElements={['img', 'script', 'iframe']}
         urlTransform={sanitizeUrl}
         components={{
-          a: ({node, children, href, ...props}) => {
+          a: (anchorProps) => {
+            const { children, href } = anchorProps;
+            const props = omitKeys(anchorProps, ['node', 'children', 'href']);
             const safeHref = sanitizeUrl(href);
             if (!safeHref) return <span>{children}</span>;
             return (

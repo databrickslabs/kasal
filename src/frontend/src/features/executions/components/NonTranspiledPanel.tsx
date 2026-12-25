@@ -27,6 +27,8 @@ import {
   Typography,
 } from '@mui/material';
 
+import { untranslatableKey, REVIEW_STATUS_OPTIONS } from './nonTranspiledPanelUtils';
+import type { ReviewStatus } from './nonTranspiledPanelUtils';
 /** One non-emitted measure (mirrors the backend `untranslatable_items` row from
  *  uc_metric_view_generator_tool / metric_view_validator_tool). */
 export interface UntranslatableItem {
@@ -51,25 +53,10 @@ export interface UntranslatableItem {
   indirect_visual_usage?: Array<{ page?: string; via?: string }>;
 }
 
-/** Triage status a reviewer can assign to a non-transpiled item. */
-export type ReviewStatus = 'todo' | 'wont_fix' | 'hand_written' | 'needs_info';
-
 export interface ReviewAnnotation {
   status?: ReviewStatus;
   note?: string;
 }
-
-/** Stable per-item key for the review annotation map. */
-export const untranslatableKey = (item: { table_key: string; original_name: string }): string =>
-  `${item.table_key}::${item.original_name}`;
-
-/** Human labels for the review status dropdown. */
-export const REVIEW_STATUS_OPTIONS: Array<{ value: ReviewStatus; label: string }> = [
-  { value: 'todo', label: 'To translate' },
-  { value: 'hand_written', label: 'Hand-written' },
-  { value: 'wont_fix', label: 'Not needed' },
-  { value: 'needs_info', label: 'Needs info' },
-];
 
 export const NonTranspiledPanel: React.FC<{
   items: UntranslatableItem[];

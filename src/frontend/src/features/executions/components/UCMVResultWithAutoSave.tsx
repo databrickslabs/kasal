@@ -15,7 +15,6 @@ export function UCMVResultWithAutoSave({ result, jobId, savedJobRef, onSave }: P
     if (!jobId || savedJobRef.current === jobId) return;
     savedJobRef.current = jobId;
     runService.updateExecutionResult(jobId, result as unknown as Record<string, unknown>)
-      .then(() => console.log('[ShowResult] Auto-saved UCMV result for validator'))
       .catch(err => console.warn('[ShowResult] Auto-save UCMV failed:', err));
   }, [jobId, result, savedJobRef]);
 

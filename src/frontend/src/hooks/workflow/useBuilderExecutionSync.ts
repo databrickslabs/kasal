@@ -75,7 +75,6 @@ export const useBuilderExecutionSync = () => {
       selectedModel
     };
 
-    console.log('[useBuilderExecutionSync] Saving config to tab:', activeCanvasId, config);
     updateCanvasExecutionConfig(activeCanvasId, config);
   }, [
     activeCanvasId,
@@ -96,11 +95,9 @@ export const useBuilderExecutionSync = () => {
     const config = getCanvasExecutionConfig(tabId);
 
     if (!config) {
-      console.log('[useBuilderExecutionSync] No config found for tab:', tabId, '- using current values');
       return;
     }
 
-    console.log('[useBuilderExecutionSync] Restoring config from tab:', tabId, config);
 
     isRestoringRef.current = true;
 
@@ -147,10 +144,6 @@ export const useBuilderExecutionSync = () => {
     }
 
     if (activeCanvasId !== lastActiveTabIdRef.current) {
-      console.log('[useBuilderExecutionSync] Tab switch detected:', {
-        from: lastActiveTabIdRef.current,
-        to: activeCanvasId
-      });
 
       // Save config to the old tab before switching (if there was one)
       if (lastActiveTabIdRef.current && !isInitialMountRef.current) {
@@ -162,7 +155,6 @@ export const useBuilderExecutionSync = () => {
           managerLLM,
           selectedModel
         };
-        console.log('[useBuilderExecutionSync] Saving config to previous tab:', lastActiveTabIdRef.current, oldConfig);
         updateCanvasExecutionConfig(lastActiveTabIdRef.current, oldConfig);
       }
 

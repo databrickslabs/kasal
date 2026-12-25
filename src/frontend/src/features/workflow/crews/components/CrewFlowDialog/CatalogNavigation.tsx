@@ -1,19 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Box, Button, Typography } from '@mui/material';
 import { ArrowLeft } from 'lucide-react';
 
-interface CatalogAction {
-  label: string;
-  host: HTMLElement;
-  onClose: () => void;
-}
-const CatalogNavigationContext = createContext<{
-  action: CatalogAction | null;
-  openAction: (action: CatalogAction) => void;
-  releaseAction: (host: HTMLElement) => void;
-} | null>(null);
-
-export const useCatalogNavigation = () => useContext(CatalogNavigationContext);
+import { useCatalogNavigation, CatalogNavigationContext } from './catalogNavigationUtils';
+import type { CatalogAction } from './catalogNavigationUtils';
 
 export function CatalogNavigation({ open, children }: { open: boolean; children: ReactNode }) {
   const [action, setAction] = useState<CatalogAction | null>(null);

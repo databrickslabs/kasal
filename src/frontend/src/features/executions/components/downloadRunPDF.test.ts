@@ -3,7 +3,7 @@ import toast from 'react-hot-toast';
 import type { Run } from '../../../api/execution/ExecutionHistoryService';
 
 const generateRunPDF = vi.fn();
-vi.mock('../../../utils/pdfGenerator', () => ({ generateRunPDF: (run: Run) => generateRunPDF(run) }));
+vi.mock('../../../utils/runPdfExport', () => ({ generateRunPDF: (run: Run) => generateRunPDF(run) }));
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn() } }));
 const withPayload = vi.fn();
 vi.mock('../../../api/execution/ExecutionHistoryService', () => ({

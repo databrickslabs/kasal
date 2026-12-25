@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Box, Drawer, IconButton, Typography, useTheme } from '@mui/material';
 import { X } from 'lucide-react';
-import { useCatalogNavigation } from './CatalogNavigation';
+import { useCatalogNavigation } from './catalogNavigationUtils';
 import { kasalStageSurface } from '../../../../../theme/kasalSurfaces';
 
 /** Open a detail page inside Catalog, keeping its list and scroll position. */

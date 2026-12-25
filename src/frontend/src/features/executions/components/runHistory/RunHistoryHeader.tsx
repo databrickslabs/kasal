@@ -5,7 +5,8 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import SearchIcon from '@mui/icons-material/Search';
 import InsightsIcon from '@mui/icons-material/Insights';
 import type { Run } from '../../../../api/execution/ExecutionHistoryService';
-import RunActivityOverview, { type RunFilter } from '../RunActivityOverview';
+import RunActivityOverview from '../RunActivityOverview';
+import { RunFilter } from './../runActivityOverviewUtils';
 import { sortArrow } from './runHistoryUtils';
 
 interface TitleRowProps {

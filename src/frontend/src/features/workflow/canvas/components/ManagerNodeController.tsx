@@ -16,9 +16,7 @@ interface ManagerNodeControllerProps {
  */
 const ManagerNodeController: React.FC<ManagerNodeControllerProps> = ({ nodes, edges, setNodes, setEdges }) => {
   useEffect(() => {
-    console.log('[ManagerNodeController] Component mounted ✅');
     return () => {
-      console.log('[ManagerNodeController] Component unmounted ❌');
     };
   }, []);
 

@@ -273,19 +273,16 @@ export default function ToolsConfiguration({ mode = 'auto' }: { mode?: 'system' 
 
   const handleGlobalToggle = async (toolId: number, enabled: boolean) => {
     const tool = globalTools.find(t => t.id === toolId);
-    console.log('handleGlobalToggle called:', { toolId, enabled, tool });
     if (!tool) return;
 
     // If enabling the tool, show security disclaimer first
     if (enabled) {
-      console.log('Showing security disclaimer for tool:', tool.title);
       setPendingToggleTool(convertToolToUITool(tool));
       setSecurityDisclaimerOpen(true);
       return;
     }
 
     // If disabling, proceed directly
-    console.log('Disabling tool without disclaimer');
     await performGlobalToggle(toolId, enabled);
   };
 

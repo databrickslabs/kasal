@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import type { Task } from '../../../../../api/workflow/TaskService';
 import {
   advancedConfigFor,
@@ -74,11 +74,8 @@ describe('editing a task', () => {
     expect(applyAdvancedConfigChange(task(), 'condition', false).config.condition).toBeUndefined();
   });
 
-  it('logs callback_config changes', () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    applyAdvancedConfigChange(task(), 'callback_config', { path: '/x' });
-    expect(log).toHaveBeenCalledWith('TaskForm - Updating callback_config:', { path: '/x' });
-    log.mockRestore();
+  it('stores a callback_config change on the task config', () => {
+    expect(applyAdvancedConfigChange(task(), 'callback_config', { path: '/x' }).config.callback_config).toEqual({ path: '/x' });
   });
 
   it('shows the Advanced Configuration with its fixed fields', () => {

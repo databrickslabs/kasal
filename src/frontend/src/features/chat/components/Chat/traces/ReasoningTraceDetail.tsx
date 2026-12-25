@@ -26,9 +26,4 @@ export const ReasoningTraceDetail: React.FC<{ detail: string; indentClass?: stri
   </pre>
 );
 
-/** The activity step this renders is labelled exactly "Reasoning". */
-export function matchesReasoning(_detail: string, label?: string): boolean {
-  return (label || '').trim().toLowerCase() === 'reasoning';
-}
-
 export default ReasoningTraceDetail;

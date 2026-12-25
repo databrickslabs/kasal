@@ -7,7 +7,7 @@ export interface AgentYaml {
   tools?: string[] | number[];
   /** Agent Skills, BY NAME — the identity the format uses. */
   skills?: string[];
-  tool_configs?: Record<string, any>;  // User-specific tool configuration overrides
+  tool_configs?: Record<string, unknown>;  // User-specific tool configuration overrides
   llm?: string;
   function_calling_llm?: string;
   max_iter?: number;
@@ -27,8 +27,8 @@ export interface AgentYaml {
   respect_context_window?: boolean;
   reasoning?: boolean;
   max_reasoning_attempts?: number;
-  embedder_config?: any;
-  knowledge_sources?: any[];
+  embedder_config?: Record<string, unknown>;
+  knowledge_sources?: unknown[];
   max_context_window_size?: number;
   max_tokens?: number;
   /** Per-agent LLM overrides from the Agent form; absent = inherit the model. */
@@ -46,7 +46,7 @@ export interface TaskYaml {
   description: string;
   expected_output: string;
   tools: string[];
-  tool_configs?: Record<string, any>;  // User-specific tool configuration overrides
+  tool_configs?: Record<string, unknown>;  // User-specific tool configuration overrides
   context: string[];
   agent: string | null;
   async_execution: boolean;

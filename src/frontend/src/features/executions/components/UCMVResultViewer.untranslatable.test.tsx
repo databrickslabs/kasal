@@ -10,8 +10,8 @@ import { describe, it, expect, vi } from 'vitest';
 import UCMVResultViewer, {
   type UCMVResult,
   type UntranslatableItem,
-  untranslatableKey,
 } from './UCMVResultViewer';
+import { untranslatableKey } from './nonTranspiledPanelUtils';
 
 const ITEMS: UntranslatableItem[] = [
   {

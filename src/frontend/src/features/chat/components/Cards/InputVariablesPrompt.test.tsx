@@ -6,7 +6,8 @@ import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
-import InputVariablesPrompt, { isSensitive } from './InputVariablesPrompt';
+import { isSensitive } from './inputVariablesPromptUtils';
+import InputVariablesPrompt from './InputVariablesPrompt';
 
 const VARS = [
   { name: 'topic', required: true },

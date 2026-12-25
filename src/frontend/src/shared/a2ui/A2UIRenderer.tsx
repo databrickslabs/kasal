@@ -1,8 +1,8 @@
 import { useContext, useMemo } from 'react'
 import type { Surface } from './types'
 import { resolveValue } from './resolve'
-import { registry, Unsupported } from './registry'
-import { SurfaceDownloadMenu } from './components'
+import { SurfaceDownloadMenu, Unsupported } from './components'
+import { registry } from './componentRegistry'
 import { SurfaceContext, SurfaceChromeContext } from './lib/surfaceContext'
 
 // Surface kind -> container className. The ONLY place surfaceKind is interpreted;

@@ -3,11 +3,17 @@
 Shared by the pipeline config and UC metric view tools. Authentication supplied
 by tools still goes through AadService; the standalone CLI uses get_token.
 This module has no CLI argument parsing or process-exit behavior.
+
+This module is the facade. The extraction and derivation helpers live in sibling
+modules (``execute_queries``, ``admin_parse``, ``tmdl_model``, ``column_rules``,
+``measure_derivations``, ``visual_synonyms``, ``pbi_shared``) and are re-exported
+here, so ``pipeline_config.<name>`` keeps working. The token helpers, the Admin
+Scanner call, the report-definition extraction and ``build_config`` stay here.
 """
 
 from __future__ import annotations
 
-import contextlib
+import base64
 import json
 import re
 import time
@@ -54,33 +60,70 @@ import requests
 # relative sibling import works. Mirror generate_config.py's `if __package__:`
 # branch rather than picking one import form.
 if __package__:
+    # Names this module does not call are re-exported with the explicit
+    # ``name as name`` form, so ``pipeline_config.<name>`` keeps working for
+    # callers and tests.
+    from .admin_parse import parse_admin_expressions as parse_admin_expressions
+    from .admin_parse import parse_admin_tables
     from .calculation_groups import derive_calculation_groups
-    from .custom_function_resolution import derive_fx_otckpi_resolutions
-    from .fabric_definition import (
-        fetch_model_tmdl,
-        fetch_report_parts,
+    from .column_rules import _ETL_PLUMBING_COLUMNS as _ETL_PLUMBING_COLUMNS
+    from .column_rules import _is_etl_plumbing as _is_etl_plumbing
+    from .column_rules import (
+        derive_column_alias_map,
+        derive_column_metadata,
+        derive_column_overrides,
+        derive_dimension_exclusions,
+        derive_name_prefixes,
+        derive_parameter_defaults,
+        derive_period_dims,
     )
+    from .custom_function_resolution import derive_fx_otckpi_resolutions
+    from .execute_queries import _execute_queries as _execute_queries
+    from .execute_queries import _row_get as _row_get
+    from .execute_queries import extract_measures, extract_relationships
+    from .fabric_definition import fetch_model_tmdl, fetch_report_parts
     from .http_retry import send_with_throttle_retry
     from .mapping_only_tables import derive_mapping_only_tables
+    from .measure_derivations import (
+        derive_filter_sets,
+        derive_measure_resolutions,
+        derive_measure_usage,
+    )
     from .pbi_request import _headers, _pbi_id
+    from .pbi_shared import _check_response
+    from .pbi_shared import _humanize as _humanize
+    from .relationship_config import _get_dim_columns as _get_dim_columns
     from .relationship_config import (
-        _get_dim_columns,
         derive_dim_alias_map,
         derive_enrichment_joins,
         derive_join_key_map,
         to_snake_case,
     )
-    from .report_discovery import discover_report_id
+    from .report_discovery import discover_report_id as discover_report_id
     from .switch_decomposition import (
-        _resolve_referenced_measure_dax,
+        _resolve_referenced_measure_dax as _resolve_referenced_measure_dax,
+    )
+    from .switch_decomposition import (
         derive_geo_switch_decompositions,
         derive_switch_decompositions,
     )
-    from .tmdl_text import (
-        indent_width,
-        read_expression,
-        shared_expressions,
-        unquote_name,
+    from .tmdl_model import _TMDL_MEASURE as _TMDL_MEASURE
+    from .tmdl_model import _tmdl_measures as _tmdl_measures
+    from .tmdl_model import parse_tmdl_expressions as parse_tmdl_expressions
+    from .tmdl_model import parse_tmdl_to_admin_tables
+    from .tmdl_text import indent_width as indent_width
+    from .tmdl_text import read_expression as read_expression
+    from .tmdl_text import shared_expressions as shared_expressions
+    from .tmdl_text import unquote_name as unquote_name
+    from .visual_synonyms import (
+        _extract_synonyms_from_visual as _extract_synonyms_from_visual,
+    )
+    from .visual_synonyms import (
+        _extract_visual_synonym_map as _extract_visual_synonym_map,
+    )
+    from .visual_synonyms import (
+        derive_dimension_metadata,
+        derive_measure_metadata,
     )
 else:
     import importlib.util as _ilu
@@ -97,41 +140,39 @@ else:
         _spec.loader.exec_module(_mod)
         return _mod
 
-    _switch_mod = _load_sibling(
-        "kasal_switch_decomposition_cli", "switch_decomposition.py"
-    )
-    _calc_groups_mod = _load_sibling(
-        "kasal_calculation_groups_cli", "calculation_groups.py"
-    )
-    _custom_fn_mod = _load_sibling(
-        "kasal_custom_function_resolution_cli", "custom_function_resolution.py"
-    )
-    _mapping_only_mod = _load_sibling(
-        "kasal_mapping_only_tables_cli", "mapping_only_tables.py"
-    )
     _pbi_request_mod = _load_sibling("kasal_pbi_request_cli", "pbi_request.py")
     _headers = _pbi_request_mod._headers
     _pbi_id = _pbi_request_mod._pbi_id
-    _report_discovery_mod = _load_sibling(
-        "kasal_report_discovery_cli", "report_discovery.py"
-    )
+    _pbi_shared_mod = _load_sibling("kasal_pbi_shared_cli", "pbi_shared.py")
+    _check_response = _pbi_shared_mod._check_response
+    _humanize = _pbi_shared_mod._humanize
     _http_retry_mod = _load_sibling("kasal_http_retry_cli", "http_retry.py")
-    _fabric_mod = _load_sibling("kasal_fabric_definition_cli", "fabric_definition.py")
     send_with_throttle_retry = _http_retry_mod.send_with_throttle_retry
+    _fabric_mod = _load_sibling("kasal_fabric_definition_cli", "fabric_definition.py")
     fetch_report_parts = _fabric_mod.fetch_report_parts
     fetch_model_tmdl = _fabric_mod.fetch_model_tmdl
+    _switch_mod = _load_sibling(
+        "kasal_switch_decomposition_cli", "switch_decomposition.py"
+    )
     derive_switch_decompositions = _switch_mod.derive_switch_decompositions
     derive_geo_switch_decompositions = _switch_mod.derive_geo_switch_decompositions
     _resolve_referenced_measure_dax = _switch_mod._resolve_referenced_measure_dax
+    _calc_groups_mod = _load_sibling(
+        "kasal_calculation_groups_cli", "calculation_groups.py"
+    )
     derive_calculation_groups = _calc_groups_mod.derive_calculation_groups
+    _custom_fn_mod = _load_sibling(
+        "kasal_custom_function_resolution_cli", "custom_function_resolution.py"
+    )
     derive_fx_otckpi_resolutions = _custom_fn_mod.derive_fx_otckpi_resolutions
+    _mapping_only_mod = _load_sibling(
+        "kasal_mapping_only_tables_cli", "mapping_only_tables.py"
+    )
     derive_mapping_only_tables = _mapping_only_mod.derive_mapping_only_tables
+    _report_discovery_mod = _load_sibling(
+        "kasal_report_discovery_cli", "report_discovery.py"
+    )
     discover_report_id = _report_discovery_mod.discover_report_id
-    _tmdl_text_mod = _load_sibling("kasal_tmdl_text_cli", "tmdl_text.py")
-    indent_width = _tmdl_text_mod.indent_width
-    read_expression = _tmdl_text_mod.read_expression
-    shared_expressions = _tmdl_text_mod.shared_expressions
-    unquote_name = _tmdl_text_mod.unquote_name
     _relationship_mod = _load_sibling(
         "kasal_relationship_config_cli", "relationship_config.py"
     )
@@ -140,10 +181,46 @@ else:
     derive_enrichment_joins = _relationship_mod.derive_enrichment_joins
     derive_dim_alias_map = _relationship_mod.derive_dim_alias_map
     _get_dim_columns = _relationship_mod._get_dim_columns
+    _execute_mod = _load_sibling("kasal_execute_queries_cli", "execute_queries.py")
+    _execute_queries = _execute_mod._execute_queries
+    _row_get = _execute_mod._row_get
+    extract_relationships = _execute_mod.extract_relationships
+    extract_measures = _execute_mod.extract_measures
+    _admin_parse_mod = _load_sibling("kasal_admin_parse_cli", "admin_parse.py")
+    parse_admin_tables = _admin_parse_mod.parse_admin_tables
+    parse_admin_expressions = _admin_parse_mod.parse_admin_expressions
+    _tmdl_text_mod = _load_sibling("kasal_tmdl_text_cli", "tmdl_text.py")
+    indent_width = _tmdl_text_mod.indent_width
+    read_expression = _tmdl_text_mod.read_expression
+    shared_expressions = _tmdl_text_mod.shared_expressions
+    unquote_name = _tmdl_text_mod.unquote_name
+    _tmdl_model_mod = _load_sibling("kasal_tmdl_model_cli", "tmdl_model.py")
+    _TMDL_MEASURE = _tmdl_model_mod._TMDL_MEASURE
+    _tmdl_measures = _tmdl_model_mod._tmdl_measures
+    parse_tmdl_to_admin_tables = _tmdl_model_mod.parse_tmdl_to_admin_tables
+    parse_tmdl_expressions = _tmdl_model_mod.parse_tmdl_expressions
+    _column_rules_mod = _load_sibling("kasal_column_rules_cli", "column_rules.py")
+    _ETL_PLUMBING_COLUMNS = _column_rules_mod._ETL_PLUMBING_COLUMNS
+    _is_etl_plumbing = _column_rules_mod._is_etl_plumbing
+    derive_column_metadata = _column_rules_mod.derive_column_metadata
+    derive_column_alias_map = _column_rules_mod.derive_column_alias_map
+    derive_column_overrides = _column_rules_mod.derive_column_overrides
+    derive_dimension_exclusions = _column_rules_mod.derive_dimension_exclusions
+    derive_name_prefixes = _column_rules_mod.derive_name_prefixes
+    derive_parameter_defaults = _column_rules_mod.derive_parameter_defaults
+    derive_period_dims = _column_rules_mod.derive_period_dims
+    _measure_mod = _load_sibling(
+        "kasal_measure_derivations_cli", "measure_derivations.py"
+    )
+    derive_filter_sets = _measure_mod.derive_filter_sets
+    derive_measure_resolutions = _measure_mod.derive_measure_resolutions
+    derive_measure_usage = _measure_mod.derive_measure_usage
+    _visual_mod = _load_sibling("kasal_visual_synonyms_cli", "visual_synonyms.py")
+    _extract_synonyms_from_visual = _visual_mod._extract_synonyms_from_visual
+    _extract_visual_synonym_map = _visual_mod._extract_visual_synonym_map
+    derive_measure_metadata = _visual_mod.derive_measure_metadata
+    derive_dimension_metadata = _visual_mod.derive_dimension_metadata
 
-_TMDL_MEASURE = re.compile(
-    r"^([ \t]*)(?:measure|calculationItem)\s+('(?:[^']|'')+'|[^\s=']+)\s*=[ \t]*(.*)$"
-)
 
 # ═══════════════════════════════════════════════════════════════════════
 # Auth
@@ -188,451 +265,6 @@ def fetch_tmdl_parts(
     """The TMDL parts of :func:`fetch_tmdl`, or ``None`` when there are none."""
     parts = fetch_tmdl(fabric_token, workspace_id, dataset_id).parts
     return cast("list[dict] | None", parts)
-
-
-def parse_tmdl_to_admin_tables(
-    tmdl_parts: list[dict], dataset_id: str | None = None
-) -> dict[str, dict]:
-    """Parse TMDL parts into the SAME shape as :func:`parse_admin_tables`.
-
-    Returns ``{table_name: {columns: [...], mquery_expression: "...",
-    measures: [...]}}`` so ``build_config`` consumes it identically to admin-scan
-    output. ``dataset_id`` is accepted for signature parity; TMDL is already
-    scoped to one model so it is not used to filter.
-    """
-    import base64
-
-    tables: dict[str, dict] = {}
-    for part in tmdl_parts or []:
-        path = part.get("path", "")
-        payload = part.get("payload", "")
-        if not path.startswith("definition/tables/") or not path.endswith(".tmdl"):
-            continue
-        with contextlib.suppress(Exception):  # a malformed table block is skipped
-            content = base64.b64decode(payload).decode("utf-8")
-            tmatch = re.match(r"table\s+(?:'([^']+)'|(\w+))", content.strip())
-            if not tmatch:
-                continue
-            table_name = tmatch.group(1) or tmatch.group(2)
-            if "LocalDateTable" in table_name or "DateTableTemplate" in table_name:
-                continue
-
-            # Columns
-            columns = []
-            for cmatch in re.finditer(
-                r"column\s+(?:'([^']+)'|(\w+))", content, re.MULTILINE
-            ):
-                columns.append(
-                    {
-                        "name": cmatch.group(1) or cmatch.group(2),
-                        "dataType": "",
-                        "isHidden": False,
-                    }
-                )
-
-            measures = _tmdl_measures(content)
-            # The partition source: ``source =`` then the M, read as TMDL writes an
-            # expression (indented below it, or between three backticks).
-            source_expr = ""
-            smatch = re.search(r"^([ \t]*)source\s*=[ \t]*(.*)$", content, re.MULTILINE)
-            if smatch:
-                after = content[smatch.end() :].split("\n")[1:]
-                source_expr, _ = read_expression(
-                    after, 0, smatch.group(2), indent_width(smatch.group(1))
-                )
-                source_expr = source_expr.strip()
-
-            tables[table_name] = {
-                "columns": columns,
-                "mquery_expression": source_expr,
-                "measures": measures,
-            }
-    return tables
-
-
-def _tmdl_measures(content: str) -> list[dict[str, str]]:
-    """``[{name, expression}]`` of a table's measures and calculation items (``tmdl_text``)."""
-    lines = content.replace("\r\n", "\n").split("\n")
-    found: list[dict[str, str]] = []
-    i = 0
-    while i < len(lines):
-        match = _TMDL_MEASURE.match(lines[i])
-        i += 1
-        if match:
-            expr, i = read_expression(
-                lines, i, match.group(3), indent_width(match.group(1))
-            )
-            found.append(
-                {"name": unquote_name(match.group(2)), "expression": expr.strip()}
-            )
-    return found
-
-
-def parse_tmdl_expressions(tmdl_parts: list[dict] | None) -> dict[str, str]:
-    """Fabric TMDL equivalent of ``parse_admin_expressions``: ``{name: M}`` of the model's
-    shared queries and parameters, from ``definition/expressions.tmdl`` (or a
-    ``definition/expressions/`` folder). The M is read as TMDL writes an expression
-    (``tmdl_text``): without the three-backtick delimiters and the TMDL indentation.
-    """
-    import base64
-
-    expressions: dict[str, str] = {}
-    for part in tmdl_parts or []:
-        path = part.get("path", "")
-        if not (
-            path == "definition/expressions.tmdl"
-            or path.startswith("definition/expressions/")
-        ):
-            continue
-        try:
-            content = base64.b64decode(part.get("payload", "")).decode("utf-8")
-        except ValueError:  # not base64 or not UTF-8: nothing to read from this part
-            content = ""
-        expressions.update(shared_expressions(content))
-    return expressions
-
-
-def _execute_queries(
-    token: str, workspace_id: str, dataset_id: str, query: str
-) -> requests.Response:
-    url = f"https://api.powerbi.com/v1.0/myorg/groups/{_pbi_id(workspace_id)}/datasets/{_pbi_id(dataset_id)}/executeQueries"
-    body = {"queries": [{"query": query}], "serializerSettings": {"includeNulls": True}}
-    headers = _headers(token)
-    return send_with_throttle_retry(
-        lambda: requests.post(url, headers=headers, json=body, timeout=60),  # fixed Power BI host, ids validated — nosemgrep: tmp.databricks.ssrf.requests-user-url  # fmt: skip
-        "executeQueries",
-    )
-
-
-def _row_get(row: dict, col: str, default: str = "") -> str:
-    """Read a Power BI executeQueries result column, tolerant of key format.
-
-    The API returns column keys either bracketed (``[Measure Name]``) or
-    unbracketed (``Measure Name``) depending on the query/permission path.
-    Reading only the bracketed form silently yields empty strings for the
-    unbracketed one — how measure DAX went missing (471 measures, 0 with DAX).
-    """
-    bare = col.strip("[]")
-    val = row.get(f"[{bare}]")
-    if val is None:
-        val = row.get(bare)
-    return val if val is not None else default
-
-
-def _check_response(resp: Any, context: str = "") -> None:
-    """Check HTTP response, raise with PBI error body on failure."""
-    if resp.status_code >= 400:
-        try:
-            body = resp.json()
-        except Exception:
-            body = resp.text
-        raise RuntimeError(f"{context} HTTP {resp.status_code}: {body}")
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# Helpers
-# ═══════════════════════════════════════════════════════════════════════
-
-
-def _humanize(name: str) -> str:
-    """Turn a snake_case column name into a display name."""
-    return name.replace("_", " ").title()
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# API 1: Execute Queries — INFO.VIEW.RELATIONSHIPS()
-# ═══════════════════════════════════════════════════════════════════════
-
-
-def extract_relationships(token: str, workspace_id: str, dataset_id: str) -> list[dict]:
-    """Call INFO.VIEW.RELATIONSHIPS() → list of relationship dicts."""
-    query = "EVALUATE INFO.VIEW.RELATIONSHIPS()"
-    resp = _execute_queries(token, workspace_id, dataset_id, query)
-    _check_response(resp, "API 1 (Relationships)")
-    data = resp.json()
-
-    rows = data.get("results", [{}])[0].get("tables", [{}])[0].get("rows", [])
-    relationships = []
-    for row in rows:
-        relationships.append(
-            {
-                "from_table": row.get("[FromTable]", ""),
-                "from_column": row.get("[FromColumn]", ""),
-                "from_cardinality": row.get("[FromCardinality]", ""),
-                "to_table": row.get("[ToTable]", ""),
-                "to_column": row.get("[ToColumn]", ""),
-                "to_cardinality": row.get("[ToCardinality]", ""),
-                "is_active": row.get("[IsActive]", True),
-                "id": row.get("[ID]", ""),
-            }
-        )
-    return relationships
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# API 2: Execute Queries — $SYSTEM.MDSCHEMA_MEASURES
-# ═══════════════════════════════════════════════════════════════════════
-
-
-def extract_measures(token: str, workspace_id: str, dataset_id: str) -> list[dict]:
-    """Extract measures via Execute Queries API.
-
-    Tries DMV query ($SYSTEM.MDSCHEMA_MEASURES) first, falls back to
-    EVALUATE INFO.VIEW.MEASURES() if the DMV returns 400.
-    """
-    # Strategy 1: DMV query (richer — includes EXPRESSION)
-    dmv_query = (
-        "SELECT "
-        "[MEASURE_NAME] as [Measure Name], "
-        "[EXPRESSION] as [Expression], "
-        "[DESCRIPTION] as [Description], "
-        "[MEASUREGROUP_NAME] as [Table] "
-        "FROM $SYSTEM.MDSCHEMA_MEASURES"
-    )
-    resp = _execute_queries(token, workspace_id, dataset_id, dmv_query)
-
-    if resp.status_code == 200:
-        data = resp.json()
-        rows = data.get("results", [{}])[0].get("tables", [{}])[0].get("rows", [])
-        measures = []
-        for row in rows:
-            name = _row_get(row, "Measure Name")
-            if name.startswith("__"):
-                continue
-            measures.append(
-                {
-                    "measure_name": name,
-                    "table_name": _row_get(row, "Table"),
-                    "expression": _row_get(row, "Expression"),
-                    "description": _row_get(row, "Description"),
-                }
-            )
-        return measures
-
-    # Strategy 2: DAX INFO function (works with SP workspace member)
-    print(
-        f"  DMV query returned {resp.status_code}, falling back to EVALUATE INFO.VIEW.MEASURES()..."
-    )
-    fallback_query = (
-        "EVALUATE SELECTCOLUMNS("
-        "INFO.VIEW.MEASURES(), "
-        '"Measure Name", [Name], '
-        '"Table", [Table], '
-        '"Expression", [Expression], '
-        '"Description", [Description]'
-        ")"
-    )
-    resp2 = _execute_queries(token, workspace_id, dataset_id, fallback_query)
-    _check_response(resp2, "API 2 (Measures fallback via INFO.VIEW.MEASURES)")
-    data2 = resp2.json()
-
-    rows2 = data2.get("results", [{}])[0].get("tables", [{}])[0].get("rows", [])
-    measures = []
-    for row in rows2:
-        name = _row_get(row, "Measure Name")
-        if name.startswith("__"):
-            continue
-        measures.append(
-            {
-                "measure_name": name,
-                "table_name": _row_get(row, "Table"),
-                "expression": _row_get(row, "Expression"),
-                "description": _row_get(row, "Description"),
-            }
-        )
-    return measures
-
-
-def derive_filter_sets(
-    measures: list[dict],
-    switch_decomps: dict[str, list[dict]],
-) -> dict[str, list[str]]:
-    """Extract IN({...}) value lists from DAX and SWITCH branches."""
-    filter_sets: dict[str, list[str]] = {}
-
-    # From SWITCH branches
-    # `_table_key` is unused; the leading underscore is the convention for that,
-    # and no linter flags an unused loop variable anyway. This line carried a
-    # suppression comment whose payload was prose rather than a rule code, so
-    # ruff rejected the directive and warned about it on every invocation.
-    for _table_key, decomps in switch_decomps.items():
-        for decomp in decomps:
-            branches = decomp.get("_detected_branches", [])
-            if not branches:
-                continue
-            var_name = branches[0].get("variable", "")
-            if not var_name:
-                continue
-            set_key = to_snake_case(var_name).upper()
-            values = [b["case_value"] for b in branches if b.get("case_value")]
-            if values and set_key not in filter_sets:
-                filter_sets[set_key] = sorted(set(values))
-
-    # From DAX IN({...}) patterns
-    in_pattern = re.compile(r"(\w+)\s+IN\s*\(\s*\{([^}]+)\}\s*\)", re.IGNORECASE)
-    for m in measures:
-        dax = m.get("expression", "") or ""
-        for im in in_pattern.finditer(dax):
-            col_name = im.group(1)
-            values_str = im.group(2)
-            values = [v.strip().strip('"').strip("'") for v in values_str.split(",")]
-            set_key = to_snake_case(col_name).upper()
-            if values and set_key not in filter_sets:
-                filter_sets[set_key] = sorted(set(values))
-
-    return filter_sets
-
-
-def derive_measure_resolutions(measures: list[dict]) -> dict[str, dict]:
-    """Detect [MeasureRef] patterns in expressions → resolution map."""
-    resolutions: dict[str, dict] = {}
-    # Build lookup: name → measure
-    measure_by_name = {m["measure_name"]: m for m in measures}
-
-    ref_re = re.compile(r"\[([^\]]+)\]")
-
-    for m in measures:
-        dax = m.get("expression", "") or ""
-        if not dax:
-            continue
-
-        for ref_match in ref_re.finditer(dax):
-            ref = ref_match.group(1)
-            if ref == m["measure_name"]:
-                continue  # self-reference
-            if ref in resolutions:
-                continue
-
-            matched = measure_by_name.get(ref)
-            if matched:
-                # It's a measure reference — try to transpile its DAX into real
-                # SQL (PROP-1). Falls back to a TODO placeholder only when the
-                # referenced DAX is not a self-contained aggregate we can resolve.
-                matched_dax = matched.get("expression", "") or ""
-                resolved = _resolve_referenced_measure_dax(matched_dax)
-                snippet = matched_dax[:150] + ("..." if len(matched_dax) > 150 else "")
-                if resolved:
-                    resolutions[ref] = {
-                        "base_expr": resolved["base_expr"],
-                        "base_filters": resolved["base_filters"],
-                        "_hint": (
-                            f"Auto-resolved from measure '{ref}' on table "
-                            f"'{matched.get('table_name', '?')}'"
-                        ),
-                    }
-                else:
-                    resolutions[ref] = {
-                        "base_expr": "TODO: fill SQL expression",
-                        "base_filters": [],
-                        "_hint": (
-                            f"Matches measure '{ref}' on table "
-                            f"'{matched.get('table_name', '?')}' — "
-                            f"DAX: {snippet}"
-                        ),
-                    }
-
-    return resolutions
-
-
-def derive_measure_usage(measures: list[dict]) -> dict[str, int]:
-    """Count how many OTHER measures reference each measure (in-degree).
-
-    Reviewers use this to prioritize gaps: a TODO/untranslatable measure that
-    many other measures depend on blocks that many downstream translations, so
-    it should be fixed first. This counts measure→measure references only (the
-    DAX dependency graph's in-degree) — NOT dashboard/visual usage.
-
-    A ``[Name]`` token counts only when ``Name`` matches a known measure, which
-    naturally excludes ``Table[Column]`` refs (same discrimination used by
-    ``derive_measure_resolutions``). Self-references are ignored.
-
-    Returns ``{measure_name: referenced_by_count}`` keyed by the ORIGINAL PBI
-    measure name, PLUS a snake_case alias for each (same value). The alias lets
-    consumers keyed on snaked names resolve the count too — notably
-    ``switch_decompositions`` entries, whose ``name`` is ``to_snake_case``'d
-    (e.g. ``F_Start_date`` → ``f_start_date``). Without the alias those entries
-    can't join to this map. When an original name already IS its own snake form
-    the two keys coincide (no duplication).
-    """
-    ref_re = re.compile(r"\[([^\]]+)\]")
-    measure_names = {m["measure_name"] for m in measures}
-    usage: dict[str, int] = {name: 0 for name in measure_names}
-
-    for m in measures:
-        name = m["measure_name"]
-        dax = m.get("expression", "") or ""
-        if not dax:
-            continue
-        # Count each referenced measure at most once per referencing measure.
-        referenced = {
-            ref
-            for ref in (rm.group(1) for rm in ref_re.finditer(dax))
-            if ref in measure_names and ref != name
-        }
-        for ref in referenced:
-            usage[ref] += 1
-
-    # Add snake_case aliases so snaked consumers (switch_decompositions) resolve.
-    # Never overwrite a real measure name's own count. When two originals snake
-    # to the SAME alias, keep the higher count (safest for "highest priority").
-    real_names = set(usage.keys())
-    for name in list(real_names):
-        snake = to_snake_case(name)
-        if snake and snake not in real_names:
-            usage[snake] = max(usage.get(snake, 0), usage[name])
-
-    return usage
-
-
-def derive_column_overrides(
-    measures: list[dict],
-    admin_tables: dict[str, dict],
-) -> dict[str, str]:
-    """Detect mismatches between DAX Table[Column] references and admin schema."""
-    overrides: dict[str, str] = {}
-
-    # Build column index: {table_name: {snake_col, ...}}
-    table_columns: dict[str, set[str]] = {}
-    for tbl_name, tbl_info in admin_tables.items():
-        cols = set()
-        for col in tbl_info.get("columns", []):
-            cols.add(to_snake_case(col["name"]))
-            cols.add(col["name"])
-        table_columns[tbl_name] = cols
-
-    dax_ref_re = re.compile(r"'?(\w[\w\s]*?)'?\[(\w+)\]")
-
-    for m in measures:
-        dax = m.get("expression", "") or ""
-        if not dax:
-            continue
-        for ref_match in dax_ref_re.finditer(dax):
-            tbl_ref = ref_match.group(1).strip()
-            dax_col = ref_match.group(2)
-            dax_col_snake = to_snake_case(dax_col)
-
-            # Find matching table
-            target_table = ""
-            for tbl_name in admin_tables:
-                if tbl_name == tbl_ref or tbl_name.replace(" ", "_") == tbl_ref.replace(
-                    " ", "_"
-                ):
-                    target_table = tbl_name
-                    break
-            if not target_table:
-                continue
-
-            sql_cols = table_columns.get(target_table, set())
-            if not sql_cols:
-                continue
-
-            if dax_col_snake not in sql_cols and dax_col not in sql_cols:
-                for sql_col in sql_cols:
-                    if sql_col.lower() == dax_col_snake.lower():
-                        overrides[f"{target_table}.{dax_col}"] = sql_col
-                        break
-
-    return overrides
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -704,324 +336,6 @@ def trigger_admin_scan(
     return cast("dict[str, Any]", result_resp.json())
 
 
-def parse_admin_tables(
-    scan_result: dict,
-    dataset_id: str | None = None,
-) -> dict[str, dict]:
-    """Parse admin scan result into table-level dict.
-
-    Args:
-        scan_result: Raw scan result from admin API.
-        dataset_id: Optional — filter to only this dataset's tables.
-            If None, includes tables from ALL datasets in the workspace.
-
-    Returns {table_name: {columns: [...], mquery: "...", measures: [...]}}.
-    """
-    tables: dict[str, dict] = {}
-
-    workspaces = scan_result.get("workspaces", [])
-    for ws in workspaces:
-        for dataset in ws.get("datasets", []):
-            # Filter by dataset_id if provided
-            if dataset_id:
-                ds_id = dataset.get("id", "")
-                if ds_id.lower() != dataset_id.lower():
-                    continue
-
-            for tbl in dataset.get("tables", []):
-                name = tbl.get("name", "")
-                columns = []
-                for col in tbl.get("columns", []):
-                    columns.append(
-                        {
-                            "name": col.get("columnName", col.get("name", "")),
-                            "dataType": col.get("dataType", ""),
-                            "isHidden": col.get("isHidden", False),
-                        }
-                    )
-                source_expr = ""
-                for src in tbl.get("source", []):
-                    source_expr = src.get("expression", "")
-
-                tables[name] = {
-                    "columns": columns,
-                    "mquery_expression": source_expr,
-                    "measures": tbl.get("measures", []),
-                    # Present only when this table IS a Calculation Group (the
-                    # Admin Scanner's own schema, not a Kasal invention — see
-                    # `calculation_groups.derive_calculation_groups`, which turns
-                    # this raw shape into the `{name, items}` list
-                    # `expand_calculation_groups` (metric_view_utils/
-                    # table_processor.py) expects).
-                    "calculation_group": tbl.get("calculationGroup"),
-                }
-    return tables
-
-
-def parse_admin_expressions(
-    scan_result: dict,
-    dataset_id: str | None = None,
-) -> dict[str, str]:
-    """Parse the model's named/shared expressions out of an admin scan result.
-
-    A dataset's schema splits into ``tables`` (what ``parse_admin_tables``
-    reads — loaded tables only) and ``expressions``: named queries NOT loaded
-    as a table. Two things live only here, neither visible in ``tables`` at
-    all: (1) "staging" queries disabled from load that a real table's M does
-    nothing but reference (``let Source = #"Some Staging Query" in Source``)
-    — the query's actual Databricks/SQL source is only in ``expressions``;
-    (2) model **parameters** (an expression tagged ``IsParameterQuery=true``
-    holding the parameter's current literal value) — some tables build their
-    physical source from these at model-open time via string concatenation
-    rather than a literal, and the table name/schema doesn't exist anywhere
-    until that substitution happens.
-
-    Returns ``{name: raw_M_expression}``. Feed to
-    ``metric_view_utils.mquery_parser.resolve_mquery_with_context`` (which
-    both follows references and evaluates parameter-driven sources) alongside
-    a table's own ``mquery_expression`` — without this, both patterns are
-    unresolvable no matter how good the per-table M parsing is.
-    """
-    expressions: dict[str, str] = {}
-    for ws in scan_result.get("workspaces", []):
-        for dataset in ws.get("datasets", []):
-            if dataset_id and dataset.get("id", "").lower() != dataset_id.lower():
-                continue
-            for expr in dataset.get("expressions", []):
-                name = expr.get("name", "")
-                if name:
-                    expressions[name] = expr.get("expression", "")
-    return expressions
-
-
-def derive_column_metadata(admin_tables: dict[str, dict]) -> dict[str, dict]:
-    """Column names → display_name + synonyms heuristics."""
-    metadata: dict[str, dict] = {}
-
-    # Collect all column names across tables
-    all_columns: set[str] = set()
-    for tbl in admin_tables.values():
-        for col in tbl.get("columns", []):
-            all_columns.add(col["name"])
-
-    for col_name in sorted(all_columns):
-        snake = to_snake_case(col_name)
-        display = _humanize(snake)
-
-        # Generate synonyms from common patterns
-        synonyms: list[str] = []
-        if "comp_code" in snake:
-            synonyms.extend(["company", "entity code"])
-        elif "fiscper" in snake or "fiscal_period" in snake:
-            synonyms.extend(["period", "fiscal year period"])
-        elif "plant" in snake:
-            synonyms.extend(["production site", "factory"])
-        elif "region" in snake:
-            synonyms.extend(["geographic region", "area", "territory"])
-        elif "country" in snake:
-            synonyms.extend(["nation", "geography"])
-        elif "version" in snake:
-            synonyms.extend(["plan version", "data version", "scenario"])
-
-        if snake not in metadata:
-            metadata[snake] = {
-                "display_name": display,
-                "synonyms": synonyms,
-            }
-
-    return metadata
-
-
-def derive_column_alias_map(admin_tables: dict[str, dict]) -> dict[str, str]:
-    """Parse M-Query Table.RenameColumns steps for column renames."""
-    alias_map: dict[str, str] = {}
-
-    rename_re = re.compile(
-        r"Table\.RenameColumns\s*\([^,]+,\s*\{([^}]+)\}",
-        re.IGNORECASE | re.DOTALL,
-    )
-    pair_re = re.compile(r'\{"([^"]+)"\s*,\s*"([^"]+)"\}')
-
-    for tbl in admin_tables.values():
-        mquery = tbl.get("mquery_expression", "") or ""
-        for rm in rename_re.finditer(mquery):
-            pairs_str = rm.group(1)
-            for pm in pair_re.finditer(pairs_str):
-                old_name = pm.group(1)
-                new_name = pm.group(2)
-                if old_name != new_name:
-                    alias_map[to_snake_case(new_name)] = to_snake_case(old_name)
-
-    return alias_map
-
-
-def derive_parameter_defaults(admin_tables: dict[str, dict]) -> dict[str, str]:
-    """Extract ${Param} and #"Param" from M-Query expressions."""
-    params: dict[str, str] = {}
-
-    param_patterns = [
-        re.compile(r"\$\{(\w+)\}"),
-        re.compile(r'#"(\w+)"'),
-        re.compile(r":(\w+(?:Filter|Version|Range))\b"),
-    ]
-
-    for tbl in admin_tables.values():
-        mquery = tbl.get("mquery_expression", "") or ""
-        for pat in param_patterns:
-            for pm in pat.finditer(mquery):
-                param_name = pm.group(1)
-                if param_name not in params:
-                    params[param_name] = "TODO: set default value"
-
-    return params
-
-
-def derive_name_prefixes(admin_tables: dict[str, dict]) -> list[str]:
-    """Detect common column prefixes across tables → prefixes_to_strip."""
-    prefix_counts: dict[str, int] = defaultdict(int)
-
-    for tbl in admin_tables.values():
-        for col in tbl.get("columns", []):
-            name = to_snake_case(col["name"])
-            # Check common prefixes
-            for prefix in (
-                "bic_",
-                "khr",
-                "kco",
-                "kpe",
-                "kfx",
-                "kbi",
-                "zz_",
-                "xx_",
-                "bw_",
-            ):
-                if name.startswith(prefix):
-                    prefix_counts[prefix] += 1
-                    break
-
-    # Only keep prefixes that appear in >=3 columns
-    return sorted(p for p, c in prefix_counts.items() if c >= 3)
-
-
-# Pure ETL / plumbing columns that are never business dimensions. Demoted from
-# the emitted dimension list (conservative curation). Matched on the snake name
-# with underscores stripped (so "obj_vers"/"ObjVers"/"objvers" all collapse to
-# "objvers"), so real business columns are never caught. Extend deliberately.
-_ETL_PLUMBING_COLUMNS = frozenset(
-    {
-        "objvers",
-        "logsys",
-        "processrunid",
-        "yearcard",
-        "pastflag",
-        "recordmode",
-        "aedat",
-        "aezet",
-        "erdat",
-        "erzet",
-        "loadtime",
-        "etlloaddate",
-        "etltimestamp",
-        "dwloaddate",
-        "sourcesystem",
-        "batchid",
-        "runid",
-        "loadedat",
-    }
-)
-
-
-def _is_etl_plumbing(snake_name: str) -> bool:
-    """True when a snake-cased column name is pure ETL plumbing (underscore-
-    insensitive match against _ETL_PLUMBING_COLUMNS)."""
-    return snake_name.replace("_", "") in _ETL_PLUMBING_COLUMNS
-
-
-def derive_dimension_exclusions(admin_tables: dict[str, dict]) -> dict[str, list[str]]:
-    """Hidden + pure-ETL columns per table → dimension_exclusions.
-
-    Two sources: (1) columns PBI marks isHidden, (2) a conservative allow-list of
-    ETL plumbing columns (objvers, logsys, process_run_id, …) that are never
-    business dimensions. Matched by snake-cased name so real business columns are
-    never demoted.
-    """
-    exclusions: dict[str, list[str]] = {}
-
-    for tbl_name, tbl in admin_tables.items():
-        excluded = []
-        for col in tbl.get("columns", []):
-            snake = to_snake_case(col["name"])
-            if col.get("isHidden", False) or _is_etl_plumbing(snake):
-                excluded.append(snake)
-        if excluded:
-            # de-dup while preserving order
-            exclusions[tbl_name] = list(dict.fromkeys(excluded))
-
-    return exclusions
-
-
-def derive_period_dims(
-    admin_tables: dict[str, dict],
-) -> tuple[list[str], list[str]]:
-    """Date/period columns → (period_dim_priority, int_period_dims)."""
-    period_keywords = {
-        "date",
-        "period",
-        "fiscper",
-        "fiscal",
-        "month",
-        "year",
-        "quarter",
-        "day",
-        "time",
-        "week",
-    }
-    date_types = {"datetime", "date", "dateTime", "DateTime"}
-    int_types = {"int64", "int32", "integer", "Int64", "int", "long", "whole"}
-
-    period_cols: list[str] = []
-    int_period_cols: list[str] = []
-
-    seen: set[str] = set()
-    for tbl in admin_tables.values():
-        for col in tbl.get("columns", []):
-            name = col["name"]
-            snake = to_snake_case(name)
-            dtype = col.get("dataType", "")
-
-            if snake in seen:
-                continue
-
-            is_period = False
-            # Check name
-            if any(kw in snake.lower() for kw in period_keywords):
-                is_period = True
-            # Check type
-            if dtype in date_types:
-                is_period = True
-
-            if is_period:
-                period_cols.append(snake)
-                seen.add(snake)
-                if dtype in int_types:
-                    int_period_cols.append(snake)
-
-    # Sort by priority heuristic: fiscper first, then date, then others
-    def _priority(col: str) -> int:
-        if "fiscper" in col:
-            return 0
-        if "fiscal" in col and "period" in col:
-            return 1
-        if "date" in col:
-            return 2
-        return 3
-
-    period_cols.sort(key=_priority)
-    int_period_cols.sort(key=_priority)
-
-    return period_cols, int_period_cols
-
-
 # ═══════════════════════════════════════════════════════════════════════
 # API 4: Report Definition (optional)
 # ═══════════════════════════════════════════════════════════════════════
@@ -1069,6 +383,53 @@ def get_fabric_token(
     return cast(str, resp.json()["access_token"])
 
 
+def _report_fabric_token(
+    token: str,
+    tenant_id: str | None,
+    client_id: str | None,
+    client_secret: str | None,
+) -> str:
+    """A Fabric-scoped token when the service-principal credentials are given, else the PBI token."""
+    if tenant_id and client_id and client_secret:
+        try:
+            return get_fabric_token(tenant_id, client_id, client_secret)
+        except Exception as e:
+            print(f"  Fabric token failed ({e}), trying PBI token...")
+    return token
+
+
+def _legacy_fallback_warnings(used_legacy: bool) -> list[str]:
+    """The warning naming the PBIR-Legacy fallback, when it was used."""
+    warnings: list[str] = []
+    if used_legacy:
+        warnings.append(
+            "Report definition: the service could not convert this report to PBIR; "
+            "its legacy definition was converted locally. Saving the report once in PBIR "
+            "format makes the definition exact."
+        )
+        print(f"  {warnings[0]}")
+    return warnings
+
+
+def _decode_report_part(part: dict) -> dict[str, object]:
+    """One PBIR part with its payload decoded from base64, and parsed when it is JSON."""
+    path = str(part.get("path", ""))
+    payload = part.get("payload", "")
+    decoded: object = payload
+    if part.get("payloadType") == "InlineBase64" and payload:
+        try:
+            decoded = base64.b64decode(str(payload)).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            decoded = payload
+    parsed = decoded
+    if isinstance(decoded, str) and decoded.strip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(decoded)
+        except json.JSONDecodeError:
+            parsed = decoded
+    return {"path": path, "payload": parsed}
+
+
 def extract_report_definition(
     token: str,
     workspace_id: str,
@@ -1090,14 +451,7 @@ def extract_report_definition(
     Returns ``{"definition": {"parts": [{path, payload}]}}`` (payloads decoded to
     JSON where they are JSON) or None if unavailable.
     """
-    import base64
-
-    fabric_token = token
-    if tenant_id and client_id and client_secret:
-        try:
-            fabric_token = get_fabric_token(tenant_id, client_id, client_secret)
-        except Exception as e:
-            print(f"  Fabric token failed ({e}), trying PBI token...")
+    fabric_token = _report_fabric_token(token, tenant_id, client_id, client_secret)
 
     url = (
         f"https://api.fabric.microsoft.com/v1/workspaces/{_pbi_id(workspace_id)}"
@@ -1109,318 +463,15 @@ def extract_report_definition(
         print(f"  Report definition unavailable: {e}")
         return None
 
-    warnings: list[str] = []
-    if used_legacy:
-        warnings.append(
-            "Report definition: the service could not convert this report to PBIR; "
-            "its legacy definition was converted locally. Saving the report once in PBIR "
-            "format makes the definition exact."
-        )
-        print(f"  {warnings[0]}")
+    warnings = _legacy_fallback_warnings(used_legacy)
     if not parts:
         print("  Report definition: no parts found")
         return {"definition": {"parts": []}, "warnings": warnings}
 
-    decoded_parts = []
-    for part in parts:
-        path = str(part.get("path", ""))
-        payload = part.get("payload", "")
-        decoded: object = payload
-        if part.get("payloadType") == "InlineBase64" and payload:
-            try:
-                decoded = base64.b64decode(str(payload)).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                decoded = payload
-        parsed = decoded
-        if isinstance(decoded, str) and decoded.strip().startswith(("{", "[")):
-            try:
-                parsed = json.loads(decoded)
-            except json.JSONDecodeError:
-                parsed = decoded
-        decoded_parts.append({"path": path, "payload": parsed})
-
+    decoded_parts = [_decode_report_part(part) for part in parts]
     print(f"  Report definition: {len(decoded_parts)} parts")
     print(f"  Parts: {[p['path'] for p in decoded_parts[:10]]}")
     return {"definition": {"parts": decoded_parts}, "warnings": warnings}
-
-
-def _extract_visual_synonym_map(report_def: dict | None) -> dict[str, dict]:
-    """Parse PBIR report definition → {queryName: displayName} synonym map.
-
-    Extracts displayName↔queryName pairs from visual configurations using the
-    same extraction patterns as Tool 78 (PowerBIReportReferencesTool):
-    - dataTransforms.selects[].displayName / queryName
-    - singleVisual.projections[role][].queryRef
-    - singleVisual.prototypeQuery.Select[].displayName / Name
-    - objects.title[].properties.text.expr.Literal.Value
-
-    Returns: {
-        "Table.Field": {
-            "display_name": "User-Facing Label",
-            "table": "Table",
-            "field": "Field",
-            "role": "Values|Category|...",
-            "visual_type": "barChart|...",
-        }
-    }
-    """
-    if not report_def:
-        return {}
-
-    synonym_map: dict[str, dict] = {}
-
-    # PBIR getDefinition returns {definition: {parts: [...]}} or flat parts
-    definition = report_def.get("definition", report_def)
-    parts = definition.get("parts", [])
-
-    if not parts:
-        # Try flat PBIR structure: pages[] → visuals[]
-        pages = definition.get("pages", [])
-        for page in pages:
-            for visual in page.get("visuals", []):
-                _extract_synonyms_from_visual(visual, synonym_map)
-        return synonym_map
-
-    # Parse PBIR parts structure (from getDefinition API)
-    for part in parts:
-        path = part.get("path", "")
-        payload = part.get("payload", "")
-
-        if not payload:
-            continue
-
-        # visual.json files contain the visual config
-        if "visual" in path.lower() and path.endswith(".json"):
-            try:
-                visual_data = (
-                    json.loads(payload) if isinstance(payload, str) else payload
-                )
-                _extract_synonyms_from_visual(visual_data, synonym_map)
-            except (json.JSONDecodeError, TypeError):
-                continue
-
-        # report.json may contain embedded visuals
-        if path.endswith("report.json") or path.endswith("definition.json"):
-            try:
-                report_data = (
-                    json.loads(payload) if isinstance(payload, str) else payload
-                )
-                # Embedded visuals in pages
-                for section in report_data.get(
-                    "sections", report_data.get("pages", [])
-                ):
-                    for vc in section.get(
-                        "visualContainers", section.get("visuals", [])
-                    ):
-                        config = vc.get("config", {})
-                        if isinstance(config, str):
-                            try:
-                                config = json.loads(config)
-                            except json.JSONDecodeError:
-                                continue
-                        _extract_synonyms_from_visual(config, synonym_map)
-            except (json.JSONDecodeError, TypeError):
-                continue
-
-    return synonym_map
-
-
-def _extract_synonyms_from_visual(
-    visual: dict,
-    synonym_map: dict[str, dict],
-) -> None:
-    """Extract displayName→queryName pairs from a single visual config."""
-    config = visual.get("config", visual)
-    if isinstance(config, str):
-        try:
-            config = json.loads(config)
-        except (json.JSONDecodeError, TypeError):
-            return
-
-    sv = config.get("singleVisual", config)
-    visual_type = sv.get("visualType", config.get("visualType", ""))
-
-    # ── Method 1: dataTransforms.selects[] (richest source) ──
-    data_transforms = sv.get("dataTransforms", {})
-    selects = data_transforms.get("selects", [])
-    for select in selects:
-        if not isinstance(select, dict):
-            continue
-        display_name = select.get("displayName", "")
-        query_name = select.get("queryName", "")
-        if query_name and "." in query_name:
-            table, field = query_name.split(".", 1)
-            key = query_name
-            if key not in synonym_map and display_name and display_name != field:
-                synonym_map[key] = {
-                    "display_name": display_name,
-                    "table": table,
-                    "field": field,
-                    "visual_type": visual_type,
-                }
-
-    # ── Method 2: projections[role][].queryRef ──
-    projections = sv.get("projections", {})
-    for role, bindings in projections.items():
-        if not isinstance(bindings, list):
-            continue
-        for binding in bindings:
-            if not isinstance(binding, dict):
-                continue
-            query_ref = binding.get("queryRef", "")
-            if query_ref and "." in query_ref:
-                table, field = query_ref.split(".", 1)
-                key = query_ref
-                if key not in synonym_map:
-                    synonym_map[key] = {
-                        "display_name": _humanize(field),
-                        "table": table,
-                        "field": field,
-                        "role": role,
-                        "visual_type": visual_type,
-                    }
-
-    # ── Method 3: prototypeQuery.Select[].Name / displayName ──
-    pq = sv.get("prototypeQuery", {})
-    from_clause = pq.get("From", [])
-    source_map: dict[str, str] = {}
-    for from_item in from_clause:
-        if isinstance(from_item, dict):
-            entity = from_item.get("Entity", "")
-            alias = from_item.get("Name", "")
-            if entity and alias:
-                source_map[alias] = entity
-
-    select_clause = pq.get("Select", [])
-    for item in select_clause:
-        if not isinstance(item, dict):
-            continue
-        sel_name = item.get("Name", "")
-        sel_display = item.get("displayName", "")
-
-        # Extract table.field from Measure or Column refs
-        for ref_type in ("Measure", "Column"):
-            ref = item.get(ref_type, {})
-            if not ref:
-                continue
-            prop = ref.get("Property", "")
-            expr = ref.get("Expression", {})
-            source_ref = expr.get("SourceRef", {})
-            entity = source_ref.get("Entity", "")
-            source = source_ref.get("Source", "")
-            table = entity or source_map.get(source, "")
-
-            if table and prop:
-                key = f"{table}.{prop}"
-                display = sel_display or sel_name or _humanize(prop)
-                if key not in synonym_map and display != prop:
-                    synonym_map[key] = {
-                        "display_name": display,
-                        "table": table,
-                        "field": prop,
-                        "visual_type": visual_type,
-                    }
-
-
-def derive_measure_metadata(report_def: dict | None) -> dict[str, dict]:
-    """Visual display names → measure_metadata per table.
-
-    Uses PBIR visual synonym extraction (same patterns as Tool 78)
-    to build display_name + synonyms from how measures appear in reports.
-    """
-    synonym_map = _extract_visual_synonym_map(report_def)
-    if not synonym_map:
-        return {}
-
-    # Group by table, collect measure synonyms
-    metadata: dict[str, dict] = {}
-    for query_name, info in synonym_map.items():
-        table = info["table"]
-        field = info["field"]
-        display = info.get("display_name", "")
-        snake = to_snake_case(field)
-
-        if table not in metadata:
-            metadata[table] = {}
-
-        if snake not in metadata[table]:
-            metadata[table][snake] = {
-                "display_name": display or _humanize(snake),
-                "synonyms": [],
-            }
-
-        # Add display_name as synonym if it differs
-        entry = metadata[table][snake]
-        if (
-            display
-            and display != entry["display_name"]
-            and display not in entry["synonyms"]
-        ):
-            entry["synonyms"].append(display)
-        # Also add the original PBI field name as synonym
-        if field != snake and field not in entry["synonyms"]:
-            entry["synonyms"].append(field)
-
-    return metadata
-
-
-def derive_dimension_metadata(report_def: dict | None) -> dict[str, dict]:
-    """Visual column labels → dimension_metadata per table.
-
-    Extracts dimension display names from report visual Axis/Category/Row
-    bindings using the PBIR synonym map.
-    """
-    synonym_map = _extract_visual_synonym_map(report_def)
-    if not synonym_map:
-        return {}
-
-    # Dimension roles in visuals (not Values/Y which are measures)
-    dim_roles = {
-        "Category",
-        "Series",
-        "Rows",
-        "Columns",
-        "Row",
-        "Column",
-        "X",
-        "Legend",
-        "Tooltips",
-        "Details",
-    }
-
-    metadata: dict[str, dict] = {}
-    for query_name, info in synonym_map.items():
-        role = info.get("role", "")
-        # If role is known, use it to classify. If not, include all.
-        if role and role not in dim_roles and role in ("Values", "Y", "Y2"):
-            continue  # This is a measure, not a dimension
-
-        table = info["table"]
-        field = info["field"]
-        display = info.get("display_name", "")
-        snake = to_snake_case(field)
-
-        if table not in metadata:
-            metadata[table] = {}
-
-        if snake not in metadata[table]:
-            metadata[table][snake] = {
-                "display_name": display or _humanize(snake),
-                "comment": "",
-                "synonyms": [],
-            }
-
-        entry = metadata[table][snake]
-        if (
-            display
-            and display != entry["display_name"]
-            and display not in entry["synonyms"]
-        ):
-            entry["synonyms"].append(display)
-        if field != snake and field not in entry["synonyms"]:
-            entry["synonyms"].append(field)
-
-    return metadata
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1453,7 +504,42 @@ def build_config(
     # 3. enrichment_joins
     config["enrichment_joins"] = derive_enrichment_joins(relationships, admin_tables)
 
-    # 4. filter_sets
+    # 4. filter_sets, and 5. switch_decompositions (internal keys cleaned)
+    switch_decomps = _collect_switch_decompositions(measures, fact_tables, admin_tables)
+    config["filter_sets"] = derive_filter_sets(measures, switch_decomps)
+    config["switch_decompositions"] = _strip_switch_decompositions(switch_decomps)
+
+    # 6 – 13. column overrides, calculation groups, measure and dimension metadata
+    config.update(_measure_keys(measures, admin_tables, report_def))
+    # 14 – 20b. column metadata, aliases, prefixes, parameters, joins, period dims
+    config.update(_column_keys(relationships, admin_tables))
+
+    # ── Human-input keys (TODO markers) ──────────────────────────
+    config.update(_human_input_keys(measures, admin_tables, switch_decomps))
+
+    # ── Final pass: resolve {catalog}/{schema} placeholders ───────────
+    # Several derivers (enrichment join sources, mapping-only source tables)
+    # template dim/source tables as "{catalog}.{schema}.<table>" because they do
+    # not receive the target catalog/schema. Those literals survive into the
+    # emitted join `source:` and make the view non-runnable. build_config DOES
+    # know catalog/schema, so substitute them everywhere in one place — this
+    # catches every current and future placeholder source.
+    config = _resolve_catalog_schema_placeholders(config, catalog, schema)
+
+    return config
+
+
+def _without_internal_keys(entry: dict) -> dict:
+    """``entry`` without its ``_``-prefixed internal hint keys."""
+    return {k: v for k, v in entry.items() if not k.startswith("_")}
+
+
+def _collect_switch_decompositions(
+    measures: list[dict],
+    fact_tables: set[str],
+    admin_tables: dict[str, dict],
+) -> dict[str, list[dict]]:
+    """SWITCH, geo-selector and custom-function decompositions, one bucket per table."""
     switch_decomps = derive_switch_decompositions(measures, fact_tables)
     # Merge geo-selector (plant/company) SWITCH decompositions — these emit BOTH
     # branches as real-SQL measures (plant_<base> + company_<base>), recovering
@@ -1468,124 +554,117 @@ def build_config(
     fx_decomps = derive_fx_otckpi_resolutions(measures, admin_tables)
     for _tbl, _entries in fx_decomps.items():
         switch_decomps.setdefault(_tbl, []).extend(_entries)
-    config["filter_sets"] = derive_filter_sets(measures, switch_decomps)
+    return switch_decomps
 
-    # 5. switch_decompositions
-    # Clean internal keys before adding to config
-    clean_decomps: dict[str, list[dict]] = {}
-    for table_key, decomps in switch_decomps.items():
-        clean_list = []
-        for d in decomps:
-            clean = {k: v for k, v in d.items() if not k.startswith("_")}
-            clean_list.append(clean)
-        clean_decomps[table_key] = clean_list
-    config["switch_decompositions"] = clean_decomps
 
+def _strip_switch_decompositions(
+    switch_decomps: dict[str, list[dict]],
+) -> dict[str, list[dict]]:
+    """The decompositions per table with their internal ``_`` keys removed."""
+    return {
+        table_key: [_without_internal_keys(d) for d in decomps]
+        for table_key, decomps in switch_decomps.items()
+    }
+
+
+def _measure_keys(
+    measures: list[dict],
+    admin_tables: dict[str, dict],
+    report_def: dict | None,
+) -> dict[str, object]:
+    """Config keys 6 – 13: column overrides, calculation groups, measure resolutions and usage,
+    mapping-only tables, dimension exclusions, and the visual-derived measure and dimension
+    metadata."""
+    keys: dict[str, object] = {}
     # 6. column_overrides
-    config["column_overrides"] = derive_column_overrides(measures, admin_tables)
-
+    keys["column_overrides"] = derive_column_overrides(measures, admin_tables)
     # 6b. calculation_groups — real PBI Calculation Group definitions, when the
     # Admin Scanner tier ran (parse_admin_tables carries `calculation_group`
     # raw off each table). `metric_view_utils/table_processor.py`'s
     # `expand_calculation_groups` already consumes this key; before this it
     # was never produced. Empty list (not present at all in most models) is a
     # correct, expected no-op for `expand_calculation_groups`.
-    config["calculation_groups"] = derive_calculation_groups(admin_tables)
-
+    keys["calculation_groups"] = derive_calculation_groups(admin_tables)
     # 7. measure_resolutions
-    raw_resolutions = derive_measure_resolutions(measures)
-    # Clean internal hints
-    clean_resolutions: dict[str, dict] = {}
-    for ref, entry in raw_resolutions.items():
-        clean_resolutions[ref] = {
-            k: v for k, v in entry.items() if not k.startswith("_")
-        }
-    config["measure_resolutions"] = clean_resolutions
-
+    keys["measure_resolutions"] = {
+        ref: _without_internal_keys(entry)
+        for ref, entry in derive_measure_resolutions(measures).items()
+    }
     # 7b. measure_usage — how many other measures reference each measure
     # (in-degree). Surfaced on TODOs + the UCMV overview so reviewers prioritize
     # high-impact gaps. Measure→measure references only (not visual usage).
-    config["measure_usage"] = derive_measure_usage(measures)
-
+    keys["measure_usage"] = derive_measure_usage(measures)
     # 8. mapping_only_tables
-    raw_mapping = derive_mapping_only_tables(measures, admin_tables)
-    clean_mapping: dict[str, dict] = {}
-    for tbl, entry in raw_mapping.items():
-        clean_mapping[tbl] = {k: v for k, v in entry.items() if not k.startswith("_")}
-    config["mapping_only_tables"] = clean_mapping
-
+    keys["mapping_only_tables"] = {
+        tbl: _without_internal_keys(entry)
+        for tbl, entry in derive_mapping_only_tables(measures, admin_tables).items()
+    }
     # 9. dimension_exclusions
-    config["dimension_exclusions"] = derive_dimension_exclusions(admin_tables)
-
+    keys["dimension_exclusions"] = derive_dimension_exclusions(admin_tables)
     # 10. measure_metadata
-    config["measure_metadata"] = derive_measure_metadata(report_def)
-
+    keys["measure_metadata"] = derive_measure_metadata(report_def)
     # 11. comment_overrides
-    config["comment_overrides"] = {}
-
+    keys["comment_overrides"] = {}
     # 12. dimension_metadata
-    config["dimension_metadata"] = derive_dimension_metadata(report_def)
-
+    keys["dimension_metadata"] = derive_dimension_metadata(report_def)
     # 13. dimension_order
-    config["dimension_order"] = {}
+    keys["dimension_order"] = {}
+    return keys
 
+
+def _column_keys(
+    relationships: list[dict],
+    admin_tables: dict[str, dict],
+) -> dict[str, object]:
+    """Config keys 14 – 20b: column metadata and aliases, name prefixes, parameter defaults,
+    join aliases, the model's table list, and the period dimensions."""
+    keys: dict[str, object] = {}
     # 14. column_metadata
-    config["column_metadata"] = derive_column_metadata(admin_tables)
-
+    keys["column_metadata"] = derive_column_metadata(admin_tables)
     # 15. column_alias_map
-    config["column_alias_map"] = derive_column_alias_map(admin_tables)
-
+    keys["column_alias_map"] = derive_column_alias_map(admin_tables)
     # 16. name_prefixes_to_strip
-    config["name_prefixes_to_strip"] = derive_name_prefixes(admin_tables)
-
+    keys["name_prefixes_to_strip"] = derive_name_prefixes(admin_tables)
     # 17. parameter_defaults
-    config["parameter_defaults"] = derive_parameter_defaults(admin_tables)
-
-    config["dim_alias_map"] = derive_dim_alias_map(relationships)  # 18.
-    config["model_tables"] = sorted(admin_tables)  # 18b: refuse foreign-table DAX
-
+    keys["parameter_defaults"] = derive_parameter_defaults(admin_tables)
+    keys["dim_alias_map"] = derive_dim_alias_map(relationships)  # 18.
+    keys["model_tables"] = sorted(admin_tables)  # 18b: refuse foreign-table DAX
     # 19. period_dim_priority + 20. int_period_dims
     period_dims, int_dims = derive_period_dims(admin_tables)
-    config["period_dim_priority"] = period_dims
-    config["int_period_dims"] = int_dims
+    keys["period_dim_priority"] = period_dims
+    keys["int_period_dims"] = int_dims
+    return keys
 
-    # ── Human-input keys (TODO markers) ──────────────────────────
 
+def _human_input_keys(
+    measures: list[dict],
+    admin_tables: dict[str, dict],
+    switch_decomps: dict[str, list[dict]],
+) -> dict[str, object]:
+    """Config keys 21 – 26: the keys a reviewer must fill in, seeded with TODO markers or
+    heuristic guesses."""
     # 21. percentage_multiplier_patterns
-    config["percentage_multiplier_patterns"] = [
-        "TODO: regex for measures needing *100 (e.g., turnover(?!.*_bp$))"
-    ]
-
-    # 22. budget_suffix
-    config["budget_suffix"] = _detect_budget_suffix(measures)
-
-    # 23. cwc_filter_column
-    config["cwc_filter_column"] = _detect_cwc_filter_column(measures, admin_tables)
-
-    # 24. switch_join_alias
-    config["switch_join_alias"] = (
-        "TODO: SWITCH decomposition join alias" if switch_decomps else None
-    )
-
-    # 25. switch_join_col
-    config["switch_join_col"] = (
-        "TODO: SWITCH decomposition join column" if switch_decomps else None
-    )
-
-    # 26. manual_overrides
-    complex_measures = _find_complex_measures(measures)
-    config["manual_overrides"] = _build_manual_overrides_skeleton(complex_measures)
-
-    # ── Final pass: resolve {catalog}/{schema} placeholders ───────────
-    # Several derivers (enrichment join sources, mapping-only source tables)
-    # template dim/source tables as "{catalog}.{schema}.<table>" because they do
-    # not receive the target catalog/schema. Those literals survive into the
-    # emitted join `source:` and make the view non-runnable. build_config DOES
-    # know catalog/schema, so substitute them everywhere in one place — this
-    # catches every current and future placeholder source.
-    config = _resolve_catalog_schema_placeholders(config, catalog, schema)
-
-    return config
+    return {
+        "percentage_multiplier_patterns": [
+            "TODO: regex for measures needing *100 (e.g., turnover(?!.*_bp$))"
+        ],
+        # 22. budget_suffix
+        "budget_suffix": _detect_budget_suffix(measures),
+        # 23. cwc_filter_column
+        "cwc_filter_column": _detect_cwc_filter_column(measures, admin_tables),
+        # 24. switch_join_alias
+        "switch_join_alias": (
+            "TODO: SWITCH decomposition join alias" if switch_decomps else None
+        ),
+        # 25. switch_join_col
+        "switch_join_col": (
+            "TODO: SWITCH decomposition join column" if switch_decomps else None
+        ),
+        # 26. manual_overrides
+        "manual_overrides": _build_manual_overrides_skeleton(
+            _find_complex_measures(measures)
+        ),
+    }
 
 
 def _resolve_catalog_schema_placeholders(obj: Any, catalog: str, schema: str) -> Any:

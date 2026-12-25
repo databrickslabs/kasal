@@ -1,6 +1,8 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
-import OversizedBody, { LARGE_BODY_BYTES, bodyChars } from './OversizedBody';
+import { LARGE_BODY_BYTES } from './OversizedBody';
+import { bodyChars } from './oversizedBodyUtils';
+import OversizedBody from './OversizedBody';
 
 describe('bodyChars', () => {
   it('measures a string by length and an object by its JSON text', () => {

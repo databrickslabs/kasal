@@ -30,6 +30,7 @@ from src.services.tools.metric_view_utils.pipeline import MetricViewPipeline
 from src.services.tools.metric_view_utils.slicer_homed import unlabelled
 from src.services.tools.metric_view_utils.slicer_parameters import (
     SlicerReport,
+    SlicerScope,
     connected_tables,
     finish_view,
     plan_view,
@@ -78,12 +79,14 @@ def _run(rows, homed, extra_translations=()):
         "Fact_Orders",
         view_rows,
         rows,
-        connected=connected_tables(RELATIONSHIPS),
-        taken_names=set(),
-        llm_enabled=True,
-        trivial_only=False,
-        fact_keys=FACTS,
-        homed=homed,
+        SlicerScope(
+            connected=connected_tables(RELATIONSHIPS),
+            taken_names=set(),
+            llm_enabled=True,
+            trivial_only=False,
+            fact_keys=FACTS,
+            homed=homed,
+        ),
     )
     spec = MetricViewSpec(
         fact_table_key="Fact_Orders",
@@ -155,12 +158,14 @@ def test_a_branch_of_a_fact_the_measure_was_not_homed_from_is_declined():
         "Fact_Orders",
         [r for r in rows if r["proposed_allocation"] == "Fact_Orders"],
         rows,
-        connected=connected_tables(RELATIONSHIPS),
-        taken_names=set(),
-        llm_enabled=True,
-        trivial_only=False,
-        fact_keys=translator_facts,
-        homed={"Picker": ["Fact_Returns"]},
+        SlicerScope(
+            connected=connected_tables(RELATIONSHIPS),
+            taken_names=set(),
+            llm_enabled=True,
+            trivial_only=False,
+            fact_keys=translator_facts,
+            homed={"Picker": ["Fact_Returns"]},
+        ),
     )
     assert "Picker" in plan.cross_fact
 

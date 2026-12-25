@@ -23,7 +23,6 @@ export class ToolService {
   static async getTool(id: number): Promise<Tool | null> {
     try {
       const response = await apiClient.get<Tool>(`/tools/${id}`);
-      console.log('Fetched tool:', response.data);
       return response.data;
     } catch (error) {
       console.error('Error fetching tool:', error);
@@ -34,7 +33,6 @@ export class ToolService {
   static async createTool(tool: Omit<Tool, 'id'>): Promise<Tool> {
     try {
       const response = await apiClient.post<Tool>('/tools', tool);
-      console.log('Created tool:', response.data);
       return response.data;
     } catch (error) {
       console.error('Error creating tool:', error);
@@ -45,10 +43,6 @@ export class ToolService {
 
   static async updateTool(id: number, tool: Partial<Tool>): Promise<Tool> {
     try {
-      console.log('UPDATE TOOL - Input:', {
-        id,
-        tool
-      });
 
       // Create the update data with the config
       const updateData = {
@@ -58,14 +52,12 @@ export class ToolService {
         config: tool.config
       };
 
-      console.log('UPDATE TOOL - Final request data:', JSON.stringify(updateData, null, 2));
 
       const response = await apiClient.put<Tool>(
         `/tools/${id}`,
         updateData
       );
 
-      console.log('UPDATE TOOL - Response:', JSON.stringify(response.data, null, 2));
       return response.data;
     } catch (error) {
       console.error('Error updating tool:', error);
@@ -76,8 +68,7 @@ export class ToolService {
 
   static async deleteTool(id: number): Promise<void> {
     try {
-      const response = await apiClient.delete<{ message: string }>(`/tools/${id}`);
-      console.log('Deleted tool:', response.data.message);
+      await apiClient.delete<{ message: string }>(`/tools/${id}`);
     } catch (error) {
       console.error('Error deleting tool:', error);
       const axiosError = error as AxiosError<ErrorResponse>;
@@ -113,7 +104,6 @@ export class ToolService {
       const response = await apiClient.patch<{ message: string, enabled: boolean }>(
         `/tools/${id}/toggle-enabled`
       );
-      console.log('Toggled tool enabled state:', response.data);
       return { enabled: response.data.enabled };
     } catch (error) {
       console.error('Error toggling tool enabled state:', error);

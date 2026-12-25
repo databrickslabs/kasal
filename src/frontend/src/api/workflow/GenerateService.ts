@@ -34,7 +34,6 @@ interface OpenAITemplateResponse {
 export class GenerateService {
   static async generateAgent(prompt: string, model?: string, tools: string[] = []): Promise<Agent | null> {
     try {
-      console.log('Calling agent-generation API endpoint');
       // Ensure all tool IDs are strings
       const stringTools = tools.map(tool => String(tool));
       

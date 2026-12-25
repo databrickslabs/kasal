@@ -30,6 +30,11 @@ _JOIN_KEY_PROMPT = (
 )
 
 
+def enrichment_entry(tier: str, key: str, status: str, detail: str) -> dict[str, str]:
+    """One entry of the enrichment audit trail (``enrichment_log``)."""
+    return {"tier": tier, "key": key, "status": status, "detail": detail}
+
+
 def _filled_detail(value_col: str, source_table: str, flag_col: str, count: int) -> str:
     """Audit-log text naming the query that filled a filter set (it ran via select_distinct)."""
     return (

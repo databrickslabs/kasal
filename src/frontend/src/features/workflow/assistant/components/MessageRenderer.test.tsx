@@ -22,7 +22,8 @@
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
-import { renderWithLinks, MessageContent, sanitizeUrl } from './MessageRenderer';
+import { MessageContent } from './MessageRenderer';
+import { renderWithLinks, sanitizeUrl } from './messageRendererUtils';
 
 // Mock CodeBlock so fenced code block tests can inspect rendered output
 vi.mock('./CodeBlock', () => ({

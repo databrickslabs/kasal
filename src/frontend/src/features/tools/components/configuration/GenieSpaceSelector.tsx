@@ -48,7 +48,6 @@ export const GenieSpaceSelector: React.FC<GenieSpaceSelectorProps> = ({
   helperText,
   error = false,
   fullWidth = true,
-  toolId
 }) => {
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<GenieSpace[]>([]);

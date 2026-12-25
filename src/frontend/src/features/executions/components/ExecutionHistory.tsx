@@ -1,7 +1,7 @@
 import React, { useState, forwardRef } from 'react';
 import { Card, CardContent, Alert, Button } from '@mui/material';
 import { useThemeStore } from '../../../store/theme';
-import type { RunFilter } from './RunActivityOverview';
+import type { RunFilter } from './runActivityOverviewUtils';
 import ExecutionHistorySkeleton from './ExecutionHistorySkeleton';
 import { ResultValue } from '../../../types/execution/result';
 import { useTranslation } from 'react-i18next';

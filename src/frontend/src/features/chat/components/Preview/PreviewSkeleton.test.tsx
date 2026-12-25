@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import PreviewSkeleton, { shouldShowPreviewSkeleton } from './PreviewSkeleton';
+import { shouldShowPreviewSkeleton } from './previewSkeletonUtils';
+import PreviewSkeleton from './PreviewSkeleton';
 
 
 describe('shouldShowPreviewSkeleton', () => {

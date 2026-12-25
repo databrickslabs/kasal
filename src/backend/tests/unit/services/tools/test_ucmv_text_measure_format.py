@@ -321,6 +321,6 @@ def test_the_stored_definitions_leave_the_refused_view_empty():
         "deploy_refused": {"Broken": {"error": "error: boom", "yaml": BROKEN_VIEW}},
     }
     reconciliation_gate.store_final_definitions(tool, loop_out, {}.get)
-    kwargs = tool._save_dax_to_conversion_history.await_args.kwargs
+    kwargs = vars(tool._save_dax_to_conversion_history.await_args.args[0])
     # An empty definition in the newest row removes the earlier rows' one from the run's files.
     assert kwargs["yaml_output"] == {"Flags": "version: 1.1\n", "Broken": ""}

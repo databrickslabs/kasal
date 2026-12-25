@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
-import { CrewOutputRenderer, looksLikeHtmlDocument } from './CrewOutputRenderer';
+import { CrewOutputRenderer } from './CrewOutputRenderer';
+import { looksLikeHtmlDocument } from './crewOutputRendererUtils';
 
 const theme = createTheme();
 const renderOutput = (content: string, maxHeight?: number | string) =>

@@ -23,6 +23,8 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+from .conversion_history_writer import DaxHistoryRecord
+
 if TYPE_CHECKING:
     from src.services.tools.ucmv_iterative_recon import ToolRunner
 
@@ -86,17 +88,21 @@ def store_final_definitions(
     try:
         run_async(
             save(
-                raw_dax=[],
-                yaml_output=dict(definitions),
-                sql_output=loop_out.get("sql") or {},
-                workspace_id=get("workspace_id"),
-                dataset_id=get("dataset_id"),
-                catalog=get("catalog"),
-                schema=get("schema_name"),
-                untranslatable_items=list(items) if isinstance(items, list) else [],
-                pbi_ucmv_mapping=(
-                    dict(mappings) if isinstance(mappings, Mapping) else {}
-                ),
+                DaxHistoryRecord(
+                    raw_dax=[],
+                    yaml_output=dict(definitions),
+                    sql_output=loop_out.get("sql") or {},
+                    workspace_id=get("workspace_id"),
+                    dataset_id=get("dataset_id"),
+                    catalog=get("catalog"),
+                    schema=get("schema_name"),
+                    untranslatable_items=(
+                        list(items) if isinstance(items, list) else []
+                    ),
+                    pbi_ucmv_mapping=(
+                        dict(mappings) if isinstance(mappings, Mapping) else {}
+                    ),
+                )
             )
         )
     except Exception as error:  # storing is fail-open, as for a cycle

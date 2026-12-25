@@ -1,19 +1,24 @@
 import { useContext, useState } from 'react';
 import { Menu, MenuItem, Typography } from '@mui/material';
 import { WandSparkles } from 'lucide-react';
-import type { Node } from 'reactflow';
 import type { Run } from '../../../../types/execution/run';
 import { FlowService } from '../../../../api/workflow/FlowService';
 import { usePermissionStore } from '../../../../store/permissions';
 import { BuilderPreviewContext } from './BuilderPreviewContext';
 import CrewOptimizeDialog from '../../crews/components/CrewOptimizeDialog';
 import { runConfiguration } from '../utils/runConfiguration';
+import { asRecord, asRecordArray } from '../../../../utils/jsonRecords';
 
 type CrewChoice = { id: string; name: string };
-function flowCrews(nodes: Node[]): CrewChoice[] {
-  if (!Array.isArray(nodes)) return [];
-  return Array.from(new Map(nodes.filter(node => node.type === 'crewNode' && node.data?.crewId)
-    .map(node => [String(node.data.crewId), { id: String(node.data.crewId), name: String(node.data.crewName || node.data.label || 'Crew') }])).values());
+function flowCrews(nodes: Record<string, unknown>[]): CrewChoice[] {
+  const crews = new Map<string, CrewChoice>();
+  for (const node of nodes) {
+    const data = asRecord(node.data);
+    if (node.type !== 'crewNode' || !data.crewId) continue;
+    const id = String(data.crewId);
+    crews.set(id, { id, name: String(data.crewName || data.label || 'Crew') });
+  }
+  return Array.from(crews.values());
 }
 
 /** Optimize the saved definition used by this run, never an unrelated canvas. */
@@ -31,8 +36,8 @@ export default function BuilderOptimizeAction({ run }: { run: Run }) {
   const [error, setError] = useState('');
   const config = runConfiguration(run);
   const flow = (run.execution_type || config.execution_type) === 'flow';
-  const nodes = config.nodes || config.flow_config?.nodes || [];
-  const savedFlowId = run.flow_id || config.flow_id;
+  const nodes = asRecordArray(config.nodes || asRecord(config.flow_config).nodes);
+  const savedFlowId = run.flow_id || (typeof config.flow_id === 'string' ? config.flow_id : undefined);
   const available = flow ? Boolean(savedFlowId || flowCrews(nodes).length) : Boolean(run.crew_id);
   if (!canEdit) return null;
   const open = async (target: HTMLElement) => {
@@ -41,7 +46,7 @@ export default function BuilderOptimizeAction({ run }: { run: Run }) {
     setLoading(true);
     try {
       let crews = flowCrews(nodes);
-      if (!crews.length && savedFlowId) crews = flowCrews((await FlowService.getFlow(savedFlowId))?.nodes || []);
+      if (!crews.length && savedFlowId) crews = flowCrews(asRecordArray((await FlowService.getFlow(savedFlowId))?.nodes));
       if (crews.length === 1) choose(crews[0]);
       else if (crews.length > 1) { setChoices(crews); setAnchor(target); }
       else setError('This flow has no saved crews available to optimize.');

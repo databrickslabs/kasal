@@ -23,9 +23,6 @@ export async function reconcileActiveRuns(get: GetRunStatus): Promise<void> {
 
       // If DB says terminal but local still says running, reconcile
       if (isTerminalStatus(dbStatus) && localStatus && !isTerminalStatus(localStatus)) {
-        console.log(
-          `[RunStatus] Reconciliation: job ${jobId} is ${dbStatus} in DB but ${localStatus} locally — syncing`
-        );
         state.handleSSEUpdate({
           job_id: jobId,
           status: run.status,

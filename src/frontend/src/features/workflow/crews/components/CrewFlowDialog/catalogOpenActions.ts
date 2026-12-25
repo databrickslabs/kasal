@@ -168,7 +168,6 @@ export async function openFlowOnCanvas(deps: OpenActionDeps, flowId: string): Pr
     deps.setLoading(true);
     deps.setError(null);
 
-    console.log(`Selecting flow with ID: ${flowId}`);
     const selectedFlow = await FlowService.getFlow(flowId);
     assertLoadableFlow(selectedFlow);
 

@@ -52,8 +52,8 @@ declare module 'react-i18next' {
 
   export const initReactI18next: {
     type: 'backend' | 'logger' | 'postProcessor' | 'formatter' | 'i18nFormat';
-    init: (instance: any) => void;
+    init: (instance: unknown) => void;
   } & {
-    [key: string]: any;
+    [key: string]: unknown;
   };
 } 

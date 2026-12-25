@@ -16,7 +16,7 @@ export interface CrewExecutionConfig {
   reasoning_llm?: string;
   reasoning_config?: ReasoningConfig;  // Model reasoning/thinking budget
   manager_llm?: string;
-  tool_configs?: Record<string, any>;
+  tool_configs?: Record<string, unknown>;
   memory?: boolean;
   verbose?: boolean;
   max_rpm?: number;

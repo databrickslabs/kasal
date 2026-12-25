@@ -16,8 +16,8 @@ export interface Trace {
   event_source: string;
   event_context: string;
   event_type: string;
-  output: any;
-  trace_metadata?: any;
+  output: unknown;
+  trace_metadata?: Record<string, unknown> | string;
   created_at: string;
   group_id?: string;
   group_email?: string;

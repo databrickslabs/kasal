@@ -7,7 +7,6 @@ import { findInlineTraceRenderer } from './traces/index';
 import ChatInput from './ChatInput';
 import ChatEmptyState from './ChatEmptyState';
 import RunProgress from './RunProgress';
-export { liveStepLine } from './RunProgress';
 import type { RunStep } from '../Preview/traceEventStep';
 import type { PreviewContent } from '../../types/preview';
 import type { ExecutionContext } from '../../types/execution';

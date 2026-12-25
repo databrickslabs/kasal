@@ -13,7 +13,6 @@ const refreshCrewAgent = async (node: Node, agentStore: AgentState): Promise<Nod
     // Force refresh from database
     const freshAgent = await agentStore.getAgent(node.data.id, true);
     if (!freshAgent) return node;
-    console.log(`[CrewExecution] Refreshed agent ${freshAgent.name} - tools:`, freshAgent.tools);
     warnOnConfigMismatch(
       'agent',
       freshAgent.name,
@@ -66,7 +65,6 @@ const refreshCrewTask = async (
       node.data as Record<string, unknown>,
       freshTask as unknown as Record<string, unknown>,
     );
-    console.log(`[CrewExecution] Refreshed task ${freshTask.name} - tools:`, freshTask.tools);
     const mergedToolConfigs = mergeToolConfigs(
       node.data?.tool_configs,
       (freshTask as unknown as Record<string, unknown>)?.tool_configs,
@@ -113,10 +111,8 @@ export const refreshCrewTaskNodes = async (
  * DB row adds but its node does not show are reported in the UI; the run proceeds.
  */
 export const refreshCrewRunNodes = async (nodes: Node[]): Promise<Node[]> => {
-  console.log('[CrewExecution] Refreshing agent data from database before execution');
   const agentsRefreshed = await refreshCrewAgentNodes(nodes);
 
-  console.log('[CrewExecution] Refreshing task data from database before execution');
   const { nodes: tasksRefreshed, mcpHiddenFromCanvas } = await refreshCrewTaskNodes(agentsRefreshed);
   if (mcpHiddenFromCanvas.length > 0) {
     // The run proceeds — the DB selection is real — but the user must be
@@ -127,17 +123,5 @@ export const refreshCrewRunNodes = async (nodes: Node[]): Promise<Node[]> => {
   }
 
   // Log the task nodes
-  console.log('[CrewExecution] Task nodes before execution:',
-    tasksRefreshed.filter(node => node.type === 'taskNode')
-      .map(node => ({
-        id: node.id,
-        type: node.type,
-        data: {
-          taskId: node.data?.taskId,
-          label: node.data?.label,
-          tools: node.data?.tools
-        }
-      }))
-  );
   return tasksRefreshed;
 };

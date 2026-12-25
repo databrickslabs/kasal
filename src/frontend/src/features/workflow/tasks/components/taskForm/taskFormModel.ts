@@ -173,11 +173,6 @@ export const applyAdvancedConfigChange = (prev: Task, field: string, value: Adva
     };
   }
 
-  // Debug logging for callback_config updates
-  if (field === 'callback_config') {
-    console.log('TaskForm - Updating callback_config:', value);
-  }
-
   // Create updated config for all other fields
   return withTaskConfig(prev, {
     [field]: field === 'condition' ? (value ? 'is_data_missing' : undefined) : value,

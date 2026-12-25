@@ -23,7 +23,6 @@ const useInitialFetch = (fetchRuns: FetchRuns, isInitializedRef: MutableRefObjec
       return;
     }
 
-    console.log('=== DEBUG: RunHistory useEffect - initializing ===');
     isInitializedRef.current = true;
 
     // Initial fetch and setup function
@@ -46,7 +45,6 @@ const useInitialFetch = (fetchRuns: FetchRuns, isInitializedRef: MutableRefObjec
 
     // Return cleanup function
     return () => {
-      console.log('=== DEBUG: RunHistory useEffect cleanup running ===');
       cleanup.then(cleanupFn => cleanupFn());
     };
   }, [fetchRuns, isInitializedRef]);
@@ -57,7 +55,6 @@ const useRefreshEvent = (fetchRuns: FetchRuns) => {
   useEffect(() => {
     // Create an event listener for the refreshRunHistory event
     const handleRefreshRunHistory = () => {
-      console.log('[RunHistory] Received refreshRunHistory event, fetching latest runs');
       fetchRuns().catch(err => console.error('[RunHistory] Error refreshing on event:', err));
     };
 
@@ -122,7 +119,6 @@ export const useRunHistorySync = ({
     const isClosingLogs = previousLogsDialogRef.current && !showLogsDialog;
 
     if (isClosingTrace || isClosingLogs) {
-      console.log('[RunHistory] Dialog closed, refreshing data');
       fetchRuns().catch(err => console.error('[RunHistory] Error refreshing after dialog close:', err));
     }
   }, [showTraceOpen, showLogsDialog, fetchRuns]);

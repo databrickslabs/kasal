@@ -4,7 +4,7 @@ import {
   Markdown, Text, Heading, Image, Card, KeyValue, List, Table, Divider,
   Row, Column, Grid, Chart, Mindmap, Quiz, Flashcards, GeoMap,
   RegionHeatmap, Sankey,
-  Forecast, Graph, Sequence, Album, Kanban, Skeleton, Unsupported,
+  Forecast, Graph, Sequence, Album, Kanban, Skeleton,
 } from './components'
 
 // The extensibility seam: component name -> React renderer. To add a new A2UI
@@ -24,5 +24,3 @@ export const registry: Record<string, FC<NodeProps>> = {
   // Deliberately absent from catalog.json so only the shell can produce one.
   Skeleton,
 }
-
-export { Unsupported }

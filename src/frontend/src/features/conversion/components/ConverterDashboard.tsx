@@ -83,7 +83,7 @@ export const ConverterDashboard: React.FC = () => {
 
   // Dialog state
   const [detailsDialogOpen, setDetailsDialogOpen] = useState(false);
-  const [detailsContent, setDetailsContent] = useState<any>(null);
+  const [detailsContent, setDetailsContent] = useState<unknown>(null);
 
   useEffect(() => {
     loadData();
@@ -110,14 +110,14 @@ export const ConverterDashboard: React.FC = () => {
         const configsData = await ConverterService.listConfigurations({ limit: 100 });
         setConfigurations(configsData.configurations);
       }
-    } catch (error: any) {
-      toast.error(`Failed to load data: ${error.message}`);
+    } catch (error) {
+      toast.error(`Failed to load data: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleViewDetails = (item: any) => {
+  const handleViewDetails = (item: unknown) => {
     setDetailsContent(item);
     setDetailsDialogOpen(true);
   };
@@ -138,8 +138,8 @@ export const ConverterDashboard: React.FC = () => {
       await ConverterService.cancelJob(jobId);
       toast.success('Job cancelled successfully');
       loadData();
-    } catch (error: any) {
-      toast.error(`Failed to cancel job: ${error.message}`);
+    } catch (error) {
+      toast.error(`Failed to cancel job: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
@@ -150,8 +150,8 @@ export const ConverterDashboard: React.FC = () => {
       await ConverterService.deleteConfiguration(configId);
       toast.success('Configuration deleted successfully');
       loadData();
-    } catch (error: any) {
-      toast.error(`Failed to delete configuration: ${error.message}`);
+    } catch (error) {
+      toast.error(`Failed to delete configuration: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 
@@ -163,8 +163,8 @@ export const ConverterDashboard: React.FC = () => {
       window.dispatchEvent(
         new CustomEvent('loadConverterConfig', { detail: config.configuration })
       );
-    } catch (error: any) {
-      toast.error(`Failed to load configuration: ${error.message}`);
+    } catch (error) {
+      toast.error(`Failed to load configuration: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
 

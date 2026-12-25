@@ -1,7 +1,7 @@
 /**
  * A2UI component renderers.
  *
- * This barrel is the module's public surface — `registry.tsx` and
+ * This barrel is the module's public surface — `componentRegistry.ts` and
  * `A2UIRenderer.tsx` import from `./components` and should not reach into the
  * individual files. Re-export anything new from here too.
  *

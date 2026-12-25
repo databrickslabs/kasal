@@ -19,7 +19,7 @@ export { mergeToolConfigs, hiddenMcpServers } from './crewExecution/toolConfigSy
 
 export const useCrewExecutionStore = create<CrewExecutionState>((set, get) => ({
   ...createInitialCrewState(),
-  ...createCrewSetters(set, get),
+  ...createCrewSetters(set),
   ...createCleanupAction(set),
   ...createTrifectaActions(set, get),
   executeCrew: createExecuteCrew(set, get),

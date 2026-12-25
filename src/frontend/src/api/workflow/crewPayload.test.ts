@@ -14,9 +14,7 @@ import {
 const node = (id: string, type: string, data?: Record<string, unknown>): Node =>
   ({ id, type, position: { x: 1, y: 2 }, data }) as Node;
 
-let logSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
-  logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
@@ -78,9 +76,9 @@ describe('cleanCrewNode', () => {
     expect(cleanCrewNode(node('t', 'taskNode')).data).toEqual({ label: 't', tools: [], context: [], async_execution: 'false' });
   });
 
-  it('logs the knowledge sources it carries for an agent', () => {
-    cleanCrewNode(node('agent-1', 'agentNode', { label: 'A', knowledge_sources: [{ path: 'p' }] }));
-    expect(logSpy).toHaveBeenCalledWith('Preserving knowledge_sources for agent node agent-1:', [{ path: 'p' }]);
+  it('keeps the knowledge sources an agent node carries', () => {
+    const cleaned = cleanCrewNode(node('agent-1', 'agentNode', { label: 'A', knowledge_sources: [{ path: 'p' }] }));
+    expect(cleaned.data).toMatchObject({ knowledge_sources: [{ path: 'p' }] });
   });
 });
 

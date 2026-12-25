@@ -1,4 +1,5 @@
 import { formatModelLabel } from '../../../../utils/modelDisplay';
+import { MEMORY_MODES } from './composerMenuUtils';
 /**
  * The composer's "+" menu — one home for every input-bar setting.
  *
@@ -31,12 +32,6 @@ import { useChatEffortStore } from '../../../../store/chatEffort';
 import { useModelsStore } from '../../../../store/models';
 import { useRefreshModelsWhen } from '../../../../hooks/global/useEnabledModels';
 import { AUTO_MODEL, isAutoModel } from '../../utils/autoModel';
-
-export type MemoryModeId = 'workspace' | 'session';
-export const MEMORY_MODES: { id: MemoryModeId; label: string; hint: string }[] = [
-  { id: 'workspace', label: 'Teamspace memory', hint: 'Recall context across the whole teamspace' },
-  { id: 'session', label: 'Session memory', hint: "Recall only this chat's history — no teamspace memory" },
-];
 
 type SectionId = '' | 'source' | 'memory' | 'model' | 'tools' | 'skills' | 'effort';
 

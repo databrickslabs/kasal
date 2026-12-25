@@ -64,7 +64,6 @@ export const useMemoryModeActions = (deps: MemoryModeActionDeps) => {
     try {
       // Use the new endpoint that deletes all configs and creates a disabled one
       const result = await MemoryBackendService.switchToDisabledMode();
-      console.log('Switched to disabled mode:', result);
 
       // Keep the new disabled (local) config's id so memory tuning can be
       // persisted against it via PUT /configs/{id}.

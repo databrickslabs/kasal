@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Coroutine, Dict, List, Optional, Type
+from typing import Any, Coroutine, Dict, List, Mapping, Optional, Type
 
 import httpx
 from pydantic import BaseModel, Field, PrivateAttr
@@ -30,16 +30,20 @@ from src.services.tools.powerbi_auth_utils import (
     POWERBI_LOCKED_KEYS,
     log_auth_summary,
 )
+from src.services.tools.powerbi_field_parameters_utils.markdown_report import (
+    MarkdownReport,
+    format_markdown_report,
+)
 from src.services.tools.powerbi_field_parameters_utils.sql_script import (
     build_sql_script,
 )
+from src.services.tools.powerbi_field_parameters_utils.sql_translation import (
+    calc_item_sql_pattern,
+    translate_dax_to_sql,
+)
 from src.services.tools.powerbi_sql_text import (
-    Target,
-    one_line_literal,
     sql_int,
     sql_literal,
-    stmt,
-    values_row,
 )
 from src.services.tools.powerbi_tmdl_objects import (
     parse_all_measures,
@@ -54,6 +58,61 @@ logger = logging.getLogger(__name__)
 # here because the tool's tests import them from this module.
 _sql_lit = sql_literal
 _sql_int = sql_int
+
+# Run-argument values that are example text or an unfilled template, not data.
+_PLACEHOLDER_MARKERS = ("your_", "placeholder", "example_", "xxx", "insert_", "<")
+
+
+def _is_placeholder_arg(value: object) -> bool:
+    """True for a run argument that is example text or an unfilled {placeholder}."""
+    if not isinstance(value, str):
+        return False
+    # Check for common placeholder patterns
+    if any(p in value.lower() for p in _PLACEHOLDER_MARKERS):
+        return True
+    # Check for {placeholder} patterns (e.g., {workspace_id}, {dataset_id})
+    return bool(re.search(r"^\{[a-z_]+\}$", value))
+
+
+def _has_unresolved_placeholder(value: object) -> bool:
+    """True when a string still contains a {placeholder} token."""
+    if not isinstance(value, str):
+        return False
+    return bool(re.search(r"\{[a-z_]+\}", value))
+
+
+def _filter_run_kwargs(kwargs: Mapping[str, object]) -> Dict[str, object]:
+    """Drop None and placeholder run arguments, logging the placeholders dropped."""
+    filtered_kwargs = {
+        k: v for k, v in kwargs.items() if v is not None and not _is_placeholder_arg(v)
+    }
+
+    # Log what was filtered for debugging
+    filtered_out = {
+        k: v for k, v in kwargs.items() if v is not None and _is_placeholder_arg(v)
+    }
+    if filtered_out:
+        logger.info(
+            f"[PowerBIFieldParametersCalculationGroupsTool] Filtered out placeholder kwargs: {list(filtered_out.keys())}"
+        )
+    return filtered_kwargs
+
+
+def _unresolved_parameter_names(
+    workspace_id: object, dataset_id: object, auth_config: Mapping[str, object]
+) -> List[str]:
+    """Names of the required parameters that still hold a {placeholder} value."""
+    checked = [
+        ("workspace_id", workspace_id),
+        ("dataset_id", dataset_id),
+        ("tenant_id", auth_config.get("tenant_id")),
+        ("client_id", auth_config.get("client_id")),
+        ("client_secret", auth_config.get("client_secret")),
+        ("username", auth_config.get("username")),
+        ("password", auth_config.get("password")),
+        ("access_token", auth_config.get("access_token")),
+    ]
+    return [name for name, value in checked if _has_unresolved_placeholder(value)]
 
 
 class PowerBIFieldParametersCalculationGroupsSchema(BaseModel):
@@ -252,38 +311,10 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             # Extract execution_inputs
             execution_inputs = kwargs.pop("execution_inputs", {})
 
-            # Filter placeholder values - including {placeholder} patterns from dynamic mode
-            def is_placeholder(value: Any) -> bool:
-                if not isinstance(value, str):
-                    return False
-                # Check for common placeholder patterns
-                patterns = ["your_", "placeholder", "example_", "xxx", "insert_", "<"]
-                if any(p in value.lower() for p in patterns):
-                    return True
-                # Check for {placeholder} patterns (e.g., {workspace_id}, {dataset_id})
-                if re.search(r"^\{[a-z_]+\}$", value):
-                    return True
-                return False
-
-            filtered_kwargs = {
-                k: v
-                for k, v in kwargs.items()
-                if v is not None and not is_placeholder(v)
-            }
-
-            # Log what was filtered for debugging
-            filtered_out = {
-                k: v for k, v in kwargs.items() if v is not None and is_placeholder(v)
-            }
-            if filtered_out:
-                logger.info(
-                    f"[PowerBIFieldParametersCalculationGroupsTool] Filtered out placeholder kwargs: {list(filtered_out.keys())}"
-                )
-
             # One precedence rule (merge_tool_args): argument > configuration >
             # schema default; credentials and the workspace/dataset stay configured.
             merged_kwargs = merge_tool_args(
-                filtered_kwargs,
+                _filter_run_kwargs(kwargs),
                 self._default_config,
                 schema=self.args_schema,
                 locked=POWERBI_LOCKED_KEYS,
@@ -315,67 +346,13 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
 
             log_auth_summary("PowerBIFieldParametersCalculationGroupsTool", auth_config)
 
-            # Helper to check for unresolved placeholders
-            def has_unresolved_placeholder(value: Any) -> bool:
-                if not isinstance(value, str):
-                    return False
-                return bool(re.search(r"\{[a-z_]+\}", value))
-
             # Check for unresolved placeholders (dynamic mode without execution_inputs)
-            unresolved = []
-            for param_name, param_value in [
-                ("workspace_id", workspace_id),
-                ("dataset_id", dataset_id),
-                ("tenant_id", auth_config.get("tenant_id")),
-                ("client_id", auth_config.get("client_id")),
-                ("client_secret", auth_config.get("client_secret")),
-                ("username", auth_config.get("username")),
-                ("password", auth_config.get("password")),
-                ("access_token", auth_config.get("access_token")),
-            ]:
-                if has_unresolved_placeholder(param_value):
-                    unresolved.append(param_name)
-
+            unresolved = _unresolved_parameter_names(
+                workspace_id, dataset_id, auth_config
+            )
             if unresolved:
-                # Log detailed debug info
-                mode = merged_kwargs.get("mode", "unknown")
-                logger.error(
-                    f"[PowerBIFieldParametersCalculationGroupsTool] Unresolved placeholders: {unresolved}"
-                )
-                logger.error(
-                    f"[PowerBIFieldParametersCalculationGroupsTool] Mode: {mode}"
-                )
-                logger.error(
-                    f"[PowerBIFieldParametersCalculationGroupsTool] _default_config keys: {list(self._default_config.keys())}"
-                )
-                logger.error(
-                    f"[PowerBIFieldParametersCalculationGroupsTool] kwargs keys: {list(kwargs.keys())}"
-                )
-                # Log actual values (mask secrets)
-                for param_name, param_value in [
-                    ("workspace_id", workspace_id),
-                    ("dataset_id", dataset_id),
-                ]:
-                    logger.error(
-                        f"[PowerBIFieldParametersCalculationGroupsTool] {param_name}: {param_value}"
-                    )
-
-                return (
-                    f"Error: Unresolved placeholder(s) detected: {', '.join(unresolved)}\n\n"
-                    f"**Debug Info**:\n"
-                    f"- Mode in config: {mode}\n"
-                    f"- workspace_id value: `{workspace_id}`\n"
-                    f"- dataset_id value: `{dataset_id}`\n\n"
-                    "This usually means the tool is configured in **dynamic mode** but no "
-                    "execution_inputs were provided, OR the task's tool_configs weren't "
-                    "properly saved/loaded.\n\n"
-                    "**Solutions**:\n"
-                    "1. **Re-save the task**: Open the task in the UI, verify you're in Static mode, "
-                    "enter actual values, and save again\n"
-                    "2. **Check the crew logs**: Look for `[ToolFactory]` and `tool_config_override` "
-                    "to see what values are being passed\n"
-                    "3. **Dynamic mode**: If using dynamic mode, provide values via execution_inputs\n\n"
-                    "For static configuration, enter real credentials (not {placeholder} values)."
+                return self._unresolved_placeholder_error(
+                    unresolved, merged_kwargs, kwargs
                 )
 
             # Validate required parameters
@@ -388,7 +365,7 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             clean_auth_config = {
                 k: v
                 for k, v in auth_config.items()
-                if v and not has_unresolved_placeholder(v)
+                if v and not _has_unresolved_placeholder(v)
             }
             from src.services.tools.powerbi_auth_utils import validate_auth_config
 
@@ -422,6 +399,54 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
                 exc_info=True,
             )
             return f"Error: {str(e)}"
+
+    def _unresolved_placeholder_error(
+        self,
+        unresolved: List[str],
+        merged_kwargs: Mapping[str, object],
+        kwargs: Mapping[str, object],
+    ) -> str:
+        """Log the unresolved placeholders and return the user-facing error."""
+        workspace_id = merged_kwargs.get("workspace_id")
+        dataset_id = merged_kwargs.get("dataset_id")
+        # Log detailed debug info
+        mode = merged_kwargs.get("mode", "unknown")
+        logger.error(
+            f"[PowerBIFieldParametersCalculationGroupsTool] Unresolved placeholders: {unresolved}"
+        )
+        logger.error(f"[PowerBIFieldParametersCalculationGroupsTool] Mode: {mode}")
+        logger.error(
+            f"[PowerBIFieldParametersCalculationGroupsTool] _default_config keys: {list(self._default_config.keys())}"
+        )
+        logger.error(
+            f"[PowerBIFieldParametersCalculationGroupsTool] kwargs keys: {list(kwargs.keys())}"
+        )
+        # Log actual values (mask secrets)
+        for param_name, param_value in [
+            ("workspace_id", workspace_id),
+            ("dataset_id", dataset_id),
+        ]:
+            logger.error(
+                f"[PowerBIFieldParametersCalculationGroupsTool] {param_name}: {param_value}"
+            )
+
+        return (
+            f"Error: Unresolved placeholder(s) detected: {', '.join(unresolved)}\n\n"
+            f"**Debug Info**:\n"
+            f"- Mode in config: {mode}\n"
+            f"- workspace_id value: `{workspace_id}`\n"
+            f"- dataset_id value: `{dataset_id}`\n\n"
+            "This usually means the tool is configured in **dynamic mode** but no "
+            "execution_inputs were provided, OR the task's tool_configs weren't "
+            "properly saved/loaded.\n\n"
+            "**Solutions**:\n"
+            "1. **Re-save the task**: Open the task in the UI, verify you're in Static mode, "
+            "enter actual values, and save again\n"
+            "2. **Check the crew logs**: Look for `[ToolFactory]` and `tool_config_override` "
+            "to see what values are being passed\n"
+            "3. **Dynamic mode**: If using dynamic mode, provide values via execution_inputs\n\n"
+            "For static configuration, enter real credentials (not {placeholder} values)."
+        )
 
     def _run_sync(self, coro: Coroutine[Any, Any, str]) -> str:
         """Run async coroutine from sync context (ContextVars preserved)."""
@@ -528,42 +553,15 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
                 response = await client.post(url, headers=headers)
 
                 if response.status_code == 202:
-                    location = operation_location(response.headers)  # Fabric hosts only
-                    if not location:
-                        logger.error("No trusted Location in 202 response")
-                        return []
-
-                    # Poll until complete
-                    for attempt in range(60):
-                        await asyncio.sleep(2)
-                        poll_response = await client.get(location, headers=headers)
-                        poll_data = poll_response.json()
-                        status = poll_data.get("status", "")
-
-                        if status == "Succeeded":
-                            logger.info(
-                                f"Definition fetch succeeded after {attempt + 1} poll(s)"
-                            )
-                            result_response = await client.get(
-                                location + "/result", headers=headers
-                            )
-                            result_response.raise_for_status()
-                            definition = result_response.json()
-                            parts: List[Dict[str, Any]] = definition.get(
-                                "definition", {}
-                            ).get("parts", [])
-                            return parts
-                        elif status == "Failed":
-                            error = poll_data.get("error", {})
-                            logger.error(f"Definition fetch failed: {error}")
-                            return []
-
-                    logger.error("Definition fetch timed out")
-                    return []
+                    return await self._await_definition_operation(
+                        client, response, headers
+                    )
 
                 elif response.status_code == 200:
                     definition = response.json()
-                    parts = definition.get("definition", {}).get("parts", [])
+                    parts: List[Dict[str, Any]] = definition.get("definition", {}).get(
+                        "parts", []
+                    )
                     return parts
                 else:
                     logger.error(f"Unexpected status code: {response.status_code}")
@@ -578,6 +576,44 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
             except Exception as e:
                 logger.error(f"Error fetching definition: {e}")
                 return []
+
+    async def _await_definition_operation(
+        self,
+        client: httpx.AsyncClient,
+        response: httpx.Response,
+        headers: Dict[str, str],
+    ) -> List[Dict[str, Any]]:
+        """Poll a 202 getDefinition operation until it succeeds, fails or times out."""
+        location = operation_location(response.headers)  # Fabric hosts only
+        if not location:
+            logger.error("No trusted Location in 202 response")
+            return []
+
+        # Poll until complete
+        for attempt in range(60):
+            await asyncio.sleep(2)
+            poll_response = await client.get(location, headers=headers)
+            poll_data = poll_response.json()
+            status = poll_data.get("status", "")
+
+            if status == "Succeeded":
+                logger.info(f"Definition fetch succeeded after {attempt + 1} poll(s)")
+                result_response = await client.get(
+                    location + "/result", headers=headers
+                )
+                result_response.raise_for_status()
+                definition = result_response.json()
+                parts: List[Dict[str, Any]] = definition.get("definition", {}).get(
+                    "parts", []
+                )
+                return parts
+            elif status == "Failed":
+                error = poll_data.get("error", {})
+                logger.error(f"Definition fetch failed: {error}")
+                return []
+
+        logger.error("Definition fetch timed out")
+        return []
 
     def _parse_field_parameters(
         self, tmdl_parts: List[Dict[str, Any]]
@@ -637,241 +673,19 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
         include_metadata_tables: bool,
     ) -> str:
         """Format output as markdown."""
-        output = []
-
-        # Header
-        output.append(
-            "# Power BI Field Parameters & Calculation Groups Extraction Results\n"
+        return format_markdown_report(
+            MarkdownReport(
+                workspace_id=workspace_id,
+                dataset_id=dataset_id,
+                field_parameters=field_parameters,
+                calculation_groups=calculation_groups,
+                referenced_measures=referenced_measures,
+                target_catalog=target_catalog,
+                target_schema=target_schema,
+                include_sql_translation=include_sql_translation,
+                include_metadata_tables=include_metadata_tables,
+            )
         )
-        output.append(f"**Workspace ID**: `{workspace_id}`")
-        output.append(f"**Dataset ID**: `{dataset_id}`")
-        output.append(f"**Target**: `{target_catalog}.{target_schema}`\n")
-        output.append(f"**Field Parameters Found**: {len(field_parameters)}")
-        output.append(f"**Calculation Groups Found**: {len(calculation_groups)}")
-        output.append(f"**Referenced Measures**: {len(referenced_measures)}\n")
-
-        # Field Parameters Section
-        if field_parameters:
-            output.append("---\n")
-            output.append("## Field Parameters\n")
-
-            for fp in field_parameters:
-                output.append(f"### {fp['name']}\n")
-                if fp.get("associated_measure"):
-                    output.append(
-                        f"**Associated Measure**: `{fp['associated_measure']}`\n"
-                    )
-
-                output.append("**Items**:\n")
-                output.append("| Ordinal | Label | Source Table | Source Measure |")
-                output.append("|---------|-------|--------------|----------------|")
-                for item in fp["items"]:
-                    output.append(
-                        f"| {item['ordinal']} | {item['label']} | {item['source_table']} | {item['source_measure']} |"
-                    )
-                output.append("")
-
-        # Calculation Groups Section
-        if calculation_groups:
-            output.append("---\n")
-            output.append("## Calculation Groups\n")
-
-            for cg in calculation_groups:
-                output.append(f"### {cg['name']}\n")
-                output.append(f"**Precedence**: {cg['precedence']}\n")
-                output.append("**Calculation Items**:\n")
-
-                for item in cg["items"]:
-                    output.append(f"#### {item['name']}\n")
-                    output.append("```dax")
-                    output.append(item["expression"])
-                    output.append("```\n")
-
-        # Referenced Measures Section
-        if referenced_measures:
-            output.append("---\n")
-            output.append("## Referenced Measures (DAX)\n")
-
-            for measure in referenced_measures:
-                output.append(f"### {measure['name']}\n")
-                output.append(f"**Table**: `{measure['table']}`\n")
-                if measure.get("expression"):
-                    output.append("```dax")
-                    output.append(measure["expression"])
-                    output.append("```\n")
-                else:
-                    output.append("*Expression not found in model*\n")
-
-        # SQL Generation Section
-        if include_metadata_tables:
-            output.append("---\n")
-            output.append("## Unity Catalog SQL\n")
-            target = Target(target_catalog, target_schema)
-
-            # Field Parameters Metadata Table
-            output.append("### Field Parameters Config Table\n")
-            output.append("```sql")
-            fp_table = target.object("_config_field_parameters")
-            output.append(stmt("CREATE TABLE IF NOT EXISTS {t} (", t=fp_table))
-            output.append(
-                "    parameter_name STRING COMMENT 'Field parameter table name',"
-            )
-            output.append("    label STRING COMMENT 'User-friendly display label',")
-            output.append(
-                "    source_table STRING COMMENT 'Source table containing the measure',"
-            )
-            output.append(
-                "    source_measure STRING COMMENT 'Measure name in source table',"
-            )
-            output.append("    ordinal INT COMMENT 'Sort order',")
-            output.append("    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()")
-            output.append(") COMMENT 'Configuration for Power BI field parameters';")
-            output.append("```\n")
-
-            # Insert statements for field parameters
-            if field_parameters:
-                output.append("```sql")
-                output.append(stmt("INSERT INTO {t} VALUES", t=fp_table))
-                inserts = []
-                for fp in field_parameters:
-                    for item in fp["items"]:
-                        # Model text reaches the script only as escaped literals,
-                        # and the ordinal (written unquoted) only as an int.
-                        row = values_row(
-                            _sql_lit(fp["name"]),
-                            _sql_lit(item["label"]),
-                            _sql_lit(item["source_table"]),
-                            _sql_lit(item["source_measure"]),
-                            str(int(item["ordinal"])),
-                            "CURRENT_TIMESTAMP()",
-                        )
-                        inserts.append("    " + row)
-                output.append(",\n".join(inserts) + ";")
-                output.append("```\n")
-
-            # Calculation Groups Metadata Table
-            output.append("### Calculation Groups Config Table\n")
-            output.append("```sql")
-            cg_table = target.object("_config_calculation_groups")
-            output.append(stmt("CREATE TABLE IF NOT EXISTS {t} (", t=cg_table))
-            output.append("    group_name STRING COMMENT 'Calculation group name',")
-            output.append("    item_name STRING COMMENT 'Calculation item name',")
-            output.append(
-                "    dax_expression STRING COMMENT 'Original DAX expression',"
-            )
-            output.append("    precedence INT COMMENT 'Calculation group precedence',")
-            output.append("    ordinal INT COMMENT 'Sort order within group',")
-            output.append("    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP()")
-            output.append(") COMMENT 'Configuration for Power BI calculation groups';")
-            output.append("```\n")
-
-            # Insert statements for calculation groups
-            if calculation_groups:
-                output.append("```sql")
-                output.append(stmt("INSERT INTO {t} VALUES", t=cg_table))
-                inserts = []
-                for cg in calculation_groups:
-                    for item in cg["items"]:
-                        row = values_row(
-                            _sql_lit(cg["name"]),
-                            _sql_lit(item["name"]),
-                            one_line_literal(item["expression"]),
-                            str(int(cg["precedence"])),
-                            str(int(item["ordinal"])),
-                            "CURRENT_TIMESTAMP()",
-                        )
-                        inserts.append("    " + row)
-                output.append(",\n".join(inserts) + ";")
-                output.append("```\n")
-
-        # SQL Translation Section
-        if include_sql_translation and calculation_groups:
-            output.append("---\n")
-            output.append("## SQL Translation Patterns\n")
-            output.append("*Equivalent SQL for common calculation group patterns:*\n")
-
-            for cg in calculation_groups:
-                if "Time" in cg["name"] or "time" in cg["name"].lower():
-                    output.append(f"### {cg['name']} - SQL Equivalents\n")
-
-                    for item in cg["items"]:
-                        output.append(f"**{item['name']}**:\n")
-
-                        # Generate SQL based on common patterns
-                        if item["name"].upper() == "CURRENT":
-                            output.append("```sql")
-                            output.append(
-                                "-- Current: No date filter, use measure as-is"
-                            )
-                            output.append(
-                                "SELECT SUM(measure_column) AS value FROM table_name;"
-                            )
-                            output.append("```\n")
-                        elif "YTD" in item["name"].upper():
-                            output.append("```sql")
-                            output.append(
-                                "-- YTD: Filter from start of year to current date"
-                            )
-                            output.append("SELECT SUM(measure_column) AS value")
-                            output.append("FROM table_name")
-                            output.append(
-                                "WHERE date_column >= DATE_TRUNC('year', CURRENT_DATE())"
-                            )
-                            output.append("  AND date_column <= CURRENT_DATE();")
-                            output.append("```\n")
-                        elif "MTD" in item["name"].upper():
-                            output.append("```sql")
-                            output.append(
-                                "-- MTD: Filter from start of month to current date"
-                            )
-                            output.append("SELECT SUM(measure_column) AS value")
-                            output.append("FROM table_name")
-                            output.append(
-                                "WHERE date_column >= DATE_TRUNC('month', CURRENT_DATE())"
-                            )
-                            output.append("  AND date_column <= CURRENT_DATE();")
-                            output.append("```\n")
-                        elif item["name"].upper() in (
-                            "PY",
-                            "PRIOR YEAR",
-                            "LY",
-                            "LAST YEAR",
-                        ):
-                            output.append("```sql")
-                            output.append("-- PY: Same period in prior year")
-                            output.append("SELECT SUM(measure_column) AS value")
-                            output.append("FROM table_name")
-                            output.append(
-                                "WHERE date_column >= DATEADD(year, -1, start_date)"
-                            )
-                            output.append(
-                                "  AND date_column <= DATEADD(year, -1, end_date);"
-                            )
-                            output.append("```\n")
-                        elif (
-                            "YOY" in item["name"].upper()
-                            or "YEAR OVER YEAR" in item["name"].upper()
-                        ):
-                            output.append("```sql")
-                            output.append("-- YoY %: Year-over-year percentage change")
-                            output.append("WITH current_period AS (...),")
-                            output.append("     prior_period AS (...)")
-                            output.append(
-                                "SELECT (current_value - prior_value) / NULLIF(prior_value, 0) AS yoy_pct;"
-                            )
-                            output.append("```\n")
-
-        # Summary
-        output.append("---\n")
-        output.append("## Summary\n")
-        output.append(f"- **Total Field Parameters**: {len(field_parameters)}")
-        output.append(f"- **Total Calculation Groups**: {len(calculation_groups)}")
-        output.append(
-            f"- **Total Calculation Items**: {sum(len(cg['items']) for cg in calculation_groups)}"
-        )
-        output.append(f"- **Referenced Measures**: {len(referenced_measures)}")
-
-        return "\n".join(output)
 
     def _format_json_output(
         self,
@@ -936,83 +750,10 @@ class PowerBIFieldParametersCalculationGroupsTool(BaseTool):
 
     def _get_sql_pattern_for_calc_item(self, item_name: str) -> str:
         """Get SQL pattern template for a calculation item."""
-        name_upper = item_name.upper()
-        if name_upper == "CURRENT":
-            return "{measure}"
-        elif "YTD" in name_upper:
-            return "SUM({measure}) WHERE date >= DATE_TRUNC(year)"
-        elif "MTD" in name_upper:
-            return "SUM({measure}) WHERE date >= DATE_TRUNC(month)"
-        elif name_upper in ("PY", "PRIOR YEAR", "LY"):
-            return "SUM({measure}) WHERE year = year - 1"
-        elif "YOY" in name_upper:
-            return "(current - prior) / NULLIF(prior, 0)"
-        return "{measure}"
+        return calc_item_sql_pattern(item_name)
 
     def _translate_dax_to_sql_simple(
         self, dax_expression: Optional[str], table_name: Optional[str]
     ) -> str:
         """Simple DAX to SQL translation for common patterns."""
-        if not dax_expression:
-            return "NULL"
-
-        sql = dax_expression.strip()
-
-        # Handle common DAX patterns
-        # SUM(table[column]) -> SUM(column)
-        sql = re.sub(
-            r"SUM\s*\(\s*'?(\w+)'?\s*\[(\w+)\]\s*\)",
-            r"SUM(\2)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        # AVERAGE(table[column]) -> AVG(column)
-        sql = re.sub(
-            r"AVERAGE\s*\(\s*'?(\w+)'?\s*\[(\w+)\]\s*\)",
-            r"AVG(\2)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        # COUNT(table[column]) -> COUNT(column)
-        sql = re.sub(
-            r"COUNT\s*\(\s*'?(\w+)'?\s*\[(\w+)\]\s*\)",
-            r"COUNT(\2)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        # COUNTROWS(table) -> COUNT(*)
-        sql = re.sub(
-            r"COUNTROWS\s*\(\s*'?(\w+)'?\s*\)", r"COUNT(*)", sql, flags=re.IGNORECASE
-        )
-        # DISTINCTCOUNT(table[column]) -> COUNT(DISTINCT column)
-        sql = re.sub(
-            r"DISTINCTCOUNT\s*\(\s*'?(\w+)'?\s*\[(\w+)\]\s*\)",
-            r"COUNT(DISTINCT \2)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        # MIN/MAX
-        sql = re.sub(
-            r"MIN\s*\(\s*'?(\w+)'?\s*\[(\w+)\]\s*\)",
-            r"MIN(\2)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        sql = re.sub(
-            r"MAX\s*\(\s*'?(\w+)'?\s*\[(\w+)\]\s*\)",
-            r"MAX(\2)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-        # DIVIDE(a, b) -> a / NULLIF(b, 0)
-        sql = re.sub(
-            r"DIVIDE\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)",
-            r"(\1) / NULLIF(\2, 0)",
-            sql,
-            flags=re.IGNORECASE,
-        )
-
-        # Returned as SQL: the KPI views use it as an expression, and the measure
-        # table escapes it once when it writes the row (sql_literal). Escaping here
-        # as well doubled every quote in both places.
-        return sql
+        return translate_dax_to_sql(dax_expression)

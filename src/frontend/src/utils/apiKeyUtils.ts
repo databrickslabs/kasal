@@ -105,12 +105,9 @@ export async function isApiKeyOptional(provider: string): Promise<boolean> {
 export async function isApiKeyConfigured(provider: string, apiKeys: ApiKey[]): Promise<boolean> {
   const normalizedProvider = provider.toLowerCase();
   
-  console.log(`Checking if API key is configured for provider: ${normalizedProvider}`);
-  console.log(`Available API keys:`, apiKeys.map(k => ({ name: k.name, hasValue: !!k.value })));
   
   // First check if API key is optional for this provider
   if (await isApiKeyOptional(normalizedProvider)) {
-    console.log(`API key is optional for provider: ${normalizedProvider}`);
     return true;
   }
   
@@ -121,18 +118,15 @@ export async function isApiKeyConfigured(provider: string, apiKeys: ApiKey[]): P
     return false;
   }
   
-  console.log(`Looking for API key with name: ${keyName}`);
   
   // Check if there's a key with this name and it has a value
   const hasKey = apiKeys.some(key => {
     const nameMatches = key.name.toUpperCase() === keyName.toUpperCase();
     const hasValue = key.value && key.value.trim() !== '';
     
-    console.log(`Checking key ${key.name}: matches=${nameMatches}, hasValue=${hasValue}`);
     return nameMatches && hasValue;
   });
   
-  console.log(`API key check result for ${normalizedProvider}: ${hasKey ? 'Valid key found' : 'No valid key found'}`);
   
   return hasKey;
 } 

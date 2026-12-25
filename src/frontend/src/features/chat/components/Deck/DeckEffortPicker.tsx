@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import { effortChoices } from '../../../../shared/components/EffortPicker';
+import { effortChoices } from '../../../../shared/components/effortPickerUtils';
 import { useModelsStore } from '../../../../store/models';
 import { EFFORT_LABELS, type EffortSettings, type EffortTier } from '../../../../types/workflow/effort';
 

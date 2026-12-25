@@ -18,7 +18,6 @@ export const useTraceDialog = (runs: Run[], fetchRuns: FetchRuns) => {
   const [showTraceOpen, setShowTraceOpen] = useState<boolean>(false);
 
   const handleShowTrace = (runId: string) => {
-    console.log(`[RunHistory] Showing trace for run ID: ${runId}`);
     setSelectedRunId(runId);
     // Find the run data
     const run = runs.find(r => r.id === runId);
@@ -27,7 +26,6 @@ export const useTraceDialog = (runs: Run[], fetchRuns: FetchRuns) => {
   };
 
   const handleCloseTrace = () => {
-    console.log('[RunHistory] Closing trace dialog');
     setShowTraceOpen(false);
     setSelectedRunId(null);
     setSelectedRunForTrace(null);

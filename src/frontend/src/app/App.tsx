@@ -76,12 +76,11 @@ function App() {
     };
 
     initializeUser();
-  }, []); // Run once on mount
+  }, [fetchCurrentUser]); // Run once on mount
 
   // Fetch groups when user is available
   useEffect(() => {
     if (currentUser?.email) {
-      console.log('Fetching groups for user:', currentUser.email);
       fetchMyGroups();
     }
   }, [currentUser?.email, fetchMyGroups]);

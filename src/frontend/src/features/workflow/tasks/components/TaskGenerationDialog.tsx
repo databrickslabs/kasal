@@ -64,7 +64,6 @@ const TaskGenerationDialog: React.FC<TaskGenerationDialogProps> = ({
           // Auto-select first model if none is selected and models are available
           if (!selectedModel && Object.keys(fetchedModels).length > 0) {
             const firstModelKey = Object.keys(fetchedModels)[0];
-            console.log(`Auto-selecting first available model: ${firstModelKey}`);
             setDialogModel(firstModelKey);
           } else {
             // Use selectedModel if provided, otherwise use the server default
@@ -80,7 +79,6 @@ const TaskGenerationDialog: React.FC<TaskGenerationDialogProps> = ({
           // Auto-select first model if none is selected and fallback models are available
           if (!selectedModel && Object.keys(fallbackModels).length > 0) {
             const firstModelKey = Object.keys(fallbackModels)[0];
-            console.log(`Auto-selecting first available fallback model: ${firstModelKey}`);
             setDialogModel(firstModelKey);
           } else {
             // Use selectedModel if provided, otherwise use the server default
@@ -124,7 +122,6 @@ const TaskGenerationDialog: React.FC<TaskGenerationDialogProps> = ({
 
     try {
       // First refresh API keys
-      console.log('Refreshing API keys before generation...');
       await fetchAPIKeys();
       
       // Get the latest API keys from the store
@@ -135,14 +132,12 @@ const TaskGenerationDialog: React.FC<TaskGenerationDialogProps> = ({
         const modelInfo = models[dialogModel];
         const provider = modelInfo?.provider?.toLowerCase() || 'openai';
         
-        console.log(`Using model: ${dialogModel}, provider: ${provider}`);
         
         // Check if API key is optional for this provider
         const isOptional = await ApiKeyUtils.isApiKeyOptional(provider);
         if (!isOptional) {
           // Check if API key is configured using the latest keys
           const isConfigured = await ApiKeyUtils.isApiKeyConfigured(provider, latestApiKeys);
-          console.log('Key configuration check result:', isConfigured);
           
           if (!isConfigured) {
             setIsApiKeyError(true);

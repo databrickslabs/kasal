@@ -122,7 +122,7 @@ export function List({ node, resolve }: NodeProps) {
         // Items may arrive as objects ({title, description}); render them as
         // "title — description" instead of coercing to "[object Object]".
         if (it && typeof it === 'object') {
-          const o = it as Record<string, any>
+          const o = it as Record<string, unknown>
           const title = asStr(o.title ?? o.label ?? o.name ?? o.heading ?? o.text)
           const desc = asStr(o.description ?? o.detail ?? o.subtitle ?? o.body ?? '')
           if (!title && !desc) return <li key={i}>{asStr(it)}</li>

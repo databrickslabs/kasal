@@ -1,6 +1,7 @@
 import React from 'react';
 import { ToolResultCard } from './ToolResultCard';
-import { ReasoningTraceDetail, matchesReasoning } from './ReasoningTraceDetail';
+import { ReasoningTraceDetail } from './ReasoningTraceDetail';
+import { matchesReasoning } from './reasoningTraceDetailUtils';
 
 /** Props an inline trace renderer receives (the whole resolved trace entry). */
 export interface InlineTraceProps {

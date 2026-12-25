@@ -10,6 +10,13 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { useSSE, useExecutionSSE, useGlobalExecutionSSE } from './useSSE';
 
 // Mock EventSource
+/** The event shape the mock delivers to listeners. */
+interface MockMessageEvent {
+  data: string;
+  type: string;
+  lastEventId: string;
+}
+
 class MockEventSource {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -20,7 +27,7 @@ class MockEventSource {
   onopen: ((ev: Event) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   onerror: ((ev: Event) => void) | null = null;
-  eventListeners: Map<string, ((ev: any) => void)[]> = new Map();
+  eventListeners: Map<string, ((ev: MockMessageEvent) => void)[]> = new Map();
 
   constructor(url: string) {
     this.url = url;
@@ -33,14 +40,14 @@ class MockEventSource {
     }, 0);
   }
 
-  addEventListener(type: string, callback: (ev: any) => void) {
+  addEventListener(type: string, callback: (ev: MockMessageEvent) => void) {
     if (!this.eventListeners.has(type)) {
       this.eventListeners.set(type, []);
     }
     this.eventListeners.get(type)!.push(callback);
   }
 
-  removeEventListener(type: string, callback: (ev: any) => void) {
+  removeEventListener(type: string, callback: (ev: MockMessageEvent) => void) {
     const listeners = this.eventListeners.get(type);
     if (listeners) {
       const index = listeners.indexOf(callback);
@@ -50,7 +57,7 @@ class MockEventSource {
     }
   }
 
-  dispatchEvent(event: Event): boolean {
+  dispatchEvent(event: MockMessageEvent): boolean {
     const listeners = this.eventListeners.get(event.type);
     if (listeners) {
       listeners.forEach((cb) => cb(event));
@@ -63,7 +70,7 @@ class MockEventSource {
   }
 
   // Helper to simulate receiving a message
-  simulateMessage(data: any, eventType?: string) {
+  simulateMessage(data: unknown, eventType?: string) {
     const event = {
       data: JSON.stringify(data),
       type: eventType || 'message',
@@ -108,13 +115,13 @@ describe('useSSE', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEventSourceInstances = [];
-    (global as any).EventSource = TrackableMockEventSource;
+    Object.assign(globalThis, { EventSource: TrackableMockEventSource });
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    delete (global as any).EventSource;
+    Reflect.deleteProperty(globalThis, 'EventSource');
   });
 
   // Helper to get the latest mock instance
@@ -488,13 +495,13 @@ describe('useExecutionSSE', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEventSourceInstances = [];
-    (global as any).EventSource = TrackableMockEventSource;
+    Object.assign(globalThis, { EventSource: TrackableMockEventSource });
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    delete (global as any).EventSource;
+    Reflect.deleteProperty(globalThis, 'EventSource');
   });
 
   // Helper to get the latest mock instance
@@ -546,13 +553,13 @@ describe('useGlobalExecutionSSE', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockEventSourceInstances = [];
-    (global as any).EventSource = TrackableMockEventSource;
+    Object.assign(globalThis, { EventSource: TrackableMockEventSource });
     vi.useFakeTimers({ shouldAdvanceTime: true });
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    delete (global as any).EventSource;
+    Reflect.deleteProperty(globalThis, 'EventSource');
     vi.restoreAllMocks();
   });
 

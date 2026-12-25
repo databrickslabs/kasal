@@ -1,7 +1,9 @@
+import { omitKeys } from '../../../../utils/omitKeys';
 /** Pure helpers behind the run history (Activity) panel. */
 import type { Run } from '../../../../api/execution/ExecutionHistoryService';
 import type { LogMessage, LogEntry } from '../../../../api/execution/ExecutionLogs';
-import { matchesRunFilter, type RunFilter } from '../RunActivityOverview';
+import { RunFilter } from './../runActivityOverviewUtils';
+import { matchesRunFilter } from '../runActivityOverviewUtils';
 
 export const RUNS_PER_PAGE = 20;
 export const DEFAULT_CRON_EXPRESSION = '0 0 * * *';
@@ -32,11 +34,14 @@ export const defaultScheduleName = (run: Run): string => `${
 
 /** Historical log messages as the log dialog's entries. */
 export const toLogEntries = (historicalLogs: LogMessage[]): LogEntry[] =>
-  historicalLogs.map(({ job_id, execution_id, ...rest }: LogMessage) => ({
-    ...rest,
-    output: rest.output || rest.content,
-    id: rest.id || Date.now()
-  }));
+  historicalLogs.map((log: LogMessage) => {
+    const rest = omitKeys(log, ['job_id', 'execution_id']);
+    return {
+      ...rest,
+      output: rest.output || rest.content,
+      id: rest.id || Date.now()
+    };
+  });
 
 /** The arrow shown next to a sort menu item: only for the active field. */
 export const sortArrow = (sortField: string, field: string, sortOrder: string): string => {

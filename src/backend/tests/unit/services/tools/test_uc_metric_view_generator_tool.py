@@ -5,6 +5,23 @@ import json
 import pytest
 
 from src.services.tools.uc_metric_view_generator_tool import UCMetricViewGeneratorTool
+from src.services.tools.uc_metric_view_generator_utils.conversion_history_writer import (
+    DaxHistoryRecord,
+)
+from src.services.tools.uc_metric_view_generator_utils.pbi_source import PbiSource
+
+
+def _pbi_source(client_secret=None, username=None, password=None):
+    """The ws/ds/t/c source the fallback tests share; only the credentials vary."""
+    return PbiSource(
+        workspace_id="ws",
+        dataset_id="ds",
+        tenant_id="t",
+        client_id="c",
+        client_secret=client_secret,
+        username=username,
+        password=password,
+    )
 
 
 class TestUCMetricViewGeneratorTool:
@@ -122,6 +139,10 @@ class TestSaveDaxToConversionHistory:
     def _run(self, coro):
         return asyncio.run(coro)
 
+    def _save(self, tool, **fields):
+        record = DaxHistoryRecord(**fields)
+        return self._run(tool._save_dax_to_conversion_history(record))
+
     def test_persists_record_with_raw_dax(self):
         tool = UCMetricViewGeneratorTool()
         raw_dax = [
@@ -156,16 +177,15 @@ class TestSaveDaxToConversionHistory:
             "src.services.tools.tool_session_provider.ToolSessionProvider.converter_service",
             _repo_ctx,
         ):
-            self._run(
-                tool._save_dax_to_conversion_history(
-                    raw_dax=raw_dax,
-                    yaml_output={"v": "yaml"},
-                    sql_output={"v": "sql"},
-                    workspace_id="ws-1",
-                    dataset_id="ds-1",
-                    catalog="main",
-                    schema="default",
-                )
+            self._save(
+                tool,
+                raw_dax=raw_dax,
+                yaml_output={"v": "yaml"},
+                sql_output={"v": "sql"},
+                workspace_id="ws-1",
+                dataset_id="ds-1",
+                catalog="main",
+                schema="default",
             )
 
         data = captured["data"]
@@ -207,17 +227,16 @@ class TestSaveDaxToConversionHistory:
             "src.services.tools.tool_session_provider.ToolSessionProvider.converter_service",
             _repo_ctx,
         ):
-            self._run(
-                tool._save_dax_to_conversion_history(
-                    raw_dax=[],
-                    yaml_output={"Fact_OTC": "version: '1.1'"},
-                    sql_output={"Fact_OTC": "-- sql"},
-                    workspace_id="ws",
-                    dataset_id="ds",
-                    catalog="main",
-                    schema="default",
-                    pbi_ucmv_mapping=mapping,
-                )
+            self._save(
+                tool,
+                raw_dax=[],
+                yaml_output={"Fact_OTC": "version: '1.1'"},
+                sql_output={"Fact_OTC": "-- sql"},
+                workspace_id="ws",
+                dataset_id="ds",
+                catalog="main",
+                schema="default",
+                pbi_ucmv_mapping=mapping,
             )
 
         assert captured["data"]["output_data"]["pbi_ucmv_mapping"] == mapping
@@ -251,16 +270,15 @@ class TestSaveDaxToConversionHistory:
             "src.services.tools.tool_session_provider.ToolSessionProvider.converter_service",
             _repo_ctx,
         ):
-            self._run(
-                tool._save_dax_to_conversion_history(
-                    raw_dax=[],
-                    yaml_output=yaml_out,
-                    sql_output=yaml_out,
-                    workspace_id="ws",
-                    dataset_id="ds",
-                    catalog="main",
-                    schema="default",
-                )
+            self._save(
+                tool,
+                raw_dax=[],
+                yaml_output=yaml_out,
+                sql_output=yaml_out,
+                workspace_id="ws",
+                dataset_id="ds",
+                catalog="main",
+                schema="default",
             )
 
         data = captured["data"]
@@ -279,16 +297,15 @@ class TestSaveDaxToConversionHistory:
             "src.services.tools.tool_session_provider.ToolSessionProvider.converter_service",
             _boom_ctx,
         ):
-            result = self._run(
-                tool._save_dax_to_conversion_history(
-                    raw_dax=[],
-                    yaml_output={},
-                    sql_output={},
-                    workspace_id=None,
-                    dataset_id=None,
-                    catalog="main",
-                    schema="default",
-                )
+            result = self._save(
+                tool,
+                raw_dax=[],
+                yaml_output={},
+                sql_output={},
+                workspace_id=None,
+                dataset_id=None,
+                catalog="main",
+                schema="default",
             )
         assert result is None
 
@@ -349,13 +366,7 @@ class TestExtractMeasuresFallback:
             UCMetricViewGeneratorTool, "_import_generate_config", return_value=gen
         ):
             out = tool._extract_measures_fallback(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret=None,
-                username="sa@example.com",
-                password="pw",
+                _pbi_source(username="sa@example.com", password="pw")
             )
         assert len(out) == 1
         assert out[0]["measure_name"] == "Rev"
@@ -371,13 +382,7 @@ class TestExtractMeasuresFallback:
             UCMetricViewGeneratorTool, "_import_generate_config", return_value=gen
         ):
             out = tool._extract_measures_fallback(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret="sp-secret",
-                username=None,
-                password=None,
+                _pbi_source(client_secret="sp-secret")
             )
         assert len(out) == 1
         # SP branch passes the secret positionally (3rd arg)
@@ -390,15 +395,7 @@ class TestExtractMeasuresFallback:
         with patch.object(
             UCMetricViewGeneratorTool, "_import_generate_config", return_value=gen
         ):
-            out = tool._extract_measures_fallback(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret=None,
-                username=None,
-                password=None,
-            )
+            out = tool._extract_measures_fallback(_pbi_source())
         assert out == []
 
 
@@ -446,13 +443,7 @@ class TestExtractMqueryFallback:
             UCMetricViewGeneratorTool, "_import_generate_config", return_value=gen
         ):
             out = tool._extract_mquery_fallback(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret=None,
-                username="sa@example.com",
-                password="pw",
+                _pbi_source(username="sa@example.com", password="pw")
             )
         assert len(out) == 1 and out[0]["table_name"] == "Fact"
         _, kw = gen.get_fabric_token.call_args
@@ -464,15 +455,7 @@ class TestExtractMqueryFallback:
         with patch.object(
             UCMetricViewGeneratorTool, "_import_generate_config", return_value=gen
         ):
-            out = tool._extract_mquery_fallback(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret="sp-secret",
-                username=None,
-                password=None,
-            )
+            out = tool._extract_mquery_fallback(_pbi_source(client_secret="sp-secret"))
         assert len(out) == 1
         args, _ = gen.get_fabric_token.call_args
         assert "sp-secret" in args
@@ -483,15 +466,7 @@ class TestExtractMqueryFallback:
         with patch.object(
             UCMetricViewGeneratorTool, "_import_generate_config", return_value=gen
         ):
-            out = tool._extract_mquery_fallback(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret=None,
-                username=None,
-                password=None,
-            )
+            out = tool._extract_mquery_fallback(_pbi_source())
         assert out == []
 
 

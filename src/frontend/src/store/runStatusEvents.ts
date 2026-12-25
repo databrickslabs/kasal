@@ -83,13 +83,11 @@ export function listenForJobCreated(get: GetRunStatus): () => void {
 
     // If the event includes a groupId, check if it matches the selected workspace
     if (groupId && groupId !== selectedGroupId) {
-      console.log(`[RunStatusStore] Ignoring jobCreated for different group: ${groupId} (selected: ${selectedGroupId})`);
       return;
     }
 
     // If no groupId in event, skip for safety (can't verify ownership)
     if (!groupId) {
-      console.log(`[RunStatusStore] Ignoring jobCreated without groupId for security`);
       return;
     }
 

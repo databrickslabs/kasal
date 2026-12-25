@@ -18,7 +18,6 @@ export const useMemoryConfigLoader = (deps: MemoryConfigLoaderDeps) => {
   /** Applies the first listed config. Resolves true when one was found and processed. */
   const loadFromConfigList = async (): Promise<boolean> => {
     const allConfigsResponse = await apiClient.get<MemoryConfigData[]>('/memory-backend/configs');
-    console.log('All configs response:', allConfigsResponse.data);
     if (allConfigsResponse.data && allConfigsResponse.data.length > 0) {
       processConfigResponse(allConfigsResponse.data[0]);
       setHasCheckedInitialConfig(true);
@@ -31,8 +30,8 @@ export const useMemoryConfigLoader = (deps: MemoryConfigLoaderDeps) => {
   const tryLoadFromConfigList = async (): Promise<boolean> => {
     try {
       return await loadFromConfigList();
-    } catch {
-      console.log('No memory backend configurations found');
+    } catch (error) {
+      console.warn('No memory backend configurations found', error);
       return false;
     }
   };
@@ -40,7 +39,6 @@ export const useMemoryConfigLoader = (deps: MemoryConfigLoaderDeps) => {
   /** The default config endpoint returned an empty body: fall back to the list, else go disabled. */
   const handleEmptyDefaultConfig = async () => {
     if (await tryLoadFromConfigList()) return;
-    console.log('No memory backend configuration found - this is normal for new users');
     setMode('disabled');  // Default to disabled when no config exists
     setHasCheckedInitialConfig(true);
   };
@@ -49,10 +47,6 @@ export const useMemoryConfigLoader = (deps: MemoryConfigLoaderDeps) => {
     try {
       // First try to get the default memory backend configuration
       const response = await apiClient.get<MemoryConfigData>('/memory-backend/configs/default');
-      console.log('Default config response:', response.data);
-      console.log('Response data type:', typeof response.data);
-      console.log('Response data keys:', response.data ? Object.keys(response.data) : 'null');
-      console.log('Response databricks_config:', response.data?.databricks_config);
 
       // Check if response is empty (no default config)
       if (!response.data || Object.keys(response.data).length === 0) {

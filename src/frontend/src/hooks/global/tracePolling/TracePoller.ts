@@ -73,7 +73,7 @@ export class TracePoller {
     try {
       await this.runTick(jobId, controller);
     } catch (error) {
-      console.log('[TracePolling] Poll error (non-fatal):', error);
+      console.warn('[TracePolling] Poll error (non-fatal):', error);
     } finally {
       clearTimeout(deadline);
       if (this.pollController === controller) this.pollController = null;
@@ -102,7 +102,6 @@ export class TracePoller {
     // globally unique DB rows, and re-announcing one after a poll restart
     // would duplicate the prompt.
     this.resetSession();
-    console.log(`[TracePolling] ▶ Starting polling for job ${jobId}`);
 
     // Poll immediately, then at intervals
     void this.pollStates();
@@ -112,7 +111,6 @@ export class TracePoller {
   readonly stopPolling = (): void => {
     this.cancelPoll();
     if (this.interval) {
-      console.log('[TracePolling] ■ Stopping polling');
       clearInterval(this.interval);
       this.interval = null;
     }
@@ -227,7 +225,6 @@ export class TracePoller {
       ? apiClient.get<CrewNodeStatesPayload>(`/traces/job/${jobId}/crew-node-states`, { signal })
       : Promise.resolve(null);
 
-    console.log(`[TracePolling] Polling | job=${jobId} | isFlow=${isFlow} | since_id=${this.lastTraceId}`);
     const [statusResult, tracesResult, crewResult] = await Promise.allSettled([status, traces, crewStates]);
     return { status: statusResult, traces: tracesResult, crewStates: crewResult };
   }
@@ -265,7 +262,6 @@ export class TracePoller {
     execData: ExecutionStatusRow,
     controller: AbortController,
   ): Promise<void> {
-    console.log(`[TracePolling] Job ${jobId} finished (${status}), final trace fetch`);
     await this.fetchFinalTraces(jobId, controller.signal);
 
     // The one full-row read for this run: the terminal publish carries its
@@ -282,7 +278,6 @@ export class TracePoller {
     if (this.latestPoll !== controller) return;
     this.haltFromTick();
     publishRunStatus(jobId, execData, finalRow);
-    console.log(`[TracePolling] Stopped after job finished`);
   }
 
   private async fetchFinalTraces(jobId: string, signal: AbortSignal): Promise<void> {
@@ -293,7 +288,6 @@ export class TracePoller {
       });
       const finalTraces = finalResp.data?.traces;
       if (!signal.aborted && Array.isArray(finalTraces) && finalTraces.length > 0) {
-        console.log(`[TracePolling] Final fetch: ${finalTraces.length} traces`);
         this.lastTraceId = publishTraceBatch(jobId, finalTraces, this.lastTraceId);
       }
     } catch { /* non-fatal */ }
@@ -309,15 +303,13 @@ export class TracePoller {
    * a page refresh would re-detect the dead job and resume the storm).
    */
   private handleStatusRejected(jobId: string, reason: unknown): TickOutcome {
-    const { httpStatus, message } = describeRejection(reason);
+    const { httpStatus } = describeRejection(reason);
     if (httpStatus !== 404) {
       // Transient failure — don't count it toward "gone".
       this.notFoundCount = 0;
-      console.log(`[TracePolling] Execution status poll failed (transient):`, message || httpStatus || 'unknown');
       return 'continue';
     }
     this.notFoundCount += 1;
-    console.log(`[TracePolling] Status 404 for job ${jobId} (${this.notFoundCount}/${NOT_FOUND_LIMIT})`);
     if (this.notFoundCount < NOT_FOUND_LIMIT) return 'continue';
 
     console.warn(`[TracePolling] Job ${jobId} not found after ${NOT_FOUND_LIMIT} polls — stopping and abandoning`);
@@ -345,7 +337,6 @@ export class TracePoller {
 
   private publishNewTraces(jobId: string, traces: Trace[] | undefined): void {
     if (!Array.isArray(traces) || traces.length === 0) return;
-    console.log(`[TracePolling] ${traces.length} new traces for job ${jobId}`);
     this.lastTraceId = publishTraceBatch(jobId, traces, this.lastTraceId);
   }
 }

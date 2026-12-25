@@ -9,7 +9,7 @@ describe('DefaultMemoryBackendService', () => {
     // Clear localStorage before each test
     localStorage.clear();
     // Reset singleton instance
-    (DefaultMemoryBackendService as any).instance = undefined;
+    Reflect.set(DefaultMemoryBackendService, 'instance', undefined);
     service = DefaultMemoryBackendService.getInstance();
     // Mock console.error
     vi.spyOn(console, 'error').mockImplementation(vi.fn());

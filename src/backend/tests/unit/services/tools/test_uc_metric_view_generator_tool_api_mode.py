@@ -9,6 +9,7 @@ from src.services.tools.uc_metric_view_generator_tool import (
     UCMetricViewGeneratorSchema,
     UCMetricViewGeneratorTool,
 )
+from src.services.tools.uc_metric_view_generator_utils.pbi_source import PbiSource
 
 # ─── Schema tests ─────────────────────────────────────────────────────────────
 
@@ -416,8 +417,8 @@ class TestRunApiMode:
                 pbi_api_base_url="https://api.powerbigov.us/v1.0/myorg",
             )
         mock_extract.assert_called_once()
-        call_kwargs = mock_extract.call_args[1]
-        assert call_kwargs["pbi_api_base_url"] == "https://api.powerbigov.us/v1.0/myorg"
+        (source,) = mock_extract.call_args.args
+        assert source.pbi_api_base_url == "https://api.powerbigov.us/v1.0/myorg"
 
 
 # ─── _extract_from_pbi_api ───────────────────────────────────────────────────
@@ -433,20 +434,12 @@ class TestExtractFromPbiApi:
         with (
             patch(
                 "src.services.tools.uc_metric_view_generator_tool.UCMetricViewGeneratorTool._extract_from_pbi_api",
-                wraps=lambda **kw: {},
+                wraps=lambda source: {},
             ) as _mock,
         ):
             # Just test the method signature is callable with access_token
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="mytoken",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="mytoken")
             )
             # Fails gracefully (dependencies not available in test env)
             assert isinstance(result, dict)
@@ -462,15 +455,7 @@ class TestExtractFromPbiApi:
         ):
             # access_token provided, so no OAuth call
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
             assert isinstance(result, dict)
 
@@ -496,15 +481,7 @@ class TestExtractFromPbiApi:
             ),
         ):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
             assert isinstance(result, dict)
 
@@ -523,15 +500,14 @@ class TestExtractFromPbiApi:
             ),
         ):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="t",
-                client_id="c",
-                client_secret="s",
-                username="",
-                password="",
-                auth_method="service_principal",
-                access_token="",
+                PbiSource(
+                    workspace_id="ws",
+                    dataset_id="ds",
+                    tenant_id="t",
+                    client_id="c",
+                    client_secret="s",
+                    auth_method="service_principal",
+                )
             )
             assert isinstance(result, dict)
 
@@ -624,15 +600,7 @@ class TestExtractFromPbiApiMQueryScan:
             ),
         ):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
         assert isinstance(result, dict)
 
@@ -666,15 +634,7 @@ class TestExtractFromPbiApiMQueryScan:
 
         with patch("requests.post", return_value=mock_response):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
         assert isinstance(result, dict)
         if "relationships" in result:
@@ -688,15 +648,7 @@ class TestExtractFromPbiApiMQueryScan:
 
         with patch("requests.post", return_value=mock_response):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
         assert isinstance(result, dict)
         assert "relationships" not in result
@@ -726,15 +678,7 @@ class TestExtractFromPbiApiMeasures:
             ),
         ):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
         if "measures" in result:
             assert result["measures"][0]["measure_name"] == "total_revenue"
@@ -759,15 +703,7 @@ class TestExtractFromPbiApiMeasures:
             ),
         ):
             result = tool._extract_from_pbi_api(
-                workspace_id="ws",
-                dataset_id="ds",
-                tenant_id="",
-                client_id="",
-                client_secret="",
-                username="",
-                password="",
-                auth_method=None,
-                access_token="token",
+                PbiSource(workspace_id="ws", dataset_id="ds", access_token="token")
             )
         if "measures" in result:
             assert result["measures"][0]["measure_name"] == "Total Revenue"

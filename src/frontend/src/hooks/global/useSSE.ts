@@ -38,10 +38,17 @@ export interface SSEOptions {
   /**
    * Callback for errors
    */
-  onError?: (error: Event) => void;
+  onError?: (error: SSEErrorEvent) => void;
 }
 
-export interface SSEEvent<T = any> {
+/** The error event the stream reports; `isFatal` is set once reconnecting has given up. */
+export type SSEErrorEvent = Event & {
+  isFatal: boolean;
+  reconnectAttempt: number;
+  maxAttempts: number;
+};
+
+export interface SSEEvent<T = unknown> {
   data: T;
   event?: string;
   id?: string;
@@ -50,7 +57,7 @@ export interface SSEEvent<T = any> {
 /**
  * Hook for establishing SSE connection to a specific endpoint
  */
-export const useSSE = <T = any>(
+export const useSSE = <T = unknown>(
   endpoint: string,
   onMessage: (event: SSEEvent<T>) => void,
   options: SSEOptions = {}
@@ -118,7 +125,6 @@ export const useSSE = <T = any>(
       : contextualUrl;
     const t0 = Date.now();
 
-    console.log(`[SSE] ${new Date().toISOString()} | CONNECT  | ${endpoint} | url=${url}`);
     setConnectionState('connecting');
     if (resetAttempts) consecutiveErrorsRef.current = 0;
 
@@ -129,11 +135,6 @@ export const useSSE = <T = any>(
     eventSource.onopen = () => {
       if (eventSourceRef.current !== eventSource) return;
       clearTimers();
-      const dt = Date.now() - t0;
-      console.log(
-        `[SSE] ${new Date().toISOString()} | OPEN     | ${endpoint} | ` +
-        `readyState=${eventSource.readyState} | took ${dt}ms`
-      );
       recordConnectionDiagnostic({ kind: 'sse-open' });
       setConnectionState('connected');
       consecutiveErrorsRef.current = 0;
@@ -144,16 +145,11 @@ export const useSSE = <T = any>(
     eventSource.onmessage = (event) => {
       if (eventSourceRef.current !== eventSource) return;
       lastEventIdRef.current = event.lastEventId;
-      console.log(
-        `[SSE] ${new Date().toISOString()} | MESSAGE  | ${endpoint} | ` +
-        `id=${event.lastEventId} | type=${(event as any).type} | ` +
-        `data=${event.data?.substring(0, 120)}`
-      );
       try {
         const data = JSON.parse(event.data);
         onMessageRef.current({
           data,
-          event: (event as any).type,
+          event: event.type,
           id: event.lastEventId
         });
       } catch (error) {
@@ -187,11 +183,10 @@ export const useSSE = <T = any>(
       // consumers can stop showing the optimistic "will reconnect" state.
       const givingUp = attempt >= maxReconnectAttempts;
       recordConnectionDiagnostic({ kind: 'sse-error', readyState: eventSource.readyState, attempt, fatal: givingUp });
-      onErrorRef.current?.(
-        Object.assign(new Event('error'), {
-          isFatal: givingUp, reconnectAttempt: attempt, maxAttempts: maxReconnectAttempts,
-        }) as Event
-      );
+      const failure: SSEErrorEvent = Object.assign(new Event('error'), {
+        isFatal: givingUp, reconnectAttempt: attempt, maxAttempts: maxReconnectAttempts,
+      });
+      onErrorRef.current?.(failure);
 
       if (givingUp) {
         clearTimers();
@@ -218,15 +213,10 @@ export const useSSE = <T = any>(
     // --- Named event listeners (with logging) ---
     const namedEvents = ['execution_update', 'trace', 'hitl_request', 'connected'] as const;
     for (const eventType of namedEvents) {
-      eventSource.addEventListener(eventType, (event: any) => {
+      eventSource.addEventListener(eventType, (event) => {
         if (eventSourceRef.current !== eventSource) return;
         // The synthetic connected event has no replay cursor.
         if (eventType !== 'connected') lastEventIdRef.current = event.lastEventId;
-        console.log(
-          `[SSE] ${new Date().toISOString()} | EVENT    | ${endpoint} | ` +
-          `type=${eventType} | id=${event.lastEventId} | ` +
-          `data=${event.data?.substring(0, 120)}`
-        );
         try {
           const data = JSON.parse(event.data);
           if (eventType === 'connected') {
@@ -248,7 +238,6 @@ export const useSSE = <T = any>(
 
   const disconnect = useCallback(() => {
     clearTimers();
-    console.log(`[SSE] Disconnecting from: ${endpoint}`);
 
     // Close connection
     if (eventSourceRef.current) {
@@ -257,7 +246,7 @@ export const useSSE = <T = any>(
     }
 
     setConnectionState('disconnected');
-  }, [endpoint, clearTimers]);
+  }, [clearTimers]);
 
   // Connect on mount or when endpoint/enabled changes
   useEffect(() => {
@@ -283,7 +272,7 @@ export const useSSE = <T = any>(
  */
 export const useExecutionSSE = (
   jobId: string | null,
-  onUpdate: (data: any) => void,
+  onUpdate: (event: SSEEvent) => void,
   options?: SSEOptions
 ) => {
   const endpoint = jobId ? `/sse/executions/${jobId}/stream` : '';
@@ -309,13 +298,13 @@ export const useExecutionSSE = (
  * This stream broadcasts ALL job status updates to ALL browsers,
  * ensuring synchronization across multiple browser windows/tabs.
  */
-export const useGlobalExecutionSSE = (
-  onUpdate: (data: any) => void,
+export const useGlobalExecutionSSE = <T = unknown>(
+  onUpdate: (event: SSEEvent<T>) => void,
   options?: SSEOptions
 ) => {
   const endpoint = '/sse/executions/stream-all';
 
-  return useSSE(
+  return useSSE<T>(
     endpoint,
     (event) => {
       // Pass all events through to the consumer (GlobalSSEConnection).

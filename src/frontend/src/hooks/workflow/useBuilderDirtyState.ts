@@ -17,7 +17,6 @@ export const useBuilderDirtyState = () => {
   const markCurrentTabDirty = useCallback(() => {
     const activeTab = getActiveCanvas();
     if (activeTab) {
-      console.log('Marking tab as dirty:', activeTab.id, activeTab.name);
       markCanvasDirty(activeTab.id);
       
       // Dispatch a custom event to notify other components
@@ -31,7 +30,6 @@ export const useBuilderDirtyState = () => {
    * Mark a specific tab as dirty
    */
   const markTabDirtyById = useCallback((tabId: string) => {
-    console.log('Marking specific tab as dirty:', tabId);
     markCanvasDirty(tabId);
     
     // Dispatch a custom event to notify other components

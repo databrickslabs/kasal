@@ -11,7 +11,6 @@ const refreshTabAgent = async (node: Node, agentStore: AgentState): Promise<Node
   try {
     const freshAgent = await agentStore.getAgent(node.data.id, true);
     if (!freshAgent) return node;
-    console.log(`[TabExecution] Refreshed agent ${freshAgent.name} - tools:`, freshAgent.tools);
     const mergedToolConfigs = mergeToolConfigs(
       node.data?.tool_configs,
       (freshAgent as unknown as Record<string, unknown>)?.tool_configs,
@@ -34,7 +33,6 @@ const refreshTabAgent = async (node: Node, agentStore: AgentState): Promise<Node
 
 /** Re-reads every agent node of a tab from the database before its run. */
 export const refreshTabAgentNodes = async (nodes: Node[]): Promise<Node[]> => {
-  console.log('[TabExecution] Refreshing agent data from database before execution');
   const { useAgentStore } = await import('../agent');
   const agentStore = useAgentStore.getState();
   return Promise.all(nodes.map(node => refreshTabAgent(node, agentStore)));
@@ -60,7 +58,6 @@ const refreshTabTask = async (node: Node, taskService: TaskApi): Promise<Node> =
     const freshTask = await taskService.getTask(taskId);
     if (!freshTask) return node;
     warnOnTabToolMismatch(node, freshTask);
-    console.log(`[TabExecution] Refreshed task ${freshTask.name} - tools:`, freshTask.tools);
     const mergedToolConfigs = mergeToolConfigs(
       node.data?.tool_configs,
       (freshTask as unknown as Record<string, unknown>)?.tool_configs,
@@ -84,7 +81,6 @@ const refreshTabTask = async (node: Node, taskService: TaskApi): Promise<Node> =
 
 /** Re-reads every task node of a tab from the database before its run. */
 export const refreshTabTaskNodes = async (nodes: Node[]): Promise<Node[]> => {
-  console.log('[TabExecution] Refreshing task data from database before execution');
   const { TaskService } = await import('../../api/workflow/TaskService');
   return Promise.all(nodes.map(node => refreshTabTask(node, TaskService)));
 };

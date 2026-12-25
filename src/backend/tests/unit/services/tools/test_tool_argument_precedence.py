@@ -105,9 +105,9 @@ def test_hierarchies_configured_target_survives_an_argument_less_call():
         ) as extract,
     ):
         tool.run()
-    kw = extract.call_args.kwargs
-    assert (kw["target_catalog"], kw["target_schema"]) == ("cfg_cat", "cfg_sch")
-    assert kw["include_hidden"] is True
+    request = extract.call_args.kwargs["request"]
+    assert (request.target_catalog, request.target_schema) == ("cfg_cat", "cfg_sch")
+    assert request.include_hidden is True
 
     with (
         patch.object(PowerBIHierarchiesTool, "_run_sync", return_value="ok"),
@@ -116,7 +116,7 @@ def test_hierarchies_configured_target_survives_an_argument_less_call():
         ) as extract,
     ):
         tool.run(target_catalog="agent_cat")
-    assert extract.call_args.kwargs["target_catalog"] == "agent_cat"
+    assert extract.call_args.kwargs["request"].target_catalog == "agent_cat"
 
 
 def test_field_parameters_agent_arguments_are_used():

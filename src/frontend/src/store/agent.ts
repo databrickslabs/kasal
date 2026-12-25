@@ -50,13 +50,11 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
                         (now - cachedEntry.lastFetched) < CACHE_DURATION_MS;
 
     if (isCacheValid) {
-      console.log(`[AgentStore] Using cached data for agent ${agentId}`);
       return cachedEntry.data;
     }
 
     // Check if we're already loading this agent
     if (cachedEntry?.isLoading) {
-      console.log(`[AgentStore] Agent ${agentId} is already being fetched`);
       return cachedEntry.data || null;
     }
 
@@ -64,7 +62,6 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
     get()._setAgentLoading(agentId, true);
 
     try {
-      console.log(`[AgentStore] Fetching agent ${agentId} from API`);
       const agent = await AgentService.getAgent(agentId);
 
       if (agent) {
@@ -105,7 +102,9 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
 
   removeAgent: (agentId: string) => {
     set((state) => {
-      const { [agentId]: removed, ...remainingCache } = state.agentCache;
+      const remainingCache = Object.fromEntries(
+        Object.entries(state.agentCache).filter(([id]) => id !== agentId),
+      );
       return {
         agentCache: remainingCache,
       };
@@ -113,7 +112,6 @@ export const useAgentStore = create<AgentState>()((set, get) => ({
   },
 
   clearCache: () => {
-    console.log('[AgentStore] Clearing all cached agents');
     set({ agentCache: {} });
   },
 

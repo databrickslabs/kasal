@@ -11,15 +11,23 @@
 import { useEffect, memo, useCallback, useMemo } from 'react';
 import { toast } from 'react-hot-toast';
 import { useRunStatusStore } from '../../store/runStatus';
-import { useGlobalExecutionSSE } from '../../hooks/global/useSSE';
+import { useGlobalExecutionSSE, type SSEErrorEvent, type SSEEvent } from '../../hooks/global/useSSE';
+import type { Trace } from '../../types/execution/trace';
+import type { RunStatusUpdate } from '../../store/runStatusTypes';
 import { useTracePolling } from '../../hooks/global/useTracePolling';
 import { createTraceBatcher } from '../../features/executions/trace/lib/traceBatcher';
 import { getTabGroupId } from '../../shared/api/tabGroup';
 
+/** One message on the all-executions stream: a run status, a trace or a HITL request. */
+type GlobalStreamPayload = Partial<Trace> & RunStatusUpdate;
+
 /**
  * Generate user-friendly error message based on error type
  */
-const getErrorMessage = (error: any, jobId: string): string => {
+/** The fields of a stream failure that decide the message; a plain Event has none of them. */
+type StreamFailure = { isFatal?: boolean; message?: string; type?: string; reconnectAttempt?: number; maxAttempts?: number };
+
+const getErrorMessage = (error: StreamFailure, jobId: string): string => {
   // Check for fatal errors (max reconnection attempts)
   if (error.isFatal) {
     return 'Live execution stream unavailable. Using polling for run updates.';
@@ -61,7 +69,7 @@ const GlobalSSEConnection: React.FC = () => {
   useEffect(() => () => traceBatcher.flush(), [traceBatcher]);
 
   // CRITICAL: Wrap callbacks in useCallback to provide stable references
-  const onMessage = useCallback((eventData: any) => {
+  const onMessage = useCallback((eventData: SSEEvent<GlobalStreamPayload>) => {
     // Check group_id for security filtering
     const selectedGroupId = getTabGroupId();
 
@@ -69,9 +77,6 @@ const GlobalSSEConnection: React.FC = () => {
     if (eventData.event === 'execution_update' && eventData.data) {
       // Only process updates for jobs in the current user's selected workspace
       if (eventData.data.group_id && eventData.data.group_id !== selectedGroupId) {
-        console.log(
-          `[GlobalSSE] Ignoring update for different group: ${eventData.data.group_id} (selected: ${selectedGroupId})`
-        );
         return;
       }
 
@@ -95,7 +100,8 @@ const GlobalSSEConnection: React.FC = () => {
           return;
         }
 
-        traceBatcher.add(jobId, eventData.data);
+        // The stream carries the backend's Trace for this event; the batcher stores it as one.
+        traceBatcher.add(jobId, eventData.data as Trace);
       }
     } else if (eventData.event === 'hitl_request' && eventData.data) {
       // Dispatch HITL request event
@@ -109,23 +115,19 @@ const GlobalSSEConnection: React.FC = () => {
   }, [handleSSEUpdate, traceBatcher]);
 
   const onConnect = useCallback(() => {
-    console.log('[GlobalSSE] Connected to global execution stream');
     setSSEConnected(true);
     setSSEError(null);
     toast.dismiss('sse-reconnect-global');
   }, [setSSEConnected, setSSEError]);
 
   const onDisconnect = useCallback(() => {
-    console.log('[GlobalSSE] Disconnected from global execution stream');
     traceBatcher.flush();
     setSSEConnected(false);
   }, [setSSEConnected, traceBatcher]);
 
-  const onError = useCallback((error: any) => {
+  const onError = useCallback((error: SSEErrorEvent) => {
     if (error.isFatal) {
       console.error('[GlobalSSE] Fatal error:', error);
-    } else {
-      console.debug('[GlobalSSE] Connection interrupted, will reconnect');
     }
 
     const errorMessage = getErrorMessage(error, 'global stream');
@@ -155,7 +157,6 @@ const GlobalSSEConnection: React.FC = () => {
   useTracePolling(connectionState);
 
   useEffect(() => {
-    console.log(`[GlobalSSE] Connection state: ${connectionState}`);
   }, [connectionState]);
 
   // This component doesn't render anything

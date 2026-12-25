@@ -69,7 +69,6 @@ export const useChatMessagesStore = create<ChatMessagesState>()(
         // Check if message already exists to prevent duplicates
         const messageExists = existingMessages.some(m => m.id === message.id);
         if (messageExists) {
-          console.log(`[DEBUG] Message ${message.id} already exists, skipping add`);
           return state;
         }
 

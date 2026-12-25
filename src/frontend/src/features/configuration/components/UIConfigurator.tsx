@@ -40,7 +40,7 @@ import A2UIRuntimeOverrides, { type A2UIOverrides } from './A2UIRuntimeOverrides
 import { parseOverrides } from './a2uiOverrides';
 
 // Every component the shared A2UI renderer can draw — the universe the toggles
-// tick off from. MUST match the renderer's registry (src/shared/a2ui/registry.tsx)
+// tick off from. MUST match the renderer's registry (src/shared/a2ui/componentRegistry.ts)
 // and the backend catalog.json. A component added to A2UI appears here and is
 // ENABLED by default, which is the point of storing exclusions rather than
 // inclusions: a workspace gains new components instead of freezing at the set

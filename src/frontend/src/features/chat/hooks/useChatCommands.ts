@@ -212,7 +212,7 @@ export function useChatCommands({ dispatcher, executionStream, handleRefine, las
 
       return false;
     },
-    [addMessage, clearMessages, executionStream, handleRefine, selectedModel],
+    [addMessage, clearMessages, executionStream, handleRefine, selectedModel, lastGeneratedRef, refreshLibrary],
   );
 
   const handleSend = useCallback(
@@ -256,7 +256,7 @@ export function useChatCommands({ dispatcher, executionStream, handleRefine, las
         useExecutionStore.getState().setIsLoading(false);
       }
     },
-    [sendMessage, handleLocalCommand, selectedModel],
+    [sendMessage, handleLocalCommand, selectedModel, lastUserPromptRef, setPendingRun],
   );
 
   // Load a saved crew/flow from the rail library into a FRESH chat session (so it

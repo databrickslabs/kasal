@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import ChatStarters, { STARTERS } from './ChatStarters';
+import { STARTERS } from './chatStartersUtils';
+import ChatStarters from './ChatStarters';
 
 describe('ChatStarters', () => {
   it('shows nine starters in a rectangular grid', () => {

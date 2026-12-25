@@ -137,7 +137,7 @@ def test_the_loop_stores_its_final_definitions():
     }
     settings = {"catalog": "tgt", "schema_name": "ucmv", "dataset_id": "ds"}
     reconciliation_gate.store_final_definitions(tool, loop_out, settings.get)
-    kwargs = tool._save_dax_to_conversion_history.await_args.kwargs
+    kwargs = vars(tool._save_dax_to_conversion_history.await_args.args[0])
     assert kwargs["yaml_output"] == {"ucm_fact_sales": "version: 1.1\n# healed\n"}
     assert kwargs["pbi_ucmv_mapping"] == {"ucm_fact_sales": "measures: []\n"}
     assert kwargs["catalog"] == "tgt" and kwargs["schema"] == "ucmv"
@@ -169,5 +169,5 @@ def test_the_gate_stores_what_the_loop_returns():
             tool, {"enable_reconciliation": True}, {"enable_reconciliation": True}.get
         )
     assert skipped is None and json.loads(report)["yaml"] == {"v": "healed"}
-    stored = tool._save_dax_to_conversion_history.await_args.kwargs
+    stored = vars(tool._save_dax_to_conversion_history.await_args.args[0])
     assert stored["yaml_output"] == {"v": "healed"}

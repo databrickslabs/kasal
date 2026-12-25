@@ -14,13 +14,10 @@ import FunctionsIcon from '@mui/icons-material/Functions';
 import DescriptionIcon from '@mui/icons-material/Description';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import {
-  NonTranspiledPanel,
-  untranslatableKey,
-} from './NonTranspiledPanel';
+import { NonTranspiledPanel } from './NonTranspiledPanel';
 // Re-export the panel's public contract so consumers/tests can import it from here.
-export { untranslatableKey };
-export type { UntranslatableItem, ReviewAnnotation, ReviewStatus } from './NonTranspiledPanel';
+export type { UntranslatableItem, ReviewAnnotation } from './NonTranspiledPanel';
+export type { ReviewStatus } from './nonTranspiledPanelUtils';
 import rehypeSanitize from 'rehype-sanitize';
 import { safeImageComponents } from '../../../shared/a2ui/lib/markdown';
 import type { UCMVStats, UCMVResult, FallbackExtractRow, UCMVResultViewerProps } from './ucmvResultTypes';

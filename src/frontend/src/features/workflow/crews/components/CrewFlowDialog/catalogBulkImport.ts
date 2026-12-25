@@ -75,7 +75,6 @@ export function parseBulkImport(text: string): BulkImportPayload {
   // Auto-detect single crew object and wrap it
   // A single crew has: name, nodes, edges, and optionally agent_ids/task_ids
   if (isSingleCrewObject(bulkData)) {
-    console.log('Detected single crew object, wrapping in crews array');
     bulkData = { crews: [bulkData] };
   }
 

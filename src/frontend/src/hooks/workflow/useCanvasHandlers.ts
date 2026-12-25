@@ -37,12 +37,10 @@ export const useCanvasHandlers = ({
     // Clear both nodes and edges atomically to prevent orphaned connections
     // First clear all edges, then all nodes to ensure proper cleanup
     if (edges.length > 0) {
-      console.log(`Removing ${edges.length} edges`);
       onEdgesChange(edges.map(edge => ({ type: 'remove' as const, id: edge.id })));
     }
     
     if (nodes.length > 0) {
-      console.log(`Removing ${nodes.length} nodes`);
       onNodesChange(nodes.map(node => ({ type: 'remove' as const, id: node.id })));
     }
     

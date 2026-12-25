@@ -100,7 +100,7 @@ describe('SSEConnectionManager', () => {
     });
 
     // Mock store selector pattern
-    mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+    mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
       if (typeof selector === 'function') {
         return selector(defaultStoreState);
       }
@@ -121,7 +121,7 @@ describe('SSEConnectionManager', () => {
     });
 
     it('renders null when SSE is disabled', () => {
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, sseEnabled: false };
         if (typeof selector === 'function') {
           return selector(state);
@@ -162,7 +162,7 @@ describe('SSEConnectionManager', () => {
     it('handles execution_update events from global stream', () => {
       const handleSSEUpdate = vi.fn();
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, handleSSEUpdate };
         if (typeof selector === 'function') {
           return selector(state);
@@ -190,7 +190,7 @@ describe('SSEConnectionManager', () => {
     it('handles trace events from global stream', async () => {
       const addTraces = vi.fn();
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, addTraces };
         if (typeof selector === 'function') {
           return selector(state);
@@ -258,7 +258,7 @@ describe('SSEConnectionManager', () => {
     it('updates store with error message', () => {
       const setSSEError = vi.fn();
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, setSSEError };
         if (typeof selector === 'function') {
           return selector(state);
@@ -284,7 +284,7 @@ describe('SSEConnectionManager', () => {
       const setSSEConnected = vi.fn();
       const setSSEError = vi.fn();
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, setSSEConnected, setSSEError };
         if (typeof selector === 'function') {
           return selector(state);
@@ -310,7 +310,7 @@ describe('SSEConnectionManager', () => {
     it('ignores events from different group IDs', () => {
       const handleSSEUpdate = vi.fn();
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, handleSSEUpdate };
         if (typeof selector === 'function') {
           return selector(state);
@@ -340,7 +340,7 @@ describe('SSEConnectionManager', () => {
       const addTraces = vi.fn();
       const dispatchEventSpy = vi.spyOn(window, 'dispatchEvent').mockImplementation(() => true);
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, addTraces };
         if (typeof selector === 'function') {
           return selector(state);
@@ -373,7 +373,7 @@ describe('SSEConnectionManager', () => {
     it('processes events from matching group ID', () => {
       const handleSSEUpdate = vi.fn();
 
-      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+      mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
         const state = { ...defaultStoreState, handleSSEUpdate };
         if (typeof selector === 'function') {
           return selector(state);
@@ -403,7 +403,7 @@ describe('SSEConnectionManager', () => {
 describe('getErrorMessage helper', () => {
   // Testing the error message generation indirectly through component behavior
   it('generates appropriate message for fatal errors', () => {
-    mocks.mockUseRunStatusStore.mockImplementation((selector: (state: any) => any) => {
+    mocks.mockUseRunStatusStore.mockImplementation((selector: (state: unknown) => unknown) => {
       const state = {
         ...{
           activeRuns: {},

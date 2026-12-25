@@ -31,18 +31,18 @@ export interface Run {
   crew_id?: string;
   /** Full inputs. Only on runs from the DETAIL endpoint, like `result`. */
   inputs?: {
-    agents_yaml?: Record<string, any>;
-    tasks_yaml?: Record<string, any>;
-    inputs?: Record<string, any>;
+    agents_yaml?: Record<string, unknown>;
+    tasks_yaml?: Record<string, unknown>;
+    inputs?: Record<string, unknown>;
     model?: string;
     execution_type?: string;
     schema_detection_enabled?: boolean;
     // Flow-specific input fields
     flow_id?: string;
-    nodes?: any[];
-    edges?: any[];
-    flow_config?: Record<string, any>;
-    [key: string]: any;
+    nodes?: unknown[];
+    edges?: unknown[];
+    flow_config?: Record<string, unknown>;
+    [key: string]: unknown;
   };
   /** Full result. Only on runs from the DETAIL endpoint: list rows omit it
    *  (see `runService.withPayload`). */

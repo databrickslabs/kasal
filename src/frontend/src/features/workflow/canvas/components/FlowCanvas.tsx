@@ -29,28 +29,10 @@ import EdgeConfigDialog, { EdgeConfig } from '../../flows/components/EdgeConfigD
 import { useUILayoutStore } from '../../../../store/uiLayout';
 import { useFlowExecutionStore } from '../../../../store/flowExecutionStore';
 
-// Node types
-import { CrewNode } from '../../flows/components/index';
-import AgentNode from '../../agents/components/AgentNode';
-import ManagerNode from '../../agents/components/ManagerNode';
-import TaskNode from '../../tasks/components/TaskNode';
+import { nodeTypes } from './flowCanvasUtils';
 
 // Edge types
 import CrewEdge from '../../flows/components/CrewEdge';
-
-// Node and edge types configuration.
-// Register ALL custom node types, not just crewNode: a saved flow/crew loaded
-// onto this canvas can contain agent/task/manager nodes, and any node whose
-// `type` isn't in this map falls back to ReactFlow's bare default box (losing the
-// rich card). Mirrors the shared registry in flow-config.ts.
-// Exported for a regression test that guards the full registration (a missing
-// type silently degrades loaded nodes to ReactFlow's bare default box).
-export const nodeTypes = {
-  crewNode: CrewNode,
-  agentNode: AgentNode,
-  taskNode: TaskNode,
-  managerNode: ManagerNode,
-};
 
 // Note: Only crewEdge is customized. 'default' edges use ReactFlow's built-in component
 // since ReactFlow doesn't allow overriding the 'default' edge type name.
@@ -136,13 +118,6 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
   // Handle edge click for configuration
   const handleEdgeClick = useCallback((_event: React.MouseEvent, edge: Edge) => {
-    console.log('FlowCanvas: handleEdgeClick', {
-      edgeId: edge.id,
-      edgeDataKeys: Object.keys(edge.data || {}),
-      stateMappings: edge.data?.stateMappings,
-      routeName: edge.data?.routeName,
-      logicType: edge.data?.logicType
-    });
 
     // Check if this edge is part of a merge group
     const mergeGroupId = edge.data?.mergeGroupId;
@@ -171,14 +146,6 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
     } else {
       // For non-merged edges, just use the single source
       const sourceNode = nodes.find(n => n.id === edge.source);
-      console.log('FlowCanvas: handleEdgeClick source node lookup', {
-        edgeSource: edge.source,
-        sourceNodeFound: !!sourceNode,
-        sourceNodeType: sourceNode?.type,
-        sourceNodeDataKeys: sourceNode?.data ? Object.keys(sourceNode.data) : [],
-        allTasksLength: sourceNode?.data?.allTasks?.length,
-        allTasks: sourceNode?.data?.allTasks
-      });
       if (sourceNode && sourceNode.data?.allTasks?.length > 0) {
         aggregated.push({
           crewName: sourceNode.data?.label || sourceNode.data?.crewName || 'Unknown Crew',
@@ -186,11 +153,6 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
         });
       }
     }
-
-    console.log('FlowCanvas: aggregatedSourceTasks', {
-      aggregatedLength: aggregated.length,
-      aggregated: aggregated
-    });
 
     // Collect all state variables from ALL edges in the flow (excluding current edge)
     // This allows router conditions to reference state set by previous edges
@@ -203,11 +165,6 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
           }
         });
       }
-    });
-
-    console.log('FlowCanvas: flowStateVariables', {
-      count: allStateVars.size,
-      variables: Array.from(allStateVars)
     });
 
     setSelectedEdge(edge);
@@ -248,14 +205,6 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
 
   // Handle edge configuration save
   const handleEdgeSave = useCallback((edgeId: string, { outputContract, ...config }: EdgeConfig) => {
-    console.log('FlowCanvas: handleEdgeSave called', {
-      edgeId,
-      configLogicType: config.logicType,
-      configStateMappings: config.stateMappings,
-      checkpoint: config.checkpoint,
-      hitl: config.hitl,
-      configKeys: Object.keys(config)
-    });
 
     // Find the edge to update
     const edgeIndex = edges.findIndex(e => e.id === edgeId);
@@ -300,15 +249,6 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
           data: { ...currentEdge.data, ...config },
           type: 'crewEdge' // Ensure it uses our custom edge type
         };
-
-        console.log('FlowCanvas: Updated edge data', {
-          edgeId: updatedEdge.id,
-          updatedDataKeys: Object.keys(updatedEdge.data || {}),
-          stateMappings: updatedEdge.data?.stateMappings,
-          checkpoint: updatedEdge.data?.checkpoint,
-          hitl: updatedEdge.data?.hitl,
-          routeName: updatedEdge.data?.routeName
-        });
 
         // Update edge by removing old and adding updated version
         const changes: EdgeChange[] = [

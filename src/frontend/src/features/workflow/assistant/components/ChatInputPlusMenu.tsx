@@ -8,7 +8,8 @@ import { ReasoningModelCatalogue, useReasoningSupport } from '../../../../hooks/
 import { useRefreshModelsWhen } from '../../../../hooks/global/useEnabledModels';
 
 import CapabilitiesPicker from '../../../tools/components/configuration/CapabilitiesPicker';
-import EffortPicker, { EffortModel } from '../../../../shared/components/EffortPicker';
+import EffortPicker from '../../../../shared/components/EffortPicker';
+import { EffortModel } from './../../../../shared/components/effortPickerUtils';
 import { DEFAULT_EFFORT, effortLabel } from '../../../../types/workflow/effort';
 
 export interface ChatInputPlusMenuProps {

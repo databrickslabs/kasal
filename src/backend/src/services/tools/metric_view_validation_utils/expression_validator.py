@@ -2,8 +2,11 @@
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .aggregation_comparison import compare_aggregations
+from .comparison_outcome import ComparisonOutcome
 from .composed_verdicts import COMPOSED_DIFFERENCE, resolve_composed_verdicts
 from .constants import (
     DAX_TO_DB_AGG_MAP,
@@ -15,6 +18,7 @@ from .constants import (
 from .data_input_handler import DataInputHandler
 from .databricks_parser import UCMetricsViewParser
 from .dax_expression_parser import DAXExpressionParser
+from .filter_comparison import compare_filters, filter_signature
 from .measure_expression_tree import compare_shapes, composed_of_measures_only
 from .measure_fingerprint import (
     dax_fingerprint,
@@ -33,6 +37,11 @@ from .prior_year_check import (
     judge_prior_year,
     loose_name,
     with_calendar_rows_window,
+)
+from .reference_comparison import (
+    apply_mappings_to_references,
+    compare_columns,
+    split_table_columns,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +85,39 @@ def _judged_result(
         "similarities": [judgement.reason] if is_valid else [],
         "recommendations": [],
     }
+
+
+@dataclass
+class _Findings:
+    """What a validation has found so far: the verdict inputs and the advice."""
+
+    differences: List[str] = field(default_factory=list)
+    similarities: List[str] = field(default_factory=list)
+    recommendations: List[str] = field(default_factory=list)
+
+
+def _record_component(
+    outcome: ComparisonOutcome,
+    match_label: str,
+    mismatch_label: str,
+    findings: _Findings,
+) -> None:
+    """File one component comparison under the similarities or the differences."""
+    if outcome["match"]:
+        findings.similarities.append(f"{match_label}: {outcome['details']}")
+        return
+    findings.differences.append(f"{mismatch_label}: {outcome['details']}")
+    if outcome.get("recommendation"):
+        findings.recommendations.append(outcome["recommendation"])
+
+
+def _verdict(differences: List[str], similarities: List[str]) -> Tuple[bool, str]:
+    """``(is_valid, confidence)`` for a set of recorded differences and similarities."""
+    if len(differences) == 0:
+        return True, "high"
+    if len(similarities) >= len(differences):
+        return False, "medium"
+    return False, "low"
 
 
 class ExpressionValidator:
@@ -341,11 +383,25 @@ class ExpressionValidator:
                 "recommendations": [],
             }
 
-        # A prior-year measure: the window must carry the DAX's one-year shift. The
-        # window can settle the measure, or leave its un-shifted base to compare.
+        return self._validate_against_dax(
+            self.data_handler, measure_name, yaml_measure, dax_expr
+        )
+
+    def _validate_against_dax(
+        self,
+        data_handler: DataInputHandler,
+        measure_name: str,
+        yaml_measure: Dict,
+        dax_expr: str,
+    ) -> dict:
+        """Judge a measure whose DAX expression is available.
+
+        A prior-year measure: the window must carry the DAX's one-year shift. The
+        window can settle the measure, or leave its un-shifted base to compare.
+        """
         databricks_expr = yaml_measure.get("expr")
         judgement = judge_prior_year(
-            with_calendar_rows_window(yaml_measure, self.data_handler.get_yaml_measure),
+            with_calendar_rows_window(yaml_measure, data_handler.get_yaml_measure),
             dax_expr,
         )
         if judgement is not None and judgement.status:
@@ -362,14 +418,7 @@ class ExpressionValidator:
                 result["similarities"].append(judgement.reason)
             if result["is_valid"]:
                 self._demote_if_fingerprints_differ(result)
-            if result["is_valid"]:
-                result["status"] = STATUS_VALID
-            elif self._is_equivalent(result):
-                result["status"] = STATUS_EQUIVALENT
-            elif self._is_review_candidate(result):
-                result["status"] = STATUS_REVIEW
-            else:
-                result["status"] = STATUS_INVALID
+            self._assign_status(result)
             return self._selection_context_review(result, dax_expr, databricks_expr)
         except (ValueError, RuntimeError) as e:
             logger.error("Error validating measure %s: %s", measure_name, e)
@@ -385,6 +434,17 @@ class ExpressionValidator:
                 "similarities": [],
                 "recommendations": [],
             }
+
+    def _assign_status(self, result: dict) -> None:
+        """Set the verdict status: VALID, EQUIVALENT, REVIEW or INVALID."""
+        if result["is_valid"]:
+            result["status"] = STATUS_VALID
+        elif self._is_equivalent(result):
+            result["status"] = STATUS_EQUIVALENT
+        elif self._is_review_candidate(result):
+            result["status"] = STATUS_REVIEW
+        else:
+            result["status"] = STATUS_INVALID
 
     def validate(
         self, db_expr: str, dax_expr: str, strict: bool = False
@@ -410,116 +470,62 @@ class ExpressionValidator:
         dax_parsed = self.dax_parser.parse(dax_expr)
 
         # Compare components
-        differences = []
-        similarities = []
-        recommendations = []
+        findings = _Findings()
 
         # 1. Compare aggregations
         agg_result = self._compare_aggregations(
             db_parsed["aggregations"], dax_parsed["aggregations"]
         )
-        if agg_result["match"]:
-            similarities.append(f"Aggregations match: {agg_result['details']}")
-        else:
-            differences.append(f"Aggregation mismatch: {agg_result['details']}")
-            if agg_result.get("recommendation"):
-                recommendations.append(agg_result["recommendation"])
+        _record_component(
+            agg_result,
+            "Aggregations match",
+            "Aggregation mismatch",
+            findings,
+        )
 
         # 2. Compare filters
         filter_result = self._compare_filters(
             db_parsed["filters"], dax_parsed["filters"]
         )
-        if filter_result["match"]:
-            similarities.append(f"Filters match: {filter_result['details']}")
-        else:
-            differences.append(f"Filter mismatch: {filter_result['details']}")
-            if filter_result.get("recommendation"):
-                recommendations.append(filter_result["recommendation"])
+        _record_component(
+            filter_result,
+            "Filters match",
+            "Filter mismatch",
+            findings,
+        )
 
         # 3. Compare references (columns/tables)
         db_references = db_parsed.get("references", set())
         dax_references = dax_parsed.get("references", set())
         column_result = self._compare_columns(db_references, dax_references)
-        if column_result["match"]:
-            similarities.append(f"References match: {column_result['details']}")
-        else:
-            differences.append(f"Reference mismatch: {column_result['details']}")
-            if column_result.get("recommendation"):
-                recommendations.append(column_result["recommendation"])
+        _record_component(
+            column_result,
+            "References match",
+            "Reference mismatch",
+            findings,
+        )
 
-        # 3b. Measure references: a MEASURE(name) call is a reference to a measure, not a
-        # column. The two sides must call the same measures, and then the arithmetic around
-        # the calls must have the same shape (operator precedence, ratio, grouping).
-        called = ucmv_measure_refs(db_expr)
-        composed_refs: List[str] = []
-        if called:
-            dax_resolved = self.dax_parser.resolved_expression(dax_expr)
-            dax_called = dax_measure_refs(dax_resolved)
-            missing = called - dax_called
-            extra = dax_called - called
-            if missing:
-                differences.append(
-                    "Reference mismatch (measures): MEASURE() calls a measure the DAX "
-                    f"does not reference: {sorted(missing)}"
-                )
-            elif extra:
-                differences.append(
-                    "Reference mismatch (measures): the DAX references a measure the "
-                    f"metric view does not call: {sorted(extra)}"
-                )
-            else:
-                same_shape, why = compare_shapes(db_expr, dax_resolved)
-                if same_shape:
-                    similarities.append(f"Measure references match: {why}")
-                    if composed_of_measures_only(db_expr):
-                        # No column aggregate here: the value is the referenced measures'
-                        # values. Not VALID on this row alone; the view resolves it from
-                        # the verdicts of the measures it reads (composed_verdicts).
-                        composed_refs = sorted(called)
-                        differences.append(
-                            f"{COMPOSED_DIFFERENCE}: judged by the referenced measures' "
-                            "own rows, not by this expression"
-                        )
-                else:
-                    differences.append(f"Structure mismatch (measures): {why}")
+        # 3b. Measure references
+        composed_refs = self._check_measure_references(db_expr, dax_expr, findings)
 
         # 4. Strict mode: require structural equivalence in addition to semantic match
         if strict:
             structure_result = self._compare_structure(
                 db_parsed["structure"], dax_parsed["structure"]
             )
-            if structure_result["match"]:
-                similarities.append(f"Structure matches: {structure_result['details']}")
-            else:
-                differences.append(f"Structure mismatch: {structure_result['details']}")
+            _record_component(
+                structure_result,
+                "Structure matches",
+                "Structure mismatch",
+                findings,
+            )
 
-        # Determine overall validity
-        is_valid = len(differences) == 0
-
-        # Calculate confidence
-        if is_valid:
-            confidence = "high"
-        elif len(similarities) >= len(differences):
-            confidence = "medium"
-        else:
-            confidence = "low"
+        # Determine overall validity and confidence
+        is_valid, confidence = _verdict(findings.differences, findings.similarities)
 
         # Extract tables and columns for backward compatibility
-        db_tables = set()
-        db_columns = set()
-        for ref in db_references:
-            if "." in ref:
-                table, col = ref.split(".", 1)
-                db_tables.add(table)
-                db_columns.add(col)
-
-        dax_tables = set()
-        dax_columns = set()
-        for ref in dax_references:
-            if "." in ref:
-                table, col = ref.split(".", 1)
-                dax_tables.add(table)
-                dax_columns.add(col)
+        db_tables, db_columns = split_table_columns(db_references)
+        dax_tables, dax_columns = split_table_columns(dax_references)
 
         # Add tables and columns to parsed results for backward compatibility
         db_parsed["tables"] = db_tables
@@ -530,13 +536,59 @@ class ExpressionValidator:
         return {
             "is_valid": is_valid,
             "confidence": confidence,
-            "differences": differences,
-            "similarities": similarities,
-            "recommendations": recommendations,
+            "differences": findings.differences,
+            "similarities": findings.similarities,
+            "recommendations": findings.recommendations,
             "databricks_parsed": db_parsed,
             "dax_parsed": dax_parsed,
             "composed_refs": composed_refs,
         }
+
+    def _check_measure_references(
+        self,
+        db_expr: str,
+        dax_expr: str,
+        findings: _Findings,
+    ) -> List[str]:
+        """Measure references: a MEASURE(name) call is a reference to a measure, not a
+        column. The two sides must call the same measures, and then the arithmetic around
+        the calls must have the same shape (operator precedence, ratio, grouping).
+
+        Returns the measures a composed expression reads (empty when not composed).
+        """
+        composed_refs: List[str] = []
+        called = ucmv_measure_refs(db_expr)
+        if called:
+            dax_resolved = self.dax_parser.resolved_expression(dax_expr)
+            dax_called = dax_measure_refs(dax_resolved)
+            missing = called - dax_called
+            extra = dax_called - called
+            if missing:
+                findings.differences.append(
+                    "Reference mismatch (measures): MEASURE() calls a measure the DAX "
+                    f"does not reference: {sorted(missing)}"
+                )
+            elif extra:
+                findings.differences.append(
+                    "Reference mismatch (measures): the DAX references a measure the "
+                    f"metric view does not call: {sorted(extra)}"
+                )
+            else:
+                same_shape, why = compare_shapes(db_expr, dax_resolved)
+                if same_shape:
+                    findings.similarities.append(f"Measure references match: {why}")
+                    if composed_of_measures_only(db_expr):
+                        # No column aggregate here: the value is the referenced measures'
+                        # values. Not VALID on this row alone; the view resolves it from
+                        # the verdicts of the measures it reads (composed_verdicts).
+                        composed_refs = sorted(called)
+                        findings.differences.append(
+                            f"{COMPOSED_DIFFERENCE}: judged by the referenced measures' "
+                            "own rows, not by this expression"
+                        )
+                else:
+                    findings.differences.append(f"Structure mismatch (measures): {why}")
+        return composed_refs
 
     def _is_equivalent(self, result: dict) -> bool:
         """True only when the differences are PROVEN to be notation.
@@ -616,7 +668,7 @@ class ExpressionValidator:
 
     def _compare_aggregations(
         self, db_aggs: List[Dict], dax_aggs: List[Dict]
-    ) -> Dict[str, Any]:
+    ) -> ComparisonOutcome:
         """
         Compare aggregation functions between expressions.
 
@@ -627,203 +679,9 @@ class ExpressionValidator:
         - SUMX(table1.column1) in DAX matches SUM(table1.column1) in DB
         - SUMX(table1.column2) in DAX does NOT match SUM(table1.column1) in DB
         """
-        # DAX_TO_DB_AGG_MAP imported at module level
-
-        matches = []
-        mismatches = []
-        recommendations = []
-
-        # Extract attributes (table.column references) from aggregation content
-        def extract_attributes(agg_content: str) -> Set[str]:
-            """Extract table.column references from aggregation content."""
-            attributes = set()
-            # Pattern for table.column or table[column]
-            patterns = [
-                r"(\w+)\.(\w+)",  # table.column
-                r"(\w+)\[(\w+)\]",  # table[column]
-            ]
-            for pattern in patterns:
-                for match in re.finditer(pattern, agg_content):
-                    table = match.group(1)
-                    column = match.group(2)
-                    attributes.add(f"{table}.{column}")
-            return attributes
-
-        # Create a signature for each aggregation (type + attributes)
-        def create_agg_signature(agg: Dict, type_map: Optional[Dict] = None) -> tuple:
-            """Create a signature for an aggregation based on type and attributes."""
-            agg_type = agg["type"]
-            if type_map:
-                agg_type = type_map.get(agg_type, agg_type)
-
-            content = agg.get("content", "")
-            attributes = extract_attributes(content)
-
-            return (agg_type, frozenset(attributes))
-
-        # Apply table and column mappings to DAX attributes
-        def map_dax_attributes(attributes: Set[str]) -> Set[str]:
-            """Apply table and column mappings to DAX attributes."""
-            mapped = set()
-            for attr in attributes:
-                if "." in attr:
-                    table, column = attr.split(".", 1)
-
-                    # Apply table mapping (case-insensitive)
-                    mapped_table = table
-                    for dax_table, db_table in self.table_mappings.items():
-                        if dax_table.lower() == table.lower():
-                            mapped_table = db_table
-                            break
-
-                    # Apply column mapping
-                    mapped_column = self.column_mappings.get(column, column)
-
-                    mapped.add(f"{mapped_table}.{mapped_column}")
-                else:
-                    # No table prefix, just apply column mapping
-                    mapped_col = self.column_mappings.get(attr, attr)
-                    mapped.add(mapped_col)
-            return mapped
-
-        # Build signatures for DB aggregations
-        db_signatures = []
-        for db_agg in db_aggs:
-            agg_type, attributes = create_agg_signature(db_agg)
-            db_signatures.append(
-                {"type": agg_type, "attributes": attributes, "original": db_agg}
-            )
-
-        # Build signatures for DAX aggregations (with mapping applied)
-        dax_signatures = []
-        for dax_agg in dax_aggs:
-            # Map DAX type to DB equivalent
-            dax_type = dax_agg["type"]
-            expected_db_type = DAX_TO_DB_AGG_MAP.get(dax_type, dax_type)
-
-            # Extract and map attributes
-            content = dax_agg.get("content", "")
-            raw_attributes = extract_attributes(content)
-            mapped_attributes = map_dax_attributes(raw_attributes)
-
-            dax_signatures.append(
-                {
-                    "type": expected_db_type,
-                    "attributes": frozenset(mapped_attributes),
-                    "original": dax_agg,
-                    "dax_type": dax_type,
-                }
-            )
-
-        # Perform order-independent matching
-        matched_db_indices = set()
-        matched_dax_indices = set()
-
-        for dax_idx, dax_sig in enumerate(dax_signatures):
-            found_match = False
-            for db_idx, db_sig in enumerate(db_signatures):
-                if db_idx in matched_db_indices:
-                    continue
-
-                # Check if type and attributes match
-                if (
-                    db_sig["type"] == dax_sig["type"]
-                    and db_sig["attributes"] == dax_sig["attributes"]
-                ):
-                    # Found a match!
-                    matched_db_indices.add(db_idx)
-                    matched_dax_indices.add(dax_idx)
-
-                    attrs_str = (
-                        ", ".join(sorted(db_sig["attributes"]))
-                        if db_sig["attributes"]
-                        else "no attributes"
-                    )
-                    matches.append(
-                        f"{db_sig['type']}({attrs_str}) matches {dax_sig['dax_type']}({attrs_str})"
-                    )
-                    found_match = True
-                    break
-
-            if not found_match:
-                # No match found for this DAX aggregation — try type-only matching
-                # as a fallback (column mapping may differ but agg type is correct)
-                type_matched = False
-                for db_idx, db_sig in enumerate(db_signatures):
-                    if db_idx in matched_db_indices:
-                        continue
-                    if db_sig["type"] == dax_sig["type"]:
-                        # Type matches — mark as type-equivalent
-                        matched_db_indices.add(db_idx)
-                        matched_dax_indices.add(dax_idx)
-                        dax_attrs = (
-                            ", ".join(sorted(dax_sig["attributes"]))
-                            if dax_sig["attributes"]
-                            else "no attributes"
-                        )
-                        db_attrs = (
-                            ", ".join(sorted(db_sig["attributes"]))
-                            if db_sig["attributes"]
-                            else "no attributes"
-                        )
-                        matches.append(
-                            f"Aggregation type equivalent: DAX {dax_sig['dax_type']}({dax_attrs}) "
-                            f"-> UCMV {db_sig['type']}({db_attrs}) (column mapping may differ)"
-                        )
-                        type_matched = True
-                        break
-
-                if not type_matched:
-                    attrs_str = (
-                        ", ".join(sorted(dax_sig["attributes"]))
-                        if dax_sig["attributes"]
-                        else "no attributes"
-                    )
-                    mismatches.append(
-                        f"DAX aggregation {dax_sig['dax_type']}({attrs_str}) has no matching UCMV aggregation"
-                    )
-                    recommendations.append(
-                        f"Check, if DAX expression is missing in UCMV: {dax_sig['type']}({attrs_str})"
-                    )
-
-        # Check for unmatched DB aggregations
-        for db_idx, db_sig in enumerate(db_signatures):
-            if db_idx not in matched_db_indices:
-                attrs_str = (
-                    ", ".join(sorted(db_sig["attributes"]))
-                    if db_sig["attributes"]
-                    else "no attributes"
-                )
-                mismatches.append(
-                    f"UCMV aggregation {db_sig['type']}({attrs_str}) has no matching DAX aggregation"
-                )
-
-        # Build detailed summary
-        summary_parts = []
-        if matches:
-            summary_parts.append(f"{len(matches)} match(es)")
-        if mismatches:
-            summary_parts.append(f"{len(mismatches)} mismatch(es)")
-
-        details = (
-            "; ".join(summary_parts) if summary_parts else "No aggregations to compare"
+        return compare_aggregations(
+            db_aggs, dax_aggs, self.table_mappings, self.column_mappings
         )
-        if matches:
-            details += f". Matches: {', '.join(matches)}"
-        if mismatches:
-            details += f". Mismatches: {', '.join(mismatches)}"
-
-        result = {
-            "match": len(mismatches) == 0,
-            "details": details,
-            "matches": matches,
-            "mismatches": mismatches,
-        }
-
-        if recommendations:
-            result["recommendation"] = "; ".join(recommendations)
-
-        return result
 
     @staticmethod
     def _filter_signature(parsed_condition: Dict) -> tuple:
@@ -831,110 +689,13 @@ class ExpressionValidator:
 
         Signatures are used for set-based (order-independent) filter comparison.
         """
-        cond_type = parsed_condition.get("type", "UNKNOWN")
-        if cond_type == "IN":
-            # Normalise values to a sorted, lower-cased frozenset so that
-            # value-order and casing differences do not cause false negatives.
-            values = frozenset(v.lower() for v in parsed_condition.get("values", []))
-            column = parsed_condition.get("column", "").lower()
-            # Strip table prefix for cross-format comparison
-            if "." in column:
-                column = column.split(".", 1)[1]
-            return ("IN", column, values)
-        if cond_type == "EQUALS":
-            column = parsed_condition.get("column", "").lower()
-            value = str(parsed_condition.get("value", "")).lower()
-            # Strip table prefix for cross-format comparison
-            if "." in column:
-                column = column.split(".", 1)[1]
-            return ("EQUALS", column, value)
-        # Fallback: try re-parsing the raw condition before giving up
-        if cond_type == "UNKNOWN":
-            raw = parsed_condition.get("raw", "")
-            # Try re-parsing as IN clause with bare column
-            in_retry = re.search(r"(\w+)\s+IN\s*\(([^)]+)\)", raw, re.IGNORECASE)
-            if in_retry:
-                column = in_retry.group(1).lower()
-                values = frozenset(
-                    v.strip().strip("'\"").lower() for v in in_retry.group(2).split(",")
-                )
-                return ("IN", column, values)
-            # Try re-parsing as equality
-            eq_retry = re.search(r'(\w+)\s*=\s*[\'"]?([^\'")\s]+)', raw, re.IGNORECASE)
-            if eq_retry:
-                return ("EQUALS", eq_retry.group(1).lower(), eq_retry.group(2).lower())
-        return ("UNKNOWN", parsed_condition.get("raw", "").lower())
+        return filter_signature(parsed_condition)
 
     def _compare_filters(
         self, db_filters: List[Dict], dax_filters: List[Dict]
-    ) -> Dict[str, Any]:
-        """Compare filter conditions between expressions (order-independent).
-
-        Filters are compared as an unordered collection: each filter is reduced
-        to a canonical signature and the two *sets* of signatures are compared.
-        This means ``WHERE a=1 AND b=2`` and ``WHERE b=2 AND a=1`` are treated
-        as equivalent.
-        """
-        db_count = len(db_filters)
-        dax_count = len(dax_filters)
-
-        # Both sides have no filters → trivial match
-        if db_count == 0 and dax_count == 0:
-            return {"match": True, "details": "No filters in either expression"}
-
-        # One side has filters, the other does not
-        if db_count == 0:
-            return {
-                "match": False,
-                "details": (
-                    f"Filter count mismatch: UCMV has 0 filter(s), "
-                    f"DAX has {dax_count} filter(s)"
-                ),
-                "recommendation": (
-                    f"Add {dax_count} filter(s) to the UCMV expression to match DAX"
-                ),
-            }
-        if dax_count == 0:
-            return {
-                "match": False,
-                "details": (
-                    f"Filter count mismatch: UCMV has {db_count} filter(s), "
-                    f"DAX has 0 filter(s)"
-                ),
-                "recommendation": (
-                    "Remove extra UCMV filter(s) or add them to the DAX expression"
-                ),
-            }
-
-        # Build signature sets (order-independent comparison)
-        db_sigs = {
-            self._filter_signature(f.get("parsed_condition", {})) for f in db_filters
-        }
-        dax_sigs = {
-            self._filter_signature(f.get("parsed_condition", {})) for f in dax_filters
-        }
-
-        missing_in_db = dax_sigs - db_sigs
-        extra_in_db = db_sigs - dax_sigs
-
-        if missing_in_db or extra_in_db:
-            details = "Filter content mismatch:"
-            if missing_in_db:
-                details += f" In DAX but not UCMV: {list(missing_in_db)}."
-            if extra_in_db:
-                details += f" In UCMV but not DAX: {list(extra_in_db)}."
-            return {
-                "match": False,
-                "details": details,
-                "recommendation": (
-                    "Ensure all filter conditions are present in both expressions"
-                ),
-            }
-
-        return {
-            "match": True,
-            "details": f"{db_count} filter(s) match (order-independent)",
-        }
+    ) -> ComparisonOutcome:
+        """Compare filter conditions between expressions (order-independent)."""
+        return compare_filters(db_filters, dax_filters)
 
     def _apply_mappings_to_references(self, references: Set[str]) -> Set[str]:
         """
@@ -946,40 +707,17 @@ class ExpressionValidator:
         Returns:
             Set of mapped references
         """
-        mapped = set()
-        for ref in references:
-            if "." in ref:
-                table, column = ref.split(".", 1)
-                # Apply table mapping (case-insensitive)
-                mapped_table = table
-                for dax_table, db_table in self.table_mappings.items():
-                    if dax_table.lower() == table.lower():
-                        mapped_table = db_table
-                        break
-                # Apply column mapping
-                mapped_column = self.column_mappings.get(column, column)
-                mapped.add(f"{mapped_table}.{mapped_column}")
-            else:
-                # No table prefix, just apply column mapping
-                mapped_col = self.column_mappings.get(ref, ref)
-                mapped.add(mapped_col)
-        return mapped
+        return apply_mappings_to_references(
+            references, self.table_mappings, self.column_mappings
+        )
 
     def _compare_columns(
         self, db_references: Set[str], dax_references: Set[str]
-    ) -> Dict[str, Any]:
+    ) -> ComparisonOutcome:
         """Compare column/table references between expressions.
 
-        Strategy:
-        - If **all** references on both sides are fully qualified (``table.column``),
-          compare the full qualified pairs after applying table/column mappings.
-          This avoids false positives when two tables share the same column name
-          (e.g. ``fact.amount`` vs ``dim.amount``).
-        - If either side contains unqualified references (bare column names), fall
-          back to column-name-only comparison, as the table context is unknown.
-
         Table/column mappings from the instance are applied to DAX references
-        before any comparison.
+        before any comparison. See ``reference_comparison.compare_columns``.
 
         Args:
             db_references: Databricks references, e.g. ``{"source.paid_hours"}``.
@@ -989,86 +727,13 @@ class ExpressionValidator:
             Dict with ``match`` (bool), ``details`` (str), and optional
             ``recommendation`` (str).
         """
-
-        def extract_column(ref: str) -> str:
-            return ref.split(".", 1)[1] if "." in ref else ref
-
-        # Apply mappings to DAX references
-        mapped_dax = self._apply_mappings_to_references(dax_references)
-
-        # Determine whether all references are fully qualified on both sides
-        all_db_qualified = all("." in ref for ref in db_references)
-        all_dax_qualified = all("." in ref for ref in mapped_dax)
-
-        if all_db_qualified and all_dax_qualified:
-            # ── Strict mode: compare full table.column pairs ──────────────
-            if db_references == mapped_dax:
-                return {
-                    "match": True,
-                    "details": "All {0} reference(s) match exactly".format(
-                        len(db_references)
-                    ),
-                }
-            # Fallback: compare column names only (strip table prefix)
-            # This handles the expected DAX Table[col] -> source.col mapping
-            db_cols_only = {extract_column(r) for r in db_references}
-            dax_cols_only = {extract_column(r) for r in mapped_dax}
-            if db_cols_only == dax_cols_only:
-                return {
-                    "match": True,
-                    "details": (
-                        "Column names match ({0} column(s)) "
-                        "-- table prefixes differ (expected DAX-to-SQL mapping)"
-                    ).format(len(db_cols_only)),
-                }
-            missing = mapped_dax - db_references
-            extra = db_references - mapped_dax
-            details = "Reference mismatch (table.column):"
-            if missing:
-                details += " Missing in UCMV: {0}.".format(missing)
-            if extra:
-                details += " Extra in UCMV: {0}.".format(extra)
-            return {
-                "match": False,
-                "details": details,
-                "recommendation": "Ensure all table.column references are correct. {0}".format(
-                    details
-                ),
-            }
-
-        # ── Fallback: column-name-only comparison ─────────────────────────
-        db_cols = {extract_column(ref) for ref in db_references}
-        dax_cols = {extract_column(ref) for ref in mapped_dax}
-
-        if db_cols == dax_cols:
-            return {
-                "match": True,
-                "details": "All {0} column(s) match (table names may differ or be absent)".format(
-                    len(db_cols)
-                ),
-            }
-
-        missing_cols = dax_cols - db_cols
-        extra_cols = db_cols - dax_cols
-        missing_refs = {
-            ref for ref in mapped_dax if extract_column(ref) in missing_cols
-        }
-        extra_refs = {ref for ref in db_references if extract_column(ref) in extra_cols}
-
-        details = "Reference mismatch (column names):"
-        if missing_refs:
-            details += " Missing in UCMV: {0}.".format(missing_refs)
-        if extra_refs:
-            details += " Extra in UCMV: {0}.".format(extra_refs)
-        return {
-            "match": False,
-            "details": details,
-            "recommendation": "Ensure all references are correct. {0}".format(details),
-        }
+        return compare_columns(
+            db_references, dax_references, self.table_mappings, self.column_mappings
+        )
 
     def _compare_structure(
         self, db_structure: Dict, dax_structure: Dict
-    ) -> Dict[str, Any]:
+    ) -> ComparisonOutcome:
         """Compare overall structure between expressions."""
         mismatches = []
 

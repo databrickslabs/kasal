@@ -88,7 +88,6 @@ export class DatabricksService {
     } catch (error) {
       if (error instanceof AxiosError) {
         if (error.response?.status === 404) {
-          console.log('Databricks configuration not found - this is expected if Databricks integration is not set up');
           return null;
         }
         throw new Error(error.response?.data?.detail || 'Failed to get Databricks configuration');

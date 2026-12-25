@@ -6,7 +6,7 @@
  * instead of using a Service Principal.
  */
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 
 // Power BI API scope
 const POWERBI_SCOPE = 'https://analysis.windows.net/powerbi/api/.default';
@@ -80,12 +80,12 @@ export function usePowerBIOAuth(config?: PowerBIOAuthConfig): UsePowerBIOAuthRet
 
   // Default config - uses a common multi-tenant app registration
   // In production, this should be configured per deployment
-  const effectiveConfig: PowerBIOAuthConfig = {
+  const effectiveConfig: PowerBIOAuthConfig = useMemo(() => ({
     clientId: config?.clientId || '',
     tenantId: config?.tenantId || 'common',
     redirectUri: config?.redirectUri || `${window.location.origin}/powerbi/callback`,
     scopes: config?.scopes || [POWERBI_SCOPE, FABRIC_SCOPE, 'offline_access', 'openid', 'profile', 'email'],
-  };
+  }), [config?.clientId, config?.tenantId, config?.redirectUri, config?.scopes]);
 
   // Check for existing token on mount
   useEffect(() => {
@@ -242,11 +242,11 @@ export function usePowerBIOAuth(config?: PowerBIOAuthConfig): UsePowerBIOAuthRet
       if (returnUrl && isSameOrigin(returnUrl)) {
         window.location.href = returnUrl;
       }
-    } catch (err: any) {
+    } catch (err) {
       setState(prev => ({
         ...prev,
         isLoading: false,
-        error: err.message || 'Failed to authenticate with Microsoft',
+        error: (err instanceof Error && err.message) || 'Failed to authenticate with Microsoft',
       }));
     }
   }, [effectiveConfig]);

@@ -6,6 +6,7 @@ The execution id arrives as a callable so it is resolved inside that guard.
 
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 
 from src.services.tools.metric_view_utils.mquery_handoff import build_ucmv_mquery
 from src.services.tools.pipeline_config_generator_utils.config_access import (
@@ -14,6 +15,23 @@ from src.services.tools.pipeline_config_generator_utils.config_access import (
 )
 
 logger = logging.getLogger("src.services.tools.pipeline_config_generator_tool")
+
+
+@dataclass(frozen=True)
+class ExtractionRecord:
+    """What one config-gen run persists: ``conversion_history`` reads the first six
+    fields, ``powerbi_extraction`` all of them."""
+
+    measures: list[dict]
+    config: dict[str, object]
+    relationships: list[dict]
+    admin_tables: dict[str, dict]
+    workspace_id: str
+    dataset_id: str
+    report_def: dict[str, object] | None = None
+    warnings: list[str] = field(default_factory=list)
+    report_id: str | None = None
+    expressions: dict[str, str] | None = None
 
 
 def _dax_text(measure: Mapping[str, object]) -> str:
@@ -42,14 +60,7 @@ def _extract_arrays(
 
 
 async def save_conversion_history(
-    *,
-    resolve_execution_id: Callable[[], str | None],
-    measures: list[dict],
-    config: dict[str, object],
-    relationships: list[dict],
-    admin_tables: dict[str, dict],
-    workspace_id: str,
-    dataset_id: str,
+    extraction: ExtractionRecord, resolve_execution_id: Callable[[], str | None]
 ) -> None:
     """Persist the config-gen result to conversion_history (fail-open).
 
@@ -57,6 +68,9 @@ async def save_conversion_history(
     config (``output_data.proposed_config``) and a DAX diagnostic. Retrievable via
     GET /conversion-history (filter source_format=powerbi_config).
     """
+    measures, config = extraction.measures, extraction.config
+    relationships, admin_tables = extraction.relationships, extraction.admin_tables
+    workspace_id, dataset_id = extraction.workspace_id, extraction.dataset_id
     try:
         from src.schemas.conversion import ConversionHistoryCreate
         from src.services.tools.tool_session_provider import ToolSessionProvider
@@ -133,24 +147,18 @@ async def save_conversion_history(
 
 
 async def save_powerbi_extraction(
-    *,
-    resolve_execution_id: Callable[[], str | None],
-    relationships: list[dict],
-    measures: list[dict],
-    admin_tables: dict[str, dict],
-    report_def: dict[str, object] | None,
-    config: dict[str, object],
-    warnings: list[str],
-    workspace_id: str,
-    dataset_id: str,
-    report_id: str | None,
-    expressions: dict[str, str] | None = None,
+    extraction: ExtractionRecord, resolve_execution_id: Callable[[], str | None]
 ) -> None:
     """Persist the FULL raw extraction to the powerbi_extraction table (fail-open).
 
     Unlike conversion_history (summaries and counts), this keeps the complete
     artifacts, so they are SQL-queryable per run for BI review and debugging.
     """
+    relationships, measures = extraction.relationships, extraction.measures
+    admin_tables, report_def = extraction.admin_tables, extraction.report_def
+    config, warnings = extraction.config, extraction.warnings
+    workspace_id, dataset_id = extraction.workspace_id, extraction.dataset_id
+    report_id, expressions = extraction.report_id, extraction.expressions
     try:
         from src.schemas.powerbi_extraction import PowerBIExtractionCreate
         from src.services.tools.tool_session_provider import ToolSessionProvider

@@ -21,15 +21,12 @@ export const genieRoomUrl = (workspaceUrlSource: string, spaceId: string): strin
  */
 export const openGenieSpaceInDatabricks = async (spaceId: string, preferredWorkspaceUrl?: string): Promise<void> => {
   try {
-    console.log('Fetching Databricks configuration...');
     const databricksService = DatabricksService.getInstance();
     const config = await databricksService.getDatabricksConfig();
-    console.log('Databricks config:', config);
 
     const workspaceUrlSource = preferredWorkspaceUrl || config?.workspace_url;
     if (workspaceUrlSource) {
       const genieUrl = genieRoomUrl(workspaceUrlSource, spaceId);
-      console.log('Opening Genie URL:', genieUrl);
       // Open in new tab
       window.open(genieUrl, '_blank', 'noopener,noreferrer');
     } else {

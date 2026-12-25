@@ -91,17 +91,11 @@ const TaskAdvancedConfigComponent: React.FC<TaskAdvancedConfigProps> = ({
 
   // Initialize DatabricksVolumeConfig when component mounts or advancedConfig changes
   useEffect(() => {
-    console.log('TaskAdvancedConfig useEffect triggered');
-    console.log('  - callback:', advancedConfig.callback);
-    console.log('  - callback_config:', JSON.stringify(advancedConfig.callback_config, null, 2));
-    console.log('  - current databricksConfig state:', databricksConfig);
     
     if (advancedConfig.callback === 'DatabricksVolumeCallback') {
       if (advancedConfig.callback_config) {
         // Restore the databricks configuration from saved callback_config
         const savedConfig = advancedConfig.callback_config as unknown as DatabricksVolumeConfig;
-        console.log('Restoring saved databricksConfig:', savedConfig);
-        console.log('  - volume_path from saved:', savedConfig.volume_path);
         
         // Create a properly typed config object
         const restoredConfig: DatabricksVolumeConfig = {
@@ -113,11 +107,9 @@ const TaskAdvancedConfigComponent: React.FC<TaskAdvancedConfigProps> = ({
           token: savedConfig.token
         };
         
-        console.log('Setting databricksConfig to restored config:', restoredConfig);
         setDatabricksConfig(restoredConfig);
       } else if (!databricksConfig) {
         // No saved config but callback is selected, set default
-        console.log('No saved config, setting default databricksConfig');
         const defaultConfig: DatabricksVolumeConfig = {
           volume_path: 'main.default.task_outputs',
           file_format: 'json',
@@ -130,13 +122,11 @@ const TaskAdvancedConfigComponent: React.FC<TaskAdvancedConfigProps> = ({
       // Ensure the selected callback is set
       const callback = TASK_CALLBACKS.find(cb => cb.value === 'DatabricksVolumeCallback');
       if (callback && !selectedCallback) {
-        console.log('Setting selectedCallback to DatabricksVolumeCallback');
         setSelectedCallback(callback);
       }
     } else {
       // Different callback selected, clear databricks config
       if (databricksConfig) {
-        console.log('Clearing databricksConfig - different callback selected');
         setDatabricksConfig(null);
       }
     }
@@ -412,9 +402,7 @@ const TaskAdvancedConfigComponent: React.FC<TaskAdvancedConfigProps> = ({
         <Select
           value={advancedConfig.output_pydantic ?? ''}
           onChange={(e) => {
-            console.log('Pydantic model selection changed to:', e.target.value);
             const newValue = e.target.value === '' ? null : e.target.value;
-            console.log('Sending value to parent component:', newValue);
             onConfigChange('output_pydantic', newValue);
           }}
           label="Output Pydantic Model"

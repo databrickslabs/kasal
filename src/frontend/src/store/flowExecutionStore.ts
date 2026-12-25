@@ -89,7 +89,6 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
     let effectiveEventType = eventType;
     if (isCompletionFromContext && eventType !== 'TASK_COMPLETED') {
       effectiveEventType = 'TASK_COMPLETED';
-      console.log('[FlowExecutionStore] Detected completion from event_context:', eventContext);
     } else if (isStartFromContext && eventType !== 'TASK_STARTED') {
       effectiveEventType = 'TASK_STARTED';
     }
@@ -121,11 +120,9 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
     }
 
     if (!crewName) {
-      console.log('[FlowExecutionStore] No crew_name or agent_role found in trace, skipping');
       return;
     }
 
-    console.log('[FlowExecutionStore] Processing trace - crew:', crewName, 'event:', effectiveEventType);
 
     set((store) => {
       const newCrewNodeStates = new Map(store.crewNodeStates);
@@ -209,7 +206,6 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
   },
 
   startTracking: (jobId: string) => {
-    console.log('[FlowExecutionStore] Starting SSE-based tracking for:', jobId);
     set({
       currentJobId: jobId,
       isExecuting: true,
@@ -222,7 +218,6 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
   },
 
   stopTracking: () => {
-    console.log('[FlowExecutionStore] Stopping tracking');
     set({ isExecuting: false });
   },
 
@@ -262,7 +257,6 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
 
   loadCrewStates: async (jobId: string) => {
     try {
-      console.log('[FlowExecutionStore] Loading crew states for job:', jobId);
 
       // Fetch traces for the job. Only crew/task names and states are read from
       // them (trace_metadata, which preview_chars does not trim), so the long
@@ -272,7 +266,6 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
       });
 
       if (!response.data || !response.data.traces) {
-        console.log('[FlowExecutionStore] No traces found for job:', jobId);
         return;
       }
 
@@ -369,7 +362,6 @@ export const useFlowExecutionStore = create<FlowExecutionState>((set, get) => ({
         }
       }
 
-      console.log('[FlowExecutionStore] Loaded crew states:', Array.from(crewNodeStates.entries()));
 
       set({
         currentJobId: jobId,
@@ -400,13 +392,11 @@ if (typeof window !== 'undefined') {
     if (detail && detail.jobId) {
       // ALWAYS clear previous states when any job is created
       // This ensures crew nodes reset to default state before new execution starts
-      console.log('[FlowExecutionStore] Job created, clearing all previous crew node states');
       useFlowExecutionStore.getState().clearStates();
 
       // Check if this is a flow execution - prefer explicit isFlow flag, fallback to job name check
       const isFlowExecution = detail.isFlow === true || detail.jobName?.toLowerCase().includes('flow');
       if (isFlowExecution) {
-        console.log('[FlowExecutionStore] Flow execution started, beginning SSE tracking for:', detail.jobId);
         useFlowExecutionStore.getState().startTracking(detail.jobId);
       }
     }
@@ -416,7 +406,6 @@ if (typeof window !== 'undefined') {
     const detail = event.detail;
     const store = useFlowExecutionStore.getState();
     if (detail && detail.jobId === store.currentJobId) {
-      console.log('[FlowExecutionStore] Flow execution completed:', detail.jobId);
 
       // Set flow-level status to completed — CrewNode uses this as fallback
       // when no per-crew trace events arrived via SSE
@@ -438,7 +427,6 @@ if (typeof window !== 'undefined') {
               completed_at: new Date().toISOString(),
             });
             updated = true;
-            console.log('[FlowExecutionStore] Marked crew as completed on job finish:', key);
           }
         }
         if (updated) {
@@ -495,7 +483,6 @@ if (typeof window !== 'undefined') {
     const detail = event.detail;
     const store = useFlowExecutionStore.getState();
     if (detail && detail.jobId === store.currentJobId) {
-      console.log('[FlowExecutionStore] Flow execution failed:', detail.jobId);
 
       // A run that merely TIMED OUT while finalizing produced its outputs (e.g. the
       // UC Metric Views were deployed) — present the crew nodes as an orange
@@ -521,7 +508,6 @@ if (typeof window !== 'undefined') {
                 : { failed_at: new Date().toISOString() }),
             });
             updated = true;
-            console.log(`[FlowExecutionStore] Marked crew as ${terminalStatus} on job end:`, key);
           }
         }
         if (updated) {
@@ -542,7 +528,6 @@ if (typeof window !== 'undefined') {
     // Clear states if this is the tracked flow job, OR if no specific job is tracked
     // (covers the case where the user stops from ExecutionHistory which may not match currentJobId)
     if (detail && (detail.jobId === store.currentJobId || store.isExecuting)) {
-      console.log('[FlowExecutionStore] Flow execution stopped:', detail.jobId);
       store.clearStates();
     }
   }) as EventListener);

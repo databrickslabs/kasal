@@ -860,3 +860,31 @@ class TestSqlOutputEscaping:
         assert "INSERT INTO `my-cat`.sch._config_calculation_groups VALUES" in out
         assert "('Sel', 'x\\'), (\\'evil', 't', 'm', 0, CURRENT_TIMESTAMP())" in out
         assert "('G\\'1', 'I', 'x\\n\\'y\\'', 2, 0, CURRENT_TIMESTAMP())" in out
+
+
+class TestDaxToSqlFunctionWordBoundaries:
+    """Function-name rules must not match the tail of a longer function name."""
+
+    @pytest.fixture
+    def tool(self):
+        return PowerBIFieldParametersCalculationGroupsTool()
+
+    def test_distinctcount_becomes_count_distinct(self, tool):
+        out = tool._translate_dax_to_sql_simple("DISTINCTCOUNT(Sales[Id])", "Sales")
+        assert out == "COUNT(DISTINCT Id)"
+
+    def test_plain_count_still_becomes_count(self, tool):
+        out = tool._translate_dax_to_sql_simple("COUNT(Sales[Id])", "Sales")
+        assert out == "COUNT(Id)"
+
+    def test_distinctcount_not_mangled_inside_expression(self, tool):
+        out = tool._translate_dax_to_sql_simple(
+            "DIVIDE(DISTINCTCOUNT(Sales[Id]), COUNT(Sales[Id]))", "Sales"
+        )
+        assert out == "(COUNT(DISTINCT Id)) / NULLIF(COUNT(Id), 0)"
+
+    def test_divide_with_call_arguments_keeps_parentheses(self, tool):
+        out = tool._translate_dax_to_sql_simple(
+            "DIVIDE(SUM(Sales[a]), SUM(Sales[b]))", "Sales"
+        )
+        assert out == "(SUM(a)) / NULLIF(SUM(b), 0)"

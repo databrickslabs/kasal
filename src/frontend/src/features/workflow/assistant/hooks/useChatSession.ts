@@ -1,3 +1,4 @@
+import { omitKeys } from '../../../../utils/omitKeys';
 import { useShallow } from 'zustand/react/shallow';
 import { useBuilderCanvasStore } from '../../../../app/sessions/builderCanvasStore';
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -102,7 +103,7 @@ export const useChatSession = (providedChatSessionId?: string) => {
       // Remove the additional fields from result to clean it up
       if (genResult.jobId !== undefined || genResult.agentName !== undefined || 
           genResult.taskName !== undefined || genResult.isIntermediate !== undefined) {
-        const { jobId, agentName, taskName, isIntermediate, ...cleanResult } = genResult;
+        const cleanResult = omitKeys(genResult, ['jobId', 'agentName', 'taskName', 'isIntermediate']);
         baseMessage.result = Object.keys(cleanResult).length > 0 ? cleanResult : undefined;
       }
     }
@@ -119,7 +120,6 @@ export const useChatSession = (providedChatSessionId?: string) => {
       // backend yet, so the response would lack the user's latest message.
       // Merging now would risk overwriting in-memory-only messages.
       if (sendInProgress.current) {
-        console.log('[ChatHistory] Skipping loadChatHistory – send in progress');
         return;
       }
 
@@ -203,7 +203,6 @@ export const useChatSession = (providedChatSessionId?: string) => {
           await ChatHistoryService.updateMessageContent(saved.id, latest.content);
         }
       }
-      console.log(`[ChatHistory] Message saved successfully to session ${sessionId}`);
       
       // Reset failure counter on success
       consecutiveFailures.current = 0;
@@ -211,14 +210,12 @@ export const useChatSession = (providedChatSessionId?: string) => {
       // Re-enable chat history if it was disabled and we're now succeeding
       if (chatHistoryDisabled) {
         setChatHistoryDisabled(false);
-        console.log('[ChatHistory] Chat history re-enabled after successful save');
       }
     } catch (error) {
       console.error('[ChatHistory] Error saving message to backend:', error);
 
       // Increment failure counter
       consecutiveFailures.current += 1;
-      console.log(`[ChatHistory] Consecutive failures: ${consecutiveFailures.current}/${FAILURE_THRESHOLD}`);
 
       // Only show warning after multiple consecutive failures
       if (consecutiveFailures.current >= FAILURE_THRESHOLD && !chatHistoryDisabled) {

@@ -205,14 +205,10 @@ export const usePermissionStore = create<PermissionState>()(
 
             // If no current user, try to fetch it
             if (!currentUser) {
-              console.log('PermissionStore - No current user, fetching...');
               await useUserStore.getState().fetchCurrentUser();
               currentUser = useUserStore.getState().currentUser;
 
-              if (currentUser) {
-                console.log('User info fetched for permissions:', { id: currentUser.id, email: currentUser.email });
-              } else {
-                console.log('PermissionStore - Failed to fetch user, setting default permissions');
+              if (!currentUser) {
                 // Set default permissions and exit early
                 set({
                   userRole: 'editor',
@@ -230,17 +226,11 @@ export const usePermissionStore = create<PermissionState>()(
             // Use the current user we already have (either existing or newly fetched)
             const currentUserFromStore = currentUser;
             const userId = currentUserFromStore?.id || localStorage.getItem('userId');
-            const userEmail = currentUserFromStore?.email || localStorage.getItem('userEmail') || '';
 
             // Load user-level permissions from the user store
             const userIsSystemAdmin = currentUserFromStore?.is_system_admin || false;
             const userIsPersonalWorkspaceManager = currentUserFromStore?.is_personal_workspace_manager || false;
 
-            console.log('PermissionStore - User permissions:', {
-              email: currentUserFromStore?.email,
-              userIsSystemAdmin,
-              userIsPersonalWorkspaceManager
-            });
 
             // Update the user-level permissions in the store
             set({
@@ -256,7 +246,6 @@ export const usePermissionStore = create<PermissionState>()(
               // Check if user has personal workspace manager permission
               const effectiveRole = userIsSystemAdmin || userIsPersonalWorkspaceManager ? 'admin' : 'editor';
               const rolePermissions = ROLE_PERMISSIONS[effectiveRole];
-              console.log(`Permission loaded: ${effectiveRole} permissions for personal workspace ${targetGroupId}`);
 
               set({
                 userRole: effectiveRole,
@@ -281,7 +270,6 @@ export const usePermissionStore = create<PermissionState>()(
                   const rolePermissions = ROLE_PERMISSIONS[role];
                   const roleDefault = role !== 'operator';
 
-                  console.log(`Permission loaded: ${role} permissions for group ${targetGroupId}`);
 
                   set({
                     userRole: role,
@@ -304,7 +292,6 @@ export const usePermissionStore = create<PermissionState>()(
 
             // Default to editor permissions if no group context
             const rolePermissions = ROLE_PERMISSIONS['editor'];
-            console.log(`Permission loaded: Default editor permissions for user ${userEmail}`);
 
             set({
               userRole: 'editor',

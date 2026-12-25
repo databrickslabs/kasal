@@ -4,7 +4,7 @@ import CloseIcon from '@mui/icons-material/Close';
 import { History } from 'lucide-react';
 import { usePermissionStore } from '../../../../store/permissions';
 import { apiClient } from '../../../../shared/api/client';
-import { parseRunConfig, runConfiguration, runEntities } from '../utils/runConfiguration';
+import { runConfiguration, runEntities } from '../utils/runConfiguration';
 import { runService } from '../../../../api/execution/ExecutionHistoryService';
 import { useThemeStore } from '../../../../store/theme';
 import type { Run } from '../../../../types/execution/run';
@@ -16,16 +16,7 @@ import BuilderOptimizeAction from './BuilderOptimizeAction';
 import { checkpointResumeHandler } from '../utils/checkpointResume';
 import '../../../chat/chat.css';
 
-/** Read the saved execution configuration, never the current canvas's settings. */
-export function runUsedMemory(run: Run): boolean {
-  const config = runConfiguration(run);
-  const inputs = parseRunConfig(config.inputs);
-  if (config.disable_memory === true || inputs.disable_memory === true || config.memory === false) return false;
-  if (config.memory === true || inputs.memory === true) return true;
-  const agents = runEntities(config.agents_yaml, run.agents_yaml);
-  return Object.values(agents).some(agent => agent?.memory === true || agent?.memory === 'true');
-}
-
+import { runUsedMemory } from './builderRunActionsUtils';
 const BuilderRunActions: React.FC<{ jobId: string }> = ({ jobId }) => {
   const openPreview = useContext(BuilderPreviewContext);
   const dark = useThemeStore((s) => s.isDarkMode);

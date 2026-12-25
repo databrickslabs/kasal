@@ -8,7 +8,7 @@
 
 // Pull a readable string from a value the model may have emitted as an object
 // (e.g. {title, description}) instead of a plain string.
-const pickText = (o: Record<string, any>): string | null => {
+const pickText = (o: Record<string, unknown>): string | null => {
   const v = o.title ?? o.label ?? o.name ?? o.heading ?? o.text ?? o.value ?? o.content
   return v != null && typeof v !== 'object' ? String(v) : null
 }
@@ -17,7 +17,7 @@ const pickText = (o: Record<string, any>): string | null => {
 export const asStr = (v: unknown): string => {
   if (v == null) return ''
   if (typeof v === 'object') {
-    const t = pickText(v as Record<string, any>)
+    const t = pickText(v as Record<string, unknown>)
     if (t != null) return t
     try {
       return JSON.stringify(v)
@@ -27,7 +27,10 @@ export const asStr = (v: unknown): string => {
   }
   return String(v)
 }
-export const asArr = (v: unknown): any[] => (Array.isArray(v) ? v : [])
+export const asArr = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+// A list entry as an object; anything that is not one reads as empty.
+export const asRecord = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
 
 // Parse a cell for numeric-aware sorting: strips the decorations models emit on
 // figures (~ approx, thousands commas, currency, %, whitespace). Returns a number

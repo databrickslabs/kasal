@@ -19,6 +19,7 @@ from src.services.tools.metric_view_utils.selection_measures import (
 )
 from src.services.tools.metric_view_utils.slicer_parameters import (
     SlicerReport,
+    SlicerScope,
     connected_tables,
     plan_view,
 )
@@ -67,10 +68,12 @@ def _spec_after_process_table():
         "Orders",
         rows,
         rows,
-        connected=connected_tables(RELATIONSHIPS),
-        taken_names=set(),
-        llm_enabled=True,
-        trivial_only=False,
+        SlicerScope(
+            connected=connected_tables(RELATIONSHIPS),
+            taken_names=set(),
+            llm_enabled=True,
+            trivial_only=False,
+        ),
     )
     spec = MetricViewSpec(
         fact_table_key="Orders",

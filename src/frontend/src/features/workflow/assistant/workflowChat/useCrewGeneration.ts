@@ -51,9 +51,6 @@ function detachTabFromSavedCrew() {
   if (!activeCanvasId) return;
   const tab = getCanvas(activeCanvasId);
   if (tab?.savedCrewId) {
-    console.log(
-      `[WorkflowChat] Detaching tab ${activeCanvasId} from saved crew ${tab.savedCrewId} (new crew generated)`
-    );
     clearCanvasCrewInfo(activeCanvasId);
   }
 }

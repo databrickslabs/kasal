@@ -1,9 +1,10 @@
-import React from 'react';
+
 import { Box, Button, Typography } from '@mui/material';
 import { Activity, Check, CirclePause, Layers, CircleAlert } from 'lucide-react';
 import type { Run } from '../../../types/execution/run';
 
-export type RunFilter = 'all' | 'active' | 'completed' | 'attention' | 'stopped';
+import { matchesRunFilter } from './runActivityOverviewUtils';
+import type { RunFilter } from './runActivityOverviewUtils';
 const filters = [
   { id: 'all', label: 'All runs', icon: Layers },
   { id: 'active', label: 'In progress', icon: Activity },
@@ -11,17 +12,6 @@ const filters = [
   { id: 'attention', label: 'Needs attention', icon: CircleAlert },
   { id: 'stopped', label: 'Stopped', icon: CirclePause },
 ] as const;
-
-export function matchesRunFilter(run: Run, filter: RunFilter): boolean {
-  const status = run.status?.toLowerCase();
-  switch (filter) {
-    case 'active': return ['running', 'in_progress', 'pending', 'queued', 'preparing', 'stopping'].includes(status);
-    case 'completed': return status === 'completed';
-    case 'attention': return ['failed', 'rejected', 'waiting_for_approval'].includes(status);
-    case 'stopped': return ['stopped', 'cancelled'].includes(status);
-    default: return true;
-  }
-}
 
 export default function RunActivityOverview({ runs, value, onChange }: {
   runs: Run[]; value: RunFilter; onChange: (value: RunFilter) => void;

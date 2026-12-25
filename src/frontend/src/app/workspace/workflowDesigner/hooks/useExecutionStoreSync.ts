@@ -15,18 +15,14 @@ const useSyncByIds = <T extends { id: string }>(
   items: T[],
   setter: (items: T[]) => void,
   prevIdsRef: React.MutableRefObject<string>,
-  logLabel?: string,
 ) => {
   useEffect(() => {
     if (!active) return;
     const currentIds = idsKey(items);
     if (currentIds === prevIdsRef.current) return;
-    if (logLabel) {
-      console.log(`[WorkflowDesigner] Syncing ${logLabel} to execution store:`, items.length);
-    }
     setter(items);
     prevIdsRef.current = currentIds;
-  }, [items, setter, active, prevIdsRef, logLabel]);
+  }, [items, setter, active, prevIdsRef]);
 };
 
 interface ExecutionStoreSyncArgs {
@@ -62,6 +58,6 @@ export const useExecutionStoreSync = ({
 
   useSyncByIds(!areFlowsVisible, nodes, setCrewExecutionNodes, prevCrewNodeIdsRef);
   useSyncByIds(!areFlowsVisible, edges, setCrewExecutionEdges, prevCrewEdgeIdsRef);
-  useSyncByIds(areFlowsVisible, flowNodes, setCrewExecutionNodes, prevFlowNodeIdsRef, 'flowNodes');
-  useSyncByIds(areFlowsVisible, flowEdges, setCrewExecutionEdges, prevFlowEdgeIdsRef, 'flowEdges');
+  useSyncByIds(areFlowsVisible, flowNodes, setCrewExecutionNodes, prevFlowNodeIdsRef);
+  useSyncByIds(areFlowsVisible, flowEdges, setCrewExecutionEdges, prevFlowEdgeIdsRef);
 };

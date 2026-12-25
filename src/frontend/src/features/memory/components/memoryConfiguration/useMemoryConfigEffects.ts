@@ -48,7 +48,6 @@ export const useMemoryConfigEffects = (deps: MemoryConfigEffectsDeps) => {
 
   // Debug savedConfig changes
   useEffect(() => {
-    console.log('savedConfig changed:', savedConfig);
   }, [savedConfig]);
 
   // Check endpoint statuses and verify resources when config changes

@@ -220,18 +220,13 @@ export class AgentService {
 
   static async deleteAgent(id: number | string): Promise<boolean> {
     try {
-      // Log knowledge source cleanup before deletion
       try {
-        const agent = await this.getAgent(id);
-        if (agent?.knowledge_sources?.length) {
-          console.log(`[DEBUG] Agent ${agent.name} has ${agent.knowledge_sources.length} knowledge sources that will be cleaned up`);
-        }
-      } catch {
-        console.log('[DEBUG] Could not check knowledge sources before deletion');
+        await this.getAgent(id);
+      } catch (error) {
+        console.warn('[AgentService] Could not check knowledge sources before deletion', error);
       }
 
       await apiClient.delete(`/agents/${id}`);
-      console.log(`[DEBUG] Successfully deleted agent ${id} and associated knowledge sources`);
       return true;
     } catch (error) {
       console.error('Error deleting agent:', error);
@@ -257,7 +252,6 @@ export class AgentService {
   private static async verifyKnowledgeSources(): Promise<void> {
     // DISABLED: Local file verification is not allowed - knowledge files must be in Databricks volumes
     // Knowledge sources are now managed through Databricks volume uploads only
-    console.log('Knowledge sources verification skipped - using Databricks volumes');
     return;
   }
 }

@@ -16,9 +16,6 @@ const hasPlaceholder = (field: unknown, pattern: RegExp): boolean => {
   if (!field || typeof field !== 'string') return false;
   pattern.lastIndex = 0;
   const matches = pattern.test(field);
-  if (matches) {
-    console.log('[CrewExecution] Found variable in field:', field);
-  }
   return matches;
 };
 
@@ -54,11 +51,7 @@ const crewNodeHasVariables = (node: Node, pattern: RegExp): boolean => {
     ...toolConfigStrings(data),
   ];
 
-  console.log('[CrewExecution] Checking node:', node.id, 'type:', node.type);
   const hasVar = fieldsToCheck.some(field => hasPlaceholder(field, pattern));
-  if (hasVar) {
-    console.log('[CrewExecution] Node has variables:', node.id);
-  }
   return hasVar;
 };
 

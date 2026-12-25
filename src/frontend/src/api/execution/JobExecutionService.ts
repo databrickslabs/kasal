@@ -64,7 +64,6 @@ export class JobExecutionService {
       const tempJobId = `job_${Date.now()}`;
       
       // Log the execution type for debugging
-      console.log(`[JobExecutionService] Executing job of type: ${executionType}`);
       
       // Create a base config with common properties
       // Note: For flows, agents_yaml and tasks_yaml are loaded from database using crew IDs from nodes
@@ -81,13 +80,11 @@ export class JobExecutionService {
       
       // If executing a flow, prepare flow-specific configuration
       if (executionType === 'flow') {
-        console.log(`[JobExecutionService] Preparing flow execution configuration`);
 
         // Find flow nodes (crewNode type)
         const flowNodes = nodes.filter(node => node.type === 'crewNode');
 
         if (flowNodes.length > 0) {
-          console.log(`[JobExecutionService] Found ${flowNodes.length} flow nodes for execution`);
 
           // Always include nodes and edges in the config for flow execution
           // Map the nodes to match the expected format
@@ -122,11 +119,6 @@ export class JobExecutionService {
             declaredStateForTab(useBuilderCanvasStore.getState().activeCanvasId),
           );
 
-          console.log(`[JobExecutionService] Built flow config with:`, {
-            listeners: builtFlowConfig.listeners.length,
-            actions: builtFlowConfig.actions.length,
-            startingPoints: builtFlowConfig.startingPoints.length
-          });
 
           // Add the complete flow configuration
           config.flow_config = {
@@ -143,7 +135,6 @@ export class JobExecutionService {
           // Add flow_id for saved flows - this enables checkpoint tracking
           if (savedFlowId) {
             config.flow_id = savedFlowId;
-            console.log(`[JobExecutionService] Using saved flow ID: ${savedFlowId}`);
           }
 
           // Add any additional inputs that might be needed
@@ -162,7 +153,6 @@ export class JobExecutionService {
         // An unsaved canvas sends nothing and keeps resuming from the snapshot.
         if (savedCrewId) {
           config.crew_id = savedCrewId;
-          console.log(`[JobExecutionService] Using saved crew ID: ${savedCrewId}`);
         }
 
         // Get models from ModelService for model-specific configurations
@@ -199,7 +189,6 @@ export class JobExecutionService {
             const agentData = node.data;
             const savedAgent = savedAgents.get(String(agentData.agentId ?? ''))
               ?? savedAgents.get(node.id.replace(/^agent-/, ''));
-            console.log(`[DEBUG] Node ${node.id} knowledge_sources:`, agentData.knowledge_sources);
             const agentName = `agent_${node.id}`;
             
             // Create the agent configuration by copying all relevant fields from the node data
@@ -257,7 +246,6 @@ export class JobExecutionService {
               date_format: agentData.date_format,
             };
             
-            console.log(`[DEBUG] AgentConfig for ${agentName} knowledge_sources:`, agentConfig.knowledge_sources);
             
             // Apply model-specific configurations from ModelService
             if (agentData.llm && models[agentData.llm]) {
@@ -265,7 +253,6 @@ export class JobExecutionService {
               // Set context window size from model configuration
               if (modelConfig.context_window) {
                 agentConfig.max_context_window_size = modelConfig.context_window;
-                console.log(`Set max_context_window_size=${modelConfig.context_window} for ${agentData.llm}`);
               }
               // max_tokens is NOT copied from the model here any more. Stamping
               // the catalogue value onto every agent made "not set" and "set to
@@ -290,7 +277,6 @@ export class JobExecutionService {
               : `task_${node.id}`;
             
             // DEBUG: Log the task name generation
-            console.log(`[DEBUG JobExecutionService] Task node.id: "${node.id}" -> taskName: "${taskName}"`);
             
             // Ensure we always have a default output file path, even if null in config
             const defaultOutputFile = `output/${tempJobId}_${node.id}.md`;
@@ -421,7 +407,6 @@ export class JobExecutionService {
             
             // If task has an agent_id but no incoming edge from an agent node, create the connection
             if (taskData.agent_id) {
-              console.log(`Task ${node.id} has agent_id: ${taskData.agent_id}`);
               
               // Check if there's already an edge from an agent to this task
               const hasAgentEdge = edges.some(edge => {
@@ -437,13 +422,11 @@ export class JobExecutionService {
                 );
                 
                 if (agentNode) {
-                  console.log(`Creating missing agent connection: Agent ${agentNode.id} -> Task ${node.id}`);
                   const agentName = `agent_${agentNode.id}`;
                   
                   // Set the agent in the task configuration
                   if (config.tasks_yaml[taskName]) {
                     config.tasks_yaml[taskName].agent = agentName;
-                    console.log(`Set task agent to ${agentName} based on agent_id`);
                   }
                 } else {
                   console.warn(`Could not find agent node for task agent_id: ${taskData.agent_id}`);
@@ -460,7 +443,6 @@ export class JobExecutionService {
                 // Set the guardrail in the task YAML
                 if (config.tasks_yaml[taskName]) {
                   config.tasks_yaml[taskName].guardrail = guardrailConfig;
-                  console.log(`Set guardrail for task ${taskName}:`, guardrailConfig);
                 }
               } catch (error) {
                 console.error(`Error parsing guardrail for task ${taskName}:`, error);
@@ -470,7 +452,6 @@ export class JobExecutionService {
             // Process LLM guardrail if explicitly enabled by the user (toggle ON)
             if (taskData.config?.llm_guardrail && config.tasks_yaml[taskName]) {
               config.tasks_yaml[taskName].guardrail = JSON.stringify(taskData.config.llm_guardrail);
-              console.log(`Set llm_guardrail for task ${taskName}:`, taskData.config.llm_guardrail);
             }
           }
         });
@@ -486,23 +467,6 @@ export class JobExecutionService {
         // Sort tasks based on dependencies to ensure proper order
         config.tasks_yaml = this.sortTasksByDependencies(config.tasks_yaml);
       }
-      
-      // Comprehensive logging to debug knowledge_sources
-      console.log('[JobExecutionService] === SENDING CONFIG TO BACKEND ===');
-      console.log('[JobExecutionService] agents_yaml keys:', Object.keys(config.agents_yaml));
-      
-      // Log each agent's knowledge_sources
-      Object.entries(config.agents_yaml).forEach(([agentId, agentData]: [string, AgentYaml]) => {
-        console.log(`[JobExecutionService] Agent ${agentId}:`);
-        console.log(`  - Has knowledge_sources field: ${'knowledge_sources' in agentData}`);
-        console.log(`  - knowledge_sources value:`, agentData.knowledge_sources);
-        console.log(`  - knowledge_sources length:`, agentData.knowledge_sources?.length || 0);
-        if (agentData.knowledge_sources && agentData.knowledge_sources.length > 0) {
-          (agentData.knowledge_sources as unknown[] || []).forEach((ks: unknown, idx: number) => {
-            console.log(`  - knowledge_source[${idx}]:`, ks);
-          });
-        }
-      });
       
       const response = await apiClient.post('/executions', config);
       return response.data as JobResponse;

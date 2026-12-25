@@ -50,9 +50,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 /** `knowledge_sources` keeps non-object entries exactly as they are. */
 function convertKnowledgeSources(sources: unknown[]): unknown[] {
-  console.log(`Processing knowledge_sources for node, found ${sources.length} sources:`, sources);
   const converted = sources.map(source => (isObject(source) ? convertBooleansToStrings(source) : source));
-  console.log('Processed knowledge_sources:', converted);
   return converted;
 }
 
@@ -129,20 +127,12 @@ function normaliseNodeData(node: Node): Record<string, unknown> {
 /** Normalise one node for the request without touching the live canvas node. */
 export function cleanCrewNode(node: Node): CleanedCrewNode {
   const data = normaliseNodeData(node);
-  const keepsKnowledge = node.type === 'agentNode' && Boolean(data.knowledge_sources);
-  if (keepsKnowledge) {
-    console.log(`Preserving knowledge_sources for agent node ${node.id}:`, data.knowledge_sources);
-  }
   const cleaned: CleanedCrewNode = {
     id: node.id,
     type: node.type,
     position: { x: node.position.x, y: node.position.y },
     data: convertBooleansToStrings(data) as Record<string, unknown>,
   };
-  if (keepsKnowledge) {
-    console.log(`After conversion, knowledge_sources for ${node.id}:`,
-      cleaned.data.knowledge_sources || 'missing');
-  }
   return cleaned;
 }
 

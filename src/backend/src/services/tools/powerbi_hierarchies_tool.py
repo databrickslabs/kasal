@@ -18,8 +18,7 @@ Date: 2025
 import asyncio
 import base64
 import logging
-import re
-from typing import Any, Coroutine, Dict, List, Type
+from typing import Any, Coroutine, Dict, Type
 
 import httpx
 from pydantic import BaseModel, Field, PrivateAttr
@@ -31,47 +30,55 @@ from src.services.tools.powerbi_auth_utils import (
     POWERBI_LOCKED_KEYS,
     log_auth_summary,
 )
-from src.services.tools.powerbi_sql_text import (
-    Target,
-    comment_text,
-    sql_literal,
-    stmt,
-    values_row,
+from src.services.tools.powerbi_hierarchies_utils.dimension_sql import (
+    generate_dimension_sql,
 )
-from src.utils.sql_compose import SQL, Identifier
+from src.services.tools.powerbi_hierarchies_utils.models import (
+    DefinitionPart,
+    DimensionSql,
+    FetchError,
+    Hierarchy,
+    HierarchyRequest,
+)
+from src.services.tools.powerbi_hierarchies_utils.report import (
+    fetch_error_report,
+    format_output,
+    no_hierarchies_report,
+)
+from src.services.tools.powerbi_hierarchies_utils.tmdl import parse_tmdl_hierarchies
 
 logger = logging.getLogger(__name__)
 
-#: What to tell the user when the Fabric API returns 404 (not a Fabric workspace).
-#: The XMLA query is advice for the user's own client; this tool never runs it.
-_NOT_FABRIC_HELP = (
-    "## ⚠️ Not a Fabric Workspace\n\n"
-    "The Fabric API returned 404, indicating this workspace is not a Microsoft Fabric "
-    "workspace or the semantic model ID is incorrect.\n\n"
-    "**Alternative Approaches for Legacy Power BI Workspaces:**\n\n"
-    "1. **XMLA Endpoint** (Premium/PPU):\n"
-    "   - Connect via XMLA endpoint\n"
-    "   - Use tools like DAX Studio or Tabular Editor\n"
-    "   - Query: `SELECT * FROM $SYSTEM.TMSCHEMA_HIERARCHIES`\n\n"
-    "2. **Power BI Desktop Export**:\n"
-    "   - Download the PBIX file\n"
-    "   - Open in Power BI Desktop\n"
-    "   - Export to PBIP format (contains TMDL with hierarchies)\n\n"
-    "3. **Migrate to Microsoft Fabric**:\n"
-    "   - Upgrade workspace to Fabric capacity\n"
-    "   - Re-run this tool with Fabric API access"
-)
+# The kind of error (``FetchError``) and the warning logged for each status the Fabric API
+# answers getDefinition with when it will not give the definition; any other is "api_error".
+_STATUS_ERRORS: Dict[int, tuple[str, str]] = {
+    404: (
+        "not_fabric_workspace",
+        "Fabric API returned 404. This may indicate the workspace is not a "
+        "Microsoft Fabric workspace or the semantic model ID is incorrect.",
+    ),
+    401: (
+        "unauthorized",
+        "Fabric API returned 401 Unauthorized. Ensure the Service Principal "
+        "has SemanticModel.ReadWrite.All permissions.",
+    ),
+    403: (
+        "forbidden",
+        "Fabric API returned 403 Forbidden. The Service Principal may lack "
+        "required permissions or the semantic model has encrypted sensitivity labels.",
+    ),
+}
 
 
-def _level_line(column: str, ordinal: int, name: str) -> str:
-    """One view column for a hierarchy level, its name in a comment kept to one line.
-
-    The comma comes BEFORE the comment: after it, the comment would swallow it, and
-    the columns would run together (``a b`` reads as ``a`` aliased ``b``). Every level
-    is followed by another column (``hierarchy_path``), so every line takes one.
-    """
-    column_ref = stmt("{col}", col=Identifier(column))
-    return f"    {column_ref},  -- Level {ordinal}: {comment_text(name)}"
+def _status_error(response: httpx.Response) -> FetchError:
+    """The error of a getDefinition answer that is not a success (``raise_for_status``)."""
+    known = _STATUS_ERRORS.get(response.status_code)
+    if known is not None:
+        error, warning = known
+        logger.warning(warning)
+        return {"_error": error}
+    logger.error(f"Fabric API error: {response.status_code} - {response.text[:500]}")
+    return {"_error": "api_error", "_status": response.status_code}
 
 
 class PowerBIHierarchiesSchema(BaseModel):
@@ -232,9 +239,8 @@ class PowerBIHierarchiesTool(BaseTool):
                 resolved_value = resolved_value.replace(
                     f"{{{placeholder}}}", replacement
                 )
-                logger.info(
-                    f"[PARAM RESOLUTION] Resolved {{{placeholder}}} → {replacement}"
-                )
+                # The name only: an execution input can be a credential.
+                logger.info("[PARAM RESOLUTION] Resolved {%s}", placeholder)
 
         return resolved_value
 
@@ -344,16 +350,16 @@ class PowerBIHierarchiesTool(BaseTool):
             )
 
             # Run async extraction
+            request = HierarchyRequest(
+                workspace_id=workspace_id,
+                dataset_id=dataset_id,
+                target_catalog=merged_kwargs.get("target_catalog", "main"),
+                target_schema=merged_kwargs.get("target_schema", "default"),
+                skip_system_tables=merged_kwargs.get("skip_system_tables", True),
+                include_hidden=merged_kwargs.get("include_hidden", False),
+            )
             result = self._run_sync(
-                self._extract_hierarchies(
-                    workspace_id=workspace_id,
-                    dataset_id=dataset_id,
-                    auth_config=auth_config,
-                    target_catalog=merged_kwargs.get("target_catalog", "main"),
-                    target_schema=merged_kwargs.get("target_schema", "default"),
-                    skip_system_tables=merged_kwargs.get("skip_system_tables", True),
-                    include_hidden=merged_kwargs.get("include_hidden", False),
-                )
+                self._extract_hierarchies(request=request, auth_config=auth_config)
             )
 
             return result
@@ -369,14 +375,7 @@ class PowerBIHierarchiesTool(BaseTool):
         return run_async_with_context(coro)
 
     async def _extract_hierarchies(
-        self,
-        workspace_id: str,
-        dataset_id: str,
-        auth_config: Dict[str, Any],
-        target_catalog: str,
-        target_schema: str,
-        skip_system_tables: bool,
-        include_hidden: bool,
+        self, request: HierarchyRequest, auth_config: Dict[str, Any]
     ) -> str:
         """Extract hierarchies and format output."""
 
@@ -386,108 +385,21 @@ class PowerBIHierarchiesTool(BaseTool):
         )
 
         token = await get_powerbi_access_token_from_config(auth_config)
-
-        # Fetch hierarchies and levels
-        hierarchies = await self._fetch_hierarchies(
-            workspace_id=workspace_id,
-            dataset_id=dataset_id,
-            access_token=token,
-            skip_system_tables=skip_system_tables,
-            include_hidden=include_hidden,
-        )
-
-        # Check if we got an API error
-        if hierarchies and len(hierarchies) == 1 and "_error" in hierarchies[0]:
-            error_type = hierarchies[0].get("_error")
-
-            if error_type == "not_fabric_workspace":
-                return (
-                    "# Power BI Hierarchies Extraction\n\n"
-                    f"**Workspace**: {workspace_id}\n"
-                    f"**Dataset**: {dataset_id}\n\n"
-                ) + _NOT_FABRIC_HELP
-            elif error_type == "unauthorized":
-                return (
-                    "# Power BI Hierarchies Extraction\n\n"
-                    f"**Workspace**: {workspace_id}\n"
-                    f"**Dataset**: {dataset_id}\n\n"
-                    "## ⚠️ Authentication Failed\n\n"
-                    "The Fabric API returned 401 Unauthorized.\n\n"
-                    "**Please ensure:**\n\n"
-                    "1. The Service Principal is registered in Azure AD\n"
-                    "2. The Service Principal has `SemanticModel.ReadWrite.All` API permission\n"
-                    "3. Admin consent has been granted for the permission\n"
-                    "4. The credentials (tenant_id, client_id, client_secret) are correct"
-                )
-            elif error_type == "forbidden":
-                return (
-                    "# Power BI Hierarchies Extraction\n\n"
-                    f"**Workspace**: {workspace_id}\n"
-                    f"**Dataset**: {dataset_id}\n\n"
-                    "## ⚠️ Access Forbidden\n\n"
-                    "The Fabric API returned 403 Forbidden.\n\n"
-                    "**Possible causes:**\n\n"
-                    "1. The Service Principal lacks workspace access\n"
-                    "2. The semantic model has encrypted sensitivity labels\n"
-                    "3. The workspace capacity doesn't allow API access\n\n"
-                    "**Resolution:**\n"
-                    "- Add the Service Principal as a workspace member/contributor\n"
-                    "- Check sensitivity label settings on the semantic model"
-                )
-            else:
-                message = hierarchies[0].get("_message", "Unknown error")
-                status = hierarchies[0].get("_status", "N/A")
-                return (
-                    "# Power BI Hierarchies Extraction\n\n"
-                    f"**Workspace**: {workspace_id}\n"
-                    f"**Dataset**: {dataset_id}\n\n"
-                    "## ⚠️ API Error\n\n"
-                    f"The Fabric API returned an error.\n\n"
-                    f"**Status Code**: {status}\n"
-                    f"**Message**: {message}\n\n"
-                    "**Troubleshooting:**\n"
-                    "1. Verify the workspace_id and dataset_id are correct\n"
-                    "2. Check Service Principal permissions\n"
-                    "3. Ensure the workspace is a Microsoft Fabric workspace"
-                )
-
-        if not hierarchies:
-            return (
-                "# Power BI Hierarchies Extraction\n\n"
-                f"**Workspace**: {workspace_id}\n"
-                f"**Dataset**: {dataset_id}\n\n"
-                "No hierarchies found in the semantic model.\n\n"
-                "This could mean:\n"
-                "- The model has no user-defined hierarchies\n"
-                "- All hierarchies involve system tables (set skip_system_tables=False to include them)\n"
-                "- All hierarchies are hidden (set include_hidden=True to include them)"
-            )
-
-        # Generate dimension SQL
+        fetched = await self._fetch_hierarchies(request, token)
+        if isinstance(fetched, dict):
+            return fetch_error_report(request, fetched)
+        if not fetched:
+            return no_hierarchies_report(request)
         sql_output = self._generate_dimension_sql(
-            hierarchies=hierarchies,
-            target_catalog=target_catalog,
-            target_schema=target_schema,
+            hierarchies=fetched,
+            target_catalog=request.target_catalog,
+            target_schema=request.target_schema,
         )
-
-        # Format output
-        return self._format_output(
-            workspace_id=workspace_id,
-            dataset_id=dataset_id,
-            hierarchies=hierarchies,
-            sql_output=sql_output,
-            target_catalog=target_catalog,
-            target_schema=target_schema,
-        )
+        return format_output(request, fetched, sql_output)
 
     async def _fetch_hierarchies(
-        self,
-        workspace_id: str,
-        dataset_id: str,
-        access_token: str,
-        skip_system_tables: bool,
-        include_hidden: bool,
-    ) -> List[Dict[str, Any]]:
+        self, request: HierarchyRequest, access_token: str
+    ) -> list[Hierarchy] | FetchError:
         """
         Fetch hierarchies using the Microsoft Fabric API getDefinition endpoint.
 
@@ -505,7 +417,7 @@ class PowerBIHierarchiesTool(BaseTool):
         error marker with guidance on alternative approaches.
         """
         # Fabric API endpoint for getting semantic model definition
-        url = semantic_model_definition_url(workspace_id, dataset_id)
+        url = semantic_model_definition_url(request.workspace_id, request.dataset_id)
 
         headers = {
             "Authorization": f"Bearer {access_token}",
@@ -516,261 +428,148 @@ class PowerBIHierarchiesTool(BaseTool):
 
         async with httpx.AsyncClient(timeout=180.0) as client:
             try:
-                # Step 1: POST to getDefinition endpoint (initiates long-running operation)
-                response = await client.post(url, headers=headers)
-
-                definition_data = None
-
-                # Handle 202 Accepted (long running operation)
-                if response.status_code == 202:
-                    # Only a Fabric host is polled: the request carries the token.
-                    location = operation_location(response.headers)
-                    if not location:
-                        return [
-                            {
-                                "_error": "api_error",
-                                "_message": "No trusted Location in 202 response",
-                            }
-                        ]
-
-                    retry_after = int(response.headers.get("Retry-After", "5"))
-                    logger.info(
-                        f"Long-running operation started. Polling every {retry_after}s..."
-                    )
-
-                    # Step 2: Poll until status is "Succeeded"
-                    for attempt in range(60):  # Max 5 minutes of polling
-                        await asyncio.sleep(retry_after)
-                        poll_response = await client.get(location, headers=headers)
-
-                        if poll_response.status_code == 200:
-                            poll_data = poll_response.json()
-                            status = poll_data.get("status", "")
-
-                            if status == "Succeeded":
-                                logger.info(
-                                    f"Operation succeeded after {attempt + 1} poll(s)"
-                                )
-
-                                # Step 3: GET the result from location + "/result"
-                                result_url = (
-                                    location + "/result"
-                                    if not location.endswith("/result")
-                                    else location
-                                )
-                                result_response = await client.get(
-                                    result_url, headers=headers
-                                )
-                                result_response.raise_for_status()
-                                definition_data = result_response.json()
-                                break
-                            elif status == "Failed":
-                                error_msg = poll_data.get("error", "Unknown error")
-                                logger.error(f"Operation failed: {error_msg}")
-                                return [
-                                    {
-                                        "_error": "api_error",
-                                        "_message": f"Operation failed: {error_msg}",
-                                    }
-                                ]
-                            else:
-                                # Still running, continue polling
-                                logger.debug(f"Status: {status}, continuing to poll...")
-                                continue
-
-                        elif poll_response.status_code == 202:
-                            # Still processing
-                            retry_after = int(
-                                poll_response.headers.get("Retry-After", "5")
-                            )
-                            continue
-                        else:
-                            poll_response.raise_for_status()
-                    else:
-                        return [
-                            {
-                                "_error": "timeout",
-                                "_message": "Fabric API request timed out after 5 minutes",
-                            }
-                        ]
-
-                elif response.status_code == 200:
-                    # Direct response (no long-running operation)
-                    definition_data = response.json()
-                else:
-                    response.raise_for_status()
-
+                outcome = await self._definition_response(client, url, headers)
+                if isinstance(outcome, dict):
+                    return outcome
+                definition_data = outcome.json() if outcome is not None else None
                 if not definition_data:
-                    return [
-                        {
-                            "_error": "api_error",
-                            "_message": "No definition data received",
-                        }
-                    ]
+                    return {
+                        "_error": "api_error",
+                        "_message": "No definition data received",
+                    }
 
                 # Step 4: Parse the TMDL parts
                 parts = definition_data.get("definition", {}).get("parts", [])
                 if not parts:
                     logger.warning("No TMDL parts found in definition response")
                     return []
-
-                # Find and parse table TMDL files for hierarchies
-                hierarchies = []
-                for part in parts:
-                    path = part.get("path", "")
-                    payload = part.get("payload", "")
-
-                    # Only process table definition files
-                    if "definition/tables/" in path and path.endswith(".tmdl"):
-                        try:
-                            # Decode base64 content
-                            tmdl_content = base64.b64decode(payload).decode("utf-8")
-
-                            # Parse hierarchies from TMDL
-                            table_hierarchies = self._parse_tmdl_hierarchies(
-                                tmdl_content, skip_system_tables, include_hidden
-                            )
-                            hierarchies.extend(table_hierarchies)
-
-                        except Exception as e:
-                            logger.warning(f"Failed to parse TMDL from {path}: {e}")
-
+                hierarchies = self._hierarchies_from_parts(parts, request)
                 logger.info(f"Extracted {len(hierarchies)} hierarchy(ies) from TMDL")
                 return hierarchies
 
             except httpx.HTTPStatusError as e:
-                if e.response.status_code == 404:
-                    logger.warning(
-                        "Fabric API returned 404. This may indicate the workspace is not a "
-                        "Microsoft Fabric workspace or the semantic model ID is incorrect."
-                    )
-                    return [{"_error": "not_fabric_workspace"}]
-                elif e.response.status_code == 401:
-                    logger.warning(
-                        "Fabric API returned 401 Unauthorized. Ensure the Service Principal "
-                        "has SemanticModel.ReadWrite.All permissions."
-                    )
-                    return [{"_error": "unauthorized"}]
-                elif e.response.status_code == 403:
-                    logger.warning(
-                        "Fabric API returned 403 Forbidden. The Service Principal may lack "
-                        "required permissions or the semantic model has encrypted sensitivity labels."
-                    )
-                    return [{"_error": "forbidden"}]
-                else:
-                    logger.error(
-                        f"Fabric API error: {e.response.status_code} - {e.response.text[:500]}"
-                    )
-                    return [{"_error": "api_error", "_status": e.response.status_code}]
+                return _status_error(e.response)
             except Exception as e:
                 logger.error(f"Failed to fetch hierarchies from Fabric API: {e}")
-                return [{"_error": "api_error", "_message": str(e)}]
+                return {"_error": "api_error", "_message": str(e)}
 
-    def _parse_tmdl_hierarchies(
-        self, tmdl_content: str, skip_system_tables: bool, include_hidden: bool
-    ) -> List[Dict[str, Any]]:
+    async def _definition_response(
+        self, client: httpx.AsyncClient, url: str, headers: Dict[str, str]
+    ) -> httpx.Response | FetchError | None:
+        """The response that carries the definition: the POST's own (200), or the result of
+        the long-running operation it starts (202). None when it answers another success.
         """
-        Parse hierarchy definitions from TMDL content.
+        # Step 1: POST to getDefinition endpoint (initiates long-running operation)
+        response = await client.post(url, headers=headers)
+        if response.status_code == 202:
+            return await self._operation_result(client, response, headers)
+        if response.status_code == 200:
+            # Direct response (no long-running operation)
+            return response
+        response.raise_for_status()
+        return None
 
-        TMDL hierarchy format:
-        ```
-        table 'Table Name'
+    async def _operation_result(
+        self,
+        client: httpx.AsyncClient,
+        response: httpx.Response,
+        headers: Dict[str, str],
+    ) -> httpx.Response | FetchError:
+        """Step 2: poll the operation a 202 started until it has succeeded, then its result."""
+        # Only a Fabric host is polled: the request carries the token.
+        location = operation_location(response.headers)
+        if not location:
+            return {
+                "_error": "api_error",
+                "_message": "No trusted Location in 202 response",
+            }
 
-            hierarchy 'Hierarchy Name'
-                isHidden
-                description: Some description
-                level 'Level Name'
-                    column: ColumnName
-                level 'Another Level'
-                    column: AnotherColumn
-        ```
-        """
-        hierarchies = []
+        retry_after = int(response.headers.get("Retry-After", "5"))
+        logger.info(f"Long-running operation started. Polling every {retry_after}s...")
 
-        # Extract table name from the first line
-        table_match = re.match(r"table\s+(?:'([^']+)'|(\w+))", tmdl_content.strip())
-        if not table_match:
-            return []
-
-        table_name = table_match.group(1) or table_match.group(2)
-
-        # Skip system tables if requested
-        if skip_system_tables:
-            if "LocalDateTable" in table_name or "DateTableTemplate" in table_name:
-                return []
-
-        # Find all hierarchy blocks
-        # Pattern matches: hierarchy 'Name' or hierarchy Name followed by indented content
-        hierarchy_pattern = re.compile(
-            r"^\s*hierarchy\s+(?:'([^']+)'|(\w+))\s*\n((?:\s+.*\n)*)", re.MULTILINE
-        )
-
-        for match in hierarchy_pattern.finditer(tmdl_content):
-            hier_name = match.group(1) or match.group(2)
-            hier_content = match.group(3)
-
-            # Parse hierarchy properties
-            is_hidden = "isHidden" in hier_content
-
-            # Skip hidden if not requested
-            if not include_hidden and is_hidden:
+        for attempt in range(60):  # Max 5 minutes of polling
+            await asyncio.sleep(retry_after)
+            poll_response = await client.get(location, headers=headers)
+            if poll_response.status_code == 202:
+                # Still processing
+                retry_after = int(poll_response.headers.get("Retry-After", "5"))
                 continue
-
-            # Extract description
-            description_match = re.search(r"description:\s*(.+)", hier_content)
-            description = (
-                description_match.group(1).strip() if description_match else None
+            if poll_response.status_code != 200:
+                poll_response.raise_for_status()
+                continue
+            outcome = await self._poll_outcome(
+                client, poll_response, location, headers, attempt
             )
+            if outcome is not None:
+                return outcome
+        return {
+            "_error": "timeout",
+            "_message": "Fabric API request timed out after 5 minutes",
+        }
 
-            # Parse levels
-            levels = []
-            level_pattern = re.compile(
-                r"level\s+(?:'([^']+)'|(\w+))\s*\n((?:\s+.*\n)*?(?=\s*level\s|\Z))",
-                re.MULTILINE,
+    async def _poll_outcome(
+        self,
+        client: httpx.AsyncClient,
+        poll_response: httpx.Response,
+        location: str,
+        headers: Dict[str, str],
+        attempt: int,
+    ) -> httpx.Response | FetchError | None:
+        """What one 200 poll says: the result (Succeeded), an error (Failed), or None while
+        the operation still runs."""
+        poll_data = poll_response.json()
+        status = poll_data.get("status", "")
+
+        if status == "Succeeded":
+            logger.info(f"Operation succeeded after {attempt + 1} poll(s)")
+
+            # Step 3: GET the result from location + "/result"
+            result_url = (
+                location + "/result" if not location.endswith("/result") else location
             )
+            result_response = await client.get(result_url, headers=headers)
+            result_response.raise_for_status()
+            return result_response
+        if status == "Failed":
+            error_msg = poll_data.get("error", "Unknown error")
+            logger.error(f"Operation failed: {error_msg}")
+            return {"_error": "api_error", "_message": f"Operation failed: {error_msg}"}
+        # Still running, continue polling
+        logger.debug(f"Status: {status}, continuing to poll...")
+        return None
 
-            for ordinal, level_match in enumerate(level_pattern.finditer(hier_content)):
-                level_name = level_match.group(1) or level_match.group(2)
-                level_content = level_match.group(3)
+    def _hierarchies_from_parts(
+        self, parts: list[DefinitionPart], request: HierarchyRequest
+    ) -> list[Hierarchy]:
+        """The hierarchies of every table definition file; a file that cannot be read is
+        logged and skipped."""
+        hierarchies: list[Hierarchy] = []
+        for part in parts:
+            path = part.get("path", "")
+            payload = part.get("payload", "")
 
-                # Extract column reference
-                column_match = re.search(
-                    r"column:\s*(?:'([^']+)'|(\w+))", level_content
-                )
-                column_name = ""
-                if column_match:
-                    column_name = column_match.group(1) or column_match.group(2)
+            # Only process table definition files
+            if "definition/tables/" in path and path.endswith(".tmdl"):
+                try:
+                    # Decode base64 content
+                    tmdl_content = base64.b64decode(payload).decode("utf-8")
 
-                levels.append(
-                    {
-                        "name": level_name,
-                        "ordinal": ordinal,
-                        "column": column_name,
-                        "description": None,
-                    }
-                )
+                    # Parse hierarchies from TMDL
+                    table_hierarchies = parse_tmdl_hierarchies(
+                        tmdl_content, request.skip_system_tables, request.include_hidden
+                    )
+                    hierarchies.extend(table_hierarchies)
 
-            if levels:  # Only add hierarchies that have levels
-                hierarchies.append(
-                    {
-                        "id": f"{table_name}_{hier_name}",
-                        "name": hier_name,
-                        "table": table_name,
-                        "is_hidden": is_hidden,
-                        "description": description,
-                        "levels": levels,
-                        "columns_ordered": [lvl["column"] for lvl in levels],
-                    }
-                )
-
+                except Exception as e:
+                    logger.warning(f"Failed to parse TMDL from {path}: {e}")
         return hierarchies
 
     def _generate_dimension_sql(
         self,
-        hierarchies: List[Dict[str, Any]],
+        hierarchies: list[Hierarchy],
         target_catalog: str,
         target_schema: str,
-    ) -> Dict[str, Any]:
+    ) -> DimensionSql:
         """
         Generate Unity Catalog SQL statements for hierarchies.
 
@@ -780,190 +579,4 @@ class PowerBIHierarchiesTool(BaseTool):
             - metadata_table_ddl: CREATE TABLE statement for _metadata_hierarchies
             - metadata_inserts: INSERT statements for hierarchy metadata
         """
-        dimension_views = []
-        metadata_inserts = []
-
-        target = Target(target_catalog, target_schema)
-        for hier in hierarchies:
-            table_clean = hier["table"].replace(" ", "_").replace("-", "_")
-            hier_name_clean = hier["name"].lower().replace(" ", "_").replace("-", "_")
-
-            # Build column list with level comments
-            column_defs = [
-                _level_line(level["column"], level["ordinal"], level["name"])
-                for level in hier["levels"]
-            ]
-            columns_sql = "\n".join(column_defs)
-            columns_ordered = hier["columns_ordered"]
-
-            # Build hierarchy_path CONCAT expression: every level, top first
-            # (``Country > Region > City``). It used to stop one level short.
-            if len(columns_ordered) > 1:
-                path_parts = [
-                    stmt("CAST({col} AS STRING)", col=Identifier(col))
-                    for col in columns_ordered
-                ]
-                hierarchy_path_expr = "CONCAT(" + ", ' > ', ".join(path_parts) + ")"
-            elif len(columns_ordered) == 1:
-                hierarchy_path_expr = stmt(
-                    "CAST({col} AS STRING)", col=Identifier(columns_ordered[0])
-                )
-            else:
-                hierarchy_path_expr = "''"
-
-            # Build drill-down path string for comments
-            drill_path = " → ".join([lvl["name"] for lvl in hier["levels"]])
-            order_by = SQL(", ").join(Identifier(col) for col in columns_ordered)
-
-            # Generate dimension view SQL (Option B style)
-            view_sql = "\n".join(
-                [
-                    "-- ============================================================",
-                    comment_text(f"-- Hierarchy: {hier['name']}"),
-                    comment_text(f"-- Table: {hier['table']}"),
-                    comment_text(f"-- Drill-down path: {drill_path}"),
-                    f"-- Hidden: {hier['is_hidden']}",
-                    "-- ============================================================",
-                    stmt(
-                        "CREATE OR REPLACE VIEW {view} AS",
-                        view=target.object(f"dim_{table_clean}_{hier_name_clean}"),
-                    ),
-                    "SELECT DISTINCT",
-                    columns_sql,
-                    "    -- Hierarchy path for BI tools (drill-down navigation)",
-                    f"    {hierarchy_path_expr} AS hierarchy_path",
-                    stmt("FROM {source}", source=target.object(table_clean)),
-                    stmt("ORDER BY {order};", order=order_by),
-                ]
-            )
-
-            dimension_views.append(view_sql)
-
-            # Generate metadata INSERT statements (Option C style)
-            for level in hier["levels"]:
-                metadata_inserts.append(
-                    values_row(
-                        sql_literal(hier["name"]),
-                        sql_literal(hier["table"]),
-                        str(level["ordinal"]),
-                        sql_literal(level["column"]),
-                        sql_literal(level["name"]),
-                    )
-                )
-
-        metadata_table = target.object("_metadata_hierarchies")
-        # Generate metadata table DDL
-        metadata_table_ddl = "\n".join(
-            [
-                "-- ============================================================",
-                "-- Hierarchy Metadata Table",
-                "-- Stores Power BI hierarchy definitions for documentation and tooling",
-                "-- ============================================================",
-                stmt("CREATE TABLE IF NOT EXISTS {table} (", table=metadata_table),
-                "    hierarchy_name STRING COMMENT 'Name of the hierarchy',",
-                "    table_name STRING COMMENT 'Source table containing the hierarchy',",
-                "    level_order INT COMMENT 'Position in hierarchy (0 = top level)',",
-                "    column_name STRING COMMENT 'Column name in the source table',",
-                "    display_name STRING COMMENT 'Display name for the level',",
-                "    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP() COMMENT 'When this record was created'",
-                ")",
-                "COMMENT 'Metadata table documenting Power BI hierarchies migrated to Unity Catalog';",
-            ]
-        )
-
-        # Generate bulk INSERT statement
-        if metadata_inserts:
-            values_str = ",\n    ".join(metadata_inserts)
-            metadata_insert_sql = "\n".join(
-                [
-                    "-- Insert hierarchy metadata",
-                    stmt("INSERT INTO {table}", table=metadata_table),
-                    "    (hierarchy_name, table_name, level_order, column_name, display_name)",
-                    "VALUES",
-                    f"    {values_str};",
-                ]
-            )
-        else:
-            metadata_insert_sql = "-- No hierarchies to insert"
-
-        return {
-            "dimension_views": dimension_views,
-            "metadata_table_ddl": metadata_table_ddl,
-            "metadata_insert_sql": metadata_insert_sql,
-        }
-
-    def _format_output(
-        self,
-        workspace_id: str,
-        dataset_id: str,
-        hierarchies: List[Dict[str, Any]],
-        sql_output: Dict[str, Any],
-        target_catalog: str,
-        target_schema: str,
-    ) -> str:
-        """Format the extraction output."""
-        output = []
-
-        output.append("# Power BI Hierarchies Extraction Results\n")
-        output.append(f"**Workspace ID**: {workspace_id}")
-        output.append(f"**Dataset ID**: {dataset_id}")
-        output.append(f"**Target Location**: {target_catalog}.{target_schema}")
-        output.append(f"**Hierarchies Found**: {len(hierarchies)}\n")
-
-        # List hierarchies
-        output.append("## Hierarchies\n")
-        for hier in hierarchies:
-            drill_path = " → ".join([lvl["name"] for lvl in hier["levels"]])
-            hidden_str = " (HIDDEN)" if hier["is_hidden"] else ""
-
-            output.append(f"### {hier['name']}{hidden_str}")
-            output.append(f"- **Table**: {hier['table']}")
-            output.append(f"- **Levels**: {len(hier['levels'])}")
-            output.append(f"- **Drill-down**: {drill_path}")
-            if hier.get("description"):
-                output.append(f"- **Description**: {hier['description']}")
-            output.append("")
-
-            # List levels
-            output.append("**Level Details:**")
-            for level in hier["levels"]:
-                output.append(
-                    f"  {level['ordinal']}. **{level['name']}** → Column: `{level['column']}`"
-                )
-            output.append("")
-
-        # Option B: Dimension View SQL statements
-        output.append("## Option B: Dimension Views with Hierarchy Path\n")
-        output.append("```sql")
-        output.append("\n\n".join(sql_output["dimension_views"]))
-        output.append("```\n")
-
-        # Option C: Metadata Table
-        output.append("## Option C: Hierarchy Metadata Table\n")
-        output.append("### Table DDL\n")
-        output.append("```sql")
-        output.append(sql_output["metadata_table_ddl"])
-        output.append("```\n")
-
-        output.append("### Insert Statements\n")
-        output.append("```sql")
-        output.append(sql_output["metadata_insert_sql"])
-        output.append("```\n")
-
-        # Summary
-        output.append("## Summary\n")
-        total_levels = sum(len(h["levels"]) for h in hierarchies)
-        hidden_count = sum(1 for h in hierarchies if h["is_hidden"])
-
-        output.append(f"- **Total Hierarchies**: {len(hierarchies)}")
-        output.append(f"- **Total Levels**: {total_levels}")
-        output.append(f"- **Hidden Hierarchies**: {hidden_count}")
-
-        # Tables with hierarchies
-        tables = set(h["table"] for h in hierarchies)
-        output.append(f"- **Tables with Hierarchies**: {len(tables)}")
-        for table in sorted(tables):
-            hier_names = [h["name"] for h in hierarchies if h["table"] == table]
-            output.append(f"  - {table}: {', '.join(hier_names)}")
-
-        return "\n".join(output)
+        return generate_dimension_sql(hierarchies, target_catalog, target_schema)

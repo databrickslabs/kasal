@@ -1,3 +1,4 @@
+import { omitKeys } from '../../utils/omitKeys';
 import { hasSavedLayout, layoutFlowHorizontally } from '../../features/workflow/canvas/lib/horizontalLayout';
 import { useCallback, useState, useEffect, useRef } from 'react';
 import { Node, Edge, OnSelectionChangeParams, ReactFlowInstance } from 'reactflow';
@@ -105,7 +106,6 @@ export const useFlowSelectHandler = (
   setFlowEdges: React.Dispatch<React.SetStateAction<Edge[]>>
 ) => {
   return useCallback((flowNodes: Node[], flowEdges: Edge[], flowConfig?: FlowConfiguration) => {
-    console.log('WorkflowDesigner - Handling flow select (loading into FlowCanvas):', { flowNodes, flowEdges, flowConfig });
 
     // Carry the flow's DECLARED state onto the tab. Channel names are rederived
     // from the canvas on every save, but reducers and the conversational flag
@@ -141,7 +141,7 @@ export const useFlowSelectHandler = (
       }
 
       // Remove flow_id and flowId from node data to prevent referencing non-existent flows
-      const { flow_id, flowId: _oldFlowId, ...cleanNodeData } = node.data || {};
+      const cleanNodeData = omitKeys(node.data || {}, ['flow_id', 'flowId']);
 
       // CRITICAL: Preserve ALL node data properties from the saved node
       // Only use flowConfigTasks as fallback if allTasks is not already in node data
@@ -168,7 +168,7 @@ export const useFlowSelectHandler = (
 
       // Remove flow_id and flowId from edge data to prevent referencing non-existent flows
       const edgeData = edge.data || {};
-      const { flow_id, flowId: _oldFlowId, ...cleanEdgeData } = edgeData;
+      const cleanEdgeData = omitKeys(edgeData, ['flow_id', 'flowId']);
 
       // Preserve all edge properties including data, sourceHandle, targetHandle
       return {
@@ -195,7 +195,6 @@ export const useFlowSelectHandler = (
     setFlowNodes(laidOutNodes);
     setFlowEdges(newEdges);
 
-    console.log('Flow loaded into FlowCanvas:', { nodeCount: newNodes.length, edgeCount: newEdges.length });
 
     // Trigger events after state update
     setTimeout(() => {
@@ -287,7 +286,6 @@ export const useEventBindings = (
   }, [handleRunClick]);
 
   const handleCrewSelectWrapper = useCallback((nodes: Node[], edges: Edge[], crewName?: string, crewId?: string) => {
-    console.log('WorkflowDesigner - Handling crew select:', { nodes, edges, crewName, crewId });
 
     // Notify that crew loading has started
     window.dispatchEvent(new CustomEvent('crewLoadStarted'));
@@ -305,28 +303,15 @@ export const useEventBindings = (
     // Reorganize nodes based on current layout orientation
     const reorganizedNodes = layoutManager.reorganizeNodes(nodes, 'crew', edges);
 
-    console.log('📐 handleCrewSelectWrapper: Reorganized nodes using CanvasLayoutManager', {
-      layoutOrientation: currentUIState.layoutOrientation,
-      originalNodeCount: nodes.length,
-      reorganizedNodeCount: reorganizedNodes.length,
-      edgeCount: edges.length,
-      originalPositions: nodes.map(n => ({ id: n.id, x: n.position.x, y: n.position.y })),
-      newPositions: reorganizedNodes.map(n => ({ id: n.id, x: n.position.x, y: n.position.y }))
-    });
 
     // Get the tab manager store
-    const { createCanvas, updateCanvasNodes, updateCanvasEdges, setActiveCanvas, getActiveCanvas, updateCanvasCrewInfo } =
+    const { createCanvas, updateCanvasNodes, updateCanvasEdges, setActiveCanvas, updateCanvasCrewInfo } =
       useBuilderCanvasStore.getState();
-
-    // Save the current active tab ID before creating new one
-    const previousActiveTabId = getActiveCanvas()?.id;
-    console.log('Previous active tab ID:', previousActiveTabId);
 
     // Create a new tab for the loaded crew with the crew name. Force 'crew' view so
     // loading a crew always lands on the crew canvas even if the user was in flow mode.
     const actualCrewName = crewName || 'Loaded Crew';
     const newTabId = createCanvas(actualCrewName, 'crew');
-    console.log('Created new tab with ID:', newTabId, 'and name:', actualCrewName);
 
     // Update edge handles and styles to match the current layout orientation
     const currentLayout = currentUIState.layoutOrientation || 'horizontal';
@@ -389,33 +374,15 @@ export const useEventBindings = (
       return e;
     });
 
-    console.log('🔗 Updated edge handles for layout:', {
-      layoutOrientation: currentLayout,
-      agentToTaskHandles: currentLayout === 'vertical' ? 'bottom→top' : 'right→left',
-      taskToTaskHandles: 'right→left (always)',
-      managerToAgentHandles: currentLayout === 'vertical' ? 'bottom→top' : 'right→left',
-      edgeCount: updatedEdges.length
-    });
 
     // Update the new tab with the reorganized nodes and updated edges BEFORE setting it as active
     // This ensures useBuilderCanvasSync will restore the correct positions when the tab becomes active
     updateCanvasNodes(newTabId, reorganizedNodes);
     updateCanvasEdges(newTabId, updatedEdges);
 
-    // Verify the tab was updated correctly
-    const updatedTab = useBuilderCanvasStore.getState().getCanvas(newTabId);
-
-    console.log('✅ Updated tab with reorganized nodes and edges before activation', {
-      tabId: newTabId,
-      tabNodeCount: updatedTab?.nodes.length,
-      tabEdgeCount: updatedTab?.edges.length,
-      reorganizedNodeCount: reorganizedNodes.length,
-      updatedEdgeCount: updatedEdges.length
-    });
 
     // If we have a crew name and ID, mark this tab as having loaded crew content
     if (crewName && crewId) {
-      console.log('Marking tab as loaded crew with name:', crewName, 'and ID:', crewId);
       updateCanvasCrewInfo(newTabId, crewId, crewName);
     }
 
@@ -424,14 +391,12 @@ export const useEventBindings = (
     setTimeout(() => {
       // Now set the new tab as active
       setActiveCanvas(newTabId);
-      console.log('Set new tab as active:', newTabId);
 
       // Directly set the nodes and edges to ensure they're displayed
       // This overrides any potential clearing from useBuilderCanvasSync
       setTimeout(() => {
         setNodes(reorganizedNodes);
         setEdges(updatedEdges);
-        console.log('Set nodes and edges directly after tab activation');
 
         // Fit view after nodes are set
         setTimeout(() => {

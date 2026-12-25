@@ -10,7 +10,6 @@ import { AssistantMessage } from './ChatMessage/AssistantMessage';
 // Public surface of this module: other chat code imports these names from here.
 export type { TraceEntryData } from '../../types/traceEntry';
 export { GenerationCompleteCard } from './ChatMessage/GenerationCompleteCard';
-export { formatDurationMs } from './ChatMessage/durationLabel';
 
 const ChatMessageComponent: React.FC<ChatMessageProps> = (props) => {
   const { message } = props;

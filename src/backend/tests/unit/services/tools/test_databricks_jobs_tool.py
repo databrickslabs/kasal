@@ -33,7 +33,6 @@ class TestDatabricksJobsToolSchema(unittest.TestCase):
         self.assertEqual(schema.limit, 10)
         self.assertIsNone(schema.job_id)
         self.assertIsNone(schema.run_id)
-        self.assertIsNone(schema.job_config)
 
     def test_valid_list_my_jobs_action(self):
         """Test creating a valid schema for list_my_jobs action"""
@@ -201,7 +200,6 @@ class TestDatabricksJobsToolSchema(unittest.TestCase):
             action="list",
             job_id=None,
             run_id=None,
-            job_config=None,
             limit=None,
             name_filter=None,
             job_params=None,
@@ -209,7 +207,6 @@ class TestDatabricksJobsToolSchema(unittest.TestCase):
         self.assertEqual(schema.action, "list")
         self.assertIsNone(schema.job_id)
         self.assertIsNone(schema.run_id)
-        self.assertIsNone(schema.job_config)
         self.assertIsNone(schema.limit)  # Explicitly set to None
         self.assertIsNone(schema.name_filter)
         self.assertIsNone(schema.job_params)
@@ -447,11 +444,13 @@ class TestDatabricksJobsTool(unittest.TestCase):
             result = tool._run(action="monitor", run_id=456)
             self.assertIn("Mocked result", result)
 
-        # SECURITY: 'create' is hard-blocked regardless of any mock.
-        with patch.object(tool, "_create_job", side_effect=mock_async_method):
+        # SECURITY: 'create' is rejected before anything is dispatched.
+        with patch.object(
+            tool, "_run_job", side_effect=mock_async_method
+        ) as dispatched:
             result = tool._run(action="create", job_config={"name": "test"})
-            self.assertNotIn("Mocked result", result)
             self.assertIn("not supported", result.lower())
+            dispatched.assert_not_called()
 
     @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
     def test_get_auth_headers_with_pat(self, mock_session):
@@ -1643,149 +1642,6 @@ spark.sql("SELECT * FROM table")
 
         self.assertIn("Error monitoring run: API Error", result)
 
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_success(self, mock_api_call):
-        """Test successful job creation"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.return_value = {"job_id": 789}
-
-        job_config = {
-            "name": "New Test Job",
-            "tasks": [
-                {
-                    "task_key": "notebook_task",
-                    "notebook_task": {"notebook_path": "/test/notebook"},
-                },
-                {
-                    "task_key": "python_task",
-                    "python_task": {"python_file": "script.py"},
-                },
-                {"task_key": "sql_task", "sql_task": {"query": "SELECT * FROM table"}},
-                {"task_key": "other_task", "other_task_type": {"field": "value"}},
-            ],
-            "schedule": {"quartz_cron_expression": "0 0 * * *"},
-        }
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("✅ Successfully created job 'New Test Job'", result)
-        self.assertIn("Job ID: 789", result)
-        self.assertIn("Tasks: 4 task(s) configured", result)
-        self.assertIn("notebook_task: Notebook (/test/notebook)", result)
-        self.assertIn("python_task: Python (script.py)", result)
-        self.assertIn("sql_task: SQL Task", result)
-        self.assertIn("other_task: Other", result)
-        self.assertIn("Schedule: 0 0 * * *", result)
-        self.assertIn("Run now: action='run', job_id=789", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_minimal(self, mock_api_call):
-        """Test create job with minimal configuration"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.return_value = {"job_id": 789}
-
-        job_config = {"name": "Minimal Job", "tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("✅ Successfully created job 'Minimal Job'", result)
-        self.assertNotIn("Schedule:", result)  # No schedule
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_missing_name(self, mock_api_call):
-        """Test create job with missing name"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        job_config = {"tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error: Job configuration must include 'name' field", result)
-        mock_api_call.assert_not_called()
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_missing_tasks(self, mock_api_call):
-        """Test create job with missing tasks"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        job_config = {"name": "Job Without Tasks"}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error: Job configuration must include 'tasks' field", result)
-        mock_api_call.assert_not_called()
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_no_job_id(self, mock_api_call):
-        """Test create job with no job_id in response"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.return_value = {}
-
-        job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error: No job_id returned", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_already_exists(self, mock_api_call):
-        """Test create job when name already exists"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.side_effect = Exception("Job with name 'Test Job' already exists")
-
-        job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error: A job with the name 'Test Job' already exists", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_permission_error(self, mock_api_call):
-        """Test create job with permission error"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.side_effect = Exception(
-            "User does not have permission to create jobs"
-        )
-
-        job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error: You don't have permission to create jobs", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_invalid_config(self, mock_api_call):
-        """Test create job with invalid configuration"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.side_effect = Exception(
-            "Invalid job configuration: missing required field"
-        )
-
-        job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error: Invalid job configuration", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_create_job_generic_error(self, mock_api_call):
-        """Test create job with generic error"""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        mock_api_call.side_effect = Exception("Generic error")
-
-        job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-
-        result = asyncio.run(tool._create_job(job_config))
-
-        self.assertIn("Error creating job: Generic error", result)
-
     def test_tool_description_and_name(self):
         """Test tool has proper name and description"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -1881,22 +1737,20 @@ spark.sql("SELECT * FROM table")
         self.assertIn("usage limit of 1", result2)
 
     def test_create_action_is_hard_blocked(self):
-        """SECURITY: 'create' (arbitrary code execution) is hard-blocked in _run,
-        even if the underlying _create_job is mocked to succeed."""
+        """SECURITY: 'create' is rejected in _run before any API call is made."""
         DatabricksJobsTool.clear_execution_tracking()
         tool = DatabricksJobsTool(tool_config=self.tool_config)
         job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-        with patch.object(
-            tool,
-            "_create_job",
-            return_value="✅ Successfully created job 'Test Job'\nJob ID: 789",
+        with (
+            patch.object(tool, "_make_api_call") as api_call,
+            patch(
+                "src.services.tools.databricks_jobs_tool._run_async_in_sync_context"
+            ) as dispatch,
         ):
             result = tool._run(action="create", job_config=job_config)
-        self.assertNotIn("Successfully created job", result)
         self.assertIn("not supported", result.lower())
-        # The blocked action must not be tracked as an execution.
-        stats = DatabricksJobsTool.get_execution_stats()
-        self.assertEqual(stats["tracked_creates"], 0)
+        api_call.assert_not_called()
+        dispatch.assert_not_called()
 
     def test_single_execution_other_actions_unlimited(self):
         """Test that other actions (list, get, monitor) are not limited"""
@@ -1955,7 +1809,6 @@ spark.sql("SELECT * FROM table")
         # Verify global tracking persists across instances
         stats = DatabricksJobsTool.get_execution_stats()
         self.assertEqual(stats["tracked_runs"], 1)
-        self.assertEqual(stats["tracked_creates"], 0)
 
     def test_single_execution_run_without_params(self):
         """Test single execution control with run action without parameters"""
@@ -2002,26 +1855,6 @@ spark.sql("SELECT * FROM table")
         ):
             result2 = tool._run(action="run", job_id=123, job_params={"test": "value"})
             self.assertIn("Successfully triggered job 123", result2)
-
-    def test_single_execution_failed_create_not_tracked(self):
-        """Test that failed creates are not tracked for duplicate prevention"""
-        # Clear global tracking before test
-        DatabricksJobsTool.clear_execution_tracking()
-
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-
-        job_config = {"name": "Test Job", "tasks": [{"task_key": "task1"}]}
-
-        # 'create' is hard-blocked, so _create_job is never invoked and nothing
-        # is tracked regardless of what the (mocked) underlying call would return.
-        with patch.object(
-            tool, "_create_job", return_value="Error: Job creation failed"
-        ):
-            result1 = tool._run(action="create", job_config=job_config)
-            self.assertIn("not supported", result1.lower())
-
-        stats = DatabricksJobsTool.get_execution_stats()
-        self.assertEqual(stats["tracked_creates"], 0)
 
     def test_deterministic_hash_consistency(self):
         """Test that the deterministic hash produces consistent results"""
@@ -2072,17 +1905,15 @@ spark.sql("SELECT * FROM table")
         # Test with default limits
         tool1 = DatabricksJobsTool(tool_config=self.tool_config)
         self.assertEqual(tool1._action_limits["run"], 1)
-        self.assertEqual(tool1._action_limits["create"], 1)
         self.assertIsNone(tool1._action_limits["list"])
         self.assertIsNone(tool1._action_limits["get"])
 
         # Test with custom limits
-        custom_limits = {"run": 3, "create": 2, "list": 10, "get": None}
+        custom_limits = {"run": 3, "list": 10, "get": None}
         tool2 = DatabricksJobsTool(
             tool_config=self.tool_config, action_limits=custom_limits
         )
         self.assertEqual(tool2._action_limits["run"], 3)
-        self.assertEqual(tool2._action_limits["create"], 2)
         self.assertEqual(tool2._action_limits["list"], 10)
         self.assertIsNone(tool2._action_limits["get"])
 
@@ -2096,7 +1927,6 @@ spark.sql("SELECT * FROM table")
             tool_config=self.tool_config,
             action_limits={
                 "run": 2,  # Allow 2 runs
-                "create": 1,  # Allow 1 create
                 "get": 3,  # Allow 3 gets
                 "list": None,  # Unlimited lists
             },
@@ -2143,7 +1973,7 @@ spark.sql("SELECT * FROM table")
                 self.assertEqual(tool._action_usage_counts["list"], i + 1)
 
     def test_per_action_limits_with_failures(self):
-        """Test that only successful run/create actions count against limits"""
+        """Test that only successful run actions count against limits"""
         # Clear global tracking before test
         DatabricksJobsTool.clear_execution_tracking()
 
@@ -2151,7 +1981,7 @@ spark.sql("SELECT * FROM table")
             tool_config=self.tool_config, action_limits={"run": 2}  # Allow 2 runs
         )
 
-        # Failed run doesn't count against limit (for run/create actions)
+        # Failed run doesn't count against limit (for run actions)
         with patch.object(
             tool, "_run_job", return_value="Error: Failed to trigger job"
         ):
@@ -2208,7 +2038,7 @@ spark.sql("SELECT * FROM table")
 
         tool = DatabricksJobsTool(
             tool_config=self.tool_config,
-            action_limits={"run": 2, "create": 1, "get": 3},
+            action_limits={"run": 2, "get": 3},
         )
 
         # Use up some actions
@@ -2255,7 +2085,7 @@ spark.sql("SELECT * FROM table")
 
         tool = DatabricksJobsTool(
             tool_config=self.tool_config,
-            action_limits={"run": 1, "create": 2, "get": 3, "list": None, "monitor": 5},
+            action_limits={"run": 1, "get": 3, "list": None, "monitor": 5},
         )
 
         # Use up the run limit
@@ -2271,7 +2101,6 @@ spark.sql("SELECT * FROM table")
         self.assertIn("⚠️ ACTION LIMIT REACHED", result)
         self.assertIn("Current action usage:", result)
         self.assertIn("- run: 1/1", result)
-        self.assertIn("- create: 0/2", result)
         self.assertIn("- get: 0/3", result)
         self.assertIn("- list: 0/unlimited", result)
         self.assertIn("- monitor: 0/5", result)
@@ -2301,11 +2130,6 @@ class TestDatabricksJobsToolAdditionalCoverage(unittest.TestCase):
         self.assertEqual(result, "result")
 
     # ── Schema: submit action validation ─────────────────────────────────
-
-    def test_schema_submit_action_requires_tasks(self):
-        """submit action raises ValueError when tasks is None."""
-        with self.assertRaises(ValueError):
-            DatabricksJobsToolSchema(action="submit")
 
     def test_schema_get_output_requires_run_id(self):
         """get_output action raises ValueError when run_id is None."""
@@ -2860,108 +2684,17 @@ class TestDatabricksJobsToolAdditionalCoverage(unittest.TestCase):
         result = asyncio.run(tool._get_run_output(1))
         self.assertIn("Error getting run output: API Error", result)
 
-    # ── _submit_run ───────────────────────────────────────────────────────
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_success_notebook(self, mock_api_call):
-        """submit_run with notebook task returns run info."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {"run_id": 555}
-
-        tasks = [{"task_key": "t1", "notebook_task": {"notebook_path": "/test"}}]
-        result = asyncio.run(tool._submit_run(tasks, run_name="My Run"))
-
-        self.assertIn("Successfully submitted one-time run", result)
-        self.assertIn("'My Run'", result)
-        self.assertIn("Run ID: 555", result)
-        self.assertIn("t1: Notebook (/test)", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_python_task(self, mock_api_call):
-        """submit_run with python task."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {"run_id": 555}
-
-        tasks = [{"task_key": "t1", "python_task": {"python_file": "script.py"}}]
-        result = asyncio.run(tool._submit_run(tasks))
-        self.assertIn("t1: Python (script.py)", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_sql_task(self, mock_api_call):
-        """submit_run with SQL task."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {"run_id": 555}
-
-        tasks = [{"task_key": "t1", "sql_task": {}}]
-        result = asyncio.run(tool._submit_run(tasks))
-        self.assertIn("t1: SQL Task", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_other_task(self, mock_api_call):
-        """submit_run with unknown task type falls back to Other."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {"run_id": 555}
-
-        tasks = [{"task_key": "t1"}]
-        result = asyncio.run(tool._submit_run(tasks))
-        self.assertIn("t1: Other", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_with_dict_params(self, mock_api_call):
-        """submit_run with dict params wraps as job_parameters."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {"run_id": 555}
-
-        tasks = [{"task_key": "t1"}]
-        result = asyncio.run(tool._submit_run(tasks, job_params={"k": "v"}))
-        self.assertIn("Parameters passed:", result)
-        payload = mock_api_call.call_args[0][2]
-        self.assertIn("job_parameters", payload)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_with_list_params(self, mock_api_call):
-        """submit_run with list params uses python_params."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {"run_id": 555}
-
-        tasks = [{"task_key": "t1"}]
-        asyncio.run(tool._submit_run(tasks, job_params=["--a", "b"]))
-        payload = mock_api_call.call_args[0][2]
-        self.assertIn("python_params", payload)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_no_run_id(self, mock_api_call):
-        """submit_run returns error when no run_id in response."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.return_value = {}
-
-        tasks = [{"task_key": "t1"}]
-        result = asyncio.run(tool._submit_run(tasks))
-        self.assertIn("Error: No run_id returned", result)
-
-    @patch("src.services.tools.databricks_jobs_tool.DatabricksJobsTool._make_api_call")
-    def test_submit_run_api_error(self, mock_api_call):
-        """submit_run handles API exception."""
-        tool = DatabricksJobsTool(tool_config=self.tool_config)
-        mock_api_call.side_effect = Exception("API Error")
-
-        tasks = [{"task_key": "t1"}]
-        result = asyncio.run(tool._submit_run(tasks))
-        self.assertIn("Error submitting one-time run: API Error", result)
-
-    # ── _run: submit action via _run dispatch ─────────────────────────────
-
     def test_run_submit_action_is_hard_blocked(self):
-        """SECURITY: 'submit' (arbitrary code execution) is hard-blocked in _run;
-        _submit_run is never invoked even when mocked."""
+        """SECURITY: 'submit' (arbitrary code execution) is rejected in _run."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
         tasks = [{"task_key": "t1", "notebook_task": {"notebook_path": "/p"}}]
 
-        with patch.object(tool, "_submit_run", return_value="submitted") as mock_submit:
+        with patch(
+            "src.services.tools.databricks_jobs_tool._run_async_in_sync_context"
+        ) as dispatch:
             result = tool._run(action="submit", tasks=tasks)
-            self.assertNotIn("submitted", result)
             self.assertIn("not supported", result.lower())
-            mock_submit.assert_not_called()
+            dispatch.assert_not_called()
 
     def test_run_get_output_action(self):
         """_run with get_output action dispatches to _get_run_output."""

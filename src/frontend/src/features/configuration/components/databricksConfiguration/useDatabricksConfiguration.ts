@@ -68,7 +68,6 @@ async function syncKnowledgeToolOnLoad(savedConfig: DatabricksConfig) {
         const memoryConfig = await MemoryBackendService.getConfig();
         return knowledgeToolWanted(savedConfig, isKnowledgeCapableMemoryConfig(memoryConfig));
       },
-      (enabled) => `Initial sync: DatabricksKnowledgeSearchTool ${enabled ? 'enabled' : 'disabled'}`,
     );
   } catch (toolError) {
     console.error('Failed to sync tool state on load:', toolError);
@@ -172,7 +171,6 @@ async function saveDatabricksConfig({
   try {
     await syncKnowledgeSearchTool(
       () => knowledgeToolWanted(savedConfig, isMemoryBackendConfigured),
-      (enabled) => `DatabricksKnowledgeSearchTool ${enabled ? 'enabled' : 'disabled'} based on knowledge volume configuration`,
     );
   } catch (toolError) {
     console.error('Failed to sync DatabricksKnowledgeSearchTool state:', toolError);

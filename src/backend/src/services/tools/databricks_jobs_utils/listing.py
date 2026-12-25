@@ -79,3 +79,13 @@ async def collect_jobs(
             return JobListing(kept, scanned, True)
         page_token = str(next_token)
     return JobListing(kept, scanned, False)
+
+
+def partial_scan_note(listing: JobListing) -> str:
+    """A note that the listing stopped early, so the caller narrows its filter."""
+    if listing.complete:
+        return ""
+    return (
+        f"\nNote: searched the first {listing.scanned} jobs of the workspace; "
+        "more exist. Narrow name_filter to find others.\n"
+    )

@@ -20,12 +20,12 @@ const PERSONAL_SPACE_INFO: WorkspaceInfo = {
   member_count: 1,
 };
 
-/** Apply an optional setting; when it cannot be read, note that it is missing and carry on. */
-async function loadOptional<T>(load: () => Promise<T>, apply: (loaded: T) => void, missingNote: string) {
+/** Apply an optional setting; when it cannot be read, keep the default and carry on. */
+async function loadOptional<T>(load: () => Promise<T>, apply: (loaded: T) => void) {
   try {
     apply(await load());
   } catch {
-    console.log(missingNote);
+    // Optional setting: a missing value is an expected state, so the default stays.
   }
 }
 
@@ -86,12 +86,12 @@ export function useWorkspaceOverviewData() {
       // Load workspace/group information (kept as is when the group is not found)
       const info = await fetchWorkspaceInfo(selectedGroupId, isPersonalWorkspace);
       if (info) setWorkspaceInfo(info);
-      await loadOptional(() => DatabricksService.getInstance().getDatabricksConfig(), setDatabricksConfig, 'No Databricks configuration found');
-      await loadOptional(() => MemoryBackendService.getConfig(), setMemoryConfig, 'No memory backend configuration found');
+      await loadOptional(() => DatabricksService.getInstance().getDatabricksConfig(), setDatabricksConfig);
+      await loadOptional(() => MemoryBackendService.getConfig(), setMemoryConfig);
       // Tools enabled for this workspace (effective list from backend)
-      await loadOptional(() => ToolService.listEnabledTools(), setTools, 'No enabled tools found');
+      await loadOptional(() => ToolService.listEnabledTools(), setTools);
       // MCP servers for this workspace (effective list)
-      await loadOptional(() => MCPService.getInstance().getMcpServers(), (resp) => setMcpServers(resp.servers || []), 'No MCP servers found');
+      await loadOptional(() => MCPService.getInstance().getMcpServers(), (resp) => setMcpServers(resp.servers || []));
     } catch (err) {
       console.error('Error loading workspace info:', err);
       setError('Failed to load teamspace information');

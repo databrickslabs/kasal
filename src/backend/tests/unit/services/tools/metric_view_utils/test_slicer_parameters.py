@@ -5,7 +5,6 @@ a fact ``Orders`` with ``Amount`` and ``Region``, and the measures ``Revenue MTD
 """
 
 import pytest
-
 import yaml
 
 from src.services.tools.metric_view_utils.data_classes import (
@@ -32,6 +31,7 @@ from src.services.tools.metric_view_utils.slicer_parameter_yaml import (
 )
 from src.services.tools.metric_view_utils.slicer_parameters import (
     SlicerReport,
+    SlicerScope,
     connected_tables,
     finish_view,
     plan_view,
@@ -78,10 +78,12 @@ def _run(rows, relationships=RELATIONSHIPS):
         "Orders",
         rows,
         rows,
-        connected=connected_tables(relationships),
-        taken_names=set(),
-        llm_enabled=False,
-        trivial_only=False,
+        SlicerScope(
+            connected=connected_tables(relationships),
+            taken_names=set(),
+            llm_enabled=False,
+            trivial_only=False,
+        ),
     )
     spec = MetricViewSpec(
         fact_table_key="Orders",
@@ -403,19 +405,23 @@ def test_a_selector_related_only_to_another_selector_becomes_a_parameter():
         "Orders",
         rows,
         rows,
-        connected=connected_tables(rels),
-        taken_names=set(),
-        llm_enabled=False,
-        trivial_only=False,
+        SlicerScope(
+            connected=connected_tables(rels),
+            taken_names=set(),
+            llm_enabled=False,
+            trivial_only=False,
+        ),
     )
     after = plan_view(
         "Orders",
         rows,
         rows,
-        connected=connected_tables(rels, reaching={"Orders"}),
-        taken_names=set(),
-        llm_enabled=False,
-        trivial_only=False,
+        SlicerScope(
+            connected=connected_tables(rels, reaching={"Orders"}),
+            taken_names=set(),
+            llm_enabled=False,
+            trivial_only=False,
+        ),
     )
     assert not before.params
     assert [p.selector for p in after.params.values()] == ["Pick_Horizon[Horizon]"]

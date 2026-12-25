@@ -35,9 +35,6 @@ const updateBackendConfiguration = async (updatedConfig: SavedConfigInfo) => {
       detail: { config: response.data }
     }));
 
-    if (response.data) {
-      console.log('Backend configuration updated successfully');
-    }
   } catch (error) {
     console.error('Failed to update backend configuration:', error);
     // Don't show error to user as the deletion was successful
@@ -63,7 +60,6 @@ export const useResourceVerification = (deps: ResourceVerificationDeps) => {
       );
 
       if (response.data.success) {
-        console.log('Databricks resources verification:', response.data.resources);
         setVerifiedResources(response.data.resources);
 
         // Update saved config to reflect actual state

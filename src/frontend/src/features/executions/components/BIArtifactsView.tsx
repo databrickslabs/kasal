@@ -17,6 +17,12 @@ import { Box, Divider, Typography } from '@mui/material';
 import { ConverterService } from '../../../api/tools/ConverterService';
 import UCMVResultViewer, { type UCMVResult } from './UCMVResultViewer';
 import ConfigGenResultView from './ConfigGenResultView';
+import type { UntranslatableItem } from './NonTranspiledPanel';
+
+/** Persisted mapping rows are JSON from the backend; keep them only when they are a list. */
+const asUntranslatableItems = (value: unknown): UntranslatableItem[] | undefined =>
+  Array.isArray(value) ? (value as UntranslatableItem[]) : undefined;
+
 
 interface BIArtifactsViewProps {
   jobId: string;
@@ -71,7 +77,7 @@ const BIArtifactsView: React.FC<BIArtifactsViewProps> = ({ jobId }) => {
             yaml: ucmvRec.output_data.yaml as Record<string, string>,
             sql: (ucmvRec.output_data.sql as Record<string, string>) ?? {},
             stats: (ucmvRec.output_data.stats as Record<string, never>) ?? {},
-            untranslatable_items: ucmvRec.output_data.untranslatable_items,
+            untranslatable_items: asUntranslatableItems(ucmvRec.output_data.untranslatable_items),
             // Persisted alongside yaml/sql (uc_metric_view_generator_tool
             // output_data.pbi_ucmv_mapping) — carry it through so the
             // "Download Mapping" button renders at the builder/gate step, not

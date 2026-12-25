@@ -95,7 +95,6 @@ const GroupSelector: React.FC<{ showLabel?: boolean }> = ({ showLabel = false })
       // Set switching state to prevent flickering
       setIsSwitching(true);
 
-      console.log('Switching to group:', group.id, group.name);
 
       // Clear the run history store before switching groups
       clearRunHistory();

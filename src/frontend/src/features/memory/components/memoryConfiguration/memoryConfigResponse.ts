@@ -24,13 +24,8 @@ const applyDatabricksConfig = (
   config: DatabricksMemoryConfig,
   deps: ConfigResponseDeps,
 ) => {
-  console.log('Databricks Config:', config);
-  console.log('Config endpoint_name:', config.endpoint_name);
-  console.log('Config document_endpoint_name:', config.document_endpoint_name);
-  console.log('Config memory_index:', config.memory_index);
 
   const savedInfo = savedConfigFromDatabricks(config, configData.id);
-  console.log('SavedInfo:', savedInfo);
   deps.setSavedConfig(savedInfo);
   deps.setMode('lakebase');
 };
@@ -59,9 +54,6 @@ const applyLakebaseConfig = (configData: MemoryConfigData, deps: ConfigResponseD
 
 /** Hydrates the form state from a persisted memory backend config, whatever its backend type. */
 export const applyConfigResponse = (configData: MemoryConfigData, deps: ConfigResponseDeps) => {
-  console.log('processConfigResponse - Full configData:', configData);
-  console.log('processConfigResponse - backend_type:', configData?.backend_type);
-  console.log('processConfigResponse - databricks_config:', configData?.databricks_config);
 
   // Hydrate the tuning values into the store so the panel reflects the
   // persisted values (recall speed knobs, exploration budget, memory LLM).
@@ -87,9 +79,8 @@ export const detectWorkspaceUrl = async (setDetectedWorkspaceUrl: Dispatch<SetSt
     const response = await apiClient.get<{ databricks_host?: string }>('/databricks/environment');
     if (response.data?.databricks_host) {
       setDetectedWorkspaceUrl(response.data.databricks_host);
-      console.log(`Detected workspace URL from environment: ${response.data.databricks_host}`);
     }
   } catch (error) {
-    console.log('Could not detect workspace URL from environment:', error);
+    console.warn('Could not detect workspace URL from environment:', error);
   }
 };

@@ -63,7 +63,6 @@ export const useUserStore = create<UserState>()(
             const hasChanged = !currentUser || currentUser.email !== newUser.email;
 
             if (hasChanged) {
-              console.log('User changed detected via X-Forwarded-Email:', newUser.email);
 
               // Update localStorage for other components that might use it
               localStorage.setItem('userId', newUser.id);

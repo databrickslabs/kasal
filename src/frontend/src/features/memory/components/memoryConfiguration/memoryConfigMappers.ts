@@ -83,43 +83,29 @@ export const reconcileSavedConfig = (
   const updatedConfig = { ...savedConfig };
   let hasChanges = false;
 
-  console.log('Checking endpoints against verified resources:');
-  console.log('Verified endpoints:', resources.endpoints);
-  console.log('Saved endpoints:', savedConfig.endpoints);
 
   if (savedConfig.endpoints?.memory) {
-    console.log(`Checking memory endpoint: ${savedConfig.endpoints.memory.name}`);
     if (!resources.endpoints[savedConfig.endpoints.memory.name]) {
-      console.log('Memory endpoint not found in Databricks, removing from config');
       updatedConfig.endpoints = { ...updatedConfig.endpoints, memory: undefined };
       hasChanges = true;
     }
   }
   if (savedConfig.endpoints?.document) {
-    console.log(`Checking document endpoint: ${savedConfig.endpoints.document.name}`);
     if (!resources.endpoints[savedConfig.endpoints.document.name]) {
-      console.log('Document endpoint not found in Databricks, removing from config');
       updatedConfig.endpoints = { ...updatedConfig.endpoints, document: undefined };
       hasChanges = true;
     }
   }
 
-  console.log('Checking indexes against verified resources:');
-  console.log('Verified indexes:', resources.indexes);
-  console.log('Saved indexes:', savedConfig.indexes);
 
   if (savedConfig.indexes?.unified) {
-    console.log(`Checking unified memory index: ${savedConfig.indexes.unified.name}`);
     if (!resources.indexes[savedConfig.indexes.unified.name]) {
-      console.log('Unified memory index not found in Databricks, removing from config');
       updatedConfig.indexes = { ...updatedConfig.indexes, unified: undefined };
       hasChanges = true;
     }
   }
   if (savedConfig.indexes?.document) {
-    console.log(`Checking document index: ${savedConfig.indexes.document.name}`);
     if (!resources.indexes[savedConfig.indexes.document.name]) {
-      console.log('Document index not found in Databricks, removing from config');
       updatedConfig.indexes = { ...updatedConfig.indexes, document: undefined };
       hasChanges = true;
     }

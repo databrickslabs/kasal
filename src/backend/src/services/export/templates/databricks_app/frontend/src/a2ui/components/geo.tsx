@@ -17,7 +17,7 @@
 import { useCallback, useContext, useMemo } from 'react'
 import type { NodeProps } from '../types'
 import { DeckThemeContext, seriesFromAccent, readableTextOn } from '../lib/deckThemes'
-import { asArr, asNum, asStr } from './values'
+import { asArr, asNum, asRecord, asStr } from './values'
 
 type Region = { name: string; value: number; label: string }
 type Flow = { from: string; to: string; value: number }
@@ -43,6 +43,7 @@ export function RegionHeatmap({ node, resolve }: NodeProps) {
   const regions: Region[] = useMemo(
     () =>
       asArr(resolve(node.regions))
+        .map(asRecord)
         .map((r) => ({
           name: asStr(r?.name ?? r?.region ?? r?.label),
           value: asNum(r?.value) ?? 0,
@@ -109,6 +110,7 @@ export function Sankey({ node, resolve }: NodeProps) {
   const flows: Flow[] = useMemo(
     () =>
       asArr(resolve(node.flows))
+        .map(asRecord)
         .map((f) => ({
           from: asStr(f?.from ?? f?.source),
           to: asStr(f?.to ?? f?.target),

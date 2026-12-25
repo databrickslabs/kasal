@@ -57,7 +57,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
 
       // Perform the update directly without showing the dialog
       try {
-        console.log('SaveFlow: Updating existing flow', { tabId, flowId });
 
         const tab = useBuilderCanvasStore.getState().getCanvas(tabId);
         if (!tab) {
@@ -76,11 +75,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
         // Remove duplicate nodes before processing
         const uniqueNodes = uniqueBy(tabFlowNodes, node => node.id);
 
-        console.log('SaveFlow: Deduplicated nodes for update:', {
-          originalCount: tabFlowNodes.length,
-          uniqueCount: uniqueNodes.length,
-          duplicatesRemoved: tabFlowNodes.length - uniqueNodes.length
-        });
 
         // Remove duplicate edges before saving
         const uniqueEdges = uniqueBy(tabFlowEdges, edge => `${edge.source}-${edge.target}`);
@@ -107,21 +101,9 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
           const crewNode = uniqueNodes.find(node => node.type === 'crewNode');
           if (crewNode?.data?.crewId) {
             crew_id = String(crewNode.data.crewId);
-            console.log('SaveFlow: Update using crew_id from CrewNode:', crew_id);
           }
         }
 
-        console.log('SaveFlow: About to update flow with data:', {
-          flowId,
-          name: tab.savedFlowName || tab.name,
-          crew_id,
-          nodes: uniqueNodes.length,
-          totalEdges: uniqueEdges.length,
-          validEdges: validEdges.length,
-          removedEdges: uniqueEdges.length - validEdges.length,
-          listenersCount: flowConfig.listeners.length,
-          actionsCount: flowConfig.actions.length
-        });
 
         // Use the current tab's nodes and edges for update
         const updatedFlow = await FlowService.updateFlow(flowId, {
@@ -132,7 +114,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
           flowConfig  // Include flowConfig with listeners, actions, and tasks
         });
 
-        console.log('SaveFlow: Update successful', updatedFlow);
         customEvent.detail.onSaved?.({ name: updatedFlow.name });
 
         // Update the tab's flow info and mark as clean
@@ -181,11 +162,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
   };
 
   const handleClose = () => {
-    console.log('SaveFlow: handleClose called', {
-      currentOpen: open,
-      flowName: name,
-      hasError: !!error
-    });
     setOpen(false);
     setName('');
     setError('');
@@ -201,12 +177,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
   };
 
   const handleSave = async (e?: React.FormEvent) => {
-    console.log('SaveFlow: handleSave called', {
-      event: e?.type,
-      dialogOpen: open,
-      flowName: name,
-      hasError: !!error
-    });
 
     if (e) {
       e.preventDefault();
@@ -219,27 +189,16 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
 
     // Prevent multiple saves while one is in progress
     if (isSaving) {
-      console.log('SaveFlow: Save already in progress, ignoring request');
       return;
     }
 
     setIsSaving(true);
 
     try {
-      console.log('SaveFlow: Attempting to save flow', {
-        name: name,
-        nodes: nodes.length,
-        edges: edges.length
-      });
 
       // Remove duplicate nodes before processing
       const uniqueNodes = uniqueBy(nodes, node => node.id);
 
-      console.log('SaveFlow: Deduplicated nodes:', {
-        originalCount: nodes.length,
-        uniqueCount: uniqueNodes.length,
-        duplicatesRemoved: nodes.length - uniqueNodes.length
-      });
 
       // Remove duplicate edges before saving
       const uniqueEdges = uniqueBy(edges, edge => `${edge.source}-${edge.target}`);
@@ -250,11 +209,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
         nodeIds.has(edge.source) && nodeIds.has(edge.target)
       );
 
-      console.log('SaveFlow: Filtered edges', {
-        totalEdges: uniqueEdges.length,
-        validEdges: validEdges.length,
-        removedEdges: uniqueEdges.length - validEdges.length
-      });
 
       // Get active tab to get crew_id - use getActiveCanvas() for latest state
       // This ensures we read the current activeCanvasId from store state, not the potentially stale hook value
@@ -266,17 +220,10 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
         const crewNode = uniqueNodes.find(node => node.type === 'crewNode');
         if (crewNode?.data?.crewId) {
           crew_id = String(crewNode.data.crewId);
-          console.log('SaveFlow: Using crew_id from CrewNode:', crew_id);
         }
       }
 
       // Log debug info to help diagnose issues
-      console.log('SaveFlow: crew_id resolution:', {
-        savedCrewId: activeTab?.savedCrewId,
-        activeCanvasId: activeTab?.id,
-        crew_id,
-        crewNodeCount: uniqueNodes.filter(n => n.type === 'crewNode').length
-      });
 
       if (!crew_id) {
         setError('Please save the crew first before saving the flow');
@@ -294,11 +241,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
         declaredStateForTab(activeCanvasId),
       );
 
-      console.log('SaveFlow: Built flowConfig:', {
-        listenersCount: flowConfig.listeners.length,
-        actionsCount: flowConfig.actions.length,
-        startingPointsCount: flowConfig.startingPoints.length
-      });
 
       const savedFlow = await FlowService.saveFlow({
         name,
@@ -308,7 +250,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
         flowConfig  // Include flowConfig with listeners, actions, and tasks
       });
 
-      console.log('SaveFlow: Save successful, closing dialog', savedFlow);
       pendingSave.current?.onSaved?.({ name: savedFlow.name || name });
       pendingSave.current = null;
 
@@ -322,7 +263,6 @@ const SaveFlow: React.FC<SaveFlowProps> = ({ nodes, edges, trigger, disabled = f
 
       // Wait for dialog to fully close before dispatching event
       scheduleTimeout(() => {
-        console.log('SaveFlow: Dispatching saveFlowComplete event');
         const event = new CustomEvent('saveFlowComplete', {
           detail: { flowId: savedFlow.id, flowName: name }
         });

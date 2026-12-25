@@ -10,11 +10,12 @@ vi.mock('../../../../api/execution/ScheduleService', () => ({ ScheduleService: {
   createScheduleFromExecution: createSchedule, listSchedules: vi.fn(async () => []),
 } }));
 vi.mock('../../../chat/components/Preview/MemoryPane', () => ({ default: ({ runId }: { runId: string }) => <div>Memory for {runId}</div> }));
-const getTraces = vi.hoisted(() => vi.fn(async () => ({ data: { traces: [] } })));
+const getTraces = vi.hoisted(() => vi.fn(async () => ({ data: { traces: [] as unknown[] } })));
 vi.mock('../../../../shared/api/client', () => ({ apiClient: { get: getTraces }, default: { get: getTraces } }));
 vi.mock('../../../chat/store/appStore', () => ({ useAppStore: { getState: () => ({ loadCatalog: vi.fn() }) } }));
-import BuilderRunActions, { runUsedMemory } from './BuilderRunActions';
+import { runUsedMemory } from './builderRunActionsUtils';
 import { BuilderPreviewContext } from './BuilderPreviewContext';
+import BuilderRunActions from './BuilderRunActions';
 const run = { job_id: 'older-run', status: 'completed', run_name: 'News', agents_yaml: '', inputs: { agents_yaml: { a: { memory: true } } } } as Run;
 beforeEach(() => { vi.clearAllMocks(); getRun.mockResolvedValue(run); getTraces.mockResolvedValue({ data: { traces: [] } }); usePermissionStore.setState({ allowAgentBuilder: true, allowFlowBuilder: true, userRole: 'admin' }); });
 describe('Builder completed-run actions', () => {
@@ -74,7 +75,7 @@ describe('Builder completed-run actions', () => {
   });
   it('shows the memory graph for a flow with memory traces and no agent YAML', async () => {
     getRun.mockResolvedValue({ ...run, execution_type: 'flow', inputs: { agents_yaml: {} } });
-    getTraces.mockResolvedValue({ data: { traces: [{ id: 1 }] } } as any);
+    getTraces.mockResolvedValue({ data: { traces: [{ id: 1 }] } });
     render(<BuilderRunActions jobId="flow-run" />);
     fireEvent.click(await screen.findByRole('button', { name: 'View memory graph' }));
     expect(screen.getByText('Memory for flow-run')).toBeInTheDocument();

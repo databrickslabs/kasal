@@ -11,6 +11,7 @@ import { useExecutionStore } from './executionStore';
 import { useSessionStore } from '../../../app/sessions/sessionStore';
 import { saveSessionPreview, getSessionPreview, clearSessionRunningJob } from '../persistence/sessionApi';
 import { parsePreviewContent } from '../utils/preview';
+import type { PreviewContent } from '../types/preview';
 import { deriveSessionPreviews } from '../utils/sessionPreview';
 
 /** The mocked sessionStore state the store under test writes chat messages to. */
@@ -39,7 +40,7 @@ export const mockedDerive = deriveSessionPreviews as unknown as Mock;
 // Capture the pristine initial state so each test resets cleanly
 export const initialState = useExecutionStore.getState();
 
-export const preview = { type: 'ui' as const, data: '<p>hi</p>', title: 'T' };
+export const preview: PreviewContent = { type: 'ui', data: '<p>hi</p>', title: 'T' };
 
 const resetStore = () => {
   useExecutionStore.setState({

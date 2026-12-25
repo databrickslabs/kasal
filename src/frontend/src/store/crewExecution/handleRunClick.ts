@@ -112,17 +112,12 @@ export const createHandleRunClick = (set: CrewSet, get: CrewGet): CrewExecutionS
   oneStartAtATime(starting => set({ isStartingRun: starting }), async (type: ExecutionKind) => {
     const state = get();
 
-    console.log('[CrewExecution] handleRunClick called with type:', type);
-    console.log('[CrewExecution] Current nodes:', state.nodes);
 
     const { nodes, edges } = resolveRunTarget(type, state);
-    console.log('[CrewExecution] Resolved nodes for', type, ':', nodes.length);
 
     if (await holdForTrifectaWarning(set, state, type, nodes, edges)) return;
 
     const hasVariables = hasRunVariables(type, nodes);
-    console.log('[CrewExecution] Has variables:', hasVariables);
-    console.log('[CrewExecution] Input mode:', state.inputMode);
 
     if (!hasVariables) {
       await runGuarded(set, () => startRun(state, type, nodes, edges));
@@ -134,7 +129,6 @@ export const createHandleRunClick = (set: CrewSet, get: CrewGet): CrewExecutionS
       });
     } else {
       // Chat mode: Will be handled by chat interface
-      console.log('[CrewExecution] Chat mode selected - variables will be collected via chat');
       // For now, execute without variables - chat collection will be implemented next
       await runGuarded(set, () => startRun(state, type, nodes, edges));
     }

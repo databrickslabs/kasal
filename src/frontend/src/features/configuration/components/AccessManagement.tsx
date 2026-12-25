@@ -250,7 +250,6 @@ const AccessManagement: React.FC = () => {
         { [field]: value },
       );
       await refreshGroupMembers(membership.group.id);
-      const surface = field === 'allow_agent_builder' ? 'Agent Builder' : 'Flow Builder';
     } catch (error) {
       console.error('Failed to update capability:', error);
       setNotice({ message: 'Failed to update the capability', severity: 'error' });

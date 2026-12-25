@@ -7,6 +7,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useExecutionStore } from './executionStore';
+import type { ExecutionContext } from '../types/execution';
+import type { PreviewContent } from '../types/preview';
 import {
   mockedGet,
   mockedParse,
@@ -90,7 +92,7 @@ describe('executionStore - basic setters', () => {
     store.setIsLoading(true);
     expect(useExecutionStore.getState().isLoading).toBe(true);
 
-    const ctx = { foo: 'bar' } as any;
+    const ctx: ExecutionContext = { crewName: 'Crew', agents: [], tasks: [] };
     store.setExecutionContext(ctx);
     expect(useExecutionStore.getState().executionContext).toBe(ctx);
 
@@ -194,7 +196,7 @@ describe('executionStore - persisted composer selections', () => {
 describe('executionStore - setPreviewContent & clearPreview', () => {
   it('setPreviewContent stamps owner with current session when content provided', () => {
     setCurrentSessionId('sess-A');
-    useExecutionStore.getState().setPreviewContent(preview as any);
+    useExecutionStore.getState().setPreviewContent(preview);
     const s = useExecutionStore.getState();
     expect(s.previewContent).toEqual(preview);
     expect(s.previewOwnerSessionId).toBe('sess-A');
@@ -210,7 +212,7 @@ describe('executionStore - setPreviewContent & clearPreview', () => {
 
   it('clearPreview closes the pane and uncollapses chat but keeps the content for reopen', () => {
     useExecutionStore.setState({
-      previewContent: preview as any,
+      previewContent: preview,
       previewOwnerSessionId: 'sess-A',
       previewPaneOpen: true,
       chatCollapsed: true,
@@ -226,15 +228,15 @@ describe('executionStore - setPreviewContent & clearPreview', () => {
 });
 
 // Two distinct previews for the preview-history tests.
-const a = { type: 'ui' as const, data: '# A', title: 'A' };
-const b = { type: 'ui' as const, data: '<p>B</p>', title: 'B' };
+const a: PreviewContent = { type: 'ui', data: '# A', title: 'A' };
+const b: PreviewContent = { type: 'ui', data: '<p>B</p>', title: 'B' };
 
 describe('executionStore - preview history: setPreviewContent & navigatePreview', () => {
   it('setPreviewContent appends each distinct preview and points index at the latest', () => {
     setCurrentSessionId('sess-A');
     const store = useExecutionStore.getState();
-    store.setPreviewContent(a as any);
-    store.setPreviewContent(b as any);
+    store.setPreviewContent(a);
+    store.setPreviewContent(b);
     const s = useExecutionStore.getState();
     expect(s.previewHistory).toEqual([a, b]);
     expect(s.previewIndex).toBe(1);
@@ -244,8 +246,8 @@ describe('executionStore - preview history: setPreviewContent & navigatePreview'
   it('setPreviewContent dedupes consecutive identical previews', () => {
     setCurrentSessionId('sess-A');
     const store = useExecutionStore.getState();
-    store.setPreviewContent(a as any);
-    store.setPreviewContent({ ...a } as any);
+    store.setPreviewContent(a);
+    store.setPreviewContent({ ...a });
     const s = useExecutionStore.getState();
     expect(s.previewHistory).toEqual([a]);
     expect(s.previewIndex).toBe(0);
@@ -254,7 +256,7 @@ describe('executionStore - preview history: setPreviewContent & navigatePreview'
   it('setPreviewContent(null) clears content/owner but leaves history untouched', () => {
     setCurrentSessionId('sess-A');
     const store = useExecutionStore.getState();
-    store.setPreviewContent(a as any);
+    store.setPreviewContent(a);
     store.setPreviewContent(null);
     const s = useExecutionStore.getState();
     expect(s.previewContent).toBeNull();
@@ -265,8 +267,8 @@ describe('executionStore - preview history: setPreviewContent & navigatePreview'
   it('navigatePreview switches the shown preview to an earlier entry', () => {
     setCurrentSessionId('sess-A');
     const store = useExecutionStore.getState();
-    store.setPreviewContent(a as any);
-    store.setPreviewContent(b as any);
+    store.setPreviewContent(a);
+    store.setPreviewContent(b);
     useExecutionStore.getState().navigatePreview(0);
     const s = useExecutionStore.getState();
     expect(s.previewIndex).toBe(0);
@@ -275,7 +277,7 @@ describe('executionStore - preview history: setPreviewContent & navigatePreview'
 
   it('navigatePreview ignores out-of-range indices', () => {
     setCurrentSessionId('sess-A');
-    useExecutionStore.getState().setPreviewContent(a as any);
+    useExecutionStore.getState().setPreviewContent(a);
     useExecutionStore.getState().navigatePreview(5);
     expect(useExecutionStore.getState().previewIndex).toBe(0);
     useExecutionStore.getState().navigatePreview(-1);
@@ -288,8 +290,8 @@ describe('executionStore - preview history: updatePreviewData', () => {
   it('updatePreviewData replaces the current version in place (no new history entry) and persists', () => {
     setCurrentSessionId('sess-A');
     const store = useExecutionStore.getState();
-    store.setPreviewContent(a as any);
-    store.setPreviewContent(b as any); // history: [a, b], index 1
+    store.setPreviewContent(a);
+    store.setPreviewContent(b); // history: [a, b], index 1
     mockedSave.mockClear();
     useExecutionStore.getState().updatePreviewData('<p>B restyled</p>');
     const s = useExecutionStore.getState();
@@ -313,9 +315,9 @@ describe('executionStore - preview history: updatePreviewData', () => {
 
   it('updatePreviewData swaps content but skips history when the index has no slot', () => {
     useExecutionStore.setState({
-      previewContent: a as any,
+      previewContent: a,
       previewOwnerSessionId: 'sess-A',
-      previewHistory: [a as any],
+      previewHistory: [a],
       previewIndex: 5, // out of range — no slot to replace
     });
     mockedSave.mockClear();
@@ -331,7 +333,7 @@ describe('executionStore - preview history: updatePreviewData persistence', () =
   it('updatePreviewData does not persist when no session owns the preview', () => {
     setCurrentSessionId(null);
     const store = useExecutionStore.getState();
-    store.setPreviewContent(a as any); // owner resolves to null
+    store.setPreviewContent(a); // owner resolves to null
     mockedSave.mockClear();
     store.updatePreviewData('X');
     expect(useExecutionStore.getState().previewContent?.data).toBe('X');
@@ -348,7 +350,7 @@ describe('executionStore - preview history: updatePreviewData persistence', () =
       type: 'ui',
       data: '{}',
       sourceMessageId: 'msg-42',
-    } as any);
+    });
     useExecutionStore.getState().updatePreviewData(JSON.stringify(surface));
     expect(sessionState().updateMessageInTargetSession).toHaveBeenCalledWith(
       'sess-A',
@@ -359,11 +361,11 @@ describe('executionStore - preview history: updatePreviewData persistence', () =
 
   it('updatePreviewData skips the message round-trip without a source message or on non-JSON data', () => {
     setCurrentSessionId('sess-A');
-    useExecutionStore.getState().setPreviewContent({ type: 'ui', data: '{}' } as any);
+    useExecutionStore.getState().setPreviewContent({ type: 'ui', data: '{}' });
     useExecutionStore.getState().updatePreviewData('{"ok":true}');
     expect(sessionState().updateMessageInTargetSession).not.toHaveBeenCalled();
     // Non-JSON data with a source message: swallow, never throw.
-    useExecutionStore.getState().setPreviewContent({ type: 'ui', data: '{}', sourceMessageId: 'm1' } as any);
+    useExecutionStore.getState().setPreviewContent({ type: 'ui', data: '{}', sourceMessageId: 'm1' });
     expect(() => useExecutionStore.getState().updatePreviewData('not json')).not.toThrow();
     expect(sessionState().updateMessageInTargetSession).not.toHaveBeenCalled();
   });
@@ -375,7 +377,7 @@ describe('executionStore - preview history: completeExecution', () => {
     mockedParse.mockReturnValue(b);
     useExecutionStore.setState({ executionOwnerSessionId: 'sess-O' });
     // seed an earlier intermediate output
-    useExecutionStore.getState().setPreviewContent(a as any);
+    useExecutionStore.getState().setPreviewContent(a);
     useExecutionStore.getState().completeExecution('final');
     const s = useExecutionStore.getState();
     expect(s.previewHistory).toEqual([a, b]);
@@ -387,7 +389,7 @@ describe('executionStore - preview history: completeExecution', () => {
     setCurrentSessionId('sess-O');
     mockedParse.mockReturnValue(a);
     useExecutionStore.setState({ executionOwnerSessionId: 'sess-O' });
-    useExecutionStore.getState().setPreviewContent(a as any);
+    useExecutionStore.getState().setPreviewContent(a);
     useExecutionStore.getState().completeExecution('same');
     expect(useExecutionStore.getState().previewHistory).toEqual([a]);
   });
@@ -411,7 +413,7 @@ describe('executionStore - preview history: startExecution', () => {
 
   it('startExecution clears preview history', () => {
     setCurrentSessionId('sess-X'); // viewing the run's owner → drives the live slot
-    useExecutionStore.setState({ previewHistory: [a, b] as any, previewIndex: 1 });
+    useExecutionStore.setState({ previewHistory: [a, b], previewIndex: 1 });
     useExecutionStore.getState().startExecution('job-1', 'sess-X');
     const s = useExecutionStore.getState();
     expect(s.previewHistory).toEqual([]);
@@ -421,9 +423,9 @@ describe('executionStore - preview history: startExecution', () => {
   it('startExecution with preservePreview keeps the existing preview + history (refine continuation)', () => {
     setCurrentSessionId('sess-X'); // viewing the run's owner → drives the live slot
     useExecutionStore.setState({
-      previewContent: b as any,
+      previewContent: b,
       previewOwnerSessionId: 'sess-X',
-      previewHistory: [a, b] as any,
+      previewHistory: [a, b],
       previewIndex: 1,
     });
     useExecutionStore.getState().startExecution('job-2', 'sess-X', { preservePreview: true });
@@ -438,7 +440,7 @@ describe('executionStore - preview history: startExecution', () => {
 
 describe('executionStore - preview history: reset and save/restore', () => {
   it('resetForSession clears preview history', () => {
-    useExecutionStore.setState({ previewHistory: [a, b] as any, previewIndex: 1 });
+    useExecutionStore.setState({ previewHistory: [a, b], previewIndex: 1 });
     useExecutionStore.getState().resetForSession();
     const s = useExecutionStore.getState();
     expect(s.previewHistory).toEqual([]);
@@ -447,9 +449,9 @@ describe('executionStore - preview history: reset and save/restore', () => {
 
   it('saveSessionState/restoreSessionState round-trips preview history', () => {
     useExecutionStore.setState({
-      previewContent: b as any,
+      previewContent: b,
       previewOwnerSessionId: 'sess-H',
-      previewHistory: [a, b] as any,
+      previewHistory: [a, b],
       previewIndex: 1,
     });
     useExecutionStore.getState().saveSessionState('sess-H');
@@ -502,11 +504,11 @@ describe('executionStore - reopenPreview from history and stale lookups', () => 
     // restores the entry the user was on (previewIndex) and never hits the
     // persisted-preview fallback.
     setCurrentSessionId('sess-A');
-    const existing = [
+    const existing: PreviewContent[] = [
       { type: 'ui', data: '# x', title: 'X' },
       { type: 'ui', data: '<p>y</p>', title: 'Y' },
     ];
-    useExecutionStore.setState({ previewHistory: existing as any, previewIndex: 1 });
+    useExecutionStore.setState({ previewHistory: existing, previewIndex: 1 });
     mockedGet.mockResolvedValue({ type: 'ui', data: '{}', title: 'JT' });
     useExecutionStore.getState().reopenPreview();
     expect(useExecutionStore.getState().previewContent).toEqual(existing[1]);

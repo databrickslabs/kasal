@@ -16,6 +16,7 @@ type SortField = 'status' | 'duration' | 'created_at';
 
 export const useRunHistory = (jobIds?: string[]) => {
   const scoped = useScopedRuns(jobIds);
+  const refreshScoped = scoped.refresh;
   const isScoped = jobIds !== undefined;
   const { t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
@@ -67,7 +68,7 @@ export const useRunHistory = (jobIds?: string[]) => {
   // Memoize fetchRuns to prevent unnecessary re-renders
   const fetchRuns = useCallback(async () => {
     if (isScoped) {
-      await scoped.refresh();
+      await refreshScoped();
       return { runs: [], total: 0, limit: 50, offset: 0 };
     }
     try {
@@ -101,7 +102,7 @@ export const useRunHistory = (jobIds?: string[]) => {
         offset: 0
       };
     }
-  }, [fetchInitialRunHistory, t, isScoped, scoped.refresh]);
+  }, [fetchInitialRunHistory, t, isScoped, refreshScoped]);
 
   const handlePageChange = (_event: React.ChangeEvent<unknown>, value: number) => {
     setPage(value);

@@ -1411,7 +1411,7 @@ class TestDatabricksAppA2UI:
             "frontend/src/a2ui/components/data.tsx",
             "frontend/src/a2ui/components/diagrams.tsx",
             "frontend/src/a2ui/A2UIRenderer.tsx",
-            "frontend/src/a2ui/registry.tsx",
+            "frontend/src/a2ui/componentRegistry.ts",
             "frontend/src/a2ui/resolve.ts",
             "frontend/src/a2ui/lib/deckThemes.ts",
             "frontend/src/a2ui/lib/download.ts",

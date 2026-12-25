@@ -1,4 +1,4 @@
-import { nodeTypes } from './FlowCanvas';
+import { nodeTypes } from './flowCanvasUtils';
 
 // Regression test for "loading a flow from the workflow catalog loses the UI".
 // FlowCanvas previously registered only `crewNode`, so agent/task/manager nodes

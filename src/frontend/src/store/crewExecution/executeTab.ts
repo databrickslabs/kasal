@@ -27,7 +27,6 @@ export const createExecuteTab = (set: CrewSet, get: CrewGet): CrewExecutionState
   set({ isExecuting: true });
 
   try {
-    console.log(`[TabExecution] Executing tab ${tabId} (${tabName || 'Unnamed'}) with ${nodes.length} nodes and ${edges.length} edges`);
 
     const executionType = resolveTabExecutionType(nodes);
     // Force refresh agents and tasks from the database to get the latest tools and configs
@@ -46,7 +45,6 @@ export const createExecuteTab = (set: CrewSet, get: CrewGet): CrewExecutionState
     addReasoningInputs(additionalInputs, { reasoningEnabled, reasoningLLM, reasoningConfig });
     addManagerLLMInput(additionalInputs, processType, managerLLM);
 
-    console.log(`[TabExecution] Executing tab as ${executionType} with model:`, selectedModel);
 
     // Record which saved definition the run came from, so a resume can rebuild
     // from it. Whichever of the two is set follows from executionType, and an
@@ -65,7 +63,6 @@ export const createExecuteTab = (set: CrewSet, get: CrewGet): CrewExecutionState
       tab?.savedCrewId || undefined,
     );
 
-    console.log('[TabExecution] Job execution response:', response);
 
     set({
       successMessage: `Tab "${tabName || 'Unnamed'}" executed successfully`,
@@ -74,7 +71,6 @@ export const createExecuteTab = (set: CrewSet, get: CrewGet): CrewExecutionState
     });
 
     dispatchRunStarted({
-      logPrefix: '[TabExecution]',
       response,
       fallbackName: () => `${tabName || 'Unnamed Tab'} (${new Date().toLocaleTimeString()})`,
     });

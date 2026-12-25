@@ -1,9 +1,8 @@
-import type { CrewExecutionState, CrewGet, CrewSet } from './types';
+import type { CrewExecutionState, CrewSet } from './types';
 
 /** The plain setters, plus the model change handler. */
 export const createCrewSetters = (
   set: CrewSet,
-  get: CrewGet,
 ): Pick<
   CrewExecutionState,
   | 'setSelectedModel' | 'setReasoningEnabled' | 'setReasoningLLM' | 'setReasoningConfig'
@@ -20,10 +19,8 @@ export const createCrewSetters = (
   setReasoningConfig: (cfg) => set((state) => ({ reasoningConfig: { ...state.reasoningConfig, ...cfg } })),
   setSchemaDetectionEnabled: (enabled) => set({ schemaDetectionEnabled: enabled }),
   setProcessType: (type) => {
-    console.log('[CrewExecutionStore] Setting process type to:', type);
     localStorage.setItem('crewai-process-type', type);
     set({ processType: type });
-    console.log('[CrewExecutionStore] Process type set, new state:', get().processType);
   },
   setManagerLLM: (model) => {
     localStorage.setItem('crewai-manager-llm', model);

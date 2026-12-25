@@ -40,17 +40,13 @@ export const DatabricksVolumeConfigComponent: React.FC<DatabricksVolumeConfigPro
   onChange
 }) => {
   const [localConfig, setLocalConfig] = useState<DatabricksVolumeConfig>(() => {
-    console.log('DatabricksVolumeConfig - initial config:', config);
     return config || DEFAULT_CONFIG;
   });
 
   useEffect(() => {
-    console.log('DatabricksVolumeConfig - received config:', config);
     if (config) {
-      console.log('DatabricksVolumeConfig - updating localConfig with:', config);
       setLocalConfig(config);
     } else {
-      console.log('DatabricksVolumeConfig - no config provided, using default');
       setLocalConfig(DEFAULT_CONFIG);
     }
   }, [config]);

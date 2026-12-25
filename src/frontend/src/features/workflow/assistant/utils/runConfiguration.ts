@@ -1,7 +1,7 @@
 import { load } from 'js-yaml';
 import type { Run } from '../../../../types/execution/run';
 
-type Config = Record<string, any>;
+type Config = Record<string, unknown>;
 export function parseRunConfig(value: unknown): Config {
   try {
     const parsed = typeof value === 'string' ? load(value) : value;

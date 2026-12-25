@@ -3,7 +3,6 @@
  * start and stop it, early SSE traffic defers it, tab visibility re-paces it.
  */
 import { SSE_ENABLED } from '../../../utils/sseTransport';
-import { useRunStatusStore } from '../../../store/runStatus';
 import { SSE_GRACE_PERIOD_MS, SSE_SILENCE_MS } from './constants';
 import type { TracePoller } from './TracePoller';
 import type { PollerEventDetail } from './types';
@@ -16,7 +15,6 @@ function createJobCreatedHandler(poller: TracePoller): PollerEventHandler {
     const { jobId } = event.detail || {};
     if (!jobId) return;
 
-    console.log(`[TracePolling] jobCreated received | job=${jobId} | sseConnected=${useRunStatusStore.getState().sseConnected}`);
 
     poller.stopPolling();
 
@@ -31,7 +29,6 @@ function createJobCreatedHandler(poller: TracePoller): PollerEventHandler {
     // Early traces extend this grace period with a silence watchdog.
     poller.activeJobId = jobId;
     poller.armGraceTimer(SSE_GRACE_PERIOD_MS, () => {
-      console.log(`[TracePolling] SSE did NOT deliver data in ${SSE_GRACE_PERIOD_MS}ms, activating polling fallback`);
       poller.startPolling(jobId);
     });
   };
@@ -67,11 +64,10 @@ function createSSETraceHandler(poller: TracePoller): PollerEventHandler {
  * different job can't kill a live poll, and our OWN dispatch (which clears
  * the active job first) is a harmless no-op.
  */
-function createActiveJobStopHandler(poller: TracePoller, kind: string): PollerEventHandler {
+function createActiveJobStopHandler(poller: TracePoller): PollerEventHandler {
   return (event) => {
     const { jobId } = event.detail || {};
     if (jobId && jobId === poller.activeJobId) {
-      console.log(`[TracePolling] ${kind} received for active job — stopping`);
       poller.stopPolling();
     }
   };
@@ -91,7 +87,6 @@ function createVisibilityHandler(poller: TracePoller): () => void {
     if (!poller.isPolling) return;
     poller.armInterval();
     if (!document.hidden) {
-      console.log('[TracePolling] Tab visible again — polling immediately');
       void poller.pollStates();
     }
   };
@@ -104,10 +99,10 @@ export function attachPollerListeners(poller: TracePoller): () => void {
     ['online', handleVisibilityChange],
     ['jobCreated', createJobCreatedHandler(poller)],
     ['traceUpdate', createSSETraceHandler(poller)],
-    ['jobCompleted', createActiveJobStopHandler(poller, 'jobCompleted')],
-    ['jobFailed', createActiveJobStopHandler(poller, 'jobFailed')],
-    ['jobStopped', createActiveJobStopHandler(poller, 'jobStopped')],
-    ['jobNotFound', createActiveJobStopHandler(poller, 'jobNotFound')],
+    ['jobCompleted', createActiveJobStopHandler(poller)],
+    ['jobFailed', createActiveJobStopHandler(poller)],
+    ['jobStopped', createActiveJobStopHandler(poller)],
+    ['jobNotFound', createActiveJobStopHandler(poller)],
   ];
 
   for (const [name, handler] of windowListeners) {
@@ -115,7 +110,6 @@ export function attachPollerListeners(poller: TracePoller): () => void {
   }
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
-  console.log('[TracePolling] Hook mounted, event listeners registered');
 
   return () => {
     for (const [name, handler] of windowListeners) {
@@ -123,6 +117,5 @@ export function attachPollerListeners(poller: TracePoller): () => void {
     }
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     poller.stopPolling();
-    console.log('[TracePolling] Hook unmounted');
   };
 }

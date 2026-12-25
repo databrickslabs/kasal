@@ -65,7 +65,7 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
      are already declared. Diagrams → plain SVG (no dep). Adding a new npm import means adding
      it to the export `frontend/package.json` template AND it must pass
      `test_a2ui_frontend_imports_are_declared_deps`.
-2. **Registry** — `shared/a2ui/registry.tsx`. Map `Name -> Component`. Unregistered names
+2. **Registry** — `shared/a2ui/componentRegistry.ts`. Map `Name -> Component`. Unregistered names
    render as `Unsupported`.
 3. **Wire types** — `shared/a2ui/types.ts` only if you add new wire shapes (usually not).
 4. **Catalog** — `backend/src/services/a2ui/catalog.json`. Add `{summary, props}` so the composer
@@ -126,7 +126,7 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
 | Concern | File |
 |---|---|
 | Component renderers | `frontend/src/shared/a2ui/components/` (by concern; `index.ts` re-exports) |
-| Registry (name→renderer) | `frontend/src/shared/a2ui/registry.tsx` |
+| Registry (name→renderer) | `frontend/src/shared/a2ui/componentRegistry.ts` |
 | Composer + prompt + intent + deliverable keywords | `backend/src/services/a2ui/compose.py` |
 | Catalog (what the model may emit) | `backend/src/services/a2ui/catalog.json` |
 | Prose gate / `{text,a2ui}` envelope build | `backend/src/services/a2ui/runner.py` (`DATA_COMPONENTS` lives in `stream.py`) |

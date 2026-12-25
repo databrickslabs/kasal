@@ -49,7 +49,6 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
 
   const startStream = useCallback(
     (jobId: string) => {
-      console.log('[useExecutionStream] startStream called for', jobId);
       if (closeRef.current) {
         closeRef.current();
       }
@@ -68,16 +67,13 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
           // transitions below keep their own logs.
           switch (event.event) {
             case 'connected':
-              console.log('[useExecutionStream] Connected');
               opts.onStatusChange('connected', event.data);
               break;
             case 'execution_update': {
               const status = (event.data.status as string) || '';
               const statusLower = status.toLowerCase();
-              console.log('[useExecutionStream] execution_update status:', status, 'has result:', !!event.data.result);
               opts.onStatusChange(status, event.data);
               if (statusLower === 'completed') {
-                console.log('[useExecutionStream] COMPLETED — calling onComplete');
                 completedRef.current = true;
                 opts.onComplete(event.data);
                 // A crew run announces COMPLETED TWICE on purpose: the plain
@@ -93,7 +89,6 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
                 if (extractA2uiSurface(event.data)) stopStream();
                 else awaitLateSurface();
               } else if (statusLower === 'failed' || statusLower === 'stopped') {
-                console.log('[useExecutionStream] FAILED/STOPPED — calling onError');
                 completedRef.current = true;
                 opts.onError(
                   (event.data.error as string) || `Execution ${status}`
@@ -134,7 +129,6 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
               break;
             }
             case 'error':
-              console.log('[useExecutionStream] error event, completedRef:', completedRef.current);
               if (!completedRef.current) {
                 opts.onError(
                   (event.data.message as string) || 'Unknown error'
@@ -143,12 +137,10 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
               stopStream();
               break;
             default:
-              console.log('[useExecutionStream] Unhandled event type:', event.event);
               break;
           }
         },
         () => {
-          console.log('[useExecutionStream] Connection lost callback, completedRef:', completedRef.current);
           if (!completedRef.current) {
             optionsRef.current.onTransportLost?.();
           }
@@ -159,7 +151,6 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
   );
 
   const stopStream = useCallback(() => {
-    console.log('[useExecutionStream] stopStream called');
     if (lateSurfaceTimerRef.current) {
       clearTimeout(lateSurfaceTimerRef.current);
       lateSurfaceTimerRef.current = null;
@@ -181,10 +172,8 @@ export function useExecutionStream(options: UseExecutionStreamOptions) {
    */
   const awaitLateSurface = useCallback(() => {
     if (lateSurfaceTimerRef.current) clearTimeout(lateSurfaceTimerRef.current);
-    console.log('[useExecutionStream] holding stream open for the composed A2UI surface');
     lateSurfaceTimerRef.current = setTimeout(() => {
       lateSurfaceTimerRef.current = null;
-      console.log('[useExecutionStream] no A2UI surface arrived — closing');
       stopStream();
     }, LATE_SURFACE_WAIT_MS);
   }, [stopStream]);

@@ -2,7 +2,7 @@
  * The selected session canvas, and the flow canvas's nodes and edges, which
  * live on it (persisted per canvas) rather than in the crew flow manager.
  */
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   applyEdgeChanges,
@@ -40,7 +40,7 @@ const resolve = <T,>(valueOrUpdater: Updater<T>, previous: T[] | undefined): T[]
 export const useFlowCanvasState = ({ activeCanvas, getActiveCanvas, updateCanvasFlowNodes, updateCanvasFlowEdges }: ActiveCanvasState) => {
   // CRITICAL: Flow Canvas state from tab manager (persisted per tab)
   const flowNodes = activeCanvas?.flowNodes || [];
-  const flowEdges = activeCanvas?.flowEdges || [];
+  const flowEdges = useMemo(() => activeCanvas?.flowEdges || [], [activeCanvas?.flowEdges]);
 
   // Wrappers to update flow nodes/edges in the tab manager
   const setFlowNodes = useCallback((nodesOrUpdater: Updater<Node>) => {

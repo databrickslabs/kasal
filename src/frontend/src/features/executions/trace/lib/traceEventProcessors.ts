@@ -83,15 +83,15 @@ export function extractOutputStr(trace: Trace): string {
 /**
  * Extract content for display (unwrap output.content)
  */
-export function extractOutputForDisplay(output: any): string | Record<string, unknown> | undefined {
+export function extractOutputForDisplay(output: unknown): string | Record<string, unknown> | undefined {
   if (!output) return undefined;
-  if (typeof output === 'object' && 'content' in output) {
-    const content = (output as Record<string, unknown>).content;
-    if (typeof content === 'string' || (typeof content === 'object' && content !== null)) {
-      return content as string | Record<string, unknown>;
-    }
+  if (typeof output !== 'object') return String(output);
+  if ('content' in output) {
+    const content = output.content;
+    if (typeof content === 'string') return content;
+    if (typeof content === 'object' && content !== null) return content as Record<string, unknown>;
   }
-  return output;
+  return output as Record<string, unknown>;
 }
 
 /**

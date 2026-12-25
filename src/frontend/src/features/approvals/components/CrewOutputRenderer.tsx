@@ -14,22 +14,12 @@ import remarkGfm from 'remark-gfm';
 import { MarkdownImage } from '../../../shared/a2ui/lib/safeImage';
 import { withFramePolicy } from '../utils/framePolicy';
 
+import { looksLikeHtmlDocument } from './crewOutputRendererUtils';
 interface CrewOutputRendererProps {
   content: string;
   /** Max height of the scroll/preview area (px number or any CSS length). */
   maxHeight?: number | string;
 }
-
-/** Heuristic: is the content a full/standalone HTML document (vs Markdown)? */
-export const looksLikeHtmlDocument = (raw: string): boolean => {
-  const s = (raw || '').trim();
-  if (!s) return false;
-  return (
-    /<!DOCTYPE\s+html/i.test(s) ||
-    /<html[\s>]/i.test(s) ||
-    /<body[\s>]/i.test(s)
-  );
-};
 
 export const CrewOutputRenderer: React.FC<CrewOutputRendererProps> = ({
   content,

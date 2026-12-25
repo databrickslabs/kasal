@@ -12,6 +12,12 @@ from src.services.tools.pipeline_config_generator_tool import (
     PipelineConfigGeneratorSchema,
     PipelineConfigGeneratorTool,
 )
+from src.services.tools.pipeline_config_generator_utils.credentials import (
+    PbiCredential,
+)
+from src.services.tools.pipeline_config_generator_utils.persistence import (
+    ExtractionRecord,
+)
 
 _NO_TMDL = ModelDefinition(None, "HTTP 403")  # a workspace that is not Fabric-enabled
 
@@ -388,6 +394,13 @@ class TestServiceAccountValidation:
 class TestResolveTokenUsesAadService:
     """_resolve_token routes through the shared AadService (same as fetcher/UCMV)."""
 
+    @staticmethod
+    def _resolve(tool, **credential):
+        """The non-admin token for a credential set; fields not given stay None."""
+        unset = {"tenant_id": None, "client_id": None, "client_secret": None}
+        credential_set = PbiCredential(**{**unset, **credential})
+        return tool._resolve_token(credential=credential_set, label="non-admin")
+
     def test_service_principal_autodetect(self):
         tool = PipelineConfigGeneratorTool()
         with patch(
@@ -396,15 +409,11 @@ class TestResolveTokenUsesAadService:
             inst = MockAad.return_value
             inst.get_access_token.return_value = "sp-token"
             inst._determine_auth_method.return_value = "service_principal"
-            tok = tool._resolve_token(
+            tok = self._resolve(
+                tool,
                 tenant_id=TENANT_ID,
                 client_id=CLIENT_ID,
                 client_secret=CLIENT_SECRET,
-                username=None,
-                password=None,
-                access_token=None,
-                auth_method=None,
-                label="non-admin",
             )
         assert tok == "sp-token"
         # AadService constructed with the credentials we passed
@@ -421,15 +430,12 @@ class TestResolveTokenUsesAadService:
             inst = MockAad.return_value
             inst.get_access_token.return_value = "sa-token"
             inst._determine_auth_method.return_value = "service_account"
-            tok = tool._resolve_token(
+            tok = self._resolve(
+                tool,
                 tenant_id=TENANT_ID,
                 client_id=CLIENT_ID,
-                client_secret=None,
                 username=SA_USERNAME,
                 password=SA_PASSWORD,
-                access_token=None,
-                auth_method=None,
-                label="non-admin",
             )
         assert tok == "sa-token"
         _, kw = MockAad.call_args
@@ -444,15 +450,13 @@ class TestResolveTokenUsesAadService:
             inst = MockAad.return_value
             inst.get_access_token.return_value = "t"
             inst._determine_auth_method.return_value = "service_account"
-            tool._resolve_token(
+            self._resolve(
+                tool,
                 tenant_id=TENANT_ID,
                 client_id=CLIENT_ID,
-                client_secret=None,
                 username=SA_USERNAME,
                 password=SA_PASSWORD,
-                access_token=None,
                 auth_method="service_account",
-                label="non-admin",
             )
         _, kw = MockAad.call_args
         assert kw["auth_method"] == "service_account"
@@ -464,16 +468,7 @@ class TestResolveTokenUsesAadService:
         ) as MockAad:
             inst = MockAad.return_value
             inst.get_access_token.return_value = "oauth-token"
-            tok = tool._resolve_token(
-                tenant_id=None,
-                client_id=None,
-                client_secret=None,
-                username=None,
-                password=None,
-                access_token="oauth-token",
-                auth_method=None,
-                label="non-admin",
-            )
+            tok = self._resolve(tool, access_token="oauth-token")
         assert tok == "oauth-token"
         _, kw = MockAad.call_args
         assert kw["access_token"] == "oauth-token"
@@ -717,15 +712,17 @@ class TestConfigGenConversionHistoryPersistence:
         ):
             self._run_async_sync(
                 tool._save_to_conversion_history(
-                    measures=measures,
-                    config={
-                        "switch_decompositions": {"T": [1]},
-                        "measure_resolutions": {},
-                    },
-                    relationships=[],
-                    admin_tables={},
-                    workspace_id="ws",
-                    dataset_id="ds",
+                    ExtractionRecord(
+                        measures=measures,
+                        config={
+                            "switch_decompositions": {"T": [1]},
+                            "measure_resolutions": {},
+                        },
+                        relationships=[],
+                        admin_tables={},
+                        workspace_id="ws",
+                        dataset_id="ds",
+                    )
                 )
             )
 
@@ -752,12 +749,14 @@ class TestConfigGenConversionHistoryPersistence:
         ):
             r = self._run_async_sync(
                 tool._save_to_conversion_history(
-                    measures=[],
-                    config={},
-                    relationships=[],
-                    admin_tables={},
-                    workspace_id="ws",
-                    dataset_id="ds",
+                    ExtractionRecord(
+                        measures=[],
+                        config={},
+                        relationships=[],
+                        admin_tables={},
+                        workspace_id="ws",
+                        dataset_id="ds",
+                    )
                 )
             )
         assert r is None

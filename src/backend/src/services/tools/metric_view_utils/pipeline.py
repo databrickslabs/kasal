@@ -69,6 +69,7 @@ from .scan_columns import extract_columns_from_scan, extract_source_table_from_s
 from .scan_data_parser import raw_m_by_table
 from .slicer_parameters import (
     SlicerReport,
+    SlicerScope,
     ViewSlicerPlan,
     connected_tables,
     plan_view,
@@ -615,10 +616,7 @@ class MetricViewPipeline:
             for row in self.mapping
             if row.get("measure_name")
         }
-        return plan_view(
-            table_key,
-            dax_measures,
-            self.mapping,
+        scope = SlicerScope(
             connected=connected,
             taken_names=taken,
             llm_enabled=llm,
@@ -626,6 +624,7 @@ class MetricViewPipeline:
             fact_keys=self._view_tables(),
             **approximation_homes.slicer_kwargs(self, table_key),
         )
+        return plan_view(table_key, dax_measures, self.mapping, scope)
 
     def _rehome_slicer_measures(self) -> None:
         """Config ``slicer_parameters``: a selector measure held by a table with no view moves

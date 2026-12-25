@@ -5,26 +5,14 @@ import { apiClient } from '../api/client';
 import { EFFORT_LABELS, EffortProfile, EffortSettings, EffortTier } from '../../types/workflow/effort';
 import { readShared } from '../api/sharedReads';
 
-export interface EffortModel {
-  name?: string;
-  allowed_efforts?: string[];
-  thinking_mode?: 'manual' | 'adaptive' | null;
-}
+import { effortChoices } from './effortPickerUtils';
+import type { EffortModel } from './effortPickerUtils';
 const HINTS: Record<EffortTier, string> = {
   none: 'No native reasoning · shortest runs', minimal: 'Small, tightly scoped tasks',
   low: 'Quick, focused work', medium: 'A balance of depth and speed',
   high: 'Thorough research and deliverables', xhigh: 'Longer, complex work',
   max: 'The most demanding tasks',
 };
-
-export function effortChoices(models: EffortModel[]): EffortTier[] {
-  const supported = new Set(models.flatMap(m => m.allowed_efforts ?? []));
-  // Manual thinking and models without native depth still have runtime tiers.
-  if (!supported.size || models.some(m => m.thinking_mode === 'manual')) {
-    ['low', 'medium', 'high'].forEach(t => supported.add(t));
-  }
-  return (Object.keys(EFFORT_LABELS) as EffortTier[]).filter(t => supported.has(t));
-}
 
 /** Shared by both input menus. Limits come from the same backend as execution. */
 export default function EffortPicker({ value, onChange, models, onPicked, inherited = false, scope = 'run' }: {

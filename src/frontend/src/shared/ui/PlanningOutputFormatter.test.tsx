@@ -11,7 +11,8 @@ import { ThemeProvider } from '@mui/material/styles';
 import { createTheme } from '@mui/material/styles';
 import { describe, it, expect } from 'vitest';
 
-import PlanningOutputFormatter, { isPlanningOutput, parseJsonPlanningOutput } from './PlanningOutputFormatter';
+import { isPlanningOutput, parseJsonPlanningOutput } from './planningOutputFormatterUtils';
+import PlanningOutputFormatter from './PlanningOutputFormatter';
 
 const theme = createTheme();
 
@@ -56,11 +57,11 @@ describe('isPlanningOutput', () => {
   });
 
   it('returns false for null input', () => {
-    expect(isPlanningOutput(null as any)).toBe(false);
+    expect(isPlanningOutput(null)).toBe(false);
   });
 
   it('returns false for undefined input', () => {
-    expect(isPlanningOutput(undefined as any)).toBe(false);
+    expect(isPlanningOutput(undefined)).toBe(false);
   });
 
   it('returns false for empty string', () => {
@@ -91,9 +92,9 @@ describe('isPlanningOutput', () => {
   });
 
   it('returns false for non-string input', () => {
-    expect(isPlanningOutput(123 as any)).toBe(false);
-    expect(isPlanningOutput({} as any)).toBe(false);
-    expect(isPlanningOutput([] as any)).toBe(false);
+    expect(isPlanningOutput(123)).toBe(false);
+    expect(isPlanningOutput({})).toBe(false);
+    expect(isPlanningOutput([])).toBe(false);
   });
 
   describe('JSON format with list_of_plans_per_task', () => {
@@ -157,7 +158,7 @@ describe('parseJsonPlanningOutput', () => {
   });
 
   it('returns null for null input', () => {
-    expect(parseJsonPlanningOutput(null as any)).toBeNull();
+    expect(parseJsonPlanningOutput(null)).toBeNull();
   });
 
   it('returns null for JSON without list_of_plans_per_task', () => {

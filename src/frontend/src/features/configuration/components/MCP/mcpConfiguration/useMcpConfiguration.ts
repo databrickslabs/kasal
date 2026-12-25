@@ -11,7 +11,6 @@ import { DEFAULT_MCP_CONFIG } from './mcpConfigModel';
 import {
   type McpActionContext,
   deleteServer,
-  enableForWorkspace,
   openServerForEdit,
   saveServer,
   toggleServer,
@@ -51,8 +50,6 @@ export function useMcpConfiguration(isSystem: boolean): McpConfigurationState {
     setIsNewServer(isNew);
     setEditDialogOpen(true);
   };
-
-  const _handleEnableForWorkspace = (server: MCPServerConfig) => enableForWorkspace(server, ctx);
 
   return {
     ...list,

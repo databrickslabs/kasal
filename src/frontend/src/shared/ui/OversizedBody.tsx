@@ -1,28 +1,11 @@
 import React, { useState } from 'react';
 import { formatSize } from './bodySize';
-
 /**
  * Bodies above this size are not drawn on mount. A chat message, a run result
  * or an A2UI surface can run to megabytes; rendering that synchronously freezes
  * the page, so it waits behind an explicit "Show" action.
  */
 export const LARGE_BODY_BYTES = 200_000;
-
-/**
- * Approximate size of a value's body: string length, or the length of its JSON
- * text. Characters stand in for bytes; the difference is small for the
- * YAML/markdown/JSON these bodies hold.
- */
-export function bodyChars(value: unknown): number {
-  if (value == null) return 0;
-  if (typeof value === 'string') return value.length;
-  try {
-    return JSON.stringify(value)?.length ?? 0;
-  } catch {
-    return 0;
-  }
-}
-
 
 interface OversizedBodyProps {
   /** Size in characters (see bodyChars). */

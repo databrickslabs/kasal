@@ -77,7 +77,7 @@ describe('executionStore - saveSessionState', () => {
   });
 
   it('saveSessionState stores snapshot when previewContent present', () => {
-    useExecutionStore.setState({ previewContent: preview as any, previewOwnerSessionId: 'sess-S' });
+    useExecutionStore.setState({ previewContent: preview, previewOwnerSessionId: 'sess-S' });
     useExecutionStore.getState().saveSessionState('sess-S');
     // not running but snapshot exists with preview -> restore brings it back
     useExecutionStore.getState().restoreSessionState('sess-S');
@@ -89,7 +89,7 @@ describe('executionStore - saveSessionState', () => {
 describe('executionStore - saveSessionState ownership', () => {
   it('restoreSessionState is a no-op while a run is live (owner set)', () => {
     // a snapshot with a preview exists for the target session...
-    useExecutionStore.setState({ previewContent: preview as any });
+    useExecutionStore.setState({ previewContent: preview });
     useExecutionStore.getState().saveSessionState('sess-S');
     // ...but a run owned by ANOTHER session is live, so restore must not clobber it
     useExecutionStore.setState({
@@ -128,7 +128,7 @@ describe('executionStore - saveSessionState ownership', () => {
       isExecuting: true,
       executionOwnerSessionId: 'sess-OTHER',
       activeExecution: { jobId: 'j', status: 'running' },
-      previewContent: preview as any,
+      previewContent: preview,
       previewOwnerSessionId: 'sess-OTHER',
     });
     useExecutionStore.getState().saveSessionState('sess-S');
@@ -248,8 +248,8 @@ describe('executionStore - resetForSession', () => {
       isExecuting: true,
       isGenerating: true,
       isLoading: true,
-      executionContext: { foo: 1 } as any,
-      previewContent: preview as any,
+      executionContext: { crewName: 'Crew', agents: [], tasks: [] },
+      previewContent: preview,
       previewOwnerSessionId: 'sess-A',
     });
     useExecutionStore.getState().resetForSession();
@@ -340,9 +340,9 @@ describe('executionStore - parallel sessions (jobId routing)', () => {
     useExecutionStore.getState().startExecution('job-D', 'sess-A');
     setCurrentSessionId('sess-A');
     useExecutionStore.getState().completeExecution('one', 'job-D');
-    const after1 = (sessionState().addMessage as any).mock.calls.length;
+    const after1 = vi.mocked(sessionState().addMessage).mock.calls.length;
     useExecutionStore.getState().completeExecution('two', 'job-D');
-    expect((sessionState().addMessage as any).mock.calls.length).toBe(after1);
+    expect(vi.mocked(sessionState().addMessage).mock.calls.length).toBe(after1);
   });
 
   it('failExecution(jobId) routes to the owner and leaves the viewed run alone', () => {
@@ -353,7 +353,7 @@ describe('executionStore - parallel sessions (jobId routing)', () => {
     expect(sessionState().addMessageToTargetSession).toHaveBeenCalledWith('sess-A', 'assistant', 'Execution failed: boom', { executionId: 'job-F' });
     expect(useExecutionStore.getState().executionOwnerSessionId).toBe('sess-B');
     // Idempotent: a second fail for the same job is a no-op.
-    (sessionState().addMessageToTargetSession as any).mockClear();
+    vi.mocked(sessionState().addMessageToTargetSession).mockClear();
     useExecutionStore.getState().failExecution('again', 'job-F');
     expect(sessionState().addMessageToTargetSession).not.toHaveBeenCalled();
   });
@@ -490,9 +490,9 @@ describe('executionStore - restoreSessionState concurrency', () => {
   it('clears a foreign session preview when switching to a session with no run of its own', () => {
     // A previous run (sess-french) left its result in the live preview slot.
     useExecutionStore.setState({
-      previewContent: { type: 'ui', data: '<p>french</p>' } as any,
+      previewContent: { type: 'ui', data: '<p>french</p>' },
       previewOwnerSessionId: 'sess-french',
-      previewHistory: [{ type: 'ui', data: '<p>french</p>' }] as any,
+      previewHistory: [{ type: 'ui', data: '<p>french</p>' }],
       previewIndex: 0,
       executionOwnerSessionId: null,
     });

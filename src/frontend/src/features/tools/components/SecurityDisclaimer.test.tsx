@@ -3,8 +3,9 @@ import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { ThemeProvider } from '@mui/material/styles';
 import { createTheme } from '@mui/material/styles';
-import SecurityDisclaimer, { TOOL_SECURITY_INFO } from './SecurityDisclaimer';
+import { TOOL_SECURITY_INFO } from './securityDisclaimerUtils';
 import type { Tool } from '../../../types/workflow/tool';
+import SecurityDisclaimer from './SecurityDisclaimer';
 
 const theme = createTheme();
 

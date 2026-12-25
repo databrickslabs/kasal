@@ -215,22 +215,10 @@ const useShortcuts = ({
         if (onDeleteSelected && flowInstance) {
           const selectedNodes = flowInstance.getNodes().filter(node => node.selected);
           const selectedEdges = flowInstance.getEdges().filter(edge => edge.selected);
-          console.log("Deleting selected:", {
-            nodes: selectedNodes.length,
-            edges: selectedEdges.length,
-            nodeIds: selectedNodes.map(n => n.id),
-            edgeIds: selectedEdges.map(e => e.id)
-          });
           onDeleteSelected(selectedNodes, selectedEdges);
         } else if (enableWorkflowStore && flowInstance) {
           const selectedNodes = flowInstance.getNodes().filter(node => node.selected);
           const selectedEdges = flowInstance.getEdges().filter(edge => edge.selected);
-          console.log("Deleting selected (via store):", {
-            nodes: selectedNodes.length,
-            edges: selectedEdges.length,
-            nodeIds: selectedNodes.map(n => n.id),
-            edgeIds: selectedEdges.map(e => e.id)
-          });
 
           if (selectedNodes.length > 0) {
             setNodes(nodes.filter(node => filterNodes(node, selectedNodes)));
@@ -254,16 +242,9 @@ const useShortcuts = ({
       'fitView': () => onFitView?.(),
       'openSaveCrew': () => onOpenSaveCrew?.(),
       'executeCrew': async () => {
-        console.log('Shortcut: executeCrew handler called', {
-          hasOnExecuteCrew: !!onExecuteCrew,
-          nodeCount: nodes?.length || 0,
-          edgeCount: edges?.length || 0
-        });
         if (onExecuteCrew) {
-          console.log('Shortcut: Calling provided onExecuteCrew');
           onExecuteCrew();
         } else if (nodes && edges) {
-          console.log('Shortcut: Executing crew with stored nodes/edges');
           try {
             if (validateCrewExecution(nodes)) {
               await executeCrewAction(nodes, edges);
@@ -279,7 +260,6 @@ const useShortcuts = ({
         if (onExecuteFlow) {
           onExecuteFlow();
         } else if (nodes && edges) {
-          console.log('Shortcut: Executing flow with stored nodes/edges');
           await executeFlowAction(nodes, edges);
         }
       },
@@ -304,7 +284,6 @@ const useShortcuts = ({
         if (onChangeLLMForAllAgents) {
           onChangeLLMForAllAgents();
         } else if (nodes) {
-          console.log('Shortcut: Changing LLM for all agents');
           if (validateAgentNodes(nodes)) {
             onOpenLLMDialog?.();
           }
@@ -314,7 +293,6 @@ const useShortcuts = ({
         if (onChangeMaxRPMForAllAgents) {
           onChangeMaxRPMForAllAgents();
         } else if (nodes) {
-          console.log('Shortcut: Changing Max RPM for all agents');
           if (validateAgentNodes(nodes)) {
             onOpenMaxRPMDialog?.();
           }
@@ -324,7 +302,6 @@ const useShortcuts = ({
         if (onChangeToolsForAllAgents) {
           onChangeToolsForAllAgents();
         } else if (nodes) {
-          console.log('Shortcut: Changing tools for all agents');
           if (validateAgentNodes(nodes)) {
             onOpenToolDialog?.();
           }
@@ -359,13 +336,10 @@ const useShortcuts = ({
     const shouldBeActive = shortcutManager.register(instanceId, priority);
     isActiveInstance.current = shouldBeActive;
 
-    console.log(`useShortcuts - Instance ${instanceId} registered with priority ${priority}, active: ${shouldBeActive}`);
-    console.log('useShortcuts - Registered shortcuts:', shortcuts.map(s => `${s.action}: [${s.keys.join(', ')}]`).join(', '));
 
     return () => {
       // Unregister when unmounting
       shortcutManager.unregister(instanceId);
-      console.log(`useShortcuts - Instance ${instanceId} unregistered`);
     };
   }, [instanceId, priority, shortcuts]);
 
@@ -385,23 +359,19 @@ const useShortcuts = ({
     // });
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      console.log('useShortcuts - Key event captured:', event.key, 'by instance:', currentInstanceId);
 
       // Check if this instance is active
       if (!shortcutManager.isActive(currentInstanceId)) {
-        console.log(`useShortcuts - Instance ${currentInstanceId} is not active, ignoring`);
         return;
       }
 
       if (currentDisabled) {
-        console.log('useShortcuts - Shortcuts are disabled');
         return;
       }
 
       // Check if a dialog is open
       const hasOpenDialog = document.querySelector('.MuiDialog-root') !== null;
       if (hasOpenDialog) {
-        console.log('useShortcuts - Dialog is open, blocking shortcuts');
         return;
       }
 
@@ -414,13 +384,6 @@ const useShortcuts = ({
         activeElement.closest('.MuiTextField-root') !== null ||
         activeElement.closest('[contenteditable]') !== null
       );
-      console.log('useShortcuts - Focus check', {
-        activeTag: (activeElement as HTMLElement | null)?.tagName,
-        activeEditable: (activeElement as HTMLElement | null)?.isContentEditable,
-        targetTag: (event.target as HTMLElement | null)?.tagName,
-        targetEditable: (event.target as HTMLElement | null)?.isContentEditable,
-        isInputFocused
-      });
 
 
 
@@ -428,10 +391,6 @@ const useShortcuts = ({
       const selection = window.getSelection();
       const hasTextSelection = selection && selection.toString().length > 0;
 
-      console.log('useShortcuts - Selection check', {
-        hasTextSelection,
-        selectionLength: (window.getSelection()?.toString() || '').length
-      });
 
       // Allow default browser behavior for copy/paste/cut in input fields or when text is selected
       if ((isInputFocused || hasTextSelection) && (event.ctrlKey || event.metaKey) && ['c', 'v', 'x', 'a'].includes(event.key.toLowerCase())) {
@@ -445,7 +404,6 @@ const useShortcuts = ({
       // ran onClearCanvas/onDeleteSelected ("Canvas cleared: removed N nodes…")
       // and every keystroke re-rendered the canvas, which is the typing lag.
       if (isInputFocused) {
-        console.log('useShortcuts - Input focused, letting the field handle the key');
         return;
       }
 
@@ -460,7 +418,6 @@ const useShortcuts = ({
         currentCombination.push(event.key);
       }
 
-      console.log('useShortcuts - Current combination', currentCombination);
 
 
       // First check for modifier key combinations (like Ctrl+=, Ctrl+-)
@@ -475,7 +432,6 @@ const useShortcuts = ({
         return false;
       });
 
-      console.log('useShortcuts - Modifier shortcut candidate', { currentCombination, matched: !!modifierShortcut, action: modifierShortcut?.action });
 
       if (modifierShortcut) {
         // console.log('useShortcuts - Matched modifier shortcut:', modifierShortcut);
@@ -483,7 +439,6 @@ const useShortcuts = ({
         if (handler) {
           // console.log('useShortcuts - Executing modifier handler for:', modifierShortcut.action);
           handler();
-          console.log('useShortcuts - Preventing default due to modifier shortcut', modifierShortcut?.action);
 
           event.preventDefault();
           return;
@@ -504,7 +459,6 @@ const useShortcuts = ({
 
         // Add the key to the sequence
         const newKeySequence = [...keySequence.current, event.key.toLowerCase()];
-        console.log('useShortcuts - New key sequence:', newKeySequence);
 
         // Check if the sequence matches any shortcut
         const matchedShortcut = currentShortcuts.find(shortcut =>
@@ -514,14 +468,11 @@ const useShortcuts = ({
           )
         );
 
-        console.log('useShortcuts - Looking for match, found:', matchedShortcut?.action || 'none');
 
         if (matchedShortcut) {
-          console.log('useShortcuts - Matched shortcut:', matchedShortcut);
           // Execute the handler if it exists
           const handler = handlerRef.current ? handlerRef.current[matchedShortcut.action] : null;
           if (handler) {
-            console.log('useShortcuts - Executing handler for:', matchedShortcut.action);
             handler();
             // Clear the sequence after executing the handler
             keySequence.current = [];
@@ -529,8 +480,6 @@ const useShortcuts = ({
               clearTimeout(sequenceTimer.current);
               sequenceTimer.current = null;
             }
-          } else {
-            console.log('useShortcuts - No handler found for:', matchedShortcut.action);
           }
         } else {
           // Update the sequence
@@ -545,7 +494,6 @@ const useShortcuts = ({
         }
 
         // Prevent default behavior for shortcut keys
-        console.log('useShortcuts - Preventing default due to sequence key', { sequence: keySequence.current });
 
         event.preventDefault();
       } else {

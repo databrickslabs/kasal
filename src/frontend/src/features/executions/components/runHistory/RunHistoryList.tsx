@@ -4,7 +4,7 @@ import { History } from 'lucide-react';
 import type { Run } from '../../../../api/execution/ExecutionHistoryService';
 import RunActivityRow from '../RunActivityRow';
 import RunActions from '../ExecutionActions';
-import type { RunFilter } from '../RunActivityOverview';
+import type { RunFilter } from './../runActivityOverviewUtils';
 import { runCountLabel, sortSummary, type RunPage } from './runHistoryUtils';
 
 /** What a run row's action menu can do. */

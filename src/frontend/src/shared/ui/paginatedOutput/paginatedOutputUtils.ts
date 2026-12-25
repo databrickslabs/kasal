@@ -2,7 +2,7 @@
  * Pure helpers behind PaginatedOutput: formatting, page splitting and the
  * size thresholds that decide when large content gets a warning.
  */
-import { isPlanningOutput } from '../PlanningOutputFormatter';
+import { isPlanningOutput } from '../planningOutputFormatterUtils';
 
 export type OutputContent = string | Record<string, unknown> | undefined;
 

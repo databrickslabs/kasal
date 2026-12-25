@@ -71,14 +71,12 @@ export const useTaskNodeEditing = (id: string, closeTooltips: () => void, setIsE
     if (target.closest('button') || target.closest('.action-buttons')) return;
     if (event.button === 0) {
       // Left-click: Open task form for editing
-      console.log(`TaskNode left-click on ${id} - opening edit form`);
       handleEditClick();
     } else if (event.button === 2) {
       // Right-click: Enable dragging by selecting the node
-      console.log(`TaskNode right-click on ${id} - enabling drag mode`);
       setIsSelected(prev => !prev);
     }
-  }, [id, handleEditClick]);
+  }, [handleEditClick]);
 
   return { isSelected, handleEditClick, handleNodeClick };
 };

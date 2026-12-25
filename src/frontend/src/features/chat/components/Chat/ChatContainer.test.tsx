@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import ChatContainer, { liveStepLine } from './ChatContainer';
+import ChatContainer from './ChatContainer';
+import { liveStepLine } from './runProgressUtils';
 import { makeEvent, makeProcessedTraces } from '../Preview/testTraceFixture';
 
 // The expanded activity is the run's trace, fetched by job id. Mocked so these

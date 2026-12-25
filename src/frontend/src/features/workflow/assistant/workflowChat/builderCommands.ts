@@ -166,10 +166,15 @@ export function runFlow(ctx: BuilderSendContext) {
   appendMessage(ctx.setMessages, pendingExecution('⏳ Preparing to execute flow...'));
 }
 
+const isJsonObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 function traceText(output: Trace['output']): string {
   if (typeof output === 'string') return output;
-  if (output?.agent_execution && typeof output.agent_execution === 'string') return output.agent_execution;
-  if (output?.content && typeof output.content === 'string') return output.content;
+  if (isJsonObject(output)) {
+    if (typeof output.agent_execution === 'string' && output.agent_execution) return output.agent_execution;
+    if (typeof output.content === 'string' && output.content) return output.content;
+  }
   if (output) return JSON.stringify(output, null, 2);
   return '';
 }

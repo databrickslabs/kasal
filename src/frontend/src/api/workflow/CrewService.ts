@@ -99,7 +99,6 @@ export class CrewService {
     try {
       const response = await API.get(`/crews/${crewId}`);
       const allTasks = collectCrewTasks(response.data, crewId);
-      console.log(`Got ${allTasks.length} tasks for crew ${crewId}`);
       return allTasks;
     } catch (error) {
       console.error('Error fetching tasks:', error);
@@ -109,16 +108,7 @@ export class CrewService {
 
   static async saveCrew(crew: CrewSaveData): Promise<Crew> {
     try {
-      console.log('Agent nodes before processing:', crew.nodes
-        .filter(node => node.type === 'agentNode')
-        .map(node => ({
-          id: node.id,
-          label: node.data?.label,
-          knowledge_sources: node.data?.knowledge_sources || []
-        })));
       const crewData = buildCrewPayload(crew);
-      console.log('Extracted agent_ids:', crewData.agent_ids);
-      console.log('Extracted task_ids:', crewData.task_ids);
 
       const response = await API.post('/crews', crewData);
       return toSavedCrew(response.data, crewData);

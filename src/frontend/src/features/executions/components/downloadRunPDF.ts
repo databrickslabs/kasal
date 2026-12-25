@@ -14,7 +14,7 @@ import { isChunkLoadError } from '../../../shared/errors/chunkErrors';
  */
 export async function downloadRunPDF(run: Run): Promise<void> {
   try {
-    const { generateRunPDF } = await import('../../../utils/pdfGenerator');
+    const { generateRunPDF } = await import('../../../utils/runPdfExport');
     await generateRunPDF(await runService.withPayload(run));
   } catch (error) {
     console.error('Could not generate the run PDF', error);
