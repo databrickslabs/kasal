@@ -6,12 +6,10 @@ through ``self._svc`` so test patches on the service instance still apply.
 """
 
 import logging
-from typing import TYPE_CHECKING, Dict, Optional
+from typing import Dict, Optional
 
 from src.services.databricks.lakebase.schema_health import heal_schema
-
-if TYPE_CHECKING:
-    from src.services.databricks.lakebase.service import LakebaseService
+from src.services.databricks.lakebase.service_port import LakebaseServicePort
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +17,7 @@ logger = logging.getLogger(__name__)
 class EnableFlow:
     """Enable Lakebase: connect, then reconcile the schema non-destructively."""
 
-    def __init__(self, svc: "LakebaseService") -> None:
+    def __init__(self, svc: LakebaseServicePort) -> None:
         self._svc = svc
 
     async def enable_lakebase(

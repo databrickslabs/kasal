@@ -6,6 +6,7 @@ import type { useChatSession } from '../hooks/useChatSession';
 import type { ChatMessage } from '../types';
 import type { BuilderSendContext } from './builderCommands';
 import type { SetChatMessages } from './builderMessages';
+import type { ResolvedWorkflowChatProps } from './resolvedProps';
 import { sendBuilderMessage } from './sendBuilderMessage';
 import { conversationNavigation } from './sessionHistory';
 import type { ComposerDraft } from './useComposerDraft';
@@ -13,7 +14,6 @@ import type { CrewGeneration } from './useCrewGeneration';
 import type { GenerationCapabilities } from './useGenerationCapabilities';
 import type { SlashMenu } from './useSlashMenu';
 import type { VariableCollection } from './useVariableCollection';
-import type { ResolvedWorkflowChatProps } from './workflowChatModel';
 
 export interface ComposerActionsOptions {
   props: ResolvedWorkflowChatProps;

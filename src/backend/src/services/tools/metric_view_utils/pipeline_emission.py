@@ -11,11 +11,11 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
 
 from . import multi_fact_views
 from .config_target import with_target_line
 from .data_classes import MetricViewSpec
+from .pipeline_port import PipelinePort
 from .replacing_filters import ReplacingFilter
 from .source_artifacts import build_source_layer
 from .source_column_guard import guard_bound_spec, view_key_by_name
@@ -38,10 +38,6 @@ from .unresolvable_joins import (
     sourceless_leaves,
 )
 from .yaml_emitter import emit_yaml
-
-if TYPE_CHECKING:
-    from .pipeline import MetricViewPipeline
-
 
 # ── Completing the sources ────────────────────────────────────────────
 
@@ -126,7 +122,7 @@ def qualify_source_catalog(
     _qualify_join_sources(getattr(spec, "joins", None), default_src_catalog)
 
 
-def _complete_sources(pipeline: MetricViewPipeline, catalog: str, schema: str) -> None:
+def _complete_sources(pipeline: PipelinePort, catalog: str, schema: str) -> None:
     """Every spec's sources with the target's tokens and the inferred source catalog."""
     default_src_catalog = pipeline._infer_source_catalog()
     for spec in pipeline.all_specs.values():
@@ -138,7 +134,7 @@ def _complete_sources(pipeline: MetricViewPipeline, catalog: str, schema: str) -
 
 
 def untranslated_calc_columns(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
 ) -> dict[str, frozenset[str]]:
     """The calculated columns that stay a TODO: a reference to one of the others is untranslated.
     A translated one is a real column of its view and is not flagged."""
@@ -150,7 +146,7 @@ def untranslated_calc_columns(
 
 
 def _bind_source_layer(
-    pipeline: MetricViewPipeline, catalog: str, schema: str
+    pipeline: PipelinePort, catalog: str, schema: str
 ) -> dict[str, MetricViewSpec]:
     """Build the source-layer views and, in read mode, the specs rebound onto
     them. Returns the rebound specs (empty when read mode is off or disabled)."""
@@ -197,7 +193,7 @@ def _bind_source_layer(
 
 
 def _remove_unresolvable_joins(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     bound: dict[str, MetricViewSpec],
     catalog: str,
     schema: str,
@@ -237,7 +233,7 @@ def _remove_unresolvable_joins(
 
 
 def guard_source_columns(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     bound: dict[str, MetricViewSpec],
     views: dict[str, str],
 ) -> dict[str, MetricViewSpec]:
@@ -268,7 +264,10 @@ def guard_source_columns(
         gaps += [gap.to_dict() for gap in result.gaps]
         _record_removed_measures(pipeline.all_specs, key, result.removed_measures)
     if gaps:
-        pipeline._limitations.setdefault("source_column_gaps", []).extend(gaps)
+        recorded = pipeline._limitations.get("source_column_gaps")
+        if not isinstance(recorded, list):
+            recorded = pipeline._limitations["source_column_gaps"] = []
+        recorded.extend(gaps)
     return guarded
 
 
@@ -318,7 +317,7 @@ def _record_removed_measures(
 
 
 def _view_yaml(
-    pipeline: MetricViewPipeline,
+    pipeline: PipelinePort,
     table_key: str,
     spec: MetricViewSpec,
     emitted: MetricViewSpec,
@@ -351,9 +350,7 @@ def _view_yaml(
     return text
 
 
-def emit_all_yaml(
-    pipeline: MetricViewPipeline, catalog: str, schema: str
-) -> dict[str, str]:
+def emit_all_yaml(pipeline: PipelinePort, catalog: str, schema: str) -> dict[str, str]:
     """The YAML of every view, by table key (see ``MetricViewPipeline.emit_all_yaml``)."""
     result = {}
     _complete_sources(pipeline, catalog, schema)
@@ -371,9 +368,7 @@ def emit_all_yaml(
     return result
 
 
-def emit_all_sql(
-    pipeline: MetricViewPipeline, catalog: str, schema: str
-) -> dict[str, str]:
+def emit_all_sql(pipeline: PipelinePort, catalog: str, schema: str) -> dict[str, str]:
     """The deploy SQL of every view, by table key."""
     result = {}
     _complete_sources(pipeline, catalog, schema)

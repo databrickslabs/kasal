@@ -856,7 +856,7 @@ class DatabaseBackupRepository:
                         "success": False,
                         "error": f"Database file not found at {sqlite_path}",
                     }
-                return sqlite_database_info(sqlite_path)
+                return await asyncio.to_thread(sqlite_database_info, sqlite_path)
 
             if db_type == "postgres" and db_session:
                 return await postgres_database_info(db_session)

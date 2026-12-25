@@ -347,34 +347,28 @@ class LakebaseMemoryService:
         memory_table: str = "crew_memory",
     ) -> Dict[str, bool]:
         """Check whether the unified memory table exists."""
-        tables = {"memory": memory_table}
-        status = {}
-
+        exists = False
         try:
             async with get_lakebase_session(
                 instance_name=self.instance_name
             ) as session:
-                from sqlalchemy import text
-
-                for memory_type, table_name in tables.items():
-                    result = await session.execute(
-                        text("""
-                            SELECT EXISTS (
-                                SELECT 1 FROM information_schema.tables
-                                WHERE table_schema = :schema
-                                  AND table_name = :table_name
-                            )
-                        """),
-                        {"schema": database_schema(), "table_name": table_name},
-                    )
-                    status[memory_type] = result.scalar() or False
+                result = await session.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM information_schema.tables
+                            WHERE table_schema = :schema
+                              AND table_name = :table_name
+                        )
+                    """),
+                    {"schema": database_schema(), "table_name": memory_table},
+                )
+                exists = result.scalar() or False
 
         except Exception as e:
             logger.error(f"Failed to check table status: {e}")
-            for memory_type in tables:
-                status[memory_type] = False
+            exists = False
 
-        return status
+        return {"memory": exists}
 
     async def get_table_stats(
         self,
@@ -383,67 +377,54 @@ class LakebaseMemoryService:
     ) -> Dict[str, Any]:
         """Get row-count statistics for the unified memory table (scoped to the
         workspace when group_id is given). The name is interpolated: validated."""
-        tables = {"memory": validate_table_name(memory_table)}
-        stats = {}
-
+        table_name = validate_table_name(memory_table)
         try:
             async with get_lakebase_session(
                 instance_name=self.instance_name
             ) as session:
-                from sqlalchemy import text
-
-                for memory_type, table_name in tables.items():
-                    try:
-                        # Check existence
-                        exists_result = await session.execute(
-                            text("""
-                                SELECT EXISTS (
-                                    SELECT 1 FROM information_schema.tables
-                                    WHERE table_name = :table_name
-                                )
-                            """),
-                            {"table_name": table_name},
+                exists_result = await session.execute(
+                    text("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM information_schema.tables
+                            WHERE table_name = :table_name
                         )
-                        exists = exists_result.scalar() or False
+                    """),
+                    {"table_name": table_name},
+                )
+                exists = exists_result.scalar() or False
 
-                        row_count = 0
-                        if exists:
-                            where, gparams = self._group_where(group_id)
-                            count_result = await session.execute(
-                                _pg(
-                                    SQL("SELECT COUNT(*) FROM {table} {where}").format(
-                                        table=Identifier(table_name, quote=False),
-                                        where=SQL(where),
-                                    )
-                                ),
-                                gparams,
+                row_count = 0
+                if exists:
+                    where, gparams = self._group_where(group_id)
+                    count_result = await session.execute(
+                        _pg(
+                            SQL("SELECT COUNT(*) FROM {table} {where}").format(
+                                table=Identifier(table_name, quote=False),
+                                where=SQL(where),
                             )
-                            row_count = count_result.scalar() or 0
-
-                        stats[memory_type] = {
-                            "table_name": table_name,
-                            "exists": exists,
-                            "row_count": row_count,
-                        }
-                    except Exception as e:
-                        stats[memory_type] = {
-                            "table_name": table_name,
-                            "exists": False,
-                            "row_count": 0,
-                            "error": str(e),
-                        }
+                        ),
+                        gparams,
+                    )
+                    row_count = count_result.scalar() or 0
 
         except Exception as e:
             logger.error(f"Failed to get table stats: {e}")
-            for memory_type, table_name in tables.items():
-                stats[memory_type] = {
+            return {
+                "memory": {
                     "table_name": table_name,
                     "exists": False,
                     "row_count": 0,
                     "error": str(e),
                 }
+            }
 
-        return stats
+        return {
+            "memory": {
+                "table_name": table_name,
+                "exists": exists,
+                "row_count": row_count,
+            }
+        }
 
     @staticmethod
     def _group_where(group_id: Optional[str]) -> tuple[str, Dict[str, Any]]:

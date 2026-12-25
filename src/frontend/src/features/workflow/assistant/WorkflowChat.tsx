@@ -22,7 +22,8 @@ import { usePlanActivityAnchors } from './workflowChat/usePlanGeneration';
 import { useSlashMenu } from './workflowChat/useSlashMenu';
 import { useStopExecution } from './workflowChat/useStopExecution';
 import { useVariableCollection } from './workflowChat/useVariableCollection';
-import type { ResolvedWorkflowChatProps, WorkflowChatModel } from './workflowChat/workflowChatModel';
+import type { ResolvedWorkflowChatProps } from './workflowChat/resolvedProps';
+import type { WorkflowChatModel } from './workflowChat/workflowChatModel';
 import { CanvasWorkflowChat, PanelWorkflowChat } from './workflowChat/WorkflowChatLayouts';
 
 /** The session's messages, and a setter that always builds on the latest stored ones. */

@@ -38,12 +38,12 @@ from src.services.databricks.lakebase.migration_stream_waves import (
     sequential_table_events,
 )
 from src.services.databricks.lakebase.schema_health import heal_schema
+from src.services.databricks.lakebase.service_port import LakebaseServicePort
 from src.utils.databricks_app import database_schema
 
 if TYPE_CHECKING:
     from src.config.settings import Settings
     from src.services.databricks.lakebase.migration import LakebaseMigrationService
-    from src.services.databricks.lakebase.service import LakebaseService
 
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ async def _relay(events: AsyncGenerator[T, None]) -> AsyncIterator[T]:
 class StreamMigrationFlow:
     """One streaming migration run: holds the service and its ports."""
 
-    def __init__(self, svc: "LakebaseService", ports: StreamPorts) -> None:
+    def __init__(self, svc: LakebaseServicePort, ports: StreamPorts) -> None:
         self._svc = svc
         self._ports = ports
 

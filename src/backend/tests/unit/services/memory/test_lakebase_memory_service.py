@@ -382,18 +382,22 @@ class TestGetTableStats:
 
     @pytest.mark.asyncio
     async def test_get_stats_per_table_exception(self, service, mock_session):
-        """Test per-table exception handling inside get_table_stats."""
-        # The existence query itself raises -> hits inner except (330-341 region)
+        """A failing stats query is reported in the result AND logged (it used
+        to be swallowed by a per-table except that logged nothing)."""
         mock_session.execute = AsyncMock(side_effect=Exception("stats boom"))
 
-        with patch(
-            "src.services.memory.config.lakebase_service.get_lakebase_session",
-            return_value=_make_lakebase_ctx(mock_session),
+        with (
+            patch(
+                "src.services.memory.config.lakebase_service.get_lakebase_session",
+                return_value=_make_lakebase_ctx(mock_session),
+            ),
+            patch("src.services.memory.config.lakebase_service.logger") as log,
         ):
             stats = await service.get_table_stats()
             assert stats["memory"]["exists"] is False
             assert stats["memory"]["row_count"] == 0
             assert "stats boom" in stats["memory"]["error"]
+            assert any("stats boom" in str(c) for c in log.error.call_args_list)
 
     @pytest.mark.asyncio
     async def test_get_stats_outer_exception(self, service):

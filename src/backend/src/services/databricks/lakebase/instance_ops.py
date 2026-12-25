@@ -19,13 +19,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.lakebase_instance import lakebase_instance_from_config
+from src.services.databricks.lakebase.service_port import LakebaseServicePort
 from src.services.databricks.lakebase.table_counts import count_table_rows
 from src.utils.databricks_app import database_schema
 
 if TYPE_CHECKING:
     from databricks.sdk.service.database import DatabaseInstance
 
-    from src.services.databricks.lakebase.service import LakebaseService
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class InstancePorts:
 class InstanceOps:
     """Instance lifecycle and connection checks; reads the service through ``self._svc``."""
 
-    def __init__(self, svc: "LakebaseService", ports: InstancePorts) -> None:
+    def __init__(self, svc: LakebaseServicePort, ports: InstancePorts) -> None:
         self._svc = svc
         self._ports = ports
 
