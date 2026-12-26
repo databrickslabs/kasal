@@ -204,7 +204,9 @@ class TestPlaceholderResolution:
         mock_tool_class = Mock()
         factory._tool_implementations["ScrapeWebsiteTool"] = mock_tool_class
 
-        with caplog.at_level("DEBUG", logger="src.services.tools.tool_factory"):
+        with caplog.at_level(
+            "DEBUG", logger="src.services.tools.tool_factory_utils.execution_inputs"
+        ):
             with patch.object(factory, "get_tool_info", return_value=tool_info):
                 factory.create_tool("ScrapeWebsiteTool")
 

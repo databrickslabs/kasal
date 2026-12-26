@@ -617,7 +617,8 @@ class TestDatabricksJobsToolCreation:
             mock_ctx.get_user_token.return_value = None
             with patch(
                 "src.utils.databricks_auth.get_auth_context",
-                side_effect=Exception("no auth"),
+                new_callable=AsyncMock,
+                return_value=None,  # what it returns when no auth is configured
             ):
                 f.create_tool("DatabricksJobsTool")
 
@@ -635,7 +636,8 @@ class TestDatabricksJobsToolCreation:
             mock_ctx.get_user_token.return_value = None
             with patch(
                 "src.utils.databricks_auth.get_auth_context",
-                side_effect=Exception("no auth"),
+                new_callable=AsyncMock,
+                return_value=None,  # what it returns when no auth is configured
             ):
                 f.create_tool("DatabricksJobsTool")
 

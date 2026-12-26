@@ -1,5 +1,7 @@
 import asyncio
+import concurrent.futures
 import logging
+from collections.abc import Mapping
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, TypeVar, Union
 
 from src.schemas.tool import (
@@ -43,10 +45,26 @@ from src.services.tools.optional_tools import (  # tests patch these names here
 )
 from src.services.tools.scrape_website import ScrapeWebsiteTool
 from src.services.tools.serper_search import SerperDevTool
+from src.services.tools.tool_factory_utils.config_aliases import pick_alias
+from src.services.tools.tool_factory_utils.execution_inputs import (
+    apply_execution_inputs,
+)
+from src.services.tools.tool_factory_utils.powerbi_builders import (
+    POWERBI_TOOLS,
+    build_powerbi_tool,
+    log_override_check,
+)
+from src.services.tools.tool_factory_utils.search_builders import (
+    map_serper_endpoint,
+    perplexity_kwargs,
+    serper_kwargs,
+)
 from src.services.tools.tool_policies import (
     merge_tool_config_override,
     stamp_tool_policies,
 )
+from src.utils.auth_context import AuthContext
+from src.utils.auth_store import AuthStoreNotRegistered
 from src.utils.encryption_utils import (
     EncryptionUtils,
 )
@@ -553,6 +571,501 @@ class ToolFactory:
         group_id = (self.config or {}).get("group_id")
         return [group_id] if group_id else []
 
+    # ------------------------------------------------------------------
+    # Credentials and the workspace host, for the Databricks tools.
+    #
+    # Tools are built from sync code that may be inside a running loop. These
+    # bridges keep the behaviour the builders have always had: with a loop
+    # running, the coroutine runs on a worker thread, which starts with an EMPTY
+    # context (no UserContext token or group); without one, it runs here.
+    # ------------------------------------------------------------------
+
+    def _call_in_new_loop(
+        self, async_func: Callable[..., Awaitable[_T]], *args: object
+    ) -> _T:
+        """``async_func(*args)`` on a private event loop, from this sync code."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return self._run_in_new_loop(async_func, *args)
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            return pool.submit(self._run_in_new_loop, async_func, *args).result()
+
+    def _auth_context(self) -> Optional[AuthContext]:
+        """``get_auth_context()`` from this sync code: None when no credential is
+        configured. It catches its own failures; only AuthStoreNotRegistered
+        (a process that never registered the store) propagates, by design."""
+        from src.utils.databricks_auth import get_auth_context
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(get_auth_context())
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            return pool.submit(self._run_in_new_loop, get_auth_context).result()
+
+    def _service_pat(self) -> Optional[str]:
+        """The workspace's DATABRICKS_API_KEY from the API Keys service."""
+        return self._call_in_new_loop(self._get_api_key_async, "DATABRICKS_API_KEY")
+
+    def _workspace_url_from_service(self, group_id: Optional[str]) -> Optional[str]:
+        """The workspace URL in THIS group's Databricks configuration, as
+        ``https://...``. Without a group there is none to read: the provider would
+        read the row with no group, which is another tenant's configuration."""
+        if not group_id:
+            logger.warning(
+                "No group_id - DATABRICKS_HOST not read from a Databricks configuration"
+            )
+            return None
+        from src.services.databricks.workspace.config_provider import (
+            DatabricksConfigProvider,
+        )
+
+        async def get_workspace_url() -> Optional[str]:
+            url = await DatabricksConfigProvider.workspace_url(group_id=group_id)
+            if not url:
+                return None
+            workspace_url = str(url).rstrip("/")
+            if not workspace_url.startswith("https://"):
+                workspace_url = f"https://{workspace_url}"
+            return workspace_url
+
+        databricks_host = self._call_in_new_loop(get_workspace_url)
+        if databricks_host:
+            logger.info(
+                "Retrieved DATABRICKS_HOST from DatabricksService: %s", databricks_host
+            )
+        else:
+            logger.warning("Could not retrieve DATABRICKS_HOST from DatabricksService")
+        return databricks_host
+
+    def _user_token_for(
+        self,
+        tool_config: Mapping[str, object],
+        tool_name: str,
+        *,
+        group_fallback: bool = True,
+    ) -> Optional[str]:
+        """The OBO token a tool runs with: its config's, the factory's, then the
+        request context's and (``group_fallback``) the group context's."""
+        configured = tool_config.get("user_token")
+        if isinstance(configured, str) and configured:
+            return configured
+        if self.user_token:
+            return self.user_token
+        from src.utils.user_context import UserContext
+
+        user_token = UserContext.get_user_token()
+        if user_token:
+            logger.info("Extracted user token for %s", tool_name)
+            return user_token
+        logger.warning("No user token found in context for %s", tool_name)
+        if not group_fallback:
+            return None
+        group_context = UserContext.get_group_context()
+        if group_context and group_context.access_token:
+            logger.info("Found user token in group context")
+            return group_context.access_token
+        logger.warning("No user token in group context either")
+        return None
+
+    def _group_id_for(self, tool_name: str) -> Optional[str]:
+        """The run's group from the factory config. A tool running in a CrewAI
+        thread has no UserContext, so PAT authentication needs it passed."""
+        if not isinstance(self.config, dict):
+            return None
+        group_id = self.config.get("group_id")
+        if group_id:
+            logger.info(
+                "Extracted group_id from factory config for %s: %s", tool_name, group_id
+            )
+        else:
+            logger.warning(
+                "No group_id in factory config - PAT authentication may fail for %s",
+                tool_name,
+            )
+        return group_id
+
+    # ------------------------------------------------------------------
+    # One builder per tool that needs more than its configuration.
+    # ------------------------------------------------------------------
+
+    def _build_jobs_tool(
+        self,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        result_as_answer: bool,
+    ) -> BaseTool:
+        """DatabricksJobsTool. The Jobs API does NOT support OBO scopes: even with
+        a user token, its calls need a PAT."""
+        jobs_config = {**tool_config}
+        user_token = self._user_token_for(
+            tool_config, "DatabricksJobsTool", group_fallback=False
+        )
+        group_id = self._group_id_for("DatabricksJobsTool")
+
+        api_key = jobs_config.get("DATABRICKS_API_KEY", "")
+        auth = self._auth_context()
+        databricks_api_key = auth.token if auth else None
+        if not databricks_api_key and not api_key:
+            if self.api_keys_service is not None:
+                logger.info(
+                    "Using ApiKeysService to get DATABRICKS_API_KEY for DatabricksJobsTool"
+                )
+                databricks_api_key = self._service_pat()
+                if databricks_api_key:
+                    logger.info(
+                        "Retrieved DATABRICKS_API_KEY for DatabricksJobsTool from ApiKeysService"
+                    )
+            else:
+                logger.warning(
+                    "No ApiKeysService available - DatabricksJobsTool PAT lookup may fail"
+                )
+        final_api_key = api_key or databricks_api_key
+        if final_api_key:
+            jobs_config["DATABRICKS_API_KEY"] = final_api_key
+            logger.info("Injected DATABRICKS_API_KEY into DatabricksJobsTool config")
+
+        databricks_host = tool_config.get("DATABRICKS_HOST")
+        if not databricks_host:
+            auth = self._auth_context()
+            databricks_host = auth.workspace_url if auth else None
+            if not databricks_host:
+                databricks_host = self._workspace_url_from_service(group_id)
+                if databricks_host:
+                    jobs_config["DATABRICKS_HOST"] = databricks_host
+
+        logger.info(
+            "Creating DatabricksJobsTool with tool_config: %s",
+            mask_sensitive_fields(jobs_config),
+        )
+        return tool_class(
+            databricks_host=databricks_host,
+            tool_config=jobs_config,
+            user_token=user_token,
+            group_id=group_id,
+            result_as_answer=result_as_answer,
+        )
+
+    def _genie_pat(self, tool_config: Mapping[str, object]) -> object:
+        """The PAT GenieTool runs with when there is no OBO token: its config's
+        ``api_key``, the unified auth token, else the workspace's stored key."""
+        api_key = tool_config.get("api_key", "")
+        auth = self._auth_context()
+        databricks_api_key = auth.token if auth else None
+        if databricks_api_key or api_key:
+            return api_key or databricks_api_key
+        if self.api_keys_service is not None:
+            logger.info("Using ApiKeysService to get DATABRICKS_API_KEY")
+            return self._service_pat()
+        logger.warning("DATABRICKS_API_KEY not found via service")
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return self._get_api_key("DATABRICKS_API_KEY")
+        return self._service_pat()
+
+    def _build_genie_tool(
+        self,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        tool_config_override: Optional[Dict[str, object]],
+        result_as_answer: bool,
+    ) -> BaseTool:
+        """GenieTool: OBO when there is a user token, else a PAT; and its space."""
+        logger.info("GenieTool raw tool_config: %s", mask_sensitive_fields(tool_config))
+        logger.info(
+            "GenieTool tool_config_override: %s",
+            mask_sensitive_fields(tool_config_override or {}),
+        )
+        genie_tool_config = {**tool_config}
+        group_id = self._group_id_for("GenieTool")
+        user_token = self._user_token_for(tool_config, "GenieTool")
+
+        # Without a user token (OAuth in Databricks Apps), a PAT
+        if not user_token:
+            final_api_key = self._genie_pat(tool_config)
+            if final_api_key:
+                genie_tool_config["DATABRICKS_API_KEY"] = final_api_key
+
+        if "DATABRICKS_HOST" in tool_config:
+            genie_tool_config["DATABRICKS_HOST"] = tool_config["DATABRICKS_HOST"]
+            logger.info(
+                "Using DATABRICKS_HOST from config: %s", tool_config["DATABRICKS_HOST"]
+            )
+        else:
+            auth = self._auth_context()
+            databricks_host = auth.workspace_url if auth else None
+            if databricks_host:
+                genie_tool_config["DATABRICKS_HOST"] = databricks_host
+                logger.info(
+                    "Using DATABRICKS_HOST from unified auth: %s", databricks_host
+                )
+            else:
+                logger.info(
+                    "DATABRICKS_HOST not in config or environment - GenieTool will auto-detect if in Databricks Apps"
+                )
+
+        found, space_id = pick_alias(
+            tool_config_override, tool_config, ("spaceId", "space_id")
+        )
+        if found:
+            genie_tool_config["spaceId"] = space_id
+
+        logger.info(
+            "Creating GenieTool with config, OBO: %s, group_id: %s",
+            bool(user_token),
+            group_id,
+        )
+        logger.info(
+            "GenieTool config being passed: %s",
+            mask_sensitive_fields(genie_tool_config),
+        )
+        return tool_class(
+            tool_config=genie_tool_config,
+            tool_id=tool_config.get("tool_id", None),
+            token_required=False,
+            user_token=user_token,
+            group_id=group_id,  # CRITICAL: Pass group_id for PAT authentication
+            result_as_answer=result_as_answer,
+        )
+
+    def _build_agentbricks_tool(
+        self,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        tool_config_override: Optional[Dict[str, object]],
+        result_as_answer: bool,
+    ) -> BaseTool:
+        """AgentBricksTool: OBO with a group fallback, and its serving endpoint."""
+        logger.info(
+            "AgentBricksTool raw tool_config: %s", mask_sensitive_fields(tool_config)
+        )
+        logger.info(
+            "AgentBricksTool tool_config_override: %s",
+            mask_sensitive_fields(tool_config_override or {}),
+        )
+        agentbricks_tool_config = {**tool_config}
+        group_id = self._group_id_for("AgentBricksTool")
+        user_token = self._user_token_for(tool_config, "AgentBricksTool")
+
+        found, endpoint_name = pick_alias(
+            tool_config_override, tool_config, ("endpointName", "endpoint_name")
+        )
+        if found:
+            agentbricks_tool_config["endpointName"] = endpoint_name
+
+        logger.info(
+            "Creating AgentBricksTool with config, OBO: %s, group_id: %s",
+            bool(user_token),
+            group_id,
+        )
+        logger.info(
+            "AgentBricksTool config being passed: %s",
+            mask_sensitive_fields(agentbricks_tool_config),
+        )
+        return tool_class(
+            tool_config=agentbricks_tool_config,
+            tool_id=tool_config.get("tool_id", None),
+            token_required=False,
+            user_token=user_token,
+            group_id=group_id,  # CRITICAL: Pass group_id for PAT authentication
+            result_as_answer=result_as_answer,
+        )
+
+    def _build_gmail_tool(
+        self,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        tool_config_override: Optional[Dict[str, object]],
+        result_as_answer: bool,
+    ) -> BaseTool:
+        """Gmail via the UC connections proxy. STRICTLY OBO: the proxy resolves the
+        Google account from the calling identity, and Kasal's PAT/SPN credentials
+        are group-SHARED, so a fallback would map every caller in a group to one
+        mailbox. The tool refuses to run without the per-user OBO token."""
+        from src.utils.user_context import UserContext
+
+        gmail_context = UserContext.get_group_context()
+        personal_group_id = getattr(
+            getattr(gmail_context, "current_user", None), "personal_group_id", None
+        )
+        factory_config = self.config if isinstance(self.config, dict) else {}
+        return tool_class(
+            tool_config={**tool_config, **(tool_config_override or {})},
+            personal_group_id=personal_group_id,
+            tool_id=tool_config.get("tool_id", None),
+            user_token=self._user_token_for(tool_config, "Gmail"),
+            group_id=factory_config.get("group_id"),
+            user_email=factory_config.get("user_email"),
+            result_as_answer=result_as_answer,
+        )
+
+    def _build_knowledge_search_tool(
+        self, tool_config: Dict[str, object]
+    ) -> ToolBuildResult:
+        """DatabricksKnowledgeSearchTool searches ALL of the group's documents, so
+        it gets no execution_id."""
+        try:
+            auth_valid, auth_message = self._call_in_new_loop(
+                self._validate_databricks_auth
+            )
+            if not auth_valid:
+                logger.warning(
+                    "[TOOL_FACTORY] Databricks authentication validation failed: %s",
+                    auth_message,
+                )
+                logger.warning(
+                    "[TOOL_FACTORY] Proceeding with tool creation - authentication may be available through environment variables or fallback methods"
+                )
+            else:
+                logger.info(
+                    "[TOOL_FACTORY] Databricks authentication validated: %s",
+                    auth_message,
+                )
+        except Exception as e:
+            logger.error(
+                "[TOOL_FACTORY] Error validating Databricks auth: %s", e, exc_info=True
+            )
+            logger.warning(
+                "[TOOL_FACTORY] Proceeding with tool creation despite validation error"
+            )
+
+        # Tool-specific config first (file_paths, agent_id from task
+        # tool_configs), then the run's identity, which no config replaces.
+        tool_args = {
+            **(tool_config if isinstance(tool_config, dict) else {}),
+            "group_id": self.config.get("group_id", "default"),
+            # DO NOT PASS execution_id - we want to search all documents!
+            "user_token": self.user_token,
+            # Per-user isolation where the engine sets user_email (crew runs);
+            # chat and flow leave it unset and search the whole group.
+            "user_email": self.config.get("user_email"),
+        }
+        # Keys only: tool_args carries the user's token (audit H6/N4).
+        logger.debug(
+            "[TOOL_FACTORY] DatabricksKnowledgeSearchTool args: %s",
+            sorted(tool_args),
+        )
+
+        if DatabricksKnowledgeSearchTool is None:  # its module failed to import
+            return None
+        return DatabricksKnowledgeSearchTool(**tool_args)
+
+    def _build_generic_tool(
+        self,
+        tool_name: str,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        result_as_answer: bool,
+    ) -> BaseTool:
+        """Any other tool (ScrapeWebsiteTool, ImageGenerationTool, ...) takes its
+        configuration as keyword arguments."""
+        # A tool that needs a provider key gets THIS workspace's key,
+        # passed explicitly, never through the shared process env.
+        key_name = _TOOL_API_KEY_NAMES.get(tool_name)
+        if key_name:
+            tool_config = dict(tool_config or {})
+            if not tool_config.get("api_key"):
+                tool_config["api_key"] = self._get_api_key(key_name)
+        if tool_config and isinstance(tool_config, dict):
+            # Prefer result_as_answer from DB/merged config over the parameter default
+            tool_config["result_as_answer"] = result_as_answer or tool_config.get(
+                "result_as_answer", False
+            )
+            logger.info(
+                "Creating %s with config parameters: %s",
+                tool_name,
+                list(tool_config.keys()),
+            )
+            return tool_class(**tool_config)
+        logger.info(
+            "Creating %s with default parameters and result_as_answer=%s",
+            tool_name,
+            result_as_answer,
+        )
+        return tool_class(result_as_answer=result_as_answer)
+
+    def _build_search_tool(
+        self,
+        tool_name: str,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        result_as_answer: bool,
+    ) -> BaseTool:
+        """Perplexity or Serper, with THIS workspace's key from its ApiKeysService,
+        never the process environment (shared by every tenant)."""
+        if tool_name == "PerplexityTool":
+            api_key = tool_config.get("api_key", "")
+            final_api_key = api_key or self._get_api_key("PERPLEXITY_API_KEY")
+            return tool_class(
+                **perplexity_kwargs(tool_config, final_api_key, result_as_answer)
+            )
+        map_serper_endpoint(tool_config)
+        api_key = tool_config.get("serper_api_key", "")
+        final_api_key = api_key or self._get_api_key("SERPER_API_KEY")
+        return tool_class(**serper_kwargs(tool_config, final_api_key, result_as_answer))
+
+    def _build_tool(
+        self,
+        tool_name: str,
+        tool_class: _ToolCtor,
+        tool_config: Dict[str, object],
+        tool_config_override: Optional[Dict[str, object]],
+        result_as_answer: bool,
+    ) -> ToolBuildResult:
+        """Build the tool ``tool_name`` from its merged configuration."""
+        if tool_name in ("PerplexityTool", "SerperDevTool"):
+            return self._build_search_tool(
+                tool_name, tool_class, tool_config, result_as_answer
+            )
+        if tool_name == "DatabricksJobsTool":
+            return self._build_jobs_tool(tool_class, tool_config, result_as_answer)
+        if tool_name == "GenieTool":
+            return self._build_genie_tool(
+                tool_class, tool_config, tool_config_override, result_as_answer
+            )
+        if tool_name in ("Gmail", "GmailTool"):
+            return self._build_gmail_tool(
+                tool_class, tool_config, tool_config_override, result_as_answer
+            )
+        if tool_name == "AgentBricksTool":
+            return self._build_agentbricks_tool(
+                tool_class, tool_config, tool_config_override, result_as_answer
+            )
+        if tool_name == "DatabricksKnowledgeSearchTool":
+            return self._build_knowledge_search_tool(tool_config)
+        if tool_name in ("A2AAgentTool", "Remote Agent"):
+            # One entry can produce several tools (one per attached remote),
+            # so this returns a list.
+            from src.services.tools.a2a_tool_builder import build_a2a_tools
+
+            return run_async_with_context(
+                build_a2a_tools(
+                    tool_config=tool_config,
+                    user_token=self.user_token,
+                    group_ids=self._group_ids_for_tools(),
+                    result_as_answer=result_as_answer,
+                ),
+                timeout=60,
+            )
+        if tool_name == "MCPTool":
+            # A marker: the MCP tools themselves are created by
+            # MCPIntegration.create_mcp_tools_for_task in task_adapter.py, from
+            # tool_configs.MCP_SERVERS, before this runs. (True, []) tells
+            # task_adapter this is the marker (a no-op).
+            logger.info(
+                "MCPTool selected - MCP tools are managed by MCPIntegration via tool_configs.MCP_SERVERS"
+            )
+            return (True, [])
+        if tool_name in POWERBI_TOOLS:
+            return build_powerbi_tool(
+                tool_name, tool_class, tool_config, result_as_answer
+            )
+        return self._build_generic_tool(
+            tool_name, tool_class, tool_config, result_as_answer
+        )
+
     def _create_tool_impl(
         self,
         tool_identifier: Union[str, int],
@@ -563,14 +1076,14 @@ class ToolFactory:
         tool_info = self.get_tool_info(tool_identifier)
         if not tool_info:
             logger.error(
-                f"Tool '{tool_identifier}' not found. Please ensure the tool is registered."
+                "Tool '%s' not found. Please ensure the tool is registered.",
+                tool_identifier,
             )
             return None
 
-        # Log found tool details
         tool_id = getattr(tool_info, "id", None)
         tool_title = getattr(tool_info, "title", None)
-        logger.info(f"Creating tool with ID={tool_id}, title={tool_title}")
+        logger.info("Creating tool with ID=%s, title=%s", tool_id, tool_title)
 
         # Look up the implementation class based on the tool's title
         if not hasattr(self, "_tool_implementations") or not self._tool_implementations:
@@ -579,13 +1092,11 @@ class ToolFactory:
 
         tool_name = tool_info.title
         tool_class: Optional[_ToolCtor] = self._tool_implementations.get(tool_name)
-
         if not tool_class:
-            logger.warning(f"No implementation found for tool '{tool_name}'")
+            logger.warning("No implementation found for tool '%s'", tool_name)
             return None
 
         try:
-            # Get base tool config from tool info
             base_config = (
                 tool_info.config
                 if hasattr(tool_info, "config") and tool_info.config is not None
@@ -595,1157 +1106,48 @@ class ToolFactory:
             # The override (agent/task/run tool_configs) wins the merge, minus the
             # keys it may not set and any teamspace credential for an endpoint it
             # moved (tool_policies). Policies are popped here and stamped by
-            # `create_tool`. Every branch below sees only the cleaned override.
+            # `create_tool`. Every builder sees only the cleaned override.
             tool_config_override, tool_config, self._pending_policies = (
                 merge_tool_config_override(tool_name, base_config, tool_config_override)
             )
 
-            # Log what we're merging — MASK sensitive fields (client_secret, tokens,
-            # passwords) so they never land in crew.log / flow.log in cleartext.
+            # MASK sensitive fields (client_secret, tokens, passwords) so they
+            # never land in crew.log / flow.log in cleartext.
             logger.info(
-                f"[ToolFactory] {tool_name} - base_config from tool_info: {mask_sensitive_fields(base_config)}"
+                "[ToolFactory] %s - base_config from tool_info: %s",
+                tool_name,
+                mask_sensitive_fields(base_config),
             )
             logger.info(
-                f"[ToolFactory] {tool_name} - tool_config_override received: {mask_sensitive_fields(tool_config_override or {})}"
+                "[ToolFactory] %s - tool_config_override received: %s",
+                tool_name,
+                mask_sensitive_fields(tool_config_override or {}),
             )
 
-            # Inject execution inputs if available in the main config (for dynamic parameter resolution)
-            # Handle both direct inputs and nested inputs structure
-            execution_inputs = None
-            if hasattr(self, "config") and self.config:
-                # Check for nested inputs structure: config['inputs']['inputs']
-                if "inputs" in self.config and isinstance(self.config["inputs"], dict):
-                    if "inputs" in self.config["inputs"]:
-                        execution_inputs = self.config["inputs"]["inputs"]
-                        logger.info(
-                            f"[ToolFactory] Found nested execution_inputs for {tool_name}: {list(execution_inputs.keys())}"
-                        )
-                    else:
-                        # Fallback: try direct inputs (might contain agents_yaml, tasks_yaml, etc.)
-                        # Filter out non-user inputs. 'planning' is LEGACY-ONLY here:
-                        # Kasal no longer models planning, but payloads saved before
-                        # its removal can still carry the key, and it must not be
-                        # treated as a user input for parameter resolution.
-                        user_inputs = {
-                            k: v
-                            for k, v in self.config["inputs"].items()
-                            if k
-                            not in [
-                                "agents_yaml",
-                                "tasks_yaml",
-                                "planning",
-                                "model",
-                                "execution_type",
-                                "schema_detection_enabled",
-                                "process",
-                                "run_name",
-                            ]
-                        }
-                        if user_inputs:
-                            execution_inputs = user_inputs
-                            logger.info(
-                                f"[ToolFactory] Found direct execution_inputs for {tool_name}: {list(execution_inputs.keys())}"
-                            )
-
-                if execution_inputs:
-                    tool_config["execution_inputs"] = execution_inputs
-                    # Log keys only (don't log sensitive values like client_secret)
-                    logger.info(
-                        f"[ToolFactory] ✓ Injected execution_inputs into {tool_name} with keys: {list(execution_inputs.keys())}"
-                    )
-
-                    # RESOLVE PLACEHOLDERS: Replace {placeholder} with actual values from execution_inputs
-                    import re
-
-                    resolved_count = 0
-                    for key, value in list(tool_config.items()):
-                        if isinstance(value, str) and "{" in value:
-                            placeholders = re.findall(r"\{(\w+)\}", value)
-                            if placeholders:
-                                resolved_value = value
-                                for placeholder in placeholders:
-                                    if placeholder in execution_inputs:
-                                        replacement = str(execution_inputs[placeholder])
-                                        resolved_value = resolved_value.replace(
-                                            f"{{{placeholder}}}", replacement
-                                        )
-                                        # The names only: a key-name check missed
-                                        # credentials such as api_key.
-                                        logger.info(
-                                            "[ToolFactory RESOLVE] %s: {%s}",
-                                            key,
-                                            placeholder,
-                                        )
-                                        resolved_count += 1
-                                tool_config[key] = resolved_value
-
-                    if resolved_count > 0:
-                        logger.info(
-                            f"[ToolFactory] ✓ Resolved {resolved_count} placeholders in {tool_name} config"
-                        )
-
-                    # Remove execution_inputs from tool_config after placeholder resolution
-                    # Tool constructors don't accept this key and will raise TypeError
-                    tool_config.pop("execution_inputs", None)
-
+            # {placeholder} values in the config come from the run's inputs
+            apply_execution_inputs(self.config, tool_name, tool_config)
             logger.info(
-                f"[ToolFactory] {tool_name} config (after merge): {mask_sensitive_fields(tool_config)}"
+                "[ToolFactory] %s config (after merge): %s",
+                tool_name,
+                mask_sensitive_fields(tool_config),
+            )
+            log_override_check(
+                tool_name, base_config, tool_config_override, tool_config
+            )
+            return self._build_tool(
+                tool_name,
+                tool_class,
+                tool_config,
+                tool_config_override,
+                result_as_answer,
             )
 
-            # For critical tools, verify override was applied
-            if tool_config_override and tool_name == "Measure Conversion Pipeline":
-                logger.info(
-                    f"[ToolFactory] {tool_name} - Verifying override was applied:"
-                )
-                for key in [
-                    "inbound_connector",
-                    "outbound_format",
-                    "powerbi_semantic_model_id",
-                    "powerbi_group_id",
-                ]:
-                    if key in tool_config_override:
-                        base_val = base_config.get(key, "NOT IN BASE")
-                        override_val = tool_config_override.get(key, "NOT IN OVERRIDE")
-                        merged_val = tool_config.get(key, "NOT IN MERGED")
-                        logger.info(
-                            f"[ToolFactory]   {key}: base='{base_val}' → override='{override_val}' → merged='{merged_val}'"
-                        )
-
-            # Verify override for Power BI Field Parameters tool
-            if tool_name == "Power BI Field Parameters & Calculation Groups Tool":
-                logger.info(f"[ToolFactory] {tool_name} - Verifying config:")
-                for key in [
-                    "workspace_id",
-                    "dataset_id",
-                    "tenant_id",
-                    "client_id",
-                    "client_secret",
-                    "mode",
-                ]:
-                    base_val = base_config.get(key, "NOT IN BASE")
-                    override_val = (tool_config_override or {}).get(
-                        key, "NOT IN OVERRIDE"
-                    )
-                    merged_val = tool_config.get(key, "NOT IN MERGED")
-                    # Mask secrets
-                    if "secret" in key.lower():
-                        base_val = (
-                            "***"
-                            if base_val and base_val != "NOT IN BASE"
-                            else base_val
-                        )
-                        override_val = (
-                            "***"
-                            if override_val and override_val != "NOT IN OVERRIDE"
-                            else override_val
-                        )
-                        merged_val = (
-                            "***"
-                            if merged_val and merged_val != "NOT IN MERGED"
-                            else merged_val
-                        )
-                    logger.info(
-                        f"[ToolFactory]   {key}: base='{base_val}' → override='{override_val}' → merged='{merged_val}'"
-                    )
-
-            # Handle specific tool types
-            if tool_name == "PerplexityTool":
-                # Use parameters directly from tool config
-                api_key = tool_config.get("api_key", "")
-
-                # The key comes from THIS workspace's ApiKeysService, never the
-                # process environment (shared by every tenant).
-                final_api_key = api_key or self._get_api_key("PERPLEXITY_API_KEY")
-
-                # Add api key to config and create with all parameters from config
-                tool_config_with_key = {**tool_config}
-                if final_api_key:
-                    # Use 'api_key' as that's what PerplexitySearchTool expects
-                    tool_config_with_key["api_key"] = final_api_key
-                    # Remove 'perplexity_api_key' if it exists to avoid unexpected keyword arg error
-                    if "perplexity_api_key" in tool_config_with_key:
-                        del tool_config_with_key["perplexity_api_key"]
-
-                # Add result_as_answer to tool configuration
-                tool_config_with_key["result_as_answer"] = result_as_answer
-
-                logger.info(
-                    f"Creating PerplexityTool with config: {mask_sensitive_fields(tool_config_with_key)}"
-                )
-                return tool_class(**tool_config_with_key)
-
-            elif tool_name == "SerperDevTool":
-                # Log the incoming tool config for SerperDevTool
-                logger.info(
-                    f"SerperDevTool - incoming tool_config: {mask_sensitive_fields(tool_config)}"
-                )
-
-                # Map frontend 'endpoint_type' to SerperDevTool's 'search_type' parameter
-                if "endpoint_type" in tool_config and "search_type" not in tool_config:
-                    endpoint_type = tool_config["endpoint_type"]
-                    # Only map if it's a supported type (search or news)
-                    if endpoint_type in ["search", "news"]:
-                        tool_config["search_type"] = endpoint_type
-                        logger.info(
-                            f"SerperDevTool - Mapped endpoint_type '{endpoint_type}' to search_type"
-                        )
-                    else:
-                        logger.warning(
-                            f"SerperDevTool - Unsupported endpoint_type '{endpoint_type}', defaulting to 'search'"
-                        )
-                        tool_config["search_type"] = "search"
-
-                # Get API key from tool config
-                api_key = tool_config.get("serper_api_key", "")
-
-                # The key comes from THIS workspace's ApiKeysService, never the
-                # process environment (shared by every tenant).
-                final_api_key = api_key or self._get_api_key("SERPER_API_KEY")
-
-                # Add api key to config and create with all parameters from config
-                tool_config_with_key = {**tool_config}
-                if final_api_key:
-                    tool_config_with_key["api_key"] = final_api_key
-
-                # Remove frontend-specific fields that SerperDevTool doesn't recognize
-                fields_to_remove = ["endpoint_type", "search_url", "serper_api_key"]
-                for field in fields_to_remove:
-                    tool_config_with_key.pop(field, None)
-
-                # Add result_as_answer to tool configuration
-                tool_config_with_key["result_as_answer"] = result_as_answer
-
-                # Log the final config being passed to SerperDevTool
-                logger.info(
-                    f"SerperDevTool - final tool_config_with_key: {mask_sensitive_fields(tool_config_with_key)}"
-                )
-                logger.info(
-                    f"SerperDevTool - search_type in config: {tool_config_with_key.get('search_type', 'NOT SET')}"
-                )
-
-                return tool_class(**tool_config_with_key)
-
-            elif tool_name == "DatabricksJobsTool":
-                # Create a copy of the config (same pattern as other Databricks tools)
-                databricks_jobs_config = {**tool_config}
-
-                # Try to get user token from multiple sources for OAuth/OBO authentication
-                user_token = tool_config.get("user_token") or self.user_token
-
-                # If no user token in config or factory, try to get from context
-                if not user_token:
-                    try:
-                        from src.utils.user_context import UserContext
-
-                        user_token = UserContext.get_user_token()
-                        if user_token:
-                            logger.info("Extracted user token for DatabricksJobsTool")
-                        else:
-                            logger.warning(
-                                "No user token found in context for DatabricksJobsTool"
-                            )
-                    except Exception as e:
-                        logger.error(f"Could not extract user token from context: {e}")
-
-                # CRITICAL: Extract group_id from config for PAT authentication
-                # This is essential for tools running in CrewAI threads where UserContext is unavailable
-                group_id = None
-                if isinstance(self.config, dict):
-                    group_id = self.config.get("group_id")
-                    if group_id:
-                        logger.info(
-                            f"Extracted group_id from factory config for DatabricksJobsTool: {group_id}"
-                        )
-                    else:
-                        logger.warning(
-                            "No group_id in factory config - PAT authentication may fail for DatabricksJobsTool"
-                        )
-
-                # NOTE: Databricks Jobs API does NOT support OBO (on-behalf-of) authentication scopes.
-                # Even when a user_token is available, PAT must be used for Jobs API calls.
-                # Reference: https://docs.databricks.com/en/dev-tools/databricks-apps/auth.html
-                api_key = databricks_jobs_config.get("DATABRICKS_API_KEY", "")
-                databricks_api_key = None
-
-                # Try to get API key from unified auth
-                try:
-                    from src.utils.databricks_auth import get_auth_context
-
-                    try:
-                        asyncio.get_running_loop()
-                        import concurrent.futures
-
-                        with concurrent.futures.ThreadPoolExecutor() as pool:
-                            auth = pool.submit(
-                                self._run_in_new_loop, get_auth_context
-                            ).result()
-                    except RuntimeError:
-                        auth = asyncio.run(get_auth_context())
-                    databricks_api_key = auth.token if auth else None
-                except Exception as e:
-                    logger.debug(
-                        f"Unified auth not available for DatabricksJobsTool: {e}"
-                    )
-
-                # If not found via unified auth, fetch from ApiKeysService
-                if not databricks_api_key and not api_key:
-                    if self.api_keys_service is not None:
-                        logger.info(
-                            "Using ApiKeysService to get DATABRICKS_API_KEY for DatabricksJobsTool"
-                        )
-                        db_api_key = None
-                        try:
-                            asyncio.get_running_loop()
-                            import concurrent.futures
-
-                            with concurrent.futures.ThreadPoolExecutor() as pool:
-                                db_api_key = pool.submit(
-                                    self._run_in_new_loop,
-                                    self._get_api_key_async,
-                                    "DATABRICKS_API_KEY",
-                                ).result()
-                        except RuntimeError:
-                            loop = asyncio.new_event_loop()
-                            try:
-                                asyncio.set_event_loop(loop)
-                                db_api_key = loop.run_until_complete(
-                                    self._get_api_key_async("DATABRICKS_API_KEY")
-                                )
-                            finally:
-                                loop.close()
-                        if db_api_key:
-                            databricks_api_key = db_api_key
-                            logger.info(
-                                "Retrieved DATABRICKS_API_KEY for DatabricksJobsTool from ApiKeysService"
-                            )
-                    else:
-                        logger.warning(
-                            "No ApiKeysService available - DatabricksJobsTool PAT lookup may fail"
-                        )
-
-                final_api_key = api_key or databricks_api_key
-                if final_api_key:
-                    databricks_jobs_config["DATABRICKS_API_KEY"] = final_api_key
-                    logger.info(
-                        "Injected DATABRICKS_API_KEY into DatabricksJobsTool config"
-                    )
-
-                # Get DATABRICKS_HOST from tool_config or environment
-                databricks_host = tool_config.get("DATABRICKS_HOST")
-
-                # If DATABRICKS_HOST is not in tool_config, try to get it from unified auth
-                if not databricks_host:
-                    # Use unified authentication
-                    try:
-                        from src.utils.databricks_auth import get_auth_context
-
-                        # Check if we're in an async context
-                        try:
-                            asyncio.get_running_loop()
-                            # We're in an event loop, use thread pool
-                            import concurrent.futures
-
-                            with concurrent.futures.ThreadPoolExecutor() as pool:
-                                auth = pool.submit(
-                                    self._run_in_new_loop, get_auth_context
-                                ).result()
-                        except RuntimeError:
-                            # No running event loop, safe to use asyncio.run
-                            auth = asyncio.run(get_auth_context())
-                        databricks_host = auth.workspace_url if auth else None
-                    except Exception as e:
-                        logger.debug(f"Unified auth not available: {e}")
-                        databricks_host = None
-
-                    # If not in environment, try to get from DatabricksService
-                    if not databricks_host:
-                        try:
-                            from src.services.databricks.workspace.config_provider import (
-                                DatabricksConfigProvider,
-                            )
-
-                            async def get_databricks_config() -> Optional[str]:
-                                config = await DatabricksConfigProvider.get()
-                                if config and config.workspace_url:
-                                    workspace_url = str(config.workspace_url).rstrip(
-                                        "/"
-                                    )
-                                    if not workspace_url.startswith("https://"):
-                                        workspace_url = f"https://{workspace_url}"
-                                    return workspace_url
-                                return None
-
-                            # Execute the async function
-                            try:
-                                # Check if we're in an async context
-                                asyncio.get_running_loop()
-                                # Use ThreadPoolExecutor to call async method from sync context
-                                import concurrent.futures
-
-                                with concurrent.futures.ThreadPoolExecutor() as pool:
-                                    databricks_host = pool.submit(
-                                        self._run_in_new_loop, get_databricks_config
-                                    ).result()
-                            except RuntimeError:
-                                # Not in async context
-                                loop = asyncio.new_event_loop()
-                                try:
-                                    asyncio.set_event_loop(loop)
-                                    databricks_host = loop.run_until_complete(
-                                        get_databricks_config()
-                                    )
-                                finally:
-                                    loop.close()
-
-                            if databricks_host:
-                                logger.info(
-                                    f"Retrieved DATABRICKS_HOST from DatabricksService: {databricks_host}"
-                                )
-                                # Add to the tool config copy
-                                databricks_jobs_config["DATABRICKS_HOST"] = (
-                                    databricks_host
-                                )
-                            else:
-                                logger.warning(
-                                    "Could not retrieve DATABRICKS_HOST from DatabricksService"
-                                )
-
-                        except Exception as e:
-                            logger.error(
-                                f"Error getting DATABRICKS_HOST from service: {e}"
-                            )
-
-                # Create the tool with the same pattern as other Databricks tools
-                logger.info(
-                    f"Creating DatabricksJobsTool with tool_config: {mask_sensitive_fields(databricks_jobs_config)}"
-                )
-                return tool_class(
-                    databricks_host=databricks_host,
-                    tool_config=databricks_jobs_config,
-                    user_token=user_token,
-                    group_id=group_id,
-                    result_as_answer=result_as_answer,
-                )
-
-            # NOTE: DatabricksKnowledgeSearchTool is handled later in the method (see line ~1190)
-            # This block was a duplicate and has been removed to avoid confusion
-
-            elif tool_name == "GenieTool":
-                # Get tool ID if any
-                tool_id = tool_config.get("tool_id", None)
-
-                # Log the raw tool_config to debug spaceId issue
-                logger.info(
-                    f"GenieTool raw tool_config: {mask_sensitive_fields(tool_config)}"
-                )
-                logger.info(
-                    f"GenieTool tool_config_override: {mask_sensitive_fields(tool_config_override or {})}"
-                )
-
-                # Create a copy of the config
-                genie_tool_config = {**tool_config}
-
-                # Try to get user token from multiple sources for OAuth/OBO authentication
-                user_token = tool_config.get("user_token") or self.user_token
-
-                # CRITICAL: Extract group_id from config for PAT authentication fallback
-                # This is essential for tools running in CrewAI threads where UserContext is unavailable
-                group_id = None
-                if isinstance(self.config, dict):
-                    group_id = self.config.get("group_id")
-                    if group_id:
-                        logger.info(
-                            f"Extracted group_id from factory config for GenieTool: {group_id}"
-                        )
-                    else:
-                        logger.warning(
-                            "No group_id in factory config - PAT authentication may fail"
-                        )
-
-                # If no user token in config or factory, try to get from context
-                if not user_token:
-                    try:
-                        from src.utils.user_context import UserContext
-
-                        user_token = UserContext.get_user_token()
-                        if user_token:
-                            logger.info("Extracted user token for GenieTool OBO")
-                        else:
-                            logger.warning(
-                                "No user token found in context for GenieTool"
-                            )
-                            # Also check if group context has a token
-                            group_context = UserContext.get_group_context()
-                            if group_context and group_context.access_token:
-                                user_token = group_context.access_token
-                                logger.info("Found user token in group context")
-                            else:
-                                logger.warning("No user token in group context either")
-                    except Exception as e:
-                        logger.error(f"Could not extract user token from context: {e}")
-                        import traceback
-
-                        logger.error(traceback.format_exc())
-
-                # Check if we should use OAuth authentication (Databricks Apps environment)
-                use_oauth = bool(user_token)
-
-                # If we don't have a user token, try traditional API key approach
-                if not use_oauth:
-                    # Get API key from tool config
-                    api_key = tool_config.get("api_key", "")
-
-                    # Get API key from unified auth
-                    databricks_api_key = None
-                    try:
-                        from src.utils.databricks_auth import get_auth_context
-
-                        # Check if we're in an async context
-                        try:
-                            asyncio.get_running_loop()
-                            # We're in an event loop, use thread pool
-                            import concurrent.futures
-
-                            with concurrent.futures.ThreadPoolExecutor() as pool:
-                                auth = pool.submit(
-                                    self._run_in_new_loop, get_auth_context
-                                ).result()
-                        except RuntimeError:
-                            # No running event loop, safe to use asyncio.run
-                            auth = asyncio.run(get_auth_context())
-                        databricks_api_key = auth.token if auth else None
-                    except Exception as e:
-                        logger.debug(f"Unified auth not available: {e}")
-
-                    # If not found in environment, try to get it from the service
-                    if not databricks_api_key and not api_key:
-                        # Use the API keys service if provided, otherwise use the normal methods
-                        if self.api_keys_service is not None:
-                            logger.info(
-                                "Using ApiKeysService to get DATABRICKS_API_KEY"
-                            )
-                            try:
-                                # Check if we're in an async context
-                                asyncio.get_running_loop()
-                                # Use ThreadPoolExecutor to call async method from sync context
-                                import concurrent.futures
-
-                                with concurrent.futures.ThreadPoolExecutor() as pool:
-                                    db_api_key = pool.submit(
-                                        self._run_in_new_loop,
-                                        self._get_api_key_async,
-                                        "DATABRICKS_API_KEY",
-                                    ).result()
-                            except RuntimeError:
-                                # Not in async context
-                                loop = asyncio.new_event_loop()
-                                try:
-                                    asyncio.set_event_loop(loop)
-                                    db_api_key = loop.run_until_complete(
-                                        self._get_api_key_async("DATABRICKS_API_KEY")
-                                    )
-                                finally:
-                                    loop.close()
-                        else:
-                            # Fallback to original method
-                            logger.warning("DATABRICKS_API_KEY not found via service")
-                            try:
-                                # Check if we're already in an event loop
-                                asyncio.get_running_loop()
-                                # We're in an async context, use ThreadPoolExecutor
-                                import concurrent.futures
-
-                                with concurrent.futures.ThreadPoolExecutor() as pool:
-                                    db_api_key = pool.submit(
-                                        self._run_in_new_loop,
-                                        self._get_api_key_async,
-                                        "DATABRICKS_API_KEY",
-                                    ).result()
-                            except RuntimeError:
-                                # We're not in an async context, use direct method
-                                db_api_key = self._get_api_key("DATABRICKS_API_KEY")
-
-                            if db_api_key:
-                                # NOTE: Do NOT set os.environ["DATABRICKS_API_KEY"] as it causes race conditions
-                                # The API key is passed directly to tool config below instead
-                                databricks_api_key = db_api_key
-
-                    # Use tool configuration or environment
-                    final_api_key = api_key or databricks_api_key
-
-                    # Add api key to config
-                    if final_api_key:
-                        genie_tool_config["DATABRICKS_API_KEY"] = final_api_key
-
-                # DATABRICKS_HOST - check config first, then environment variable
-                if "DATABRICKS_HOST" in tool_config:
-                    genie_tool_config["DATABRICKS_HOST"] = tool_config[
-                        "DATABRICKS_HOST"
-                    ]
-                    logger.info(
-                        f"Using DATABRICKS_HOST from config: {tool_config['DATABRICKS_HOST']}"
-                    )
-                else:
-                    # Try to get from unified auth
-                    try:
-                        from src.utils.databricks_auth import get_auth_context
-
-                        # Check if we're in an async context
-                        try:
-                            asyncio.get_running_loop()
-                            # We're in an event loop, use thread pool
-                            import concurrent.futures
-
-                            with concurrent.futures.ThreadPoolExecutor() as pool:
-                                auth = pool.submit(
-                                    self._run_in_new_loop, get_auth_context
-                                ).result()
-                        except RuntimeError:
-                            # No running event loop, safe to use asyncio.run
-                            auth = asyncio.run(get_auth_context())
-                        databricks_host = auth.workspace_url if auth else None
-                        if databricks_host:
-                            genie_tool_config["DATABRICKS_HOST"] = databricks_host
-                            logger.info(
-                                f"Using DATABRICKS_HOST from unified auth: {databricks_host}"
-                            )
-                    except Exception as e:
-                        logger.debug(f"Unified auth not available: {e}")
-                        databricks_host = None
-                    else:
-                        logger.info(
-                            "DATABRICKS_HOST not in config or environment - GenieTool will auto-detect if in Databricks Apps"
-                        )
-
-                # Check for spaceId in tool_config_override first (task/agent specific), then in base tool_config
-                if tool_config_override and "spaceId" in tool_config_override:
-                    genie_tool_config["spaceId"] = tool_config_override["spaceId"]
-                    logger.info(
-                        f"Using spaceId from tool_config_override: {tool_config_override['spaceId']}"
-                    )
-                elif tool_config_override and "space_id" in tool_config_override:
-                    # Also check for space_id with underscore
-                    genie_tool_config["spaceId"] = tool_config_override["space_id"]
-                    logger.info(
-                        f"Using space_id (underscore) from tool_config_override: {tool_config_override['space_id']}"
-                    )
-                elif "spaceId" in tool_config:
-                    genie_tool_config["spaceId"] = tool_config["spaceId"]
-                    logger.info(
-                        f"Using spaceId from base tool_config: {tool_config['spaceId']}"
-                    )
-                elif "space_id" in tool_config:
-                    # Also check for space_id with underscore in base config
-                    genie_tool_config["spaceId"] = tool_config["space_id"]
-                    logger.info(
-                        f"Using space_id (underscore) from base tool_config: {tool_config['space_id']}"
-                    )
-                else:
-                    logger.warning(
-                        "No spaceId or space_id found in tool_config_override or base tool_config"
-                    )
-                    logger.warning(f"tool_config keys: {list(tool_config.keys())}")
-                    logger.warning(
-                        f"tool_config_override keys: {list(tool_config_override.keys()) if tool_config_override else 'None'}"
-                    )
-                # No default spaceId - must be configured in agent/task
-
-                # Create the GenieTool instance
-                try:
-                    logger.info(
-                        f"Creating GenieTool with config, OBO: {bool(user_token)}, group_id: {group_id}"
-                    )
-                    logger.info(
-                        f"GenieTool config being passed: {mask_sensitive_fields(genie_tool_config)}"
-                    )
-                    return tool_class(
-                        tool_config=genie_tool_config,
-                        tool_id=tool_id,
-                        token_required=False,
-                        user_token=user_token,
-                        group_id=group_id,  # CRITICAL: Pass group_id for PAT authentication
-                        result_as_answer=result_as_answer,
-                    )
-                except Exception as e:
-                    logger.error(f"Error creating GenieTool: {e}")
-                    return None
-
-            elif tool_name in ("Gmail", "GmailTool"):
-                # Gmail via the UC connections proxy. STRICTLY OBO: the proxy
-                # resolves the Google account from the calling identity, and
-                # Kasal's PAT/SPN credentials are group-SHARED — a fallback
-                # would map every caller in a group to one mailbox. The tool
-                # refuses to run without the per-user OBO token.
-                tool_id = tool_config.get("tool_id", None)
-                gmail_config = {**tool_config, **(tool_config_override or {})}
-                from src.utils.user_context import UserContext
-
-                gmail_context = UserContext.get_group_context()
-                personal_group_id = getattr(
-                    getattr(gmail_context, "current_user", None),
-                    "personal_group_id",
-                    None,
-                )
-
-                user_token = tool_config.get("user_token") or self.user_token
-                group_id = (
-                    self.config.get("group_id")
-                    if isinstance(self.config, dict)
-                    else None
-                )
-                user_email = (
-                    self.config.get("user_email")
-                    if isinstance(self.config, dict)
-                    else None
-                )
-                if not user_token:
-                    try:
-                        from src.utils.user_context import UserContext
-
-                        user_token = UserContext.get_user_token()
-                        if not user_token:
-                            group_context = UserContext.get_group_context()
-                            if group_context and group_context.access_token:
-                                user_token = group_context.access_token
-                    except Exception as e:
-                        logger.warning(
-                            f"Could not extract user token from context for Gmail: {e}"
-                        )
-
-                try:
-                    return tool_class(
-                        tool_config=gmail_config,
-                        personal_group_id=personal_group_id,
-                        tool_id=tool_id,
-                        user_token=user_token,
-                        group_id=group_id,
-                        user_email=user_email,
-                        result_as_answer=result_as_answer,
-                    )
-                except Exception as e:
-                    logger.error(f"Error creating Gmail tool: {e}")
-                    return None
-
-            elif tool_name == "AgentBricksTool":
-                # Get tool ID if any
-                tool_id = tool_config.get("tool_id", None)
-
-                # Log the raw tool_config to debug endpointName issue
-                logger.info(
-                    f"AgentBricksTool raw tool_config: {mask_sensitive_fields(tool_config)}"
-                )
-                logger.info(
-                    f"AgentBricksTool tool_config_override: {mask_sensitive_fields(tool_config_override or {})}"
-                )
-
-                # Create a copy of the config
-                agentbricks_tool_config = {**tool_config}
-
-                # Try to get user token from multiple sources for OAuth/OBO authentication
-                user_token = tool_config.get("user_token") or self.user_token
-
-                # CRITICAL: Extract group_id from config for PAT authentication fallback
-                # This is essential for tools running in CrewAI threads where UserContext is unavailable
-                group_id = None
-                if isinstance(self.config, dict):
-                    group_id = self.config.get("group_id")
-                    if group_id:
-                        logger.info(
-                            f"Extracted group_id from factory config for AgentBricksTool: {group_id}"
-                        )
-                    else:
-                        logger.warning(
-                            "No group_id in factory config - PAT authentication may fail"
-                        )
-
-                # If no user token in config or factory, try to get from context
-                if not user_token:
-                    try:
-                        from src.utils.user_context import UserContext
-
-                        user_token = UserContext.get_user_token()
-                        if user_token:
-                            logger.info("Extracted user token for AgentBricksTool OBO")
-                        else:
-                            logger.warning(
-                                "No user token found in context for AgentBricksTool"
-                            )
-                            # Also check if group context has a token
-                            group_context = UserContext.get_group_context()
-                            if group_context and group_context.access_token:
-                                user_token = group_context.access_token
-                                logger.info("Found user token in group context")
-                            else:
-                                logger.warning("No user token in group context either")
-                    except Exception as e:
-                        logger.error(f"Could not extract user token from context: {e}")
-                        import traceback
-
-                        logger.error(traceback.format_exc())
-
-                # Check for endpointName in tool_config_override first (task/agent specific), then in base tool_config
-                if tool_config_override and "endpointName" in tool_config_override:
-                    agentbricks_tool_config["endpointName"] = tool_config_override[
-                        "endpointName"
-                    ]
-                    logger.info(
-                        f"Using endpointName from tool_config_override: {tool_config_override['endpointName']}"
-                    )
-                elif tool_config_override and "endpoint_name" in tool_config_override:
-                    # Also check for endpoint_name with underscore
-                    agentbricks_tool_config["endpointName"] = tool_config_override[
-                        "endpoint_name"
-                    ]
-                    logger.info(
-                        f"Using endpoint_name (underscore) from tool_config_override: {tool_config_override['endpoint_name']}"
-                    )
-                elif "endpointName" in tool_config:
-                    agentbricks_tool_config["endpointName"] = tool_config[
-                        "endpointName"
-                    ]
-                    logger.info(
-                        f"Using endpointName from base tool_config: {tool_config['endpointName']}"
-                    )
-                elif "endpoint_name" in tool_config:
-                    # Also check for endpoint_name with underscore in base config
-                    agentbricks_tool_config["endpointName"] = tool_config[
-                        "endpoint_name"
-                    ]
-                    logger.info(
-                        f"Using endpoint_name (underscore) from base tool_config: {tool_config['endpoint_name']}"
-                    )
-                else:
-                    logger.warning(
-                        "No endpointName or endpoint_name found in tool_config_override or base tool_config"
-                    )
-                    logger.warning(f"tool_config keys: {list(tool_config.keys())}")
-                    logger.warning(
-                        f"tool_config_override keys: {list(tool_config_override.keys()) if tool_config_override else 'None'}"
-                    )
-                # No default endpointName - must be configured in agent/task
-
-                # Create the AgentBricksTool instance
-                try:
-                    logger.info(
-                        f"Creating AgentBricksTool with config, OBO: {bool(user_token)}, group_id: {group_id}"
-                    )
-                    logger.info(
-                        f"AgentBricksTool config being passed: {mask_sensitive_fields(agentbricks_tool_config)}"
-                    )
-                    return tool_class(
-                        tool_config=agentbricks_tool_config,
-                        tool_id=tool_id,
-                        token_required=False,
-                        user_token=user_token,
-                        group_id=group_id,  # CRITICAL: Pass group_id for PAT authentication
-                        result_as_answer=result_as_answer,
-                    )
-                except Exception as e:
-                    logger.error(f"Error creating AgentBricksTool: {e}")
-                    return None
-
-            elif tool_name == "DatabricksKnowledgeSearchTool":
-                # Create the tool with group_id and user_token
-                # NOTE: We do NOT pass execution_id as it prevents searching across all knowledge documents
-                # The tool should search ALL documents for the group, not just current execution
-
-                # Validate Databricks authentication before creating tool
-                try:
-                    # Check if we're in an async context
-                    try:
-                        asyncio.get_running_loop()
-                        # We're in an event loop, use thread pool
-                        import concurrent.futures
-
-                        with concurrent.futures.ThreadPoolExecutor() as pool:
-                            auth_valid, auth_message = pool.submit(
-                                self._run_in_new_loop, self._validate_databricks_auth
-                            ).result()
-                    except RuntimeError:
-                        # No running event loop, safe to use asyncio.run
-                        loop = asyncio.new_event_loop()
-                        try:
-                            asyncio.set_event_loop(loop)
-                            auth_valid, auth_message = loop.run_until_complete(
-                                self._validate_databricks_auth()
-                            )
-                        finally:
-                            loop.close()
-
-                    if not auth_valid:
-                        logger.warning(
-                            f"[TOOL_FACTORY] Databricks authentication validation failed: {auth_message}"
-                        )
-                        logger.warning(
-                            "[TOOL_FACTORY] Proceeding with tool creation - authentication may be available through environment variables or fallback methods"
-                        )
-                    else:
-                        logger.info(
-                            f"[TOOL_FACTORY] Databricks authentication validated: {auth_message}"
-                        )
-
-                except Exception as e:
-                    logger.error(
-                        f"[TOOL_FACTORY] Error validating Databricks auth: {e}",
-                        exc_info=True,
-                    )
-                    logger.warning(
-                        "[TOOL_FACTORY] Proceeding with tool creation despite validation error"
-                    )
-
-                # Tool-specific config first (file_paths, agent_id from task
-                # tool_configs), then the run's identity, which no config replaces.
-                tool_args = {
-                    **(tool_config if isinstance(tool_config, dict) else {}),
-                    "group_id": self.config.get("group_id", "default"),
-                    # DO NOT PASS execution_id - we want to search all documents!
-                    "user_token": self.user_token,
-                    # Per-user isolation where the engine sets user_email (crew runs);
-                    # chat and flow leave it unset and search the whole group.
-                    "user_email": self.config.get("user_email"),
-                }
-                # Keys only: tool_args carries the user's token (audit H6/N4).
-                logger.debug(
-                    "[TOOL_FACTORY] DatabricksKnowledgeSearchTool args: %s",
-                    sorted(tool_args),
-                )
-
-                if DatabricksKnowledgeSearchTool is None:  # its module failed to import
-                    return None
-                return DatabricksKnowledgeSearchTool(**tool_args)
-
-            elif tool_name in ("A2AAgentTool", "Remote Agent"):
-                # One entry can produce several tools (one per attached remote),
-                # so this returns a list. Built in a sibling module because this
-                # file is already far past the size ceiling.
-                from src.services.tools.a2a_tool_builder import build_a2a_tools
-
-                group_ids = self._group_ids_for_tools()
-                return run_async_with_context(
-                    build_a2a_tools(
-                        tool_config=tool_config,
-                        user_token=self.user_token,
-                        group_ids=group_ids,
-                        result_as_answer=result_as_answer,
-                    ),
-                    timeout=60,
-                )
-
-            elif tool_name == "MCPTool":
-                # MCPTool is a marker that signals MCP integration should be used.
-                # Actual MCP tools are created by MCPIntegration.create_mcp_tools_for_task
-                # in task_adapter.py using tool_configs.MCP_SERVERS — before this code runs.
-                # Return (True, []) so task_adapter treats this as an MCP marker (no-op).
-                logger.info(
-                    "MCPTool selected - MCP tools are managed by MCPIntegration via tool_configs.MCP_SERVERS"
-                )
-                return (True, [])
-
-            # Power BI Connector Tool
-            elif tool_name == "PowerBIConnectorTool":
-                # PowerBIConnectorTool accepts configuration directly
-                tool_config["result_as_answer"] = result_as_answer
-                logger.info(f"PowerBIConnectorTool config keys: {sorted(tool_config)}")
-                return tool_class(**tool_config)
-
-            # Universal Measure Conversion Pipeline
-            elif tool_name == "Measure Conversion Pipeline":
-                # MeasureConversionPipelineTool accepts configuration directly
-                tool_config["result_as_answer"] = result_as_answer
-
-                # Enhanced logging to track tool configuration
-                logger.info(
-                    "[ToolFactory] Creating Measure Conversion Pipeline with merged config"
-                )
-                logger.info(
-                    f"[ToolFactory]   - inbound_connector: {tool_config.get('inbound_connector', 'NOT SET')}"
-                )
-                logger.info(
-                    f"[ToolFactory]   - outbound_format: {tool_config.get('outbound_format', 'NOT SET')}"
-                )
-                logger.info(
-                    f"[ToolFactory]   - powerbi_semantic_model_id: {tool_config.get('powerbi_semantic_model_id', 'NOT SET')[:30] if tool_config.get('powerbi_semantic_model_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - powerbi_group_id: {tool_config.get('powerbi_group_id', 'NOT SET')[:30] if tool_config.get('powerbi_group_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - powerbi_client_id: {tool_config.get('powerbi_client_id', 'NOT SET')[:20] if tool_config.get('powerbi_client_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - powerbi_tenant_id: {tool_config.get('powerbi_tenant_id', 'NOT SET')[:20] if tool_config.get('powerbi_tenant_id') else 'NOT SET'}..."
-                )
-
-                # Verify that Service Principal credentials are present before creating the tool
-                has_powerbi_creds = bool(
-                    tool_config.get("powerbi_semantic_model_id")
-                    and tool_config.get("powerbi_group_id")
-                    and tool_config.get("powerbi_client_id")
-                    and tool_config.get("powerbi_tenant_id")
-                    and tool_config.get("powerbi_client_secret")
-                )
-                logger.info(
-                    f"[ToolFactory]   - Power BI Service Principal credentials present: {has_powerbi_creds}"
-                )
-
-                # Create the tool with the merged configuration
-                try:
-                    tool_instance = tool_class(**tool_config)
-                    logger.info(
-                        "[ToolFactory] ✓ Successfully created Measure Conversion Pipeline tool instance"
-                    )
-                    return tool_instance
-                except Exception as e:
-                    logger.error(
-                        f"[ToolFactory] ✗ Failed to create Measure Conversion Pipeline: {e}"
-                    )
-                    import traceback
-
-                    logger.error(f"[ToolFactory] Traceback: {traceback.format_exc()}")
-                    raise
-
-            # Power BI Hierarchies Tool
-            elif tool_name == "Power BI Hierarchies Tool":
-                # PowerBIHierarchiesTool accepts configuration directly
-                tool_config["result_as_answer"] = result_as_answer
-
-                # Enhanced logging to track tool configuration
-                logger.info(
-                    "[ToolFactory] Creating Power BI Hierarchies Tool with merged config"
-                )
-                logger.info(
-                    f"[ToolFactory]   - workspace_id: {tool_config.get('workspace_id', 'NOT SET')[:30] if tool_config.get('workspace_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - dataset_id: {tool_config.get('dataset_id', 'NOT SET')[:30] if tool_config.get('dataset_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - tenant_id: {tool_config.get('tenant_id', 'NOT SET')[:20] if tool_config.get('tenant_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - client_id: {tool_config.get('client_id', 'NOT SET')[:20] if tool_config.get('client_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - target_catalog: {tool_config.get('target_catalog', 'NOT SET')}"
-                )
-                logger.info(
-                    f"[ToolFactory]   - target_schema: {tool_config.get('target_schema', 'NOT SET')}"
-                )
-
-                # Verify that Service Principal credentials are present
-                has_sp_creds = bool(
-                    tool_config.get("workspace_id")
-                    and tool_config.get("dataset_id")
-                    and tool_config.get("client_id")
-                    and tool_config.get("tenant_id")
-                    and tool_config.get("client_secret")
-                )
-                logger.info(
-                    f"[ToolFactory]   - Service Principal credentials present: {has_sp_creds}"
-                )
-
-                # Create the tool with the merged configuration
-                try:
-                    tool_instance = tool_class(**tool_config)
-                    logger.info(
-                        "[ToolFactory] ✓ Successfully created Power BI Hierarchies Tool instance"
-                    )
-                    return tool_instance
-                except Exception as e:
-                    logger.error(
-                        f"[ToolFactory] ✗ Failed to create Power BI Hierarchies Tool: {e}"
-                    )
-                    import traceback
-
-                    logger.error(f"[ToolFactory] Traceback: {traceback.format_exc()}")
-                    raise
-
-            # Power BI Field Parameters & Calculation Groups Tool
-            elif tool_name == "Power BI Field Parameters & Calculation Groups Tool":
-                # Tool accepts configuration directly
-                tool_config["result_as_answer"] = result_as_answer
-
-                # Enhanced logging to track tool configuration
-                logger.info(
-                    "[ToolFactory] Creating Power BI Field Parameters & Calculation Groups Tool with merged config"
-                )
-                logger.info(
-                    f"[ToolFactory]   - workspace_id: {tool_config.get('workspace_id', 'NOT SET')[:30] if tool_config.get('workspace_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - dataset_id: {tool_config.get('dataset_id', 'NOT SET')[:30] if tool_config.get('dataset_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - tenant_id: {tool_config.get('tenant_id', 'NOT SET')[:20] if tool_config.get('tenant_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - client_id: {tool_config.get('client_id', 'NOT SET')[:20] if tool_config.get('client_id') else 'NOT SET'}..."
-                )
-                logger.info(
-                    f"[ToolFactory]   - target_catalog: {tool_config.get('target_catalog', 'NOT SET')}"
-                )
-                logger.info(
-                    f"[ToolFactory]   - target_schema: {tool_config.get('target_schema', 'NOT SET')}"
-                )
-
-                # Verify that Service Principal credentials are present
-                has_sp_creds = bool(
-                    tool_config.get("workspace_id")
-                    and tool_config.get("dataset_id")
-                    and tool_config.get("client_id")
-                    and tool_config.get("tenant_id")
-                    and tool_config.get("client_secret")
-                )
-                logger.info(
-                    f"[ToolFactory]   - Service Principal credentials present: {has_sp_creds}"
-                )
-
-                # Create the tool with the merged configuration
-                try:
-                    tool_instance = tool_class(**tool_config)
-                    logger.info(
-                        "[ToolFactory] ✓ Successfully created Power BI Field Parameters & Calculation Groups Tool instance"
-                    )
-                    return tool_instance
-                except Exception as e:
-                    logger.error(
-                        f"[ToolFactory] ✗ Failed to create Power BI Field Parameters & Calculation Groups Tool: {e}"
-                    )
-                    import traceback
-
-                    logger.error(f"[ToolFactory] Traceback: {traceback.format_exc()}")
-                    raise
-
-            # For all other tools (ScrapeWebsiteTool, ImageGenerationTool, etc.)
-            else:
-                # A tool that needs a provider key gets THIS workspace's key,
-                # passed explicitly, never through the shared process env.
-                key_name = _TOOL_API_KEY_NAMES.get(tool_name)
-                if key_name:
-                    tool_config = dict(tool_config or {})
-                    if not tool_config.get("api_key"):
-                        tool_config["api_key"] = self._get_api_key(key_name)
-                # Check if the config has any data
-                if tool_config and isinstance(tool_config, dict):
-                    # Prefer result_as_answer from DB/merged config over the parameter default
-                    tool_config["result_as_answer"] = (
-                        result_as_answer or tool_config.get("result_as_answer", False)
-                    )
-
-                    # Create the tool with the config as kwargs
-                    logger.info(
-                        f"Creating {tool_name} with config parameters: {list(tool_config.keys())}"
-                    )
-                    return tool_class(**tool_config)
-                else:
-                    # Create with default parameters if no config
-                    logger.info(
-                        f"Creating {tool_name} with default parameters and result_as_answer={result_as_answer}"
-                    )
-                    return tool_class(result_as_answer=result_as_answer)
-
+        except AuthStoreNotRegistered:
+            # Fail closed: a process that never registered the auth store must
+            # fail loudly, never build a tool as if no credential existed.
+            raise
         except Exception as e:
-            logger.error(f"Error creating tool '{tool_name}': {e}")
+            logger.error("Error creating tool '%s': %s", tool_name, e)
             import traceback
 
             logger.error(traceback.format_exc())

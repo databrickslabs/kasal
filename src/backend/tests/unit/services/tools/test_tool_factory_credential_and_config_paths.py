@@ -1073,7 +1073,8 @@ class TestDatabricksJobsToolAuthPaths:
             patch("src.utils.user_context.UserContext") as mock_ctx,
             patch(
                 "src.utils.databricks_auth.get_auth_context",
-                side_effect=Exception("no auth"),
+                new_callable=AsyncMock,
+                return_value=None,  # what it returns when no auth is configured
             ),
         ):
             mock_ctx.get_user_token.return_value = "ctx-token"
@@ -1096,7 +1097,8 @@ class TestDatabricksJobsToolAuthPaths:
             patch("src.utils.user_context.UserContext") as mock_ctx,
             patch(
                 "src.utils.databricks_auth.get_auth_context",
-                side_effect=Exception("no auth"),
+                new_callable=AsyncMock,
+                return_value=None,  # what it returns when no auth is configured
             ),
         ):
             mock_ctx.get_user_token.return_value = None
@@ -1122,7 +1124,8 @@ class TestDatabricksJobsToolAuthPaths:
             patch("src.utils.user_context.UserContext") as mock_ctx,
             patch(
                 "src.utils.databricks_auth.get_auth_context",
-                side_effect=Exception("no auth"),
+                new_callable=AsyncMock,
+                return_value=None,  # what it returns when no auth is configured
             ),
             patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")),
             patch.object(

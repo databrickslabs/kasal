@@ -93,7 +93,8 @@ class TestTokenIdentity:
             patch("src.utils.user_context.UserContext") as user_context,
             patch(
                 "src.utils.databricks_auth.get_auth_context",
-                side_effect=Exception("no auth in unit tests"),
+                new_callable=AsyncMock,
+                return_value=None,  # what it returns when no auth is configured
             ),
         ):
             user_context.get_user_token.return_value = None
