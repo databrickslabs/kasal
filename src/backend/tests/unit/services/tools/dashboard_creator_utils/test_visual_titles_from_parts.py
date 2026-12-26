@@ -1,22 +1,20 @@
 """Tool 78 reads the titles from the report definition parts, and the creator's widget
-records a measure format it cannot map in the coverage note (the widget keeps the default)."""
+records a measure format it cannot map in the coverage note (the widget keeps the default).
+"""
 
 from src.services.tools.dashboard_creator_utils.visual_types import rule_for
 from src.services.tools.dashboard_creator_utils.widgets import VisualFields, build_spec
-from src.services.tools.powerbi_report_references_tool import (
-    PowerBIReportReferencesTool,
+from src.services.tools.powerbi_report_references_utils.references import (
+    extract_visual_references,
 )
+from src.services.tools.powerbi_report_references_utils.visuals import parse_visuals
 
 from . import retail_report_fixture as fx
 
 
 def test_tool_78_reads_title_and_hidden_title_from_the_definition_parts():
-    tool = PowerBIReportReferencesTool()
     parts = fx.report_definition()["definition"]["parts"]
-    refs = {
-        r["visual_id"]: r
-        for r in tool._extract_visual_references(tool._parse_visuals(parts))
-    }
+    refs = {r["visual_id"]: r for r in extract_visual_references(parse_visuals(parts))}
     assert (refs["v_sales_card"]["title"], refs["v_sales_card"]["title_shown"]) == (
         "Total sales",
         True,

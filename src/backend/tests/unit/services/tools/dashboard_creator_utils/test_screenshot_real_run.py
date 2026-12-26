@@ -15,9 +15,11 @@ from src.services.tools.dashboard_creator_utils import (
     screenshots,
 )
 from src.services.tools.dashboard_creator_utils.png_check import is_blank_png
-from src.services.tools.powerbi_report_references_tool import (
-    PowerBIReportReferencesTool,
+from src.services.tools.powerbi_report_references_utils.pages import parse_pages
+from src.services.tools.powerbi_report_references_utils.references import (
+    extract_visual_references,
 )
+from src.services.tools.powerbi_report_references_utils.visuals import parse_visuals
 
 from .test_screenshot_comparison import PNG, FakePowerBI, FakeResponse, _run
 
@@ -249,7 +251,7 @@ def _parts():
 
 
 def test_pages_json_is_not_a_page_and_gives_the_report_order():
-    pages = PowerBIReportReferencesTool()._parse_pages(_parts())
+    pages = parse_pages(_parts())
 
     assert [page["displayName"] for page in pages] == [
         "Overview",
@@ -259,10 +261,9 @@ def test_pages_json_is_not_a_page_and_gives_the_report_order():
 
 
 def test_a_measure_of_a_pbir_visual_is_a_measure_not_a_column():
-    tool = PowerBIReportReferencesTool()
     references = {
         reference["visual_id"]: reference
-        for reference in tool._extract_visual_references(tool._parse_visuals(_parts()))
+        for reference in extract_visual_references(parse_visuals(_parts()))
     }
 
     bar = references["segment_bar"]

@@ -6,15 +6,13 @@ from unittest.mock import AsyncMock, patch
 from src.services.tools.powerbi_report_references_tool import (
     PowerBIReportReferencesTool,
 )
+from src.services.tools.powerbi_report_references_utils.pages import build_page_url
 
 
 def test_build_page_url_adds_the_report_section_prefix_once():
-    tool = PowerBIReportReferencesTool()
-    assert tool._build_page_url("W", "R", "abc123").endswith(
-        "/reports/R/ReportSectionabc123"
-    )
+    assert build_page_url("W", "R", "abc123").endswith("/reports/R/ReportSectionabc123")
     # a classic page name already carries it
-    url = tool._build_page_url("W", "R", "ReportSection3b68")
+    url = build_page_url("W", "R", "ReportSection3b68")
     assert url.endswith("/reports/R/ReportSection3b68")
     assert "ReportSectionReportSection" not in url
 

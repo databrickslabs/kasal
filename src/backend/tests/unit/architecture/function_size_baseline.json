@@ -45,6 +45,5 @@
   "src/backend/src/services/mlflow/mlflow_setup.py::configure_mlflow_in_subprocess": 748,
   "src/backend/src/services/prompt_optimization/template_runner.py::TemplateRunnerMixin._execute_optimization_sync": 258,
   "src/backend/src/services/tools/genie_space_generator_tool.py::GenieSpaceGeneratorTool._run": 311,
-  "src/backend/src/services/tools/powerbi_report_references_tool.py::PowerBIReportReferencesTool._format_markdown_output_multi": 222,
   "src/backend/src/services/tools/tool_factory.py::ToolFactory._create_tool_impl": 1197
 }
