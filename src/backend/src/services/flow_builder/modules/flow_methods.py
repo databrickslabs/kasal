@@ -4,31 +4,41 @@ Flow methods module for CrewAI flow execution.
 This module handles dynamic creation of flow methods (starting points, listeners, routers).
 """
 
-import asyncio
-import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from src.core.llm.output_cap import output_cap
 from src.core.logger import LoggerManager
 from src.services.execution.harnesses import active_harness
 from src.services.execution.run_timeout import flow_crew_kickoff_timeout
-from src.services.flow_builder.modules.handoff_json import (
-    PIPELINE_CONFIG_KEYS,
-    UCMV_HANDOFF_KEYS,
-    extract_first_json_object,
-    handoff_config,
-    keyed_handoff,
-    ucmv_output_payload,
-    wants_ucmv_output,
+from src.services.flow_builder.modules.flow_chain_inputs import (
+    chain_outputs,
+    inject_chain_outputs,
+    injection_source,
+    previous_output_context,
+    store_previous_outputs,
 )
-from src.services.flow_builder.modules.skip_placeholder import skip_placeholder
+from src.services.flow_builder.modules.flow_crew_run import (
+    agents_by_role,
+    build_flow_crew,
+    capture_cicd_artifact,
+    crew_kwargs_for,
+    flow_state,
+    kickoff_flow_crew,
+    log_agents_without_tools,
+    log_task_dependencies,
+    prepare_crew_run,
+    store_crew_output,
+)
+from src.services.flow_builder.modules.flow_hitl_gate import create_hitl_gate_method
+from src.services.flow_builder.modules.skipped_crew_output import (
+    restored_output,
+    store_restored_output,
+)
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
     tasks_for_review,
 )
 from src.services.flow_builder.runtime import listen, start
 
-from .crew_completion import completed_sequence
 from .flow_conditions import state_snapshot
 
 # Initialize logger - use flow logger for flow execution
@@ -640,30 +650,12 @@ class FlowMethodFactory:
                 return reused
 
             logger.info("=" * 80)
-            logger.info(f"START CREW METHOD CALLED - Crew: {crew_name}")
-            logger.info(f"Number of tasks: {len(task_list)}")
+            logger.info("START CREW METHOD CALLED - Crew: %s", crew_name)
+            logger.info("Number of tasks: %d", len(task_list))
             logger.info("=" * 80)
 
-            # Collect all unique agents from tasks
-            agents = []
-            agent_roles_seen = set()
-
-            for task in task_list:
-                if hasattr(task, "agent") and task.agent:
-                    agent_role = (
-                        task.agent.role if hasattr(task.agent, "role") else "Unknown"
-                    )
-                    if agent_role not in agent_roles_seen:
-                        agents.append(task.agent)
-                        agent_roles_seen.add(agent_role)
-                        logger.info(f"  Agent: {agent_role}")
-
-                        # Log if agent has no tools
-                        if not hasattr(task.agent, "tools") or not task.agent.tools:
-                            logger.info(
-                                f"  Agent {agent_role} has no tools assigned but will continue with execution"
-                            )
-
+            agents = agents_by_role(task_list)
+            log_agents_without_tools(agents)
             # De-dupe agent∩task tools (flow path): a tool present on BOTH an
             # agent and a task it runs is built twice — the agent copy carries the
             # agent-level config (often empty) and the task copy carries the task's
@@ -673,383 +665,76 @@ class FlowMethodFactory:
             # same normalization here on the built Agent/Task objects (match by
             # tool .name; the task instance is authoritative, so strip the agent's).
             _dedupe_flow_agent_task_tools(agents, task_list)
-
-            logger.info(f"Total unique agents: {len(agents)}")
-            logger.info(f"Total tasks: {len(task_list)}")
-
-            # Log task dependencies
-            for idx, task in enumerate(task_list):
-                task_desc = (
-                    task.description[:50] + "..."
-                    if len(task.description) > 50
-                    else task.description
-                )
-                if (
-                    hasattr(task, "context")
-                    and task.context
-                    and isinstance(task.context, list)
-                ):
-                    logger.info(
-                        f"  Task {idx}: {task_desc} (depends on {len(task.context)} previous task(s))"
-                    )
-                else:
-                    logger.info(f"  Task {idx}: {task_desc} (no dependencies)")
-
-            # Create crew with all tasks
-            # Determine memory setting based on agent configuration
-            # This follows the same pattern as CrewPreparation in regular crew execution
-            logger.info(f"Creating Crew instance: {crew_name}")
-
-            # Determine crew memory setting - check both crew config AND agent settings
-            crew_memory = True  # Default
-
-            # First, get crew-level memory setting if available
-            crew_memory_from_config = None
-            if (
-                crew_data
-                and hasattr(crew_data, "memory")
-                and crew_data.memory is not None
-            ):
-                crew_memory_from_config = crew_data.memory
-                logger.info(
-                    f"Crew memory setting from configuration: {crew_memory_from_config}"
-                )
-
-            # Then check agent memory settings - this is ALWAYS checked, not just as fallback
-            # We check our custom _kasal_memory_disabled attribute since CrewAI Agent doesn't store memory as an attribute
-            agents_with_memory_enabled = []
-            agents_with_memory_disabled = []
             logger.info(
-                f"Checking memory settings for {len(agents)} agents in crew {crew_name}"
+                "Total unique agents: %d, tasks: %d", len(agents), len(task_list)
             )
-            for agent in agents:
-                agent_role = agent.role if hasattr(agent, "role") else "Unknown"
-                # Check our custom attribute that was set during agent configuration
-                has_kasal_attr = hasattr(agent, "_kasal_memory_disabled")
-                kasal_memory_disabled = getattr(agent, "_kasal_memory_disabled", False)
-                logger.info(
-                    f"  Agent '{agent_role}': has_kasal_attr={has_kasal_attr}, _kasal_memory_disabled={kasal_memory_disabled}"
-                )
-                if has_kasal_attr and kasal_memory_disabled:
-                    agents_with_memory_disabled.append(agent_role)
-                    logger.info(
-                        f"  → Agent '{agent_role}' has memory DISABLED (via _kasal_memory_disabled)"
-                    )
-                else:
-                    agents_with_memory_enabled.append(agent_role)
-                    logger.info(f"  → Agent '{agent_role}' has memory ENABLED")
+            log_task_dependencies(task_list)
 
-            # Determine final crew memory setting:
-            # 1. If ALL agents have memory disabled, crew memory should be False (regardless of crew config)
-            # 2. If crew config explicitly sets memory=False, use that
-            # 3. Otherwise use crew config or default to True
-            all_agents_memory_disabled = (
-                agents_with_memory_disabled and not agents_with_memory_enabled
+            harness = active_harness()
+            crew_kwargs = crew_kwargs_for(
+                harness,
+                name=crew_name,
+                agents=agents,
+                tasks=task_list,
+                crew_data=crew_data,
+                crew_label="crew",
             )
-
-            if all_agents_memory_disabled:
-                crew_memory = False
-                logger.info(
-                    f"All agents have memory disabled ({agents_with_memory_disabled}) - setting crew memory to False"
-                )
-            elif crew_memory_from_config is False:
-                crew_memory = False
-                logger.info("Crew memory explicitly disabled in configuration")
-            elif crew_memory_from_config is True:
-                crew_memory = True
-                logger.info("Using crew memory setting from configuration: True")
-            else:
-                # Default: at least one agent has memory enabled
-                crew_memory = True
-                logger.info(
-                    f"At least one agent has memory enabled ({agents_with_memory_enabled}) - setting crew memory to True"
-                )
-
-            # Determine process type from crew_data
-            engine = active_harness()
-            process_type = engine.process("sequential")  # Default
-            if crew_data and hasattr(crew_data, "process") and crew_data.process:
-                if crew_data.process.lower() == "hierarchical":
-                    process_type = engine.process("hierarchical")
-                    logger.info("Using hierarchical process from crew configuration")
-                else:
-                    logger.info("Using sequential process from crew configuration")
-            else:
-                logger.info("Using default sequential process")
-
-            # Determine verbose setting from crew_data
-            crew_verbose = True  # Default
-            if (
-                crew_data
-                and hasattr(crew_data, "verbose")
-                and crew_data.verbose is not None
-            ):
-                crew_verbose = crew_data.verbose
-
-            crew_kwargs = {
-                "name": crew_name,
-                "agents": agents,
-                "tasks": task_list,  # Pass ALL tasks - CrewAI will respect task.context for sequential execution
-                "verbose": crew_verbose,
-                "process": process_type,
-                "memory": crew_memory,
-            }
-
-            # NOTE: no planning / planning_llm. The CrewAI-style prose planner was
-            # removed (the engine has no planner), so a legacy crew row carrying
-            # planning=True must NOT resolve a planner LLM — that was a wasted
-            # model lookup on every flow crew build.
-
-            # NOTE: reasoning is NOT a Crew parameter and cannot be applied after the
-            # agents exist. It is the MODEL's native reasoning budget, stamped onto
-            # each agent's LLM while that LLM is built (see
-            # kernel/agent_builder._apply_reasoning_effort) from the agent node's own
-            # `reasoning` / `reasoning_config` fields.
-
-            # Configure the unified memory backend (Databricks/Lakebase) for the
-            # flow crew — same wiring as the regular crew path. Without this the
-            # crew falls back to CrewAI's default LanceDB + OpenAI embedder and
-            # fails with "CHROMA_OPENAI_API_KEY is not set".
-            if crew_memory:
+            # The unified memory backend (Databricks/Lakebase), as on the crew
+            # path. Without it the crew falls back to CrewAI's default LanceDB +
+            # OpenAI embedder and fails with "CHROMA_OPENAI_API_KEY is not set".
+            if crew_kwargs["memory"]:
                 crew_kwargs = await configure_flow_crew_memory(
                     crew_kwargs, agents, task_list, crew_name, group_id, user_token
                 )
-
-            # Log crew configuration for debugging
-            logger.info(
-                f"📋 Crew configuration: memory={crew_memory}, process={process_type}"
-            )
-
-            crew = active_harness().build_crew(**crew_kwargs)
-            logger.info(
-                f"Crew instance '{crew_name}' created successfully with {len(task_list)} tasks, kwargs: {list(crew_kwargs.keys())}"
-            )
-
-            # ── Memory seams — same wiring as the crew path: runtime recall via
-            # context provider, per-task persistence via output sink. The flow
+            crew = build_flow_crew(harness, crew_kwargs)
+            # Memory seams, as on the crew path: recall through a context
+            # provider, per-task persistence through an output sink. The flow
             # subprocess flushes pending writes at flow end.
             attach_memory_seams(crew, f"flow crew '{crew_name}'")
-
-            # SECURITY: Run all assembly-time security checks (spotlighting, trifecta,
-            # mixed-task anti-pattern, destructive tools).  Flow crews are built here
-            # directly — they bypass CrewPreparation — so we must call the shared helper
-            # explicitly to ensure identical protection on both execution paths.
-            try:
-                from src.services.security.tool_capability_manifest import (
-                    run_crew_security_checks as _run_security_checks,
-                )
-
-                _run_security_checks(crew, context=f"flow crew '{crew_name}'")
-            except Exception as _sec_err:
-                logger.debug(
-                    "[SECURITY] Flow crew security checks skipped: %s", _sec_err
-                )
-
-            # Set up execution callbacks
-            job_id = None
-            if callbacks:
-                job_id = callbacks.get("job_id")
-                if job_id:
-                    logger.info(f"Extracted job_id from callbacks: {job_id}")
-
-            # Create and set synchronous step and task callbacks
-            if job_id:
-                try:
-                    step_callback, task_callback = create_execution_callbacks(
-                        job_id=job_id, config={}, group_context=group_context, crew=crew
-                    )
-                    crew.step_callback = step_callback
-                    crew.task_callback = task_callback
-                    logger.info(
-                        f"✅ Set synchronous execution callbacks on crew for job {job_id}"
-                    )
-                except Exception as callback_error:
-                    logger.warning(
-                        f"Failed to set execution callbacks: {callback_error}"
-                    )
-            else:
-                logger.warning(
-                    "No job_id available, skipping execution callbacks setup"
-                )
-
-            # Attach execution trace context to the crew's tools + memory (parity
-            # with the crew path) so flow tool/memory traces carry job_id + group
-            # attribution (e.g. custom llm_call trace events). Shared entry point
-            # with the crew path; builds a minimal service from group_id+job_id.
-            from src.services.execution.kernel.trace_context import (
-                attach_execution_trace_context,
+            prepare_crew_run(
+                crew,
+                crew_kwargs,
+                context=f"flow crew '{crew_name}'",
+                callbacks=callbacks,
+                create_execution_callbacks=create_execution_callbacks,
+                group_context=group_context,
+                group_id=group_id,
             )
 
-            attach_execution_trace_context(
-                crew, crew_kwargs, group_id=group_id, job_id=job_id
+            # Flow state IS the crew's inputs — this is what interpolates
+            # {placeholders} in the crew's tasks. Passing nothing is why a
+            # flow given `topic` ran a task that still said "{topic}".
+            crew_inputs = crew_inputs_from_state(self)
+            if crew_inputs:
+                logger.info(
+                    "Passing %s from flow state into crew '%s'",
+                    sorted(crew_inputs),
+                    crew_name,
+                )
+            result = await kickoff_flow_crew(
+                crew,
+                crew_inputs,
+                agents,
+                crew_label=f"Crew '{crew_name}'",
+                timeout_message=(
+                    f"Crew '{crew_name}' execution timed out after "
+                    f"{flow_crew_kickoff_timeout() / 60:.0f} minutes"
+                ),
             )
 
-            try:
-                # Enhanced logging for truncation diagnosis
-                import time
-
-                start_time = time.time()
-
-                # Log LLM configuration details for first agent
-                first_agent = agents[0] if agents else None
-                if first_agent and hasattr(first_agent, "llm") and first_agent.llm:
-                    llm = first_agent.llm
-                    llm_info = {
-                        "model": getattr(llm, "model", "unknown"),
-                        # BOTH fields: a GPT-5 model carries its ceiling as
-                        # max_completion_tokens, so reading only max_tokens
-                        # reported "None" for a model capped at 128k — and read
-                        # that way, a configured limit looks like no limit.
-                        "max_output": output_cap(llm),
-                        "timeout": getattr(llm, "timeout", "not set"),
-                    }
-                    logger.info(f"📊 LLM Configuration: {llm_info}")
-
-                logger.info(f"📝 Total tasks: {len(task_list)}")
-                logger.info(
-                    f"⏱️ Calling crew.kickoff_async() with {flow_crew_kickoff_timeout() / 60:.0f} minute timeout..."
-                )
-
-                # Flow state IS the crew's inputs — this is what interpolates
-                # {placeholders} in the crew's tasks. Passing nothing is why a
-                # flow given `topic` ran a task that still said "{topic}".
-                crew_inputs = crew_inputs_from_state(self)
-                if crew_inputs:
-                    logger.info(
-                        f"Passing {sorted(crew_inputs)} from flow state into crew "
-                        f"'{crew_name}'"
-                    )
-                result = await asyncio.wait_for(
-                    crew.kickoff_async(inputs=crew_inputs),
-                    timeout=flow_crew_kickoff_timeout(),
-                )
-
-                elapsed_time = time.time() - start_time
-                logger.info(
-                    f"⏱️ Crew '{crew_name}' execution took {elapsed_time:.2f} seconds"
-                )
-
-                # Log result details for truncation diagnosis
-                if result:
-                    if hasattr(result, "raw") and result.raw:
-                        result_length = len(str(result.raw))
-                        logger.info(
-                            f"✅ kickoff_async completed - result.raw length: {result_length} chars"
-                        )
-                        raw_str = str(result.raw)
-                        if result_length > 400:
-                            logger.info(
-                                f"📄 Result preview - First 200 chars: {raw_str[:200]}"
-                            )
-                            logger.info(
-                                f"📄 Result preview - Last 200 chars: {raw_str[-200:]}"
-                            )
-                        else:
-                            logger.info(f"📄 Full result: {raw_str}")
-                    else:
-                        logger.info(
-                            f"✅ kickoff_async completed - result type: {type(result)}, str length: {len(str(result))}"
-                        )
-                else:
-                    logger.warning("⚠️ kickoff_async returned None or empty result")
-
-                # Return serializable value for @persist compatibility
-                # CrewOutput objects are not JSON-serializable, so extract raw content
-                serializable_result = None
-                if hasattr(result, "raw") and result.raw:
-                    serializable_result = result.raw
-                elif result is not None:
-                    serializable_result = str(result)
-                else:
-                    serializable_result = result
-
-                # Store result in state for checkpoint resume support
-                # This allows skipped crews to retrieve the output when resuming
-                if serializable_result is not None:
-                    if hasattr(self, "state"):
-                        self.state[method_name] = serializable_result
-                        self.state[crew_name] = serializable_result
-                        # Also under a name a task can interpolate: the display
-                        # name has spaces, so `{agentic ai frameworks}` is not a
-                        # placeholder and a later crew had no way to ASK for
-                        # what an earlier one produced.
-                        _store_output_slug(self, crew_name, serializable_result)
-                        # Stamp WHICH crew produced it: an edited crew must not
-                        # have its old answer replayed on a later turn.
-                        _record_crew_identity(self, crew_name, task_list)
-                        logger.info(
-                            f"📦 Stored crew output in state['{method_name}'] and state['{crew_name}'] for checkpoint support"
-                        )
-
-                        # ── CI/CD artifact aggregation ─────────────────────────
-                        # If this crew produced a cicd_download_url, append it to
-                        # the shared _cicd_artifacts list in the flow state so
-                        # backend_flow.py can inject ALL artifacts into the final
-                        # result (not just the last crew's output).
-                        try:
-                            _parsed_result = None
-                            if isinstance(serializable_result, dict):
-                                _parsed_result = serializable_result
-                            elif isinstance(
-                                serializable_result, str
-                            ) and serializable_result.strip().startswith("{"):
-                                import json as _json
-
-                                _parsed_result = _json.loads(serializable_result)
-
-                            if _parsed_result and isinstance(_parsed_result, dict):
-                                _url = _parsed_result.get("cicd_download_url")
-                                if _url:
-                                    _artifact = {
-                                        "cicd_download_url": _url,
-                                        "cicd_type": _parsed_result.get(
-                                            "cicd_type", ""
-                                        ),
-                                        "cicd_name": _parsed_result.get(
-                                            "cicd_name", ""
-                                        ),
-                                    }
-                                    if "cicd_serialized_space" in _parsed_result:
-                                        _artifact["cicd_serialized_space"] = (
-                                            _parsed_result["cicd_serialized_space"]
-                                        )
-
-                                    # Initialise or extend the shared list
-                                    existing = self.state.get("_cicd_artifacts", [])
-                                    if not isinstance(existing, list):
-                                        existing = []
-                                    # Deduplicate by URL
-                                    if not any(
-                                        a.get("cicd_download_url") == _url
-                                        for a in existing
-                                    ):
-                                        existing.append(_artifact)
-                                    self.state["_cicd_artifacts"] = existing
-                                    logger.info(
-                                        f"📥 [CI/CD] Captured artifact from '{crew_name}': {_artifact.get('cicd_type')} — {_url}"
-                                    )
-                        except Exception as _ce:
-                            logger.debug(
-                                f"[CI/CD] Could not capture artifact from '{crew_name}': {_ce}"
-                            )
-                        # ── end CI/CD aggregation ──────────────────────────────
-
-                return serializable_result
-            except asyncio.TimeoutError as exc:
-                elapsed_time = time.time() - start_time if "start_time" in dir() else 0
-                logger.exception(
-                    f"❌ Crew '{crew_name}' execution timed out after {elapsed_time:.2f} seconds (limit: {flow_crew_kickoff_timeout():.0f}s)"
-                )
-                raise TimeoutError(
-                    f"Crew '{crew_name}' execution timed out after {flow_crew_kickoff_timeout() / 60:.0f} minutes"
-                ) from exc
-            except Exception as e:
-                elapsed_time = time.time() - start_time if "start_time" in dir() else 0
-                logger.error(
-                    f"❌ Error during crew '{crew_name}' kickoff after {elapsed_time:.2f} seconds: {e}",
-                    exc_info=True,
-                )
-                raise
+            state = flow_state(self)
+            if result is not None and state is not None:
+                store_crew_output(state, result, method_name, crew_name)
+                # Also under a name a task can interpolate: the display name
+                # has spaces, so `{agentic ai frameworks}` is not a placeholder
+                # and a later crew had no way to ASK for what an earlier one
+                # produced.
+                _store_output_slug(self, crew_name, result)
+                # Stamp WHICH crew produced it: an edited crew must not have its
+                # old answer replayed on a later turn.
+                _record_crew_identity(self, crew_name, task_list)
+                capture_cicd_artifact(state, crew_name, result)
+            return result
 
         # Set metadata on both wrapper AND wrapped function
         # CRITICAL: Must also set _meth.__name__ because StartMethod.__get__ creates a new
@@ -1114,219 +799,61 @@ class FlowMethodFactory:
                 return reused
 
             logger.info("=" * 80)
-            condition_desc = (
-                f"{condition_type} conditional "
-                if condition_type in ["AND", "OR"]
-                else ""
-            )
             logger.info(
-                f"LISTENER METHOD CALLED - Executing {condition_desc}listener with {len(listener_tasks)} tasks"
+                "LISTENER METHOD CALLED - Executing %slistener with %d tasks",
+                (
+                    f"{condition_type} conditional "
+                    if condition_type in ["AND", "OR"]
+                    else ""
+                ),
+                len(listener_tasks),
             )
-
-            # Log and store previous outputs from preceding methods
-            if results:
-                logger.info(f"📥 RECEIVED {len(results)} PREVIOUS OUTPUT(S):")
-                for i, result in enumerate(results):
-                    result_str = str(result)
-                    logger.info(f"  Output {i}: {result_str[:200]}...")
-                    # Store each result in state. Serialize CrewOutput first: the
-                    # @persist decorator JSON-serializes the entire flow state after
-                    # this method runs, and a raw CrewOutput is not JSON-serializable
-                    # (would raise "Object of type CrewOutput is not JSON serializable").
-                    serialized_result = (
-                        result.raw
-                        if hasattr(result, "raw") and result.raw
-                        else (str(result) if result is not None else result)
-                    )
-                    self.state[f"previous_output_{i}"] = serialized_result
-                    if i == 0:
-                        # Also store first output as 'previous_output' for easy access
-                        self.state["previous_output"] = serialized_result
-            else:
-                logger.info("📭 No previous outputs received")
-
+            store_previous_outputs(self, results)
             logger.info("=" * 80)
 
-            # Create runtime tasks with previous output injected into descriptions
-            # This follows the official CrewAI Flow pattern of creating tasks at runtime
+            # Runtime tasks with the previous output in their descriptions,
+            # cloned so review policies, tools, schemas and the private
+            # identity checkpoints use are kept.
+            previous_output = extract_final_answer(results) if results else None
+            context = previous_output_context(previous_output)
             runtime_tasks = []
-            previous_output_context = ""
-
-            if results:
-                previous_output_str = extract_final_answer(results)
-                full_len = len(previous_output_str)
-
-                # For large outputs (>2K chars), skip task-description injection entirely.
-                # The data is already injected directly into tool._default_config (below),
-                # so the LLM doesn't need to see it — it just needs to call the tool.
-                # Injecting large context causes LLM timeouts (297s) with no benefit.
-                MAX_CONTEXT_CHARS = 2_000
-
-                if full_len > MAX_CONTEXT_CHARS:
-                    previous_output_context = (
-                        f"\n\nContext from previous step: {full_len:,} chars of data are "
-                        f"pre-loaded into your tool's config_json parameter. "
-                        f"Call the tool without passing config_json — it already has the data."
-                    )
-                else:
-                    previous_output_context = (
-                        f"\n\nContext from previous step:\n{previous_output_str}"
-                    )
-                logger.info(
-                    f"📤 Context injection: {len(previous_output_context)} chars in task description (original: {full_len:,} chars)"
-                )
-
-            # Clone validated tasks so context injection preserves review policies,
-            # tools, schemas and the private identity used by checkpoints.
             for task in listener_tasks:
-                # Create new task with injected context, preserving execution config.
-                runtime_task = task_with_context(task, previous_output_context)
-                runtime_tasks.append(runtime_task)
+                runtime_tasks.append(task_with_context(task, context))
                 logger.info(
-                    f"Created runtime task with injected context for agent: {task.agent.role} "
-                    f"(tools={len(getattr(task, 'tools', None) or [])}, "
-                    f"output_pydantic={'yes' if getattr(task, 'output_pydantic', None) else 'no'})"
+                    "Created runtime task with injected context for agent: %s "
+                    "(tools=%d, output_pydantic=%s)",
+                    task.agent.role,
+                    len(getattr(task, "tools", None) or []),
+                    "yes" if getattr(task, "output_pydantic", None) else "no",
                 )
 
-            # Create a crew with runtime tasks
             agents = collect_task_agents(runtime_tasks)
-            logger.info(f"Number of agents in listener: {len(agents)}")
-
-            # Log if agents have no tools
-            for agent in agents:
-                if not hasattr(agent, "tools") or not agent.tools:
-                    logger.info(
-                        f"Agent {agent.role} has no tools assigned but will continue with execution"
-                    )
-
-            logger.info("Creating Crew instance for listener method")
+            log_agents_without_tools(agents)
+            # The crew name from the flow config, else the first agent's role.
+            listener_crew_name = crew_name or (
+                agents[0].role
+                if agents and getattr(agents[0], "role", None)
+                else "Listener Crew"
+            )
             logger.info(
-                f"Listener has {len(agents)} agents and {len(runtime_tasks)} tasks"
+                "Creating listener crew '%s' with %d agents and %d tasks",
+                listener_crew_name,
+                len(agents),
+                len(runtime_tasks),
             )
 
-            # Use provided crew name from flow config, fallback to first agent role
-            listener_crew_name = (
-                crew_name
-                if crew_name
-                else (
-                    agents[0].role
-                    if agents and hasattr(agents[0], "role") and agents[0].role
-                    else "Listener Crew"
-                )
+            harness = active_harness()
+            crew_kwargs = crew_kwargs_for(
+                harness,
+                name=listener_crew_name,
+                agents=agents,
+                tasks=runtime_tasks,
+                crew_data=crew_data,
+                crew_label="listener crew",
             )
-            logger.info(f"Creating listener crew with name: {listener_crew_name}")
-
-            # Determine crew memory setting - check both crew config AND agent settings
-            crew_memory = True  # Default
-
-            # First, get crew-level memory setting if available
-            crew_memory_from_config = None
-            if (
-                crew_data
-                and hasattr(crew_data, "memory")
-                and crew_data.memory is not None
-            ):
-                crew_memory_from_config = crew_data.memory
-                logger.info(
-                    f"Listener crew memory setting from configuration: {crew_memory_from_config}"
-                )
-
-            # Then check agent memory settings - this is ALWAYS checked, not just as fallback
-            # We check our custom _kasal_memory_disabled attribute since CrewAI Agent doesn't store memory as an attribute
-            agents_with_memory_enabled = []
-            agents_with_memory_disabled = []
-            logger.info(
-                f"Checking memory settings for {len(agents)} agents in listener crew {listener_crew_name}"
-            )
-            for agent in agents:
-                agent_role = agent.role if hasattr(agent, "role") else "Unknown"
-                # Check our custom attribute that was set during agent configuration
-                has_kasal_attr = hasattr(agent, "_kasal_memory_disabled")
-                kasal_memory_disabled = getattr(agent, "_kasal_memory_disabled", False)
-                logger.info(
-                    f"  Agent '{agent_role}': has_kasal_attr={has_kasal_attr}, _kasal_memory_disabled={kasal_memory_disabled}"
-                )
-                if has_kasal_attr and kasal_memory_disabled:
-                    agents_with_memory_disabled.append(agent_role)
-                    logger.info(
-                        f"  → Agent '{agent_role}' has memory DISABLED (via _kasal_memory_disabled)"
-                    )
-                else:
-                    agents_with_memory_enabled.append(agent_role)
-                    logger.info(f"  → Agent '{agent_role}' has memory ENABLED")
-
-            # Determine final crew memory setting:
-            # 1. If ALL agents have memory disabled, crew memory should be False (regardless of crew config)
-            # 2. If crew config explicitly sets memory=False, use that
-            # 3. Otherwise use crew config or default to True
-            all_agents_memory_disabled = (
-                agents_with_memory_disabled and not agents_with_memory_enabled
-            )
-
-            if all_agents_memory_disabled:
-                crew_memory = False
-                logger.info(
-                    f"All agents have memory disabled ({agents_with_memory_disabled}) - setting listener crew memory to False"
-                )
-            elif crew_memory_from_config is False:
-                crew_memory = False
-                logger.info("Listener crew memory explicitly disabled in configuration")
-            elif crew_memory_from_config is True:
-                crew_memory = True
-                logger.info(
-                    "Using listener crew memory setting from configuration: True"
-                )
-            else:
-                # Default: at least one agent has memory enabled
-                crew_memory = True
-                logger.info(
-                    f"At least one agent has memory enabled ({agents_with_memory_enabled}) - setting listener crew memory to True"
-                )
-
-            # Determine process type from crew_data
-            engine = active_harness()
-            process_type = engine.process("sequential")  # Default
-            if crew_data and hasattr(crew_data, "process") and crew_data.process:
-                if crew_data.process.lower() == "hierarchical":
-                    process_type = engine.process("hierarchical")
-                    logger.info(
-                        "Using hierarchical process for listener crew from configuration"
-                    )
-                else:
-                    logger.info(
-                        "Using sequential process for listener crew from configuration"
-                    )
-            else:
-                logger.info("Using default sequential process for listener crew")
-
-            # Determine verbose setting from crew_data
-            crew_verbose = True  # Default
-            if (
-                crew_data
-                and hasattr(crew_data, "verbose")
-                and crew_data.verbose is not None
-            ):
-                crew_verbose = crew_data.verbose
-
-            # Create crew with configuration from crew_data
-            crew_kwargs = {
-                "name": listener_crew_name,
-                "agents": agents,
-                "tasks": runtime_tasks,
-                "verbose": crew_verbose,
-                "process": process_type,
-                "memory": crew_memory,
-            }
-
-            # NOTE: no planning / planning_llm and no crew-level reasoning — same
-            # reasons as the crew builder above: the prose planner is gone, and the
-            # reasoning budget is applied to each agent's LLM at build time from the
-            # agent node's own reasoning / reasoning_config fields.
-
-            # Configure the unified memory backend (Databricks/Lakebase) for the
-            # listener crew — same wiring as the regular crew path (avoids the
+            # The unified memory backend, as on the crew path (avoids the
             # CrewAI default LanceDB + OpenAI embedder / CHROMA_OPENAI_API_KEY).
-            if crew_memory:
+            if crew_kwargs["memory"]:
                 crew_kwargs = await configure_flow_crew_memory(
                     crew_kwargs,
                     agents,
@@ -1335,422 +862,46 @@ class FlowMethodFactory:
                     group_id,
                     user_token,
                 )
-
-            # Log crew configuration for debugging
-            logger.info(
-                f"Listener crew configuration: memory={crew_memory}, process={process_type}"
-            )
-
-            crew = active_harness().build_crew(**crew_kwargs)
-            logger.info(
-                f"Crew instance '{listener_crew_name}' created for listener, kwargs: {list(crew_kwargs.keys())}"
-            )
-
-            # ── Memory seams — REQUIRED, same as starting-point crews above.
-            # Listener crews were configuring a memory backend and then never
-            # attaching these hooks, so every @listen step ran with no recall and
-            # no persistence despite reporting memory=True.
+            crew = build_flow_crew(harness, crew_kwargs)
+            # Memory seams — REQUIRED, same as starting-point crews. Listener
+            # crews were configuring a memory backend and then never attaching
+            # these hooks, so every @listen step ran with no recall and no
+            # persistence despite reporting memory=True.
             attach_memory_seams(crew, f"flow listener crew '{listener_crew_name}'")
-
-            # SECURITY: Same assembly-time checks as starting-point crews.
-            try:
-                from src.services.security.tool_capability_manifest import (
-                    run_crew_security_checks as _run_security_checks,
-                )
-
-                _run_security_checks(
-                    crew, context=f"flow listener crew '{listener_crew_name}'"
-                )
-            except Exception as _sec_err:
-                logger.debug(
-                    "[SECURITY] Flow listener crew security checks skipped: %s",
-                    _sec_err,
-                )
-
-            # Set up execution callbacks
-            job_id = None
-            if callbacks:
-                job_id = callbacks.get("job_id")
-                if job_id:
-                    logger.info(
-                        f"Extracted job_id from callbacks for listener: {job_id}"
-                    )
-
-            # Create and set synchronous step and task callbacks
-            if job_id:
-                try:
-                    step_callback, task_callback = create_execution_callbacks(
-                        job_id=job_id, config={}, group_context=group_context, crew=crew
-                    )
-                    crew.step_callback = step_callback
-                    crew.task_callback = task_callback
-                    logger.info(
-                        f"✅ Set synchronous execution callbacks on listener crew for job {job_id}"
-                    )
-                except Exception as callback_error:
-                    logger.warning(
-                        f"Failed to set execution callbacks on listener: {callback_error}"
-                    )
-            else:
-                logger.warning(
-                    "No job_id available for listener, skipping execution callbacks setup"
-                )
-
-            # Attach execution trace context to the crew's tools + memory (parity
-            # with the crew path) so flow tool/memory traces carry job_id + group
-            # attribution (e.g. custom llm_call trace events). Shared entry point
-            # with the crew path; builds a minimal service from group_id+job_id.
-            from src.services.execution.kernel.trace_context import (
-                attach_execution_trace_context,
+            prepare_crew_run(
+                crew,
+                crew_kwargs,
+                context=f"flow listener crew '{listener_crew_name}'",
+                callbacks=callbacks,
+                create_execution_callbacks=create_execution_callbacks,
+                group_context=group_context,
+                group_id=group_id,
             )
 
-            attach_execution_trace_context(
-                crew, crew_kwargs, group_id=group_id, job_id=job_id
+            # The previous crews' payloads into the tools' _default_config.
+            outputs, sources = chain_outputs(
+                self, injection_source(self, previous_output)
+            )
+            inject_chain_outputs(agents, outputs, sources)
+
+            # The SECOND crew call site (listener crews): the flow state is
+            # what interpolates the crew's {placeholders}.
+            result = await kickoff_flow_crew(
+                crew,
+                crew_inputs_from_state(self),
+                agents,
+                crew_label="Listener crew",
+                timeout_message="Listener crew execution timed out",
             )
 
-            try:
-                # Enhanced logging for truncation diagnosis
-                import time
-
-                start_time = time.time()
-
-                # Log LLM configuration details for first agent
-                first_agent = agents[0] if agents else None
-                if first_agent and hasattr(first_agent, "llm") and first_agent.llm:
-                    llm = first_agent.llm
-                    llm_info = {
-                        "model": getattr(llm, "model", "unknown"),
-                        "max_output": output_cap(llm),
-                        "timeout": getattr(llm, "timeout", "not set"),
-                    }
-                    logger.info(f"📊 Listener LLM Configuration: {llm_info}")
-
-                logger.info(f"📝 Listener tasks: {len(runtime_tasks)}")
-
-                # ── Inject previous crew output into tool _default_config ──
-                # Use the most recent previous crew output from flow state.
-                # When multiple crews are chained, `results` may contain stale
-                # output from an earlier crew (passed through HITL gates).
-                # The flow state stores each crew's output by name and by
-                # listener index — use the latest one.
-                _inject_source = None
-                if results:
-                    _inject_source = extract_final_answer(results)
-                # Also check flow state for a more recent output from the
-                # immediately preceding crew (stored at listener_N keys)
-                if hasattr(self, "state") and isinstance(self.state, dict):
-                    # Find the highest listener_N key that has data
-                    _latest_listener = None
-                    for _sk, _sv in self.state.items():
-                        if _sk.startswith("listener_") and _sv:
-                            idx = _sk.replace("listener_", "")
-                            if idx.isdigit():
-                                if (
-                                    _latest_listener is None
-                                    or int(idx) > _latest_listener[0]
-                                ):
-                                    _latest_listener = (int(idx), str(_sv))
-                    if _latest_listener and _latest_listener[1]:
-                        _candidate = _latest_listener[1]
-                        # Extract raw string from CrewOutput if needed
-                        if hasattr(_candidate, "raw"):
-                            _candidate = _candidate.raw
-                        _candidate = (
-                            str(_candidate)
-                            if not isinstance(_candidate, str)
-                            else _candidate
-                        )
-                        # Prefer the state output if it contains UCMV data (yaml key)
-                        # or is from a more recent crew than what results provided
-                        _is_ucmv_output = (
-                            '"yaml"' in _candidate[:500] or "'yaml'" in _candidate[:500]
-                        )
-                        _is_different = (
-                            _inject_source is None or _candidate != _inject_source
-                        )
-                        if _is_different and (
-                            _is_ucmv_output
-                            or len(_candidate) > len(_inject_source or "")
-                        ):
-                            logger.info(
-                                f"📥 Using flow state listener_{_latest_listener[0]} output "
-                                f"({len(_candidate):,} chars, has_yaml={_is_ucmv_output}) "
-                                f"instead of results ({len(_inject_source or ''):,} chars)"
-                            )
-                            _inject_source = _candidate
-
-                # ── Collect ALL parseable JSON outputs from the flow state ──
-                # In multi-crew flows (A→B→C), crew C needs data from crew A,
-                # not just from the immediately preceding crew B.
-                import json as _json
-
-                # Balanced-brace scan, not a regex (see handoff_json).
-                _extract_json = extract_first_json_object
-
-                # Build a list of all parsed outputs from flow state + current results
-                all_outputs: list[dict] = []
-                all_output_sources: list[str] = []
-
-                # Add immediate predecessor output
-                if _inject_source:
-                    parsed = _extract_json(_inject_source)
-                    if parsed:
-                        all_outputs.append(parsed)
-                        all_output_sources.append(
-                            f"immediate predecessor ({len(_inject_source):,} chars)"
-                        )
-
-                # Add all stored state outputs (from earlier crews in the chain)
-                if hasattr(self, "state") and isinstance(self.state, dict):
-                    for _sk, _sv in sorted(self.state.items()):
-                        if not _sv or _sk.startswith("_"):
-                            continue
-                        sv_str = str(_sv) if not isinstance(_sv, str) else _sv
-                        parsed = _extract_json(sv_str)
-                        if parsed and parsed not in all_outputs:
-                            all_outputs.append(parsed)
-                            all_output_sources.append(f"state[{_sk}]")
-
-                logger.info(
-                    f"📦 Collected {len(all_outputs)} parseable JSON outputs from flow chain"
-                )
-
-                try:
-                    injected_count = 0
-                    for agent in agents:
-                        for tool in agent.tools or []:
-                            # Under the CrewAI harness agent.tools holds KasalToolAdapter
-                            # wrappers; the real tool (with _default_config) is .kasal_tool.
-                            # Unwrap only a real dict config (a bare MagicMock fakes one).
-                            _inner = getattr(tool, "kasal_tool", None)
-                            if isinstance(
-                                getattr(_inner, "_default_config", None), dict
-                            ):
-                                tool = _inner
-                            if not hasattr(tool, "_default_config") or not isinstance(
-                                tool._default_config, dict
-                            ):
-                                continue
-                            tool_name = type(tool).__name__
-                            cfg = tool._default_config
-
-                            for out_idx, prev_data in enumerate(all_outputs):
-                                source_label = (
-                                    all_output_sources[out_idx]
-                                    if out_idx < len(all_output_sources)
-                                    else "unknown"
-                                )
-
-                                # ── Pipeline Config Generator output → UCMV inputs ──
-                                # config-gen emits a WRAPPER dict:
-                                #   {proposed_config: {...join_key_map, measure_resolutions...},
-                                #    measures_json: [...], mquery_json: [...],
-                                #    relationships_json: [...], summary: {...}}
-                                # UCMV (JSON mode) builds views from measures_json +
-                                # mquery_json and reads join maps from config_json — so
-                                # unwrap the wrapper and map each piece to the matching
-                                # UCMV field. Detect by the wrapper's own keys OR by a
-                                # bare (unwrapped) pipeline-config dict.
-                                inner_cfg = (
-                                    prev_data.get("proposed_config")
-                                    if isinstance(
-                                        prev_data.get("proposed_config"), dict
-                                    )
-                                    else None
-                                )
-                                has_ucmv_handoff = any(
-                                    k in prev_data
-                                    for k in (
-                                        "proposed_config",
-                                        "measures_json",
-                                        "mquery_json",
-                                    )
-                                )
-                                is_bare_pipeline_config = inner_cfg is None and any(
-                                    k in prev_data for k in PIPELINE_CONFIG_KEYS
-                                )
-                                if has_ucmv_handoff or is_bare_pipeline_config:
-                                    # config_json ← proposed_config (or the bare dict itself)
-                                    # Switches the crew set itself stay on top (handoff_json).
-                                    if "config_json" in cfg:
-                                        handed_off = handoff_config(
-                                            cfg.get("config_json"),
-                                            inner_cfg
-                                            if inner_cfg is not None
-                                            else prev_data,
-                                        )
-                                        if handed_off is not None:
-                                            cfg["config_json"] = handed_off
-                                            injected_count += 1
-                                            logger.info(
-                                                f"📥 Injected pipeline config from {source_label} into {tool_name}.config_json"
-                                            )
-                                    # measures_json / mquery_json / relationships_json ← handoff arrays.
-                                    # NOTE: do NOT require the key to already exist in cfg —
-                                    # the UCMV crew is seeded in JSON mode with these fields
-                                    # absent (the tool's __init__ only stores non-None keys),
-                                    # so gating on `_hk in cfg` would silently skip the very
-                                    # data UCMV needs. They are valid UCMV config fields; adding
-                                    # them to _default_config is exactly what JSON mode expects.
-                                    # Only fill when the current value is empty so a manually
-                                    # provided value is never clobbered.
-                                    for _hk in UCMV_HANDOFF_KEYS:
-                                        payload = prev_data.get(_hk)
-                                        if not payload:
-                                            continue
-                                        existing = cfg.get(_hk) or ""
-                                        if (
-                                            not existing
-                                            or existing in ("[]", "{}", "null")
-                                            or len(str(existing)) <= 2
-                                        ):
-                                            cfg[_hk] = (
-                                                payload
-                                                if isinstance(payload, str)
-                                                else _json.dumps(payload)
-                                            )
-                                            injected_count += 1
-                                            _n = (
-                                                len(payload)
-                                                if isinstance(payload, list)
-                                                else len(_json.dumps(payload))
-                                            )
-                                            logger.info(
-                                                f"📥 Injected {_hk} ({_n} items) from {source_label} into {tool_name}"
-                                            )
-                                    continue
-
-                                # UCMV output (has 'yaml' key) → ucmv_output
-                                if "ucmv_output" in cfg and "yaml" in prev_data:
-                                    if wants_ucmv_output(cfg):
-                                        _ucmv = ucmv_output_payload(
-                                            prev_data, all_outputs
-                                        )
-                                        cfg["ucmv_output"] = _json.dumps(_ucmv)
-                                        injected_count += 1
-                                        logger.info(
-                                            f"📥 Injected UCMV output from {source_label} ({len(cfg['ucmv_output']):,} chars) into {tool_name}.ucmv_output"
-                                        )
-                                    continue
-
-                                # Visual mappings → visual_mappings_json; report
-                                # references ('reports') → report_references_json.
-                                matched, keys = keyed_handoff(cfg, prev_data)
-                                if matched:
-                                    injected_count += len(keys)
-                                    for _key in keys:
-                                        logger.info(
-                                            f"📥 Injected {_key} from {source_label} into {tool_name}"
-                                        )
-                                    continue
-
-                                # Generic: inject matching keys from immediate predecessor only
-                                if out_idx == 0:
-                                    for key, value in prev_data.items():
-                                        if key in cfg and (
-                                            not cfg.get(key)
-                                            or cfg[key] in (None, "null", "")
-                                        ):
-                                            cfg[key] = (
-                                                value
-                                                if isinstance(value, str)
-                                                else _json.dumps(value)
-                                            )
-                                            injected_count += 1
-
-                    if injected_count > 0:
-                        logger.info(
-                            f"📥 Total: injected {injected_count} key(s) from flow chain into tool _default_config(s)"
-                        )
-                except Exception as inject_err:
-                    logger.debug(
-                        f"Flow chain injection error (non-fatal): {inject_err}"
-                    )
-
-                logger.info(
-                    f"⏱️ Calling listener crew.kickoff_async() with {flow_crew_kickoff_timeout() / 60:.0f} minute timeout..."
-                )
-
-                # The SECOND crew call site (listener crews). Same reason.
-                crew_inputs = crew_inputs_from_state(self)
-                result = await asyncio.wait_for(
-                    crew.kickoff_async(inputs=crew_inputs),
-                    timeout=flow_crew_kickoff_timeout(),
-                )
-
-                elapsed_time = time.time() - start_time
-                logger.info(
-                    f"⏱️ Listener crew execution took {elapsed_time:.2f} seconds"
-                )
-
-                # Log result details for truncation diagnosis
-                if result:
-                    if hasattr(result, "raw") and result.raw:
-                        result_length = len(str(result.raw))
-                        logger.info(
-                            f"✅ Listener kickoff completed - result.raw length: {result_length} chars"
-                        )
-                        raw_str = str(result.raw)
-                        if result_length > 400:
-                            logger.info(
-                                f"📄 Listener result preview - First 200 chars: {raw_str[:200]}"
-                            )
-                            logger.info(
-                                f"📄 Listener result preview - Last 200 chars: {raw_str[-200:]}"
-                            )
-                        else:
-                            logger.info(f"📄 Listener full result: {raw_str}")
-                    else:
-                        logger.info(
-                            f"✅ Listener kickoff completed - result type: {type(result)}, str length: {len(str(result))}"
-                        )
-                else:
-                    logger.warning("⚠️ Listener kickoff returned None or empty result")
-
-                # Return serializable value for @persist compatibility
-                # CrewOutput objects are not JSON-serializable, so extract raw content
-                serializable_result = None
-                if hasattr(result, "raw") and result.raw:
-                    serializable_result = result.raw
-                elif result is not None:
-                    serializable_result = str(result)
-                else:
-                    serializable_result = result
-
-                # Store result in state for checkpoint resume support
-                # This allows skipped crews to retrieve the output when resuming
-                if serializable_result is not None:
-                    if hasattr(self, "state"):
-                        self.state[method_name] = serializable_result
-                        self.state[crew_name] = serializable_result
-                        # Also under a name a task can interpolate: the display
-                        # name has spaces, so `{agentic ai frameworks}` is not a
-                        # placeholder and a later crew had no way to ASK for
-                        # what an earlier one produced.
-                        _store_output_slug(self, crew_name, serializable_result)
-                        # Stamp WHICH crew produced it: an edited crew must not
-                        # have its old answer replayed on a later turn.
-                        _record_crew_identity(self, crew_name, listener_tasks)
-                        logger.info(
-                            f"📦 Stored listener output in state['{method_name}'] and state['{crew_name}'] for checkpoint support"
-                        )
-
-                return serializable_result
-            except asyncio.TimeoutError as exc:
-                elapsed_time = time.time() - start_time if "start_time" in dir() else 0
-                # With the traceback: it names the timeout's true source (a run/agent
-                # deadline vs a DB call hung on a dropped idle connection).
-                logger.exception(
-                    f"❌ Listener crew execution timed out after {elapsed_time:.2f} seconds (limit: {flow_crew_kickoff_timeout():.0f}s)"
-                )
-                raise TimeoutError("Listener crew execution timed out") from exc
-            except Exception as e:
-                elapsed_time = time.time() - start_time if "start_time" in dir() else 0
-                logger.error(
-                    f"❌ Error during listener crew kickoff after {elapsed_time:.2f} seconds: {e}",
-                    exc_info=True,
-                )
-                raise
+            state = flow_state(self)
+            if result is not None and state is not None:
+                store_crew_output(state, result, method_name, crew_name)
+                # Also under a name a task can interpolate (see above), and
+                # stamp which crew produced it.
+                _store_output_slug(self, crew_name, result)
+                _record_crew_identity(self, crew_name, listener_tasks)
+            return result
 
         # Set metadata on both wrapper AND wrapped function
         # CRITICAL: Must also set _meth.__name__ because ListenMethod.__get__ creates a new
@@ -1793,179 +944,48 @@ class FlowMethodFactory:
             A decorated async method that returns the checkpoint output
         """
         logger.info(
-            f"Creating SKIP method '{method_name}' for crew '{crew_name}' (sequence: {crew_sequence})"
+            "Creating SKIP method '%s' for crew '%s' (sequence: %s)",
+            method_name,
+            crew_name,
+            crew_sequence,
         )
         if checkpoint_output is not None:
             logger.info(
-                f"  📦 Checkpoint output provided: {str(checkpoint_output)[:200]}..."
+                "  📦 Checkpoint output provided: %s...", str(checkpoint_output)[:200]
             )
 
-        def get_cached_output(
-            flow_instance: Any, method_nm: str, crew_nm: str, prev_output: Any = None
-        ) -> Any:
-            """
-            Retrieve cached output from persistence layer.
-
-            Checks multiple sources for cached crew output:
-            1. _method_outputs (set by @persist decorator)
-            2. state dictionary with method_name key
-            3. state dictionary with crew_name key
-            4. state dictionary with 'crew_{sequence}_output' key
-            5. Falls back to previous_output if provided
-            """
-            cached_output = None
-
-            # DIAGNOSTIC: Log what's available in the flow instance
-            logger.info(
-                f"  🔍 DIAGNOSTIC - Looking for cached output for '{method_nm}' / '{crew_nm}'"
+        def restore(flow: Any, previous_output: Any, *, listener: bool) -> Any:
+            logger.info("Method: %s", method_name)
+            logger.info("This crew was already completed in a previous execution")
+            # The checkpoint output from the database (passed by the flow
+            # builder), else what a persisted state holds (a listener's own
+            # input last), else the placeholder.
+            output = restored_output(
+                flow,
+                checkpoint_output,
+                method_name=method_name,
+                crew_name=crew_name,
+                crew_sequence=crew_sequence,
+                previous_output=previous_output,
             )
-            if hasattr(flow_instance, "_method_outputs"):
-                logger.info(
-                    f"  🔍 DIAGNOSTIC - _method_outputs exists: {bool(flow_instance._method_outputs)}"
-                )
-                if flow_instance._method_outputs:
-                    logger.info(
-                        f"  🔍 DIAGNOSTIC - _method_outputs keys: {list(flow_instance._method_outputs.keys()) if isinstance(flow_instance._method_outputs, dict) else 'not a dict'}"
-                    )
-            else:
-                logger.info("  🔍 DIAGNOSTIC - _method_outputs does not exist")
-
-            if hasattr(flow_instance, "state"):
-                state = flow_instance.state
-                logger.info(f"  🔍 DIAGNOSTIC - state exists, type: {type(state)}")
-                if hasattr(state, "keys"):
-                    logger.info(f"  🔍 DIAGNOSTIC - state keys: {list(state.keys())}")
-                elif hasattr(state, "__dict__"):
-                    logger.info(
-                        f"  🔍 DIAGNOSTIC - state attrs: {list(vars(state).keys())}"
-                    )
-            else:
-                logger.info("  🔍 DIAGNOSTIC - state does not exist")
-
-            # Try to get from _method_outputs (CrewAI @persist stores outputs here)
-            if (
-                hasattr(flow_instance, "_method_outputs")
-                and flow_instance._method_outputs
-            ):
-                if (
-                    isinstance(flow_instance._method_outputs, dict)
-                    and method_nm in flow_instance._method_outputs
-                ):
-                    cached_output = flow_instance._method_outputs[method_nm]
-                    logger.info(
-                        f"  📦 Found cached output in _method_outputs['{method_nm}']"
-                    )
-                    return cached_output
-
-            # Try to get from state with various key patterns
-            if hasattr(flow_instance, "state"):
-                state = flow_instance.state
-
-                # Check for method_name as key
-                if hasattr(state, "get"):
-                    # Dict-like state
-                    if method_nm in state:
-                        cached_output = state.get(method_nm)
-                        logger.info(f"  📦 Found cached output in state['{method_nm}']")
-                        return cached_output
-
-                    # Check for crew_name as key
-                    if crew_nm in state:
-                        cached_output = state.get(crew_nm)
-                        logger.info(f"  📦 Found cached output in state['{crew_nm}']")
-                        return cached_output
-
-                    # Check for crew_{sequence}_output pattern
-                    seq_key = f"crew_{crew_sequence}_output"
-                    if seq_key in state:
-                        cached_output = state.get(seq_key)
-                        logger.info(f"  📦 Found cached output in state['{seq_key}']")
-                        return cached_output
-
-                    # Check for {method_name}_output pattern
-                    output_key = f"{method_nm}_output"
-                    if output_key in state:
-                        cached_output = state.get(output_key)
-                        logger.info(
-                            f"  📦 Found cached output in state['{output_key}']"
-                        )
-                        return cached_output
-
-                    # Check previous_output key
-                    if "previous_output" in state:
-                        cached_output = state.get("previous_output")
-                        logger.info(
-                            "  📦 Found cached output in state['previous_output']"
-                        )
-                        return cached_output
-                else:
-                    # Object-like state
-                    if hasattr(state, method_nm):
-                        cached_output = getattr(state, method_nm)
-                        logger.info(f"  📦 Found cached output in state.{method_nm}")
-                        return cached_output
-                    if hasattr(state, crew_nm):
-                        cached_output = getattr(state, crew_nm)
-                        logger.info(f"  📦 Found cached output in state.{crew_nm}")
-                        return cached_output
-
-            # Fall back to previous_output if provided (pass-through for listeners)
-            if prev_output is not None:
-                logger.info(
-                    "  📦 Using previous_output as fallback (pass-through mode)"
-                )
-                return prev_output
-
-            logger.warning(
-                f"  ⚠️ No cached output found for '{method_nm}' / '{crew_nm}'"
+            store_restored_output(
+                flow, output, method_name, crew_name, as_previous=listener
             )
-            return None
+            _emit_checkpoint_restored(crew_name, output)
+            logger.info("=" * 80)
+            return output
 
         if is_starting_point:
-            # Create a starting point stub method that returns checkpoint output
+
             @start()
             async def skipped_starting_method(self: Any) -> Any:
                 logger.info("=" * 80)
                 logger.info(
-                    f"⏭️  CHECKPOINT RESUME: Skipping crew '{crew_name}' (sequence: {crew_sequence})"
+                    "⏭️  CHECKPOINT RESUME: Skipping crew '%s' (sequence: %s)",
+                    crew_name,
+                    crew_sequence,
                 )
-                logger.info(f"Method: {method_name}")
-                logger.info("This crew was already completed in a previous execution")
-
-                # Primary source: checkpoint_output from database traces (passed from flow builder)
-                result_output = checkpoint_output
-
-                if result_output is not None:
-                    logger.info(
-                        f"  ✅ Using checkpoint output from database: {str(result_output)[:200]}..."
-                    )
-                else:
-                    # Fallback: try to get from persistence layer (in case @persist loaded state)
-                    result_output = get_cached_output(self, method_name, crew_name)
-
-                    if result_output is not None:
-                        logger.info(
-                            f"  ✅ Using cached output from persistence: {str(result_output)[:200]}..."
-                        )
-                    else:
-                        logger.warning(
-                            "  ⚠️ No checkpoint output found, returning placeholder"
-                        )
-                        # A placeholder lets the flow continue; it is no answer.
-                        result_output = skip_placeholder(crew_name)
-
-                # Store in state for downstream propagation
-                if hasattr(self, "state"):
-                    self.state[method_name] = result_output
-                    self.state[crew_name] = result_output
-                    logger.info(
-                        f"  📦 Stored output in state['{method_name}'] and state['{crew_name}']"
-                    )
-
-                _emit_checkpoint_restored(crew_name, result_output)
-
-                logger.info("=" * 80)
-                return result_output
+                return restore(self, None, listener=False)
 
             # Set metadata on both wrapper AND wrapped function
             skipped_starting_method.__name__ = method_name
@@ -1973,322 +993,31 @@ class FlowMethodFactory:
             skipped_starting_method._meth.__name__ = method_name
             skipped_starting_method._meth.__qualname__ = method_name
             return skipped_starting_method
-        else:
-            # Create a listener stub method that returns checkpoint output
-            @listen(method_condition)
-            async def skipped_listener_method(
-                self: Any, previous_output: Any = None
-            ) -> Any:
-                logger.info("=" * 80)
-                logger.info(
-                    f"⏭️  CHECKPOINT RESUME: Skipping listener crew '{crew_name}' (sequence: {crew_sequence})"
-                )
-                logger.info(f"Method: {method_name}")
-                logger.info(f"Listening to: {method_condition}")
-                logger.info(
-                    f"Previous output received: {str(previous_output)[:200] if previous_output else 'None'}..."
-                )
-                logger.info("This crew was already completed in a previous execution")
 
-                # Primary source: checkpoint_output from database traces (passed from flow builder)
-                result_output = checkpoint_output
-
-                if result_output is not None:
-                    logger.info(
-                        f"  ✅ Using checkpoint output from database: {str(result_output)[:200]}..."
-                    )
-                else:
-                    # Fallback: try to get from persistence layer, with previous_output as last resort
-                    result_output = get_cached_output(
-                        self, method_name, crew_name, previous_output
-                    )
-                    if result_output is not None:
-                        logger.info(
-                            f"  ✅ Using cached/fallback output: {str(result_output)[:200]}..."
-                        )
-                    else:
-                        logger.warning(
-                            "  ⚠️ No checkpoint output found and no previous_output, returning placeholder"
-                        )
-                        # A placeholder lets the flow continue; it is no answer.
-                        result_output = skip_placeholder(crew_name)
-                # Store in state to propagate to downstream crews
-                if hasattr(self, "state"):
-                    self.state[method_name] = result_output
-                    self.state[crew_name] = result_output
-                    self.state["previous_output"] = result_output
-                    logger.info(
-                        f"  📦 Stored output in state['{method_name}'] and state['{crew_name}']"
-                    )
-                _emit_checkpoint_restored(crew_name, result_output)
-                logger.info("=" * 80)
-                return result_output
-
-            # Set metadata on both wrapper AND wrapped function
-            skipped_listener_method.__name__ = method_name
-            skipped_listener_method.__qualname__ = method_name
-            skipped_listener_method._meth.__name__ = method_name
-            skipped_listener_method._meth.__qualname__ = method_name
-            return skipped_listener_method
-
-    @staticmethod
-    def create_hitl_gate_method(
-        method_name: str,
-        gate_node_id: str,
-        gate_config: Dict[str, Any],
-        previous_method_name: str,
-        crew_sequence: int,
-        callbacks: Optional[Dict[str, Any]] = None,
-        group_context: Optional[Any] = None,
-    ) -> Any:  # a runtime-tagged flow method (see runtime.flow.start/listen)
-        """
-        Create an HITL gate method that pauses flow for human approval.
-
-        This method listens to the previous crew's completion, then:
-        1. Creates an HITLApproval record in the database
-        2. Updates execution status to WAITING_FOR_APPROVAL
-        3. Sends webhook notifications
-        4. Raises FlowPausedForApprovalException to pause flow
-
-        Args:
-            method_name: Name of the gate method
-            gate_node_id: ID of the HITL gate node in the flow
-            gate_config: Gate configuration dict with:
-                - message: Display message for approver
-                - timeout_seconds: Seconds before timeout
-                - timeout_action: Action on timeout (auto_reject, fail)
-                - require_comment: Whether comment is required
-                - allowed_approvers: List of allowed approver emails
-            previous_method_name: Name of the method this gate listens to
-            crew_sequence: Sequence number of the previous crew
-            callbacks: Callbacks dict with job_id and other metadata
-            group_context: Group context for multi-tenant isolation
-
-        Returns:
-            Async function decorated with @listen() that pauses for approval
-        """
-
-        @listen(previous_method_name)
-        async def hitl_gate_method(self: Any, previous_output: Any = None) -> Any:
-            """HITL gate method - pauses flow for human approval."""
-            # get_isolated_db_session, NOT routed_scoped_session: the gate runs
-            # inside kickoff_async's concurrent asyncio.gather fan-out, and
-            # routed_scoped_session reuses whatever session is in _request_session
-            # for this branch — one an outer block already committed/closed, or
-            # (on SQLite) the shared StaticPool connection another concurrent
-            # branch is mid-operation on. Reusing it makes create_approval_request's
-            # flush land on a closed transaction ("This transaction is closed") or a
-            # cross-loop connection ("MissingGreenlet"). The isolated helper gives
-            # the gate a PRIVATE connection of its own (NullPool on SQLite; a fresh
-            # pooled checkout on Lakebase), independent of _request_session — which
-            # is exactly why the crew tool-approval path, which opens its own
-            # session, never hit this. Backend-agnostic: reproduced on both.
-            from src.db.session import get_isolated_db_session
-            from src.models.hitl_approval import HITLApprovalStatus
-            from src.services.flow_builder.exceptions import (
-                FlowPausedForApprovalException,
-            )
-            from src.services.hitl.service import HITLService
-            from src.services.hitl.webhook import HITLWebhookService
-
+        @listen(method_condition)
+        async def skipped_listener_method(
+            self: Any, previous_output: Any = None
+        ) -> Any:
             logger.info("=" * 80)
-            logger.info(f"🚦 HITL GATE REACHED: {gate_node_id}")
-            logger.info(f"Method: {method_name}")
-            logger.info(f"Listening to: {previous_method_name}")
-            logger.info(f"Gate config: {gate_config}")
-            logger.info("=" * 80)
-
-            gate_sequence = completed_sequence(
-                self, previous_method_name, crew_sequence
-            )
-
-            # Extract execution context
-            job_id = callbacks.get("job_id") if callbacks else None
-            flow_id = callbacks.get("flow_id") if callbacks else None
-
-            logger.info("📋 Extracted from callbacks:")
-            logger.info(f"   job_id: {job_id}")
-            logger.info(f"   flow_id: {flow_id}")
             logger.info(
-                f"   callbacks keys: {list(callbacks.keys()) if callbacks else 'None'}"
+                "⏭️  CHECKPOINT RESUME: Skipping listener crew '%s' (sequence: %s)",
+                crew_name,
+                crew_sequence,
             )
-
-            if not job_id:
-                logger.error(
-                    "No job_id found in callbacks - cannot create HITL approval"
-                )
-                raise ValueError("HITL gate requires job_id in callbacks")
-
-            # Get group_id from context
-            group_id = None
-            if group_context:
-                if hasattr(group_context, "primary_group_id"):
-                    group_id = group_context.primary_group_id
-                elif hasattr(group_context, "group_ids") and group_context.group_ids:
-                    group_id = group_context.group_ids[0]
-
-            if not group_id:
-                logger.error(
-                    "No group_id found in group_context - cannot create HITL approval"
-                )
-                raise ValueError("HITL gate requires group_id in context")
-
-            # Check if there's already an APPROVED approval for this gate
-            # This happens when resuming after approval
-            async with get_isolated_db_session() as session:
-                # Approvals are HITLService's domain.
-                existing_approvals = await HITLService(
-                    session
-                ).get_approvals_for_execution(job_id, group_id)
-
-                # Look for an approved approval for this specific gate
-                approved_for_gate = None
-                for approval in existing_approvals:
-                    if (
-                        approval.gate_node_id == gate_node_id
-                        and approval.status == HITLApprovalStatus.APPROVED
-                    ):
-                        approved_for_gate = approval
-                        break
-
-                if approved_for_gate:
-                    logger.info("=" * 80)
-                    logger.info(f"✅ HITL GATE ALREADY APPROVED: {gate_node_id}")
-                    logger.info(f"   Approval ID: {approved_for_gate.id}")
-                    logger.info(f"   Approved by: {approved_for_gate.responded_by}")
-                    logger.info(f"   Approved at: {approved_for_gate.responded_at}")
-                    logger.info("   Passing through to next step...")
-                    logger.info("=" * 80)
-
-                    # Hand on the edit saved under THIS approval, never one saved
-                    # at another gate (see gate_edits); otherwise the crew output.
-                    try:
-                        # Runs are ExecutionService's domain.
-                        from src.services.execution.run_records import RunRecordService
-                        from src.services.flow_builder.modules.gate_edits import (
-                            edit_for_gate,
-                        )
-
-                        execution = await RunRecordService(session).get_run_by_job_id(
-                            job_id
-                        )
-                        edited = edit_for_gate(
-                            getattr(execution, "checkpoint_data", None),
-                            gate_node_id,
-                            approved_for_gate.id,
-                        )
-                        if edited is not None:
-                            logger.info("   📝 Using the edit saved at this gate")
-                            return edited
-                    except Exception as e:
-                        logger.warning(f"   Could not check for edited_config: {e}")
-                    return previous_output
-
-            # Get previous crew name and output
-            previous_crew_name = previous_method_name
-            previous_crew_output = None
-            if previous_output:
-                if isinstance(previous_output, str):
-                    previous_crew_output = previous_output
-                elif hasattr(previous_output, "raw"):
-                    previous_crew_output = str(previous_output.raw)
-                else:
-                    previous_crew_output = str(previous_output)
-
-            # Get flow state snapshot. Through `state_snapshot` so the human
-            # approving this sees everything the flow holds, including channels
-            # written at runtime that `model_dump` alone does not return.
-            flow_state_snapshot = (
-                state_snapshot(self.state) if hasattr(self, "state") else {}
+            logger.info("Listening to: %s", method_condition)
+            logger.info(
+                "Previous output received: %s...",
+                str(previous_output)[:200] if previous_output else "None",
             )
-
-            # Get flow_uuid for checkpoint
-            flow_uuid = None
-            logger.info("🔍 HITL gate checkpoint extraction:")
-            logger.info(f"   hasattr(self, 'state'): {hasattr(self, 'state')}")
-            if hasattr(self, "state"):
-                state = self.state
-                logger.info(f"   self.state type: {type(state)}")
-                logger.info(f"   hasattr(self.state, 'id'): {hasattr(state, 'id')}")
-                if hasattr(state, "id"):
-                    flow_uuid = getattr(state, "id", None)
-                    logger.info(f"   ✅ Extracted flow_uuid from state.id: {flow_uuid}")
-                elif isinstance(state, dict) and "id" in state:
-                    # Try to get id from dict-like state
-                    flow_uuid = state["id"]
-                    logger.info(
-                        f"   ✅ Extracted flow_uuid from dict state['id']: {flow_uuid}"
-                    )
-
-            # Fallback: Generate a UUID if none was found
-            # This ensures checkpoint functionality works even if @persist state.id is not available
-            if not flow_uuid:
-                flow_uuid = str(uuid.uuid4())
-                logger.warning(
-                    f"   ⚠️ No state.id found - generated fallback flow_uuid: {flow_uuid}"
-                )
-                # Store in state for future reference if possible
-                if hasattr(self, "state"):
-                    try:
-                        if hasattr(self.state, "id"):
-                            self.state.id = flow_uuid
-                        elif isinstance(self.state, dict):
-                            self.state["id"] = flow_uuid
-                        logger.info("   ✅ Stored generated flow_uuid in state")
-                    except Exception as e:
-                        logger.warning(f"   Could not store flow_uuid in state: {e}")
-
-            # Create HITL approval request
-            async with get_isolated_db_session() as session:
-                hitl_service = HITLService(session)
-                webhook_service = HITLWebhookService(session)
-
-                approval = await hitl_service.create_approval_request(
-                    execution_id=job_id,
-                    flow_id=flow_id or "",
-                    gate_node_id=gate_node_id,
-                    crew_sequence=gate_sequence,
-                    gate_config=gate_config,
-                    group_id=group_id,
-                    previous_crew_name=previous_crew_name,
-                    previous_crew_output=previous_crew_output,
-                    flow_state_snapshot=flow_state_snapshot,
-                )
-
-                await session.commit()
-
-                logger.info(f"✅ Created HITL approval {approval.id}")
-                logger.info(f"   Execution: {job_id}")
-                logger.info(f"   Gate: {gate_node_id}")
-                logger.info(f"   Expires at: {approval.expires_at}")
-
-                # Send webhook notification
-                try:
-                    # Build approval URL (this would be configured in settings)
-                    approval_url = f"/flows/approvals/{approval.id}"
-
-                    await webhook_service.send_gate_reached_notification(
-                        approval=approval, approval_url=approval_url
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to send webhook notification: {e}")
-
-            # Raise exception to pause flow
-            logger.info("🛑 PAUSING FLOW FOR HUMAN APPROVAL")
-            logger.info("=" * 80)
-
-            raise FlowPausedForApprovalException(
-                approval_id=approval.id,
-                gate_node_id=gate_node_id,
-                message=gate_config.get("message", "Approval required to proceed"),
-                execution_id=job_id,
-                crew_sequence=gate_sequence,
-                flow_uuid=flow_uuid,
-            )
+            return restore(self, previous_output, listener=True)
 
         # Set metadata on both wrapper AND wrapped function
-        hitl_gate_method.__name__ = method_name
-        hitl_gate_method.__qualname__ = method_name
-        hitl_gate_method._meth.__name__ = method_name
-        hitl_gate_method._meth.__qualname__ = method_name
-        return hitl_gate_method
+        skipped_listener_method.__name__ = method_name
+        skipped_listener_method.__qualname__ = method_name
+        skipped_listener_method._meth.__name__ = method_name
+        skipped_listener_method._meth.__qualname__ = method_name
+        return skipped_listener_method
+
+    # The HITL gate lives in flow_hitl_gate; kept here so every flow method is
+    # built through this one factory.
+    create_hitl_gate_method = staticmethod(create_hitl_gate_method)

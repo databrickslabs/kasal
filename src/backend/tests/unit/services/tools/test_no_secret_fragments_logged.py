@@ -160,8 +160,6 @@ REVIEWED_NOT_SECRET = {
     # Flow wiring: HITL gates, router routes, the crew memory flag.
     ("services/flow_builder/modules/flow_builder.py", "gate_config"),
     ("services/flow_builder/modules/flow_builder.py", "hitl_config"),
-    ("services/flow_builder/modules/flow_methods.py", "gate_config"),
-    ("services/flow_builder/modules/flow_methods.py", "crew_memory_from_config"),
     ("services/flow_builder/modules/flow_processors.py", "route_task_configs"),
     # Already passed through the tool's own credential scrub.
     (

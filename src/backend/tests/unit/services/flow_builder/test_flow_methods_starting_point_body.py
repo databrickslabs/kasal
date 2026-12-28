@@ -76,7 +76,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_inst = MagicMock()
@@ -118,7 +118,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_inst = MagicMock()
@@ -166,7 +166,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_kwargs_captured = {}
@@ -215,7 +215,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_kwargs_captured = {}
@@ -266,7 +266,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch(
                 "src.services.execution.kernel.trace_context.attach_execution_trace_context"
@@ -314,7 +314,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_kwargs_captured = {}
@@ -368,7 +368,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch("src.services.llm.manager.LLMManager") as MockLLM,
         ):
@@ -429,7 +429,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_kwargs_captured = {}
@@ -484,7 +484,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_kwargs_captured = {}
@@ -534,7 +534,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch(
                 "src.services.execution.config.embedder_config_builder.EmbedderConfigBuilder"
@@ -590,7 +590,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch(
                 "src.services.execution.config.embedder_config_builder.EmbedderConfigBuilder",
@@ -629,7 +629,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_inst = MagicMock()
@@ -665,7 +665,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_inst = MagicMock()
@@ -698,7 +698,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_inst = MagicMock()
@@ -734,7 +734,7 @@ class TestStartingPointMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
         ):
             crew_inst = MagicMock()
@@ -785,7 +785,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch_build(
                 "src.services.flow_builder.modules.flow_methods", "task"
@@ -829,7 +829,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch_build(
                 "src.services.flow_builder.modules.flow_methods", "task"
@@ -871,7 +871,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch_build(
                 "src.services.flow_builder.modules.flow_methods", "task"
@@ -923,7 +923,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch("src.services.llm.manager.LLMManager") as MockLLM,
             patch_build(
@@ -987,7 +987,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch_build(
                 "src.services.flow_builder.modules.flow_methods", "task"
@@ -1051,7 +1051,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch_build(
                 "src.services.flow_builder.modules.flow_methods", "task"
@@ -1093,7 +1093,7 @@ class TestListenerMethodBody:
                 "src.services.flow_builder.modules.flow_methods", "crew"
             ) as MockCrew,
             patch(
-                "src.services.flow_builder.modules.flow_methods.asyncio.wait_for"
+                "src.services.flow_builder.modules.flow_crew_run.asyncio.wait_for"
             ) as mock_wait,
             patch_build(
                 "src.services.flow_builder.modules.flow_methods", "task"

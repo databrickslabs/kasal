@@ -474,7 +474,7 @@
   "src/services/flow_builder/modules/flow_conditions.py::Any": 65,
   "src/services/flow_builder/modules/flow_config.py::Any": 5,
   "src/services/flow_builder/modules/flow_eval_context.py::Any": 18,
-  "src/services/flow_builder/modules/flow_methods.py::Any": 58,
+  "src/services/flow_builder/modules/flow_methods.py::Any": 51,
   "src/services/flow_builder/modules/flow_processors.py::Any": 27,
   "src/services/flow_builder/modules/route_listener.py::Any": 9,
   "src/services/flow_builder/modules/router_dependencies.py::Any": 1,
