@@ -157,9 +157,7 @@ REVIEWED_NOT_SECRET = {
     ("services/guardrails/demo/data_processing_count_guardrail.py", "config"),
     ("services/guardrails/demo/data_processing_guardrail.py", "config"),
     ("services/guardrails/demo/empty_data_processing_guardrail.py", "config"),
-    # Flow wiring: HITL gates, router routes, the crew memory flag.
-    ("services/flow_builder/modules/flow_builder.py", "gate_config"),
-    ("services/flow_builder/modules/flow_builder.py", "hitl_config"),
+    # Flow wiring: router routes.
     ("services/flow_builder/modules/flow_processors.py", "route_task_configs"),
     # Already passed through the tool's own credential scrub.
     (

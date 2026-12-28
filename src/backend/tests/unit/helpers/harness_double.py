@@ -167,11 +167,21 @@ def patch_build(module: str, what: str, **mock_kwargs: Any) -> Iterator[MagicMoc
 
 @contextmanager
 def patch_flow_modules(values):
-    """Patch flow construction and its extracted route execution boundary."""
+    """Patch flow construction and its extracted route execution boundary.
+
+    Every module the flow class is assembled in: a name is patched wherever it
+    is imported, so a decorator the crew or router methods take (``and_``,
+    ``or_``, ``router``) is replaced where those methods are built.
+    """
     import importlib
 
     with ExitStack() as stack:
-        for name in ("flow_builder", "route_listener"):
+        for name in (
+            "flow_builder",
+            "flow_crew_methods",
+            "flow_router_methods",
+            "route_listener",
+        ):
             module = importlib.import_module(
                 f"src.services.flow_builder.modules.{name}"
             )

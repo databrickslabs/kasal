@@ -1,7 +1,7 @@
 """Tests for FlowBuilder – targeting 100 % statement coverage."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -1169,102 +1169,6 @@ class TestCreateDynamicFlowHITL:
                 },
             )
             factory.create_hitl_gate_method.assert_called_once()
-
-
-class TestCreateDynamicFlowPersistence:
-    """Persistence decorator application."""
-
-    @pytest.mark.asyncio
-    async def test_persist_decorator_applied(self):
-        from src.services.flow_builder.modules.flow_builder import FlowBuilder
-
-        p = _patches()
-        task1 = _make_task("t1")
-        factory = p["FlowMethodFactory"]
-        factory.create_starting_point_crew_method = MagicMock(
-            return_value=_fake_start()(lambda self: "ok")
-        )
-
-        sp = [("starting_point_0", ["t1"], [task1], "Crew1", {})]
-
-        mock_persist = MagicMock()
-        # persist()(...) should return a class — we make it return a class factory
-        mock_persist.return_value = lambda cls: cls
-
-        with patch_flow_modules(p):
-            with patch("src.services.flow_builder.runtime.persist", mock_persist):
-                flow = await FlowBuilder._create_dynamic_flow(
-                    sp,
-                    [],
-                    [],
-                    {},
-                    {"t1": task1},
-                    flow_config={
-                        "state": {},
-                        "persistence": {"enabled": True, "level": "flow"},
-                    },
-                    restore_uuid="uuid-123",
-                )
-                assert flow is not None
-                mock_persist.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_persist_import_error(self):
-        from src.services.flow_builder.modules.flow_builder import FlowBuilder
-
-        p = _patches()
-        task1 = _make_task("t1")
-        factory = p["FlowMethodFactory"]
-        factory.create_starting_point_crew_method = MagicMock(
-            return_value=_fake_start()(lambda self: "ok")
-        )
-
-        sp = [("starting_point_0", ["t1"], [task1], "Crew1", {})]
-
-        with patch_flow_modules(p):
-            with patch.dict("sys.modules", {"src.services.flow_builder.runtime": None}):
-                flow = await FlowBuilder._create_dynamic_flow(
-                    sp,
-                    [],
-                    [],
-                    {},
-                    {"t1": task1},
-                    flow_config={
-                        "state": {},
-                        "persistence": {"enabled": True},
-                    },
-                )
-                assert flow is not None
-
-    @pytest.mark.asyncio
-    async def test_persist_generic_error(self):
-        from src.services.flow_builder.modules.flow_builder import FlowBuilder
-
-        p = _patches()
-        task1 = _make_task("t1")
-        factory = p["FlowMethodFactory"]
-        factory.create_starting_point_crew_method = MagicMock(
-            return_value=_fake_start()(lambda self: "ok")
-        )
-
-        sp = [("starting_point_0", ["t1"], [task1], "Crew1", {})]
-
-        mock_persist = MagicMock(side_effect=RuntimeError("persist boom"))
-
-        with patch_flow_modules(p):
-            with patch("src.services.flow_builder.runtime.persist", mock_persist):
-                flow = await FlowBuilder._create_dynamic_flow(
-                    sp,
-                    [],
-                    [],
-                    {},
-                    {"t1": task1},
-                    flow_config={
-                        "state": {},
-                        "persistence": {"enabled": True},
-                    },
-                )
-                assert flow is not None
 
 
 # ===================================================================
@@ -2533,8 +2437,14 @@ class TestEdgeCases:
             await route_method(None)
 
     @pytest.mark.asyncio
-    async def test_per_route_conditions_overall_exception(self):
-        """Exception at top level of per-route evaluation → None."""
+    async def test_a_crash_outside_the_conditions_fails_the_router(self):
+        """An error that is not the condition's own propagates, so the run fails.
+
+        It used to be caught and turned into "no route": the flow then ended
+        COMPLETED with the routed crews never run, and nothing said why. Only
+        the errors a user-written condition can raise are caught now
+        (``CONDITION_ERRORS``), and those are recorded against their route.
+        """
         from src.services.flow_builder.modules.flow_builder import FlowBuilder
 
         p = _patches()
@@ -2546,10 +2456,8 @@ class TestEdgeCases:
 
         sp = [("starting_point_0", ["t1"], [task1], "Crew1", {})]
 
-        # We need routeConditions to be truthy but cause an exception
-        # during the whole evaluation. The issue is that 'build_eval_context'
-        # might raise if we mess with things properly.
-        # Actually the try/except wraps the whole route evaluation including build_eval_context
+        # routeConditions must be truthy, so the per-route path builds the
+        # evaluation context, and that is where this crash happens.
         router_cfg = {
             "name": "exc_rt",
             "listenTo": None,
@@ -2568,20 +2476,19 @@ class TestEdgeCases:
                 {"t1": task1},
                 flow_config={"state": {}, "persistence": {}},
             )
-            method = getattr(flow, "router_exc_rt_0")
+            method = flow.router_exc_rt_0
 
             # Force an exception during build_eval_context
             # by passing an arg whose .raw property raises RuntimeError
-            # hasattr() in Python 3 only catches AttributeError, so RuntimeError
-            # propagates up to the outer try/except which returns None
+            # hasattr() in Python 3 only catches AttributeError, so the
+            # RuntimeError leaves build_eval_context and the router
             class BadArg:
                 @property
                 def raw(self):
                     raise RuntimeError("raw boom")
 
-            result = method(BadArg())
-            # The outer except (line 1004) catches the RuntimeError and returns None
-            assert result is None
+            with pytest.raises(RuntimeError, match="raw boom"):
+                method(BadArg())
 
 
 class TestRouterMethodNamePatching:

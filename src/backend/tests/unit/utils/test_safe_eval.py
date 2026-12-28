@@ -10,7 +10,7 @@ import pytest
 
 from src.utils.safe_eval import UnsafeExpressionError, safe_eval
 
-# Bare names the flow engine permits (mirrors flow_builder._FLOW_CONDITION_CALLS).
+# Bare names the flow engine permits (mirrors flow_router_methods.FLOW_CONDITION_CALLS).
 CALLS = frozenset({"int", "float", "str", "bool", "len", "abs", "min", "max"})
 
 

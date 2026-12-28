@@ -17,7 +17,7 @@ class TestTheGateSaysWhatItIs:
 
     @staticmethod
     def _gate_configs(source: str):
-        """Every gate_config literal built in flow_builder, as parsed dicts.
+        """Every gate_config literal built in the gate module, as parsed dicts.
 
         ``source`` is relative to ``src/backend``, resolved from THIS file rather
         than the process CWD — a bare relative path only works when pytest happens
@@ -51,7 +51,7 @@ class TestTheGateSaysWhatItIs:
 
     def test_every_gate_declares_its_kind_and_step(self):
         configs = self._gate_configs(
-            "src/services/flow_builder/modules/flow_builder.py"
+            "src/services/flow_builder/modules/flow_gate_methods.py"
         )
 
         assert configs, "no gate_config literals found — did the builder move?"

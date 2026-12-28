@@ -11,7 +11,9 @@ way and neither turned a test red:
    no error, just the wrong verdict.
 
 Both are invisible to behavioural tests of the gate itself, so they are checked
-structurally here.
+structurally here. The skip sites live in ``flow_crew_methods`` (one loop per
+kind of crew); ``_create_dynamic_flow`` and ``build_flow`` stay in
+``flow_builder``.
 """
 
 import ast
@@ -19,10 +21,13 @@ import inspect
 from pathlib import Path
 
 from src.services.flow_builder.modules import flow_builder as flow_builder_module
+from src.services.flow_builder.modules import flow_crew_methods as crew_methods_module
 from src.services.flow_builder.modules.flow_builder import FlowBuilder
 
 SOURCE = Path(inspect.getfile(flow_builder_module)).read_text()
 TREE = ast.parse(SOURCE)
+#: Where the skip gate is called: the starting-point and listener loops.
+SKIP_SITES = ast.parse(Path(inspect.getfile(crew_methods_module)).read_text())
 
 
 def _function(name):
@@ -68,9 +73,11 @@ class TestEachSiteHashesItsOwnTasks:
     """Each skip site must hash the tasks of the crew it is deciding about.
 
     Every skip site sits inside a `for` loop over one kind of flow node, and the
-    loop unpacks that node's own task list. Sibling loops run in the SAME
-    function, so a variable from an earlier loop is still bound at a later one —
-    passing it compiles, runs, and silently compares the wrong crew.
+    loop unpacks that node's own task list. Sibling loops used to run in the
+    SAME function, so a variable from an earlier loop was still bound at a later
+    one — passing it compiles, runs, and silently compares the wrong crew. They
+    are separate functions now, which makes that harder but not impossible (a
+    module-level name would do it), so the check stays.
 
     Rather than hard-code which variable belongs to which site, this derives it:
     the tasks argument must be a name that the site's OWN enclosing loop binds.
@@ -81,7 +88,7 @@ class TestEachSiteHashesItsOwnTasks:
     @staticmethod
     def _parents():
         parents = {}
-        for node in ast.walk(_function("_create_dynamic_flow")):
+        for node in ast.walk(SKIP_SITES):
             for child in ast.iter_child_nodes(node):
                 parents[child] = node
         return parents
@@ -118,7 +125,7 @@ class TestEachSiteHashesItsOwnTasks:
     def _skip_gate_calls(cls):
         parents = cls._parents()
         calls = []
-        for node in ast.walk(_function("_create_dynamic_flow")):
+        for node in ast.walk(SKIP_SITES):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
