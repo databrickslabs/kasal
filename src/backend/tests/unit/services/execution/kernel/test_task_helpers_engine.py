@@ -748,53 +748,6 @@ class TestCreateTask:
             assert len(task_tools) >= 2
 
     @pytest.mark.asyncio
-    async def test_create_task_tool_factory_mcp_service_adapter_deprecated(
-        self, mock_agent, mock_tools_list
-    ):
-        """Test task creation with deprecated mcp_service_adapter"""
-        task_config = {
-            "description": "Test task",
-            "expected_output": "Test output",
-            "tools": [1],
-        }
-
-        mock_tool_service = AsyncMock()
-        mock_tool_factory = MagicMock()
-
-        with (
-            patch_build(
-                "src.services.agent_builder.task_adapter", "task"
-            ) as mock_task_class,
-            patch("src.services.mcp.mcp_client.service.MCPService") as mock_mcp,
-            patch(
-                "src.services.execution.kernel.tool_helpers.resolve_tool_ids_to_names"
-            ) as mock_resolve,
-        ):
-
-            mock_mcp_service = AsyncMock()
-            mock_mcp.from_unit_of_work.return_value = mock_mcp_service
-            mock_mcp_service.get_enabled_servers.return_value = None
-
-            mock_resolve.return_value = ["mcp_tool"]
-
-            # Setup tool factory to return deprecated mcp_service_adapter
-            mock_tool_factory.create_tool.return_value = (True, "mcp_service_adapter")
-
-            mock_task_instance = MagicMock()
-            mock_task_class.return_value = mock_task_instance
-
-            result = await create_task(
-                task_key="test_task",
-                task_config=task_config,
-                agent=mock_agent,
-                tools=mock_tools_list,
-                tool_service=mock_tool_service,
-                tool_factory=mock_tool_factory,
-            )
-
-            assert result == mock_task_instance
-
-    @pytest.mark.asyncio
     async def test_create_task_tool_factory_mcp_unexpected_format(
         self, mock_agent, mock_tools_list
     ):

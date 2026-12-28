@@ -459,52 +459,6 @@ class TestCreateAgentToolResolution:
         assert mcp_sub2 in tools_list
 
     @pytest.mark.asyncio
-    async def test_mcp_service_adapter_skipped(self):
-        cfg = _base_config(tools=["mcp-adapter-id"])
-
-        mock_tool_svc = MagicMock()
-        mock_tool_svc.get_tool_config_by_name = AsyncMock(return_value={})
-        mock_tool_factory = MagicMock()
-        mock_tool_factory.create_tool = MagicMock(
-            return_value=(True, "mcp_service_adapter")
-        )
-
-        with (
-            patch("src.services.llm.manager.LLMManager") as mock_lm,
-            patch("src.services.tools.mcp_integration.MCPIntegration") as mock_mcp,
-            patch("src.db.session.routed_scoped_session") as mock_sess,
-            patch("src.services.mcp.mcp_client.service.MCPService"),
-            patch_build(
-                "src.services.execution.kernel.agent_builder", "agent"
-            ) as mock_agent_cls,
-            patch(
-                "src.services.execution.kernel.tool_helpers.resolve_tools_for_agent",
-                new_callable=AsyncMock,
-            ) as mock_resolve,
-        ):
-
-            mock_lm.configure_kasal_llm = AsyncMock(return_value=MagicMock())
-            mock_mcp.create_mcp_tools_for_agent = AsyncMock(return_value=[])
-            mock_session = AsyncMock()
-            mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-            mock_session.__aexit__ = AsyncMock(return_value=None)
-            mock_sess.return_value = mock_session
-            mock_agent_cls.return_value = MagicMock(llm=MagicMock())
-            mock_resolve.return_value = [(name, {}) for name in ["MCPAdapterTool"]]
-
-            await create_agent(
-                agent_key="mcp-adapter-agent",
-                agent_config=cfg,
-                config={"group_id": "grp-1"},
-                tool_service=mock_tool_svc,
-                tool_factory=mock_tool_factory,
-            )
-        # Adapter skipped — tools should be empty from this resolution path
-        call_kwargs = mock_agent_cls.call_args[1]
-        tools_list = call_kwargs.get("tools", [])
-        assert "mcp_service_adapter" not in tools_list
-
-    @pytest.mark.asyncio
     async def test_tool_none_logs_error(self):
         cfg = _base_config(tools=["missing-tool-id"])
 
@@ -864,7 +818,7 @@ class TestCreateAgentLLMConfigExtended:
 
     @pytest.mark.asyncio
     async def test_unexpected_mcp_tools_format_logged(self):
-        """When MCP tools format is unexpected (not a list or 'mcp_service_adapter'), logs warning."""
+        """When MCP tools format is unexpected (not a list), logs warning."""
         cfg = _base_config(tools=["mcp-weird"])
         mock_tool_svc = MagicMock()
         mock_tool_svc.get_tool_config_by_name = AsyncMock(return_value={})

@@ -238,11 +238,7 @@ async def resolve_agent_tools(
                 and tool_instance[0] is True
             ):
                 mcp_tools = tool_instance[1]
-                if mcp_tools == "mcp_service_adapter":
-                    logger.info(
-                        "MCP service adapter requested but not supported anymore"
-                    )
-                elif isinstance(mcp_tools, list):
+                if isinstance(mcp_tools, list):
                     tools.extend(mcp_tools)
                     logger.info(
                         f"Added {len(mcp_tools)} MCP tools from {identifier} to agent {label}"

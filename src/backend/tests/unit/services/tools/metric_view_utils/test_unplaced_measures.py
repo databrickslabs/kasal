@@ -30,6 +30,7 @@ from src.services.tools.metric_view_utils.measure_allocator import (
     VERDICT_KEY,
     reallocate_by_columns,
 )
+from src.services.tools.metric_view_utils.table_processor import process_table
 from src.services.tools.metric_view_utils.unplaced_measures import (
     UNPLACED,
     collect_unplaced,
@@ -37,10 +38,10 @@ from src.services.tools.metric_view_utils.unplaced_measures import (
 )
 from src.services.tools.uc_metric_view_generator_tool import UCMetricViewGeneratorTool
 from tests.benchmark import offline  # noqa: F401 - puts the pip package on the path
-from tests.unit.services.tools.metric_view_utils.test_table_processor import (
-    _make_context,
-    _make_table_info,
-    _run_process_table,
+from tests.unit.services.tools.metric_view_utils.table_processor.support import (
+    PROCESS_TABLE_CALLBACKS,
+    make_context,
+    make_table_info,
 )
 
 from kasal.sdk.benchmark import build_record  # isort: skip
@@ -295,7 +296,7 @@ class _IdentityTranslator:
 
 def test_a_translation_that_is_one_expression_over_itself_is_reported():
     switch = {"fact_test": [{"name": "other", "raw_expr": "SUM(source.amount)"}]}
-    ctx = _make_context(
+    ctx = make_context(
         translator=_IdentityTranslator(), config={"switch_decompositions": switch}
     )
     row = {
@@ -303,7 +304,9 @@ def test_a_translation_that_is_one_expression_over_itself_is_reported():
         "original_name": "Share",
         "dax_expression": "DIVIDE(SUM(f[amount]), SUM(f[amount]))",
     }
-    spec = _run_process_table("fact_test", _make_table_info(), [row], ctx)
+    spec = process_table(
+        "fact_test", make_table_info(), [row], ctx, **PROCESS_TABLE_CALLBACKS
+    )
     assert "share" not in {m.measure_name for m in spec.measures}
     reasons = {m.original_name: m.skip_reason for m in spec.untranslatable}
     assert "ratio of one expression to itself" in reasons["Share"]

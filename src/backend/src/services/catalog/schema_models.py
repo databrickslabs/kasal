@@ -63,5 +63,3 @@ async def get_pydantic_class_from_name(schema_name: str) -> Optional[Type[BaseMo
             "Error getting Pydantic model class for '%s': %s", schema_name, e
         )
         return None
-    finally:
-        pass

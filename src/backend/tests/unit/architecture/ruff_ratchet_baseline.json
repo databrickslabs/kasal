@@ -510,7 +510,7 @@
   "src/services/mlflow/integration.py::BLE001": 8,
   "src/services/mlflow/integration.py::G004": 8,
   "src/services/mlflow/mlflow_parent_setup.py::BLE001": 9,
-  "src/services/mlflow/mlflow_setup.py::BLE001": 26,
+  "src/services/mlflow/mlflow_setup.py::BLE001": 25,
   "src/services/mlflow/mlflow_setup.py::G004": 1,
   "src/services/mlflow/service.py::BLE001": 5,
   "src/services/mlflow/service.py::G004": 16,

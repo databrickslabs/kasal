@@ -6,8 +6,8 @@ in AI Playground. The list exists twice — in the backend manager and in the
 exported app's llm_factory template — and the two must stay in step, or a crew
 that works in Kasal breaks once exported.
 
-Kept in its own file because test_llm_manager.py and
-test_databricks_app_exporter.py are both over the 1500-line ceiling.
+Kept in its own file because it checks both copies at once, so it belongs to
+neither the manager's suites nor the exporter's.
 """
 
 import ast

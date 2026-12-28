@@ -24,10 +24,10 @@ from src.services.prompt_optimization.builtin_judges import bridge
 from src.services.prompt_optimization.gepa import candidate_run as gepa_candidate_run
 from src.services.prompt_optimization.gepa import reflection as gepa_reflection
 from src.services.prompt_optimization.service import PromptOptimizationService
-from tests.unit.services.prompt_optimization.test_prompt_optimization_service import (
-    _crew_fixture,
-    _fake_completion,
-    _fake_stack,
+from tests.unit.services.prompt_optimization.service.support import (
+    crew_fixture,
+    fake_stack,
+    recording_completion,
 )
 
 RUN_ID = "label-run"
@@ -62,7 +62,7 @@ def _span(name):
 
 
 def _drive(real_scorers, builtin_judges, label_expectations, requirements=()):
-    baseline_doc, keys, agents_yaml, tasks_yaml = _crew_fixture()
+    baseline_doc, keys, agents_yaml, tasks_yaml = crew_fixture()
     calls, captured, trace_tags = [], {}, []
 
     def handler(call):
@@ -86,7 +86,7 @@ def _drive(real_scorers, builtin_judges, label_expectations, requirements=()):
         )
 
     svc_module._RUNS[RUN_ID] = {"run_id": RUN_ID, "executions_used": 0}
-    with _fake_stack(optimize_prompts, _fake_completion(handler, calls)) as stack:
+    with fake_stack(optimize_prompts, recording_completion(handler, calls)) as stack:
         for name in ("Correctness", "ExpectationsGuidelines", "Safety"):
             setattr(
                 stack.modules["mlflow.genai.scorers"], name, getattr(real_scorers, name)

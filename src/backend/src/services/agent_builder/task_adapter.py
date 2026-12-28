@@ -390,14 +390,7 @@ async def create_task(
                                 # This is an MCP tool - Add all the individual tools from the list
                                 mcp_tools = tool_instance[1]
 
-                                # Special case for mcp_service_adapter - async fetch from service
-                                if mcp_tools == "mcp_service_adapter":
-                                    # Skip this case since we've removed the service adapter
-                                    logger.info(
-                                        "MCP service adapter requested but not supported anymore"
-                                    )
-                                    continue
-                                elif isinstance(mcp_tools, list):
+                                if isinstance(mcp_tools, list):
                                     # Regular MCP tools list
                                     for mcp_tool in mcp_tools:
                                         task_tools.append(mcp_tool)

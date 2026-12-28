@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from tests.unit.services.flow_builder.test_process_flow_executor import (
+from tests.unit.services.flow_builder.process_executor.support import (
     FakeContext,
     FakeProcess,
-    _gc,
+    make_group_context,
 )
 
 
@@ -31,7 +31,9 @@ async def _run(executor, result):
         new=AsyncMock(return_value=[result]),
     ):
         with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
-            return await executor.run_flow_isolated("e1", {"n": []}, _gc())
+            return await executor.run_flow_isolated(
+                "e1", {"n": []}, make_group_context()
+            )
 
 
 @pytest.mark.asyncio
@@ -70,7 +72,7 @@ async def test_the_outcome_is_counted_before_the_logs_are_written():
         new=AsyncMock(return_value=[{"status": "COMPLETED"}]),
     ):
         with patch.object(executor, "_process_log_queue", side_effect=write_logs):
-            await executor.run_flow_isolated("e1", {"n": []}, _gc())
+            await executor.run_flow_isolated("e1", {"n": []}, make_group_context())
 
     assert seen["completed_executions"] == 1 and seen["active_executions"] == 0
     assert executor.get_metrics()["active_executions"] == 0
@@ -86,7 +88,7 @@ async def test_a_log_write_failure_after_the_outcome_is_not_counted_again():
         with patch.object(
             executor, "_process_log_queue", side_effect=RuntimeError("db closed")
         ):
-            await executor.run_flow_isolated("e1", {"n": []}, _gc())
+            await executor.run_flow_isolated("e1", {"n": []}, make_group_context())
 
     metrics = executor.get_metrics()
     assert metrics["completed_executions"] == 1

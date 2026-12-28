@@ -1,9 +1,8 @@
 """Crew optimization with MLflow built-in judges selected.
 
 Drives ``_execute_crew_optimization_sync`` against the fake mlflow/gepa stack
-from ``test_prompt_optimization_service`` (the file is over the size ceiling,
-so these tests live here). The built-ins are the REAL mlflow scorer classes;
-only the LLM is fake. What must hold:
+the service suites share (``service/support.py``). The built-ins are the REAL
+mlflow scorer classes; only the LLM is fake. What must hold:
 
 * built-in judge calls reach LLMManager with the RUN's judge model;
 * their verdicts join the judge score next to Kasal's own judge, with Safety
@@ -25,10 +24,10 @@ from src.services.prompt_optimization.gepa import candidate_run as gepa_candidat
 from src.services.prompt_optimization.gepa import reflection as gepa_reflection
 from src.services.prompt_optimization.labels.review import ReviewHarvest
 from src.services.prompt_optimization.service import PromptOptimizationService
-from tests.unit.services.prompt_optimization.test_prompt_optimization_service import (
-    _crew_fixture,
-    _fake_completion,
-    _fake_stack,
+from tests.unit.services.prompt_optimization.service.support import (
+    crew_fixture,
+    fake_stack,
+    recording_completion,
 )
 
 RUN_ID = "builtin-run"
@@ -57,7 +56,7 @@ def _real_mlflow_warm():
 
 
 def _drive(real_scorers, builtin_judges, safety="yes"):
-    baseline_doc, keys, agents_yaml, tasks_yaml = _crew_fixture()
+    baseline_doc, keys, agents_yaml, tasks_yaml = crew_fixture()
     calls = []
     scored = []
 
@@ -89,7 +88,7 @@ def _drive(real_scorers, builtin_judges, safety="yes"):
         return "A long enough deliverable to clear the fifty character format floor."
 
     svc_module._RUNS[RUN_ID] = {"run_id": RUN_ID, "executions_used": 0}
-    with _fake_stack(optimize_prompts, _fake_completion(handler, calls)) as stack:
+    with fake_stack(optimize_prompts, recording_completion(handler, calls)) as stack:
         # The real classes, in the fake tree the crew body imports from.
         for name in ("Safety", "RelevanceToQuery", "Guidelines", "Completeness"):
             setattr(

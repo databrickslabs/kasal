@@ -2,7 +2,7 @@
   "src/backend/src/seeds/tools.py::get_tool_configs": 282,
   "src/backend/src/services/agent_builder/crew_preparation.py::CrewPreparation._create_crew": 302,
   "src/backend/src/services/agent_builder/process_executor.py::ProcessCrewExecutor._run_admitted": 294,
-  "src/backend/src/services/agent_builder/task_adapter.py::create_task": 467,
+  "src/backend/src/services/agent_builder/task_adapter.py::create_task": 460,
   "src/backend/src/services/chat/conversation_preamble.py::build_conversation_preamble": 208,
   "src/backend/src/services/execution/engine_service.py::KasalEngineService.run_execution": 222,
   "src/backend/src/services/execution/harnesses/crewai/llm.py::build_kasal_backed_llm": 202,

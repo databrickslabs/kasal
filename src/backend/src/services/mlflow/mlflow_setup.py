@@ -1141,27 +1141,6 @@ async def capture_trace_and_update_execution(
         return None
 
 
-def disable_autologs_for_safety(
-    async_logger: Optional[logging.Logger] = None,
-) -> None:
-    """Disable MLflow LiteLLM autolog hooks to prevent subprocess deadlocks.
-
-    Args:
-        async_logger: Logger routed to the subprocess log file.
-    """
-    alog = async_logger or logger
-    mlflow = _try_import_mlflow()
-    if mlflow is None:
-        return
-    try:
-        mlflow.litellm.autolog(disable=True)
-        alog.info(
-            "[SUBPROCESS] Disabled MLflow LiteLLM autolog (prevents subprocess deadlock)"
-        )
-    except Exception as e:
-        alog.warning(f"[SUBPROCESS] Could not disable LiteLLM autolog: {e}")
-
-
 def set_trace_attributes(
     span: Any,
     config: dict,

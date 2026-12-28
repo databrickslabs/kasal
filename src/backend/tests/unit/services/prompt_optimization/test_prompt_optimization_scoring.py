@@ -1,7 +1,6 @@
 """The prompt optimizer's pure scoring helpers: intent format, generic
 scores, requirement distillation and parsing, checklist and judge grades, and
-judge sampling. Split from test_prompt_optimization_service.py, which tests the
-service and its runs."""
+judge sampling. The service and its runs are tested in ``service/``."""
 
 import pytest
 

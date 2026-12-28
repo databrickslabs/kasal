@@ -1,6 +1,6 @@
 """Unit tests for DatabaseManagementService.list_backups.
 
-Split out of ``test_database_management_service.py``: covers the happy path,
+Split out of the DatabaseManagementService suites (now ``management/``): covers the happy path,
 the empty listing, the awaited workspace-URL lookup (and its placeholder
 fallback) and the repository-error path.
 """

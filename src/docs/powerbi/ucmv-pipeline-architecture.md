@@ -100,7 +100,7 @@ human/derived value, recording each action in an `enrichment_log`:
   (`metric_view_utils/uc_query.py` — auth + SSRF allowlist + row-returning query).
   Needs the dim's `source_table` (from P1) + a detected flag column.
 - **P3** — `fact_join_map` join strategy: warehouse grain probes + **one** LLM
-  call, doubly gated behind `_detect_cross_fact_merge` (≥2 facts sharing a
+  call, doubly gated behind `detect_cross_fact_merge` (≥2 facts sharing a
   conformed dim). Drafts carry a `TODO: verify` suffix — a human confirms.
 
 Warehouse queries use OBO (the signed-in user's token, via

@@ -4,6 +4,7 @@ import asyncio
 
 from src.services.tools.databricks_jobs_tool import DatabricksJobsTool
 from src.services.tools.databricks_jobs_utils import fetch_run_outputs
+from src.services.tools.databricks_jobs_utils.run_formatting import format_run_output
 
 
 class _Api:
@@ -48,10 +49,8 @@ def test_a_run_without_task_runs_is_read_as_itself():
 
 
 def test_format_run_output_says_when_a_task_produced_nothing():
-    assert "No output data available" in DatabricksJobsTool._format_run_output({})
-    assert "Result: ok" in DatabricksJobsTool._format_run_output(
-        {"notebook_output": {"result": "ok"}}
-    )
+    assert "No output data available" in format_run_output({})
+    assert "Result: ok" in format_run_output({"notebook_output": {"result": "ok"}})
 
 
 def test_the_tool_combines_every_task_runs_output():

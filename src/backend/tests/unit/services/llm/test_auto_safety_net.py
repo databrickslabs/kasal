@@ -14,17 +14,17 @@ import pytest
 
 from src.services.llm.manager import LLMManager
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
-from tests.unit.services.llm.test_llm_manager import (
-    _make_model_config,
-    _patch_session_and_config,
+from tests.unit.services.llm.manager.support import (
+    make_model_config,
+    patch_session_and_config,
 )
 
 ENABLED = [SimpleNamespace(key="other"), SimpleNamespace(key=DEFAULT_ENGINE_MODEL)]
 
 
 async def _configure(model_name):
-    p_session, p_service = _patch_session_and_config(
-        _make_model_config("served-default", "openai")
+    p_session, p_service = patch_session_and_config(
+        make_model_config("served-default", "openai")
     )
     with (
         p_session,

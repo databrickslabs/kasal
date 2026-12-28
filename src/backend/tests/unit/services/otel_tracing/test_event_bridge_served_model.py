@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.core.events.types import LLMCallCompletedEvent, LLMCallType
+from src.services.chat.service import run_light_agent
 from src.services.execution.event_pipe import EventPipeWriter
 from src.services.llm.manager import _reply
 from src.services.otel_tracing.db_exporter import (
@@ -21,10 +22,11 @@ from src.services.otel_tracing.db_exporter import (
     _extract_trace_metadata,
 )
 from src.services.otel_tracing.event_bridge import OTelEventBridge
-from tests.unit.services.chat.test_execution_runner_light_agent import (
-    _run_with_captured_handlers,
+from tests.unit.services.chat.service.support import (
+    LightRun,
     make_config,
     make_group_context,
+    run_with_captured_handlers,
 )
 
 SERVED = "anthropic/claude-opus-5-5"
@@ -97,12 +99,15 @@ async def test_the_chat_light_path_row_carries_it(served):
             ),
         )
 
-    await _run_with_captured_handlers(
-        f"light-{uuid.uuid4()}",
-        config,
-        make_group_context(["g1"]),
-        mock_agent,
-        trace_instance,
+    await run_with_captured_handlers(
+        run_light_agent,
+        LightRun(
+            f"light-{uuid.uuid4()}",
+            config,
+            make_group_context(["g1"]),
+            mock_agent,
+            trace_instance,
+        ),
         _emit,
     )
 

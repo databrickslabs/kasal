@@ -617,18 +617,6 @@ class DatabricksJobsTool(BaseTool):
             logger.error(f"Error after {total_time:.3f}s: {str(e)}")
             return f"Error executing Databricks Jobs action: {str(e)}"
 
-    def _format_job_list(self, jobs: List[Dict], include_creator: bool = True) -> str:
-        """Format a list of jobs into readable output.
-
-        Args:
-            jobs: List of job dictionaries from the API
-            include_creator: Whether to include the creator column
-
-        Returns:
-            Formatted string representation of the job list
-        """
-        return format_job_list(jobs, include_creator=include_creator)
-
     async def _current_user(self) -> Optional[str]:
         """The caller's user name, or None (the listing then shows every job)."""
         try:
@@ -813,12 +801,6 @@ class DatabricksJobsTool(BaseTool):
             logger.error(f"[get_notebook] Error after {execution_time:.3f}s: {str(e)}")
             return f"Error getting notebook content: {str(e)}"
 
-    def _analyze_notebook_parameters(
-        self, notebook_path: str, task_config: Dict
-    ) -> str:
-        """Analyze notebook and provide parameter recommendations."""
-        return parameter_guidance(notebook_path)
-
     def _run_payload(
         self, job_id: int, job_params: Optional[Union[Dict, List]]
     ) -> Dict[str, Any]:
@@ -931,11 +913,6 @@ class DatabricksJobsTool(BaseTool):
             execution_time = time.time() - start_time
             logger.error(f"[monitor_run] Error after {execution_time:.3f}s: {str(e)}")
             return f"Error monitoring run: {str(e)}"
-
-    @staticmethod
-    def _format_run_output(response: Dict[str, Any]) -> str:
-        """One task run's ``runs/get-output`` body as readable text."""
-        return format_run_output(response)
 
     async def _get_run_output(self, run_id: int) -> str:
         """Get the output of a completed job run."""

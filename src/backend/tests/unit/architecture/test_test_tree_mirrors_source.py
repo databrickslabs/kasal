@@ -73,10 +73,8 @@ _BASELINE = {
     "services/execution/kernel/test_output_budget_clamp.py",
     "services/execution/kernel/test_reasoning_effort_with_tools.py",
     "services/execution/kernel/test_structured_output_all_providers.py",
-    "services/execution/kernel/test_task_helpers.py",
     "services/execution/kernel/test_task_helpers_engine.py",
     "services/execution/kernel/test_task_helpers_mcp_exclusion.py",
-    "services/execution/kernel/test_task_helpers_pydantic_field_types.py",
     "services/execution/kernel/test_ui_document.py",
     # Asserts ONE invariant across BOTH subprocess entry points — the crew's
     # and the flow's process_executor — namely that the terminal status is

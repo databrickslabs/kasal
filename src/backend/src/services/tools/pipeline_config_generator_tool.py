@@ -926,41 +926,6 @@ class PipelineConfigGeneratorTool(BaseTool):
         return enrich_join_source_tables(config, admin_tables, expressions)
 
     @staticmethod
-    def _enrich_config_from_dax(config: dict, measures: list[dict]) -> bool:
-        """See ``dax_enrichment.enrich_config_from_dax``."""
-        return enrich_config_from_dax(config, measures)
-
-    @staticmethod
-    def _detect_cross_fact_merge(relationships: list) -> list[str]:
-        """See ``warehouse_enrichment.detect_cross_fact_merge``."""
-        return detect_cross_fact_merge(relationships)
-
-    @staticmethod
-    async def _enrich_filter_sets_from_warehouse(
-        config: dict,
-        admin_tables: dict,
-        measures: list[dict],
-        warehouse_id: str,
-        host_override: Optional[str] = None,
-    ) -> list[dict]:
-        """See ``warehouse_enrichment.enrich_filter_sets_from_warehouse``."""
-        return await enrich_filter_sets_from_warehouse(
-            config, admin_tables, measures, warehouse_id, host_override
-        )
-
-    @staticmethod
-    async def _enrich_fact_join_map_llm(
-        config: dict,
-        involved_facts: list,
-        warehouse_id: str,
-        host_override: Optional[str] = None,
-    ) -> list[dict]:
-        """See ``warehouse_enrichment.enrich_fact_join_map_llm``."""
-        return await enrich_fact_join_map_llm(
-            config, involved_facts, warehouse_id, host_override
-        )
-
-    @staticmethod
     def _import_generate_config() -> ModuleType:
         """Load the shared Power BI library through its canonical package."""
         from src.services.powerbi import pipeline_config

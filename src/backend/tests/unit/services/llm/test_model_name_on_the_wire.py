@@ -26,9 +26,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.services.llm.manager import LLMManager
-from tests.unit.services.llm.test_llm_manager import (
-    _make_model_config,
-    _patch_session_and_config,
+from tests.unit.services.llm.manager.support import (
+    make_model_config,
+    patch_session_and_config,
 )
 
 #: Which class each provider is actually constructed with. Self-hosted vLLM gets
@@ -41,7 +41,7 @@ _CONSTRUCTOR = {
 
 async def _built(name, provider):
     """The kwargs configure_kasal_llm would hand to the LLM constructor."""
-    p_session, p_service = _patch_session_and_config(_make_model_config(name, provider))
+    p_session, p_service = patch_session_and_config(make_model_config(name, provider))
     with (
         p_session,
         p_service,
