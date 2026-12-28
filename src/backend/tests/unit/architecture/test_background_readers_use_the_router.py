@@ -128,14 +128,11 @@ def test_an_allowed_module_still_routes_somewhere(relative_path):
     )
 
 
-#: Modules allowed to leave a router loop early, with the reason. Both are the
-#: crew/flow SUBPROCESS entry points, where the loop wraps the whole run and the
-#: process ends right after it; converting them changes what is committed at the
-#: end of a run, which needs a real subprocess run to verify. Shrink-only.
-EARLY_EXIT_ALLOWED = {
-    "services/agent_builder/process_executor.py": "subprocess entry point",
-    "services/flow_builder/process_executor.py": "subprocess entry point",
-}
+#: Modules allowed to leave a router loop early, with the reason. Empty: the
+#: crew/flow SUBPROCESS runs were the last two, and they now hold the router as
+#: a context manager (agent_builder/crew_child_run.py, flow_builder/
+#: flow_child_run.py), verified with real child-process runs. Shrink-only.
+EARLY_EXIT_ALLOWED: dict[str, str] = {}
 
 
 def _early_exits(body):

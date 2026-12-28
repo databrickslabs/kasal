@@ -280,39 +280,6 @@ class TestPrepareAndRunErrorPaths:
 
         assert result["status"] == "FAILED"
 
-    def test_exception_triggers_event_bus_flush(self):
-        """On exception, CrewAI event bus flush is attempted."""
-        from src.services.agent_builder.process_executor import run_crew_in_process
-
-        config = {"agents": [], "tasks": [], "group_id": "grp-1"}
-
-        mock_event_bus = MagicMock()
-        mock_event_bus.flush = MagicMock(side_effect=lambda timeout: True)
-
-        with (
-            patch(
-                "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                return_value=MagicMock(
-                    info=MagicMock(), error=MagicMock(), warning=MagicMock()
-                ),
-            ),
-            patch(
-                "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-                return_value=(
-                    sys.stdout,
-                    sys.stderr,
-                    MagicMock(getvalue=MagicMock(return_value="")),
-                ),
-            ),
-            patch("src.services.execution.subprocess_bootstrap.restore_stdout_stderr"),
-            patch("src.services.mlflow.tracing.cleanup_async_db_connections"),
-            patch("psutil.Process") as mock_psutil,
-        ):
-            mock_psutil.return_value.children.return_value = []
-            result = run_crew_in_process("exec-bus-flush", config)
-
-        assert result["status"] == "FAILED"
-
     def test_exception_result_has_traceback_key(self):
         """Exception result includes traceback key."""
         from src.services.agent_builder.process_executor import run_crew_in_process

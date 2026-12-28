@@ -36,8 +36,6 @@ Example:
 
 # Global hardening: disable CrewAI cloud tracing/telemetry and suppress interactive prompts at module import time
 import contextlib
-import traceback
-from functools import partial
 
 with contextlib.suppress(Exception):
     import os as _kasal_ce_env
@@ -73,11 +71,28 @@ import asyncio
 import logging
 import multiprocessing as mp
 import os
-import signal
+import sys
 from datetime import datetime
 from multiprocessing.process import BaseProcess
 from typing import Any, Dict, Literal, Optional
 
+from src.services.agent_builder.crew_child_run import (
+    CrewChildRun,
+    adopt_crew_group_context,
+    close_run_loop,
+    crew_output,
+    prepare_and_run,
+    register_databricks_context_windows,
+)
+from src.services.execution.child_run import (
+    InvalidRunPayload,
+    close_child_process,
+    collect_mcp_warnings,
+    configure_engine_environment,
+    failed_run,
+    install_stop_signal_handlers,
+    read_run_payload,
+)
 from src.services.execution.process_tree import (
     terminate_owned_processes,
     terminate_process_tree,
@@ -101,51 +116,33 @@ def run_crew_in_process(
     group_context: Any = None,  # Group context for tenant isolation
     log_queue: Optional[Any] = None,  # Queue for sending logs to main process
 ) -> Dict[str, Any]:
-    """Execute a CrewAI crew in an isolated subprocess.
+    """Execute a crew in this spawned interpreter and return its result dict.
 
-    This function runs in a completely separate OS process, providing
-    true isolation from the main application. It rebuilds the crew from
-    configuration, sets up logging, handles signals, and executes the crew.
-
-    The function is designed to be called via multiprocessing and includes
-    comprehensive error handling and cleanup logic.
+    The parent spawns this through multiprocessing, one interpreter per run.
+    It prepares the environment, reads the payload, owns the process (stop
+    signals, the captured stdout, the processes the run leaves behind) and
+    turns any failure into a FAILED result. The crew itself, on its own event
+    loop, is ``crew_child_run``.
 
     Args:
-        execution_id: Unique identifier for tracking this execution.
-            Used for logging and trace correlation.
-        crew_config: Complete configuration dictionary to rebuild the crew,
-            including agents, tasks, tools, and crew settings.
-        inputs: Optional dictionary of inputs to pass to the crew.
-            These become available to agents during execution.
-        group_context: Optional multi-tenant context for isolation.
-            Contains group_id, access_token, and other tenant info.
-        log_queue: Optional queue for sending logs to the main process.
-            Enables real-time log streaming to parent process.
+        execution_id: The execution this process runs, for logs and traces.
+        crew_config: The configuration to rebuild the crew from (agents,
+            tasks, tools, settings); a JSON string is accepted.
+        inputs: The run's inputs, handed to the crew's kickoff.
+        group_context: The run's tenant (group ids, access token).
+        log_queue: Queue the run's logs stream to the parent on.
 
     Returns:
-        Dict[str, Any]: Execution results containing:
-            - output: The crew execution output
-            - status: Final execution status
-            - error: Error details if execution failed
-            - execution_time: Total execution duration
-
-    Note:
-        This function sets up signal handlers for SIGTERM and SIGINT
-        to ensure proper cleanup of child processes on termination.
-
-    Environment Variables Set:
-        - the run-subprocess role (core.process_role): direct DB writes
-        - DATABASE_TYPE: Ensures correct database configuration
-        - CREWAI_VERBOSE: Controls CrewAI output verbosity
+        ``status`` (COMPLETED or FAILED), ``execution_id``, ``process_id``, and
+        ``result`` with ``warnings``, or ``error`` with ``traceback``.
     """
-    # Import necessary modules at the beginning
-    import logging
-    import os
-    import sys
-
     # FIRST: allow-listed environment, subprocess mode, execution id and the
     # base DATABASE_TYPE (see subprocess_bootstrap.prepare_child_environment).
-    from src.services.execution.subprocess_bootstrap import prepare_child_environment
+    from src.services.execution.subprocess_bootstrap import (
+        configure_subprocess_logging,
+        prepare_child_environment,
+        suppress_stdout_stderr,
+    )
 
     prepare_child_environment(execution_id, "crew")
 
@@ -156,1100 +153,77 @@ def run_crew_in_process(
     from src.services.execution.harness_choice import adopt_in_subprocess
 
     adopt_in_subprocess(crew_config if isinstance(crew_config, dict) else None)
-
-    # No monkey-patches to install: kasal_engine carries the patched
-    # behavior natively in both the parent and this spawned subprocess.
-
-    # Configure logging to only go to file, not stdout
-    # Early validation of parameters to catch type errors
-    import json
-
     try:
-        # Handle None or empty crew_config
-        if crew_config is None:
-            error_msg = "crew_config is None"
-            print(f"[SUBPROCESS ERROR] {error_msg}", file=sys.stderr)
-            return {
-                "status": "FAILED",
-                "execution_id": execution_id,
-                "error": error_msg,
-                "process_id": os.getpid(),
-            }
+        crew_config = read_run_payload(crew_config, name="crew_config")
+    except InvalidRunPayload as invalid:
+        print(f"[SUBPROCESS ERROR] {invalid}", file=sys.stderr)
+        return failed_run(execution_id, str(invalid))
 
-        # Check if crew_config is a string (JSON) and parse it BEFORE validation
-        if isinstance(crew_config, str):
-            try:
-                crew_config = json.loads(crew_config)
-                print(
-                    "[SUBPROCESS] Parsed crew_config from JSON string", file=sys.stderr
-                )
-            except json.JSONDecodeError as e:
-                error_msg = f"Failed to parse crew_config JSON: {e}"
-                print(f"[SUBPROCESS ERROR] {error_msg}", file=sys.stderr)
-                return {
-                    "status": "FAILED",
-                    "execution_id": execution_id,
-                    "error": error_msg,
-                    "process_id": os.getpid(),
-                }
+    from src.services.agent_builder.run_config_log import log_run_received
 
-        # Now validate crew_config type (after potential JSON parsing)
-        if not isinstance(crew_config, dict):
-            error_msg = f"crew_config must be a dict, got {type(crew_config)} with value: {repr(crew_config)[:100]}"
-            print(f"[SUBPROCESS ERROR] {error_msg}", file=sys.stderr)
-            return {
-                "status": "FAILED",
-                "execution_id": execution_id,
-                "error": error_msg,
-                "process_id": os.getpid(),
-            }
-    except Exception as validation_error:
-        return {
-            "status": "FAILED",
-            "execution_id": execution_id,
-            "error": f"Parameter validation error: {str(validation_error)}",
-            "process_id": os.getpid() if "os" in locals() else 0,
-        }
-
-    # This must be done early before any other imports that might configure logging
-    from src.services.agent_builder.run_config_log import (
-        log_crew_plan,
-        log_run_received,
-    )
-    from src.services.execution.subprocess_bootstrap import (
-        configure_subprocess_logging,
-        open_child_database,
-        restore_stdout_stderr,
-        suppress_stdout_stderr,
-    )
-
-    # Suppress all stdout/stderr output
     original_stdout, original_stderr, captured_output = suppress_stdout_stderr()
-
-    # Set up signal handlers for graceful shutdown with child process cleanup
-    def signal_handler(signum: int, frame: Any) -> None:
-        # Kill all child processes spawned by this subprocess
-        # Ignore cleanup errors in the signal handler: logging from here can
-        # re-enter the logging lock the interrupted code may hold.
-        with contextlib.suppress(Exception):
-            import psutil
-
-            parent = psutil.Process(os.getpid())
-            children = parent.children(recursive=True)
-
-            for child in children:
-                try:
-                    child.terminate()
-                except psutil.NoSuchProcess:
-                    pass
-
-            # Give them a moment to terminate gracefully
-            psutil.wait_procs(children, timeout=1)
-
-            # Force kill any remaining
-            for child in children:
-                try:
-                    if child.is_running():
-                        child.kill()
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
-
-        # Exit the process
-        import sys
-
-        sys.exit(1)
-
-    signal.signal(signal.SIGTERM, signal_handler)
-    signal.signal(signal.SIGINT, signal_handler)
-
+    install_stop_signal_handlers()
+    run_logger = logger
     try:
-        # Import CrewAI and dependencies here to avoid pickling issues
-        import asyncio
-        import os as _os_crewai_env
-
-        # Force-disable CrewAI cloud tracing/telemetry and any interactive prompts
-        _os_crewai_env.environ["CREWAI_TRACING_ENABLED"] = "false"
-        _os_crewai_env.environ["CREWAI_TELEMETRY_OPT_OUT"] = "1"
-        _os_crewai_env.environ["CREWAI_ANALYTICS_OPT_OUT"] = "1"
-        _os_crewai_env.environ["CREWAI_CLOUD_TRACING"] = "false"
-        _os_crewai_env.environ["CREWAI_CLOUD_TRACING_ENABLED"] = "false"
-        _os_crewai_env.environ["CREWAI_VERBOSE"] = "false"
-        _os_crewai_env.environ["PYTHONUNBUFFERED"] = "0"
-        # Belt-and-suspenders: suppress any input() prompts in this subprocess
-        import builtins as _kasal_builtins
-
-        def _kasal_noinput(prompt: Any = None) -> str:
-            with contextlib.suppress(Exception):
-                if prompt:
-                    print(f"[SUBPROCESS] Suppressed interactive prompt: {prompt}")
-            return "n"
-
-        with contextlib.suppress(Exception):
-            _kasal_builtins.input = _kasal_noinput
-
-        # CRITICAL: Patch CrewAI's LLM_CONTEXT_WINDOW_SIZES BEFORE importing Crew
-        # This is necessary because CrewAI has hardcoded context window sizes and
-        # doesn't know about Databricks models. Without this patch, it falls back to
-        # DEFAULT_CONTEXT_WINDOW_SIZE (8192 tokens), causing respect_context_window
-        # to not trigger summarization when needed. This leads to empty responses from
-        # models like Qwen that silently fail when context is too large.
+        configure_engine_environment()
+        run_logger = configure_subprocess_logging(execution_id)
+        register_databricks_context_windows(run_logger)
+        run_logger.info(
+            "Process %s preparing crew for execution %s", os.getpid(), execution_id
+        )
+        run_logger.info(
+            "[EXECUTION_START] ========== Execution %s Started ==========",
+            execution_id,
+        )
+        log_run_received(run_logger, execution_id, crew_config, inputs, group_context)
+        # SECURITY: the subprocess has no request context; without this the
+        # run's tenant isolation fails.
+        adopt_crew_group_context(crew_config, group_context, run_logger)
+        run = CrewChildRun(
+            execution_id=execution_id,
+            crew_config=crew_config,
+            inputs=inputs,
+            group_context=group_context,
+            log_queue=log_queue,
+            log=run_logger,
+        )
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
         try:
-            from src.core.llm.transport import LLM_CONTEXT_WINDOW_SIZES
-            from src.seeds.model_configs import MODEL_CONFIGS
-
-            for model_name, config in MODEL_CONFIGS.items():
-                if config.get("provider") == "databricks":
-                    full_model_name = f"databricks/{model_name}"
-                    context_window = config.get("context_window", 128000)
-                    LLM_CONTEXT_WINDOW_SIZES[full_model_name] = context_window
-            print(
-                "[SUBPROCESS] Registered Databricks models with CrewAI context window sizes",
-                file=sys.stderr,
-            )
-        except Exception as reg_err:
-            print(
-                f"[SUBPROCESS] Warning: Could not register Databricks models: {reg_err}",
-                file=sys.stderr,
-            )
-
-        # The Databricks context-limit phrases this block used to patch into
-        # crewAI's CONTEXT_LIMIT_ERRORS now live in src/core/llm/context_limits.py,
-        # which extends the engine's list at import, for every process.
-
-        # Configure subprocess logging with execution ID
-        subprocess_logger = configure_subprocess_logging(execution_id)
-        subprocess_logger.info(
-            f"Process {os.getpid()} preparing crew for execution {execution_id}"
+            result = loop.run_until_complete(prepare_and_run(run))
+        finally:
+            close_run_loop(loop)
+        run_logger.info(
+            "Process %s completed crew execution for %s", os.getpid(), execution_id
         )
-        subprocess_logger.info(
-            f"[EXECUTION_START] ========== Execution {execution_id} Started =========="
-        )
-
-        log_run_received(
-            subprocess_logger, execution_id, crew_config, inputs, group_context
-        )
-
-        # Debug: Print to stderr to see subprocess progress
-        print(
-            f"[SUBPROCESS DEBUG] Starting prepare_and_run for {execution_id}",
-            file=sys.stderr,
-        )
-
-        # Subprocess logger is now configured
-
-        # SECURITY: Set up UserContext with group_id for multi-tenant isolation in subprocess
-        # This is CRITICAL because the subprocess doesn't have request context
-        if crew_config and isinstance(crew_config, dict) and "group_id" in crew_config:
-            try:
-                from src.utils.user_context import GroupContext, UserContext
-
-                group_id = crew_config["group_id"]
-                subprocess_logger.info(
-                    f"[SUBPROCESS] Setting up UserContext with group_id={group_id}"
-                )
-
-                # Create a GroupContext for the subprocess
-                group_context_obj = GroupContext(
-                    current_user=getattr(group_context, "current_user", None),
-                    group_ids=[group_id],
-                    group_email=crew_config.get(
-                        "group_email", f"{group_id}@subprocess"
-                    ),
-                    access_token=crew_config.get("user_token"),  # Optional OBO token
-                )
-
-                # Set it in UserContext so LLMManager can access it
-                UserContext.set_group_context(group_context_obj)
-
-                # CRITICAL: Also set user_token separately for OBO authentication
-                # LLMManager.get_user_token() reads from this separate context variable
-                user_token = crew_config.get("user_token")
-                if user_token:
-                    UserContext.set_user_token(user_token)
-                    # Also set for LiteLLM callback fallback (contextvars don't propagate to callback threads)
-                    from src.services.llm.manager import set_subprocess_user_token
-
-                    set_subprocess_user_token(user_token)
-                    subprocess_logger.info(
-                        f"[SUBPROCESS] ✓ UserContext initialized with group_id={group_id} and OBO token"
-                    )
-                else:
-                    subprocess_logger.info(
-                        f"[SUBPROCESS] ✓ UserContext initialized with group_id={group_id} (no OBO token)"
-                    )
-
-                # Verify it was set correctly
-                verify_context = UserContext.get_group_context()
-                if verify_context and verify_context.primary_group_id == group_id:
-                    subprocess_logger.info(
-                        f"[SUBPROCESS] ✓ UserContext verification successful: {verify_context.primary_group_id}"
-                    )
-                else:
-                    subprocess_logger.error(
-                        f"[SUBPROCESS] ✗ UserContext verification FAILED: got {verify_context}"
-                    )
-                    subprocess_logger.error(
-                        "[SUBPROCESS] This indicates a ContextVar issue in subprocess"
-                    )
-            except Exception as e:
-                subprocess_logger.error(
-                    f"[SUBPROCESS] Failed to set up UserContext: {e}"
-                )
-                subprocess_logger.error(
-                    "[SUBPROCESS] This will cause multi-tenant isolation failures!"
-                )
-        else:
-            subprocess_logger.error(
-                "[SUBPROCESS] SECURITY: No group_id in crew_config - multi-tenant isolation will fail"
-            )
-
-        # Rebuild the crew from config using async context
-        # We need to run the async crew preparation in the subprocess
-        async def prepare_and_run() -> Any:
-            # Import within async context
-            import os  # Import os first
-
-            # Activate Lakebase on async_session_factory so ALL callers
-            # (tools, memory, etc.) automatically use Lakebase.
-            try:
-                lb_ok = await open_child_database()  # Lakebase + engine settings
-                if lb_ok:
-                    subprocess_logger.info(
-                        "[SUBPROCESS] Lakebase activated on async_session_factory"
-                    )
-                else:
-                    subprocess_logger.debug(
-                        "[SUBPROCESS] Lakebase not enabled, using local DB"
-                    )
-            except Exception as lb_err:
-                subprocess_logger.warning(
-                    f"[SUBPROCESS] Lakebase activation error (non-fatal): {lb_err}"
-                )
-
-            # Suppress any stdout/stderr from CrewAI
-            import warnings
-
-            from src.services.agent_builder.crew_preparation import CrewPreparation
-            from src.services.settings.api_keys import ApiKeysService
-            from src.services.tools.mcp_integration import MCPIntegration
-            from src.services.tools.tool_factory import ToolFactory
-            from src.services.tools.tool_service import ToolService
-
-            # Reset MCP warnings at the start of each execution
-            MCPIntegration.reset_warnings()
-
-            warnings.filterwarnings("ignore")
-
-            # Disable CrewAI's verbose output and cloud tracing
-            os.environ["CREWAI_VERBOSE"] = "false"
-            os.environ["CREWAI_TRACING_ENABLED"] = "false"
-            os.environ["CREWAI_TELEMETRY_OPT_OUT"] = "1"
-            os.environ["CREWAI_ANALYTICS_OPT_OUT"] = "1"
-            os.environ["CREWAI_CLOUD_TRACING"] = "false"
-            os.environ["PYTHONUNBUFFERED"] = "0"
-
-            # Get logger early for this function
-            import logging
-
-            async_logger = logging.getLogger("crew")
-
-            # SECURITY: Re-initialize UserContext in async context for multi-tenant isolation
-            # ContextVars can sometimes not propagate properly across sync/async boundaries
-            if (
-                crew_config
-                and isinstance(crew_config, dict)
-                and "group_id" in crew_config
-            ):
-                try:
-                    from src.utils.user_context import GroupContext, UserContext
-
-                    group_id = crew_config["group_id"]
-                    async_logger.info(
-                        f"[ASYNC] Re-initializing UserContext with group_id={group_id}"
-                    )
-
-                    # Re-create GroupContext in async context
-                    group_context_obj = GroupContext(
-                        current_user=getattr(group_context, "current_user", None),
-                        group_ids=[group_id],
-                        group_email=crew_config.get(
-                            "group_email", f"{group_id}@subprocess"
-                        ),
-                        access_token=crew_config.get("user_token"),
-                    )
-
-                    # Set it in UserContext
-                    UserContext.set_group_context(group_context_obj)
-
-                    # CRITICAL: Also set user_token separately for OBO authentication
-                    # LLMManager.get_user_token() reads from this separate context variable
-                    user_token = crew_config.get("user_token")
-                    if user_token:
-                        UserContext.set_user_token(user_token)
-                        async_logger.info("[ASYNC] ✓ UserContext set with OBO token")
-
-                    # Verify
-                    verify = UserContext.get_group_context()
-                    if verify and verify.primary_group_id == group_id:
-                        async_logger.info(f"[ASYNC] ✓ UserContext verified: {group_id}")
-                    else:
-                        async_logger.error(
-                            f"[ASYNC] ✗ UserContext verification failed: {verify}"
-                        )
-                except Exception as e:
-                    async_logger.error(f"[ASYNC] Failed to initialize UserContext: {e}")
-
-            # Always load Databricks config for the current group to determine MLflow status
-            db_config = None
-            try:
-                from src.db.database_router import get_smart_db_session
-                from src.services.databricks.workspace.service import DatabricksService
-
-                async for session in get_smart_db_session():
-                    current_group_id = (
-                        getattr(group_context, "primary_group_id", None)
-                        if group_context
-                        else None
-                    )
-                    databricks_service = DatabricksService(
-                        session, group_id=current_group_id
-                    )
-                    db_config = await databricks_service.get_databricks_config()
-                    print(
-                        f"[DEBUG_MLFLOW_SUBPROCESS] db_config loaded: mlflow_enabled={getattr(db_config, 'mlflow_enabled', None) if db_config else 'NO_CONFIG'}"
-                    )
-
-                    # Ensure DATABRICKS_HOST is available in subprocess via unified auth
-                    try:
-                        from src.utils.databricks_auth import get_auth_context
-
-                        auth = await get_auth_context()
-                        if auth and auth.workspace_url:
-                            if "DATABRICKS_HOST" not in os.environ:
-                                os.environ["DATABRICKS_HOST"] = auth.workspace_url
-                                async_logger.info(
-                                    f"[SUBPROCESS] Set DATABRICKS_HOST from unified {auth.auth_method} auth: {auth.workspace_url}"
-                                )
-                        else:
-                            async_logger.warning(
-                                "[SUBPROCESS] No workspace URL available from unified auth"
-                            )
-                    except Exception as e:
-                        async_logger.warning(
-                            f"[SUBPROCESS] Failed to get unified auth for DATABRICKS_HOST: {e}"
-                        )
-            except Exception as e:
-                async_logger.warning(
-                    f"[SUBPROCESS] Could not load Databricks config / host: {e}"
-                )
-
-            # CRITICAL: Enable OTel SDK in subprocess.
-            # main.py sets OTEL_SDK_DISABLED=true to suppress CrewAI's default
-            # telemetry in the parent. Subprocess needs OTel enabled for both
-            # Kasal's own trace pipeline AND (optionally) MLflow tracing.
-            import os as _otel_env
-
-            _otel_env.environ["OTEL_SDK_DISABLED"] = "false"
-            # Keep CrewAI telemetry disabled to prevent HTTP requests to docs.crewai.com
-            _otel_env.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
-            async_logger.info(
-                "[SUBPROCESS] Set OTEL_SDK_DISABLED=false (enabling OTel trace pipeline)"
-            )
-
-            # CRITICAL: Configure MLflow in subprocess before any LLM operations
-            # This ensures MLflow autolog captures LiteLLM calls made in the subprocess
-            from src.services.mlflow.mlflow_setup import (
-                configure_mlflow_in_subprocess,
-            )
-
-            _mlflow_group_id = (
-                getattr(group_context, "primary_group_id", None)
-                if group_context
-                else None
-            )
-            mlflow_result = await configure_mlflow_in_subprocess(
-                db_config=db_config,
-                job_id=execution_id,
-                execution_id=execution_id,
-                group_id=_mlflow_group_id,
-                group_context=group_context,
-                async_logger=async_logger,
-            )
-            # Create services using session factory
-            from src.db.database_router import get_smart_db_session
-
-            async for session in get_smart_db_session():
-                # Extract group_id first for service initialization
-                group_id = None
-                try:
-                    primary = getattr(group_context, "primary_group_id", None)
-                    if group_context and primary:
-                        group_id = primary
-                        async_logger.info(
-                            f"[SUBPROCESS] Using group_id for services: {group_id}"
-                        )
-                except Exception as e:
-                    async_logger.warning(
-                        f"[SUBPROCESS] Could not extract group_id: {e}"
-                    )
-
-                # Create services with the session and group_id
-
-                tool_service = ToolService(session)
-                api_keys_service = ApiKeysService(session, group_id=group_id)
-
-                # Ensure group_id is present in config for group-aware tool loading
-                try:
-                    if isinstance(crew_config, dict) and group_id:
-                        crew_config.setdefault("group_id", group_id)
-                        async_logger.info(
-                            f"[SUBPROCESS] Injected group_id into crew_config: {crew_config.get('group_id')}"
-                        )
-                except Exception as e:
-                    async_logger.warning(
-                        f"[SUBPROCESS] Could not inject group_id into crew_config: {e}"
-                    )
-
-                # CRITICAL: Inject execution inputs into crew_config BEFORE ToolFactory creation
-                # This enables placeholder resolution for dynamic tool configs like {tenant_id}, {workspace_id}, etc.
-                # The ToolFactory looks for inputs in config['inputs']['inputs'] for placeholder resolution
-                try:
-                    if isinstance(crew_config, dict) and inputs:
-                        # Ensure inputs structure exists for ToolFactory placeholder resolution
-                        if "inputs" not in crew_config:
-                            crew_config["inputs"] = {}
-                        if isinstance(crew_config["inputs"], dict):
-                            # Store inputs in nested structure that ToolFactory expects
-                            crew_config["inputs"]["inputs"] = inputs
-                            async_logger.info(
-                                f"[SUBPROCESS] Injected execution inputs into crew_config for tool placeholder resolution: {list(inputs.keys())}"
-                            )
-                        else:
-                            async_logger.warning(
-                                "[SUBPROCESS] crew_config['inputs'] is not a dict, cannot inject execution inputs"
-                            )
-                except Exception as e:
-                    async_logger.warning(
-                        f"[SUBPROCESS] Could not inject execution inputs into crew_config: {e}"
-                    )
-
-                # Extract user_token from crew_config for OBO authentication
-                # The user_token is passed from the parent process via crew_config
-                user_token = None
-                if isinstance(crew_config, dict):
-                    user_token = crew_config.get("user_token") or crew_config.get(
-                        "access_token"
-                    )
-                    if user_token:
-                        async_logger.info(
-                            f"[SUBPROCESS] Found user_token in crew_config for OBO authentication (length={len(user_token)})"
-                        )
-                    else:
-                        async_logger.warning(
-                            "[SUBPROCESS] No user_token found in crew_config - tools requiring OBO will fall back to SPN/PAT auth"
-                        )
-
-                # Create a tool factory instance with user_token
-                tool_factory = await ToolFactory.create(
-                    crew_config, api_keys_service, user_token
-                )
-
-                # Tracing BEFORE crew preparation, so a slow MCP tool build or
-                # other preparation is still traced.
-                from src.services.otel_tracing.run_pipeline import (
-                    install_run_tracer_provider,
-                )
-
-                otel_provider = install_run_tracer_provider(
-                    execution_id,
-                    group_context,
-                    async_logger,
-                    "[SUBPROCESS]",
-                    mlflow_result=mlflow_result,
-                )
-
-                # Logged before preparation, so a crew that fails to build
-                # still shows what it was asked to build.
-                log_crew_plan(async_logger, execution_id, crew_config)
-
-                # CRITICAL: Pass user_token from crew_config for OBO authentication
-                # This is needed for Databricks memory upserts to authenticate properly
-                user_token_for_crew = crew_config.get("user_token")
-                async_logger.info(
-                    f"[DEBUG] Creating CrewPreparation with user_token: {bool(user_token_for_crew)}"
-                )
-
-                crew_preparation = CrewPreparation(
-                    crew_config, tool_service, tool_factory, user_token_for_crew
-                )
-                if not await crew_preparation.prepare():
-                    # prepare() logs the precise reason (e.g. "Missing or empty
-                    # required section: tasks") but only returns a bool. Surface the
-                    # most common, actionable cause in the error itself so it isn't an
-                    # opaque "Failed to prepare crew" in the UI and execution record.
-                    if not crew_config.get("tasks"):
-                        reason = " — crew has no tasks"
-                    elif not crew_config.get("agents"):
-                        reason = " — crew has no agents"
-                    else:
-                        reason = ""
-                    raise RuntimeError(
-                        f"Failed to prepare crew for {execution_id}{reason}"
-                    )
-
-                # Get the prepared crew
-                crew: Any = crew_preparation.crew
-
-                async_logger.info(f"Starting execution for job {execution_id}")
-
-                # The crew's own step/task hooks (execution logs + secret
-                # redaction). Event SUBSCRIPTIONS are the OTel bridge's job.
-                from src.core.events import event_bus
-                from src.services.execution.kernel.execution_callback import (
-                    create_execution_callbacks,
-                )
-                from src.services.execution.kernel.run_observers import (
-                    register_run_observers,
-                )
-                from src.services.execution.logs.writer_task import LogWriterTask
-
-                async_logger.info(
-                    f"Process {os.getpid()} initializing event listeners for {execution_id}"
-                )
-
-                # Each hook below is independent: one that fails to install is
-                # logged and leaves the others in place. Logging needs no setup
-                # here; configure_subprocess_logging routed it at startup.
-                try:
-                    await LogWriterTask.ensure_writer_started()
-                    async_logger.info(
-                        "LogWriterTask writer started in subprocess for %s",
-                        execution_id,
-                    )
-                except Exception as writer_err:
-                    async_logger.error(
-                        "[SUBPROCESS] Log writer not started for %s: %s",
-                        execution_id,
-                        writer_err,
-                        exc_info=True,
-                    )
-
-                register_run_observers(
-                    execution_id,
-                    group_context,
-                    crew_config,
-                    bus=event_bus,
-                    provider=otel_provider,
-                    log_queue=log_queue,
-                    logger=async_logger,
-                    label="[SUBPROCESS]",
-                )
-
-                # Crash-resume checkpointing: persist every completed task's
-                # output so a killed/crashed run can resume without redoing
-                # finished tasks (POST /executions/{id}/resume). Fail-open.
-                try:
-                    from src.services.agent_builder.checkpoint_adapter import (
-                        CrewTaskCheckpointRecorder,
-                    )
-
-                    CrewTaskCheckpointRecorder(execution_id, crew).register(event_bus)
-                    async_logger.info(
-                        f"[SUBPROCESS] Crew task checkpoint recorder registered for {execution_id}"
-                    )
-                except Exception as ckpt_err:
-                    async_logger.warning(
-                        f"[SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
-                    )
-
-                # The crew's own step and task hooks.
-                try:
-                    step_callback, task_callback = create_execution_callbacks(
-                        job_id=execution_id,
-                        config=crew_config,
-                        group_context=group_context,
-                        crew=crew,
-                    )
-                    if crew:
-                        crew.step_callback = step_callback
-                        crew.task_callback = task_callback
-                        async_logger.info(
-                            "Set execution callbacks on crew for %s", execution_id
-                        )
-                except Exception as callback_err:
-                    async_logger.error(
-                        "[SUBPROCESS] Execution callbacks not installed for %s: %s",
-                        execution_id,
-                        callback_err,
-                    )
-
-                # The tool gates are not best-effort: a run whose approval gate
-                # cannot be installed fails rather than call approval-flagged
-                # tools without asking anyone.
-                from src.services.execution.kernel.tool_gates import (
-                    install_tool_gates,
-                )
-
-                install_tool_gates(
-                    execution_id, group_context, async_logger, "[SUBPROCESS]"
-                )
-
-                # Execute the crew synchronously (CrewAI's kickoff is sync)
-                async_logger.info(f"🚀 Starting crew execution for {execution_id}")
-                async_logger.info(f"Process ID: {os.getpid()}")
-                async_logger.info(
-                    f"Crew: {crew_config.get('run_name', 'Unnamed')} v{crew_config.get('version', '1.0')}"
-                )
-                async_logger.info(
-                    f"Agents: {len(crew_config.get('agents', []))}, Tasks: {len(crew_config.get('tasks', []))}"
-                )
-
-                # Execute the crew (wrapped in MLflow root trace if tracing is ready)
-                if inputs:
-                    async_logger.info(f"Inputs provided: {list(inputs.keys())}")
-                else:
-                    async_logger.info("No inputs provided")
-                async_logger.info("[SUBPROCESS] ABOUT TO CALL crew.kickoff()")
-
-                from src.services.mlflow.mlflow_setup import (
-                    execute_with_mlflow_trace_async,
-                    post_execution_mlflow_cleanup,
-                )
-
-                # ── Memory wiring — the engine's context_providers/output_sinks
-                # seams. Recall: a context provider runs at each task's context
-                # assembly (query = description + runtime context tail), firing
-                # MemoryQuery* events → the OTel bridge above turns them into
-                # "Memory Read" trace rows under the task. Persist: an output
-                # sink fires from _finish_task for every completed task,
-                # fire-and-forget ("Memory Write" rows). Best-effort.
-                try:
-                    from src.services.execution.harnesses import active_harness
-                    from src.services.memory.run.persist import make_memory_output_sink
-                    from src.services.memory.run.recall import (
-                        make_memory_context_provider,
-                        request_from_inputs,
-                    )
-
-                    # Through the binding — see crew_preparation for why.
-                    engine = active_harness()
-                    crew_memory = engine.crew_memory(crew)
-                    # The run's own request leads the recall query. Without it a
-                    # SAVED crew queries with its fixed task template on every
-                    # run and recalls its own history regardless of subject.
-                    memory_provider = make_memory_context_provider(
-                        crew_memory, request_from_inputs(inputs)
-                    )
-                    memory_sink = make_memory_output_sink(
-                        crew_memory, execution_id=execution_id
-                    )
-                    engine.wire_memory(crew, provider=memory_provider, sink=memory_sink)
-                    if memory_provider is not None or memory_sink is not None:
-                        async_logger.info(
-                            "Memory recall provider + persist sink attached to crew"
-                        )
-                except Exception as mem_err:
-                    async_logger.warning(
-                        f"Memory wiring skipped (non-fatal): {mem_err}"
-                    )
-
-                # CrewAI 1.14.5 refuses a synchronous ``crew.kickoff()`` when a
-                # running event loop is detected (the agent executor returns a
-                # coroutine and raises). We are already inside this subprocess's
-                # asyncio loop (prepare_and_run), so use the async kickoff.
-                # Resume path: completed-task outputs from a previous crashed
-                # attempt, threaded from crew_config by the resume service. The
-                # engine validates them against the task list and restores the
-                # completed prefix (or runs from scratch on any mismatch).
-                resume_checkpoint = (
-                    crew_config.get("resume_checkpoint")
-                    if isinstance(crew_config, dict)
-                    else None
-                )
-                if resume_checkpoint:
-                    async_logger.info(
-                        f"[SUBPROCESS] Resume checkpoint provided for {execution_id} "
-                        f"({len((resume_checkpoint.get('completed') or []))} completed task(s))"
-                    )
-
-                kickoff_kwargs = {"from_checkpoint": resume_checkpoint}
-                if inputs:
-                    kickoff_kwargs["inputs"] = inputs
-                kickoff_fn = partial(crew.kickoff_async, **kickoff_kwargs)
-
-                # The active engine's event bridge, for the life of the run.
-                #
-                # Under Kasal this is a no-op. Under CrewAI it is what puts that
-                # runtime's agent/task/crew lifecycle events on the Kasal bus —
-                # and it is NOT optional decoration: the checkpoint recorder
-                # subscribes to TaskCompletedEvent, so without it a CrewAI crew
-                # writes no checkpoints at all, and its timeline shows LLM and
-                # tool rows with no task to group them under.
-                from src.services.execution.harnesses import active_harness
-
-                try:
-                    with active_harness().event_bridge():
-                        result = await execute_with_mlflow_trace_async(
-                            kickoff_coro_fn=kickoff_fn,
-                            mlflow_result=mlflow_result,
-                            flow_config=crew_config,
-                            inputs=inputs,
-                            async_logger=async_logger,
-                            trace_label="crew_kickoff",
-                            execution_id=execution_id,
-                        )
-                finally:
-                    # Drain in-flight memory writes BEFORE this subprocess winds
-                    # down: the last task's save is fire-and-forget and would
-                    # otherwise die with the interpreter — losing both the
-                    # stored memory and its "Memory Write" trace span.
-                    try:
-                        from src.services.memory.run.persist import flush_memory_writes
-
-                        still_pending = await asyncio.to_thread(
-                            flush_memory_writes, 15.0
-                        )
-                        if still_pending:
-                            async_logger.warning(
-                                f"{still_pending} memory write(s) did not finish "
-                                f"within the flush window"
-                            )
-                        # Sleep-time maintenance: bounded, LLM-free dedupe of
-                        # the group scope now that this run's writes landed.
-                        from src.services.memory.maintenance.passes import (
-                            run_memory_maintenance,
-                        )
-
-                        stats = await asyncio.to_thread(
-                            run_memory_maintenance, getattr(crew, "memory", None)
-                        )
-                        if stats.get("deleted"):
-                            async_logger.info(
-                                f"Memory consolidation removed "
-                                f"{stats['deleted']} duplicate(s)"
-                            )
-                    except Exception as flush_err:
-                        async_logger.warning(f"Memory write flush skipped: {flush_err}")
-                async_logger.info("✅ Crew execution completed successfully")
-
-                # Announce completion HERE, not after teardown.
-                #
-                # The terminal status used to be written by the PARENT, in the
-                # finally block of run_crew_in_process, which cannot run until
-                # this subprocess returns. Everything below — MLflow's
-                # post-execution flush, the event-bus flush, the OTel shutdown
-                # and MLflow's "flushing the async trace logging queue before
-                # program exit" — sat between the crew finishing and the UI
-                # being told, ~10s on a short run. The UI fell back to its 10s
-                # reconciliation poll, which is why a finished run took so long
-                # to look finished.
-                #
-                # The crew has its answer at this point, so it says so. The
-                # status write also relays over the event pipe (see
-                # ExecutionStatusService's is_subprocess branch), so the parent
-                # broadcasts it on SSE immediately.
-                #
-                # The parent still writes the final status afterwards, with the
-                # A2UI-composed result it can only build once this process has
-                # exited. That second write is not redundant — it upgrades the
-                # plain answer stored here to the composed surface, in the same
-                # "text first, surface after" order the chat path already uses.
-                # Fail-open: a late announcement must never fail a run that
-                # actually succeeded.
-                try:
-                    from src.services.execution.status import ExecutionStatusService
-
-                    _early_result = getattr(result, "raw", None)
-                    if _early_result is None and result is not None:
-                        _early_result = str(result)
-
-                    await ExecutionStatusService.update_status(
-                        job_id=execution_id,
-                        status="COMPLETED",
-                        message="Crew execution completed",
-                        result=_early_result,
-                    )
-                    async_logger.info(
-                        f"[SUBPROCESS] Announced COMPLETED for {execution_id} "
-                        f"ahead of teardown"
-                    )
-                except Exception as _announce_err:  # noqa: BLE001
-                    async_logger.warning(
-                        f"[SUBPROCESS] Early completion announcement failed "
-                        f"(non-fatal, the parent still finalises): {_announce_err}"
-                    )
-
-                await post_execution_mlflow_cleanup(
-                    mlflow_result=mlflow_result,
-                    execution_id=execution_id,
-                    group_id=(
-                        getattr(group_context, "primary_group_id", None)
-                        if group_context
-                        else None
-                    ),
-                    async_logger=async_logger,
-                )
-
-                # CRITICAL: Flush the CrewAI event bus to ensure all event handlers
-                # (agent execution started/completed, tool usage, etc.) complete their
-                # work before we return. The event bus dispatches handlers to a background
-                # thread pool, so without an explicit flush, DB writes for llm_request/
-                # llm_response traces may not complete before subprocess cleanup begins.
-                try:
-                    from src.core.events import event_bus as _event_bus
-
-                    async_logger.info(
-                        "[SUBPROCESS] Flushing CrewAI event bus to ensure all trace handlers complete..."
-                    )
-                    flushed = _event_bus.flush(timeout=30.0)
-                    if flushed:
-                        async_logger.info(
-                            "[SUBPROCESS] Event bus flush completed - all handlers finished"
-                        )
-                    else:
-                        async_logger.warning(
-                            "[SUBPROCESS] Event bus flush timed out - some handlers may not have completed"
-                        )
-                except Exception as flush_err:
-                    async_logger.warning(
-                        f"[SUBPROCESS] Event bus flush error (non-fatal): {flush_err}"
-                    )
-
-                # Shutdown OTel TracerProvider to flush remaining spans
-                try:
-                    from src.services.otel_tracing import shutdown_provider
-
-                    shutdown_provider()
-                except Exception as otel_shutdown_err:
-                    async_logger.debug(
-                        f"[SUBPROCESS] OTel shutdown: {otel_shutdown_err}"
-                    )
-
-                # Stop MCP adapters to close streaming HTTP connections
-                try:
-                    from src.services.tools.mcp_handler import stop_all_adapters
-
-                    await stop_all_adapters()
-                except Exception as mcp_err:
-                    async_logger.debug(f"[SUBPROCESS] MCP adapter cleanup: {mcp_err}")
-
-                return result
-
-        # Run the async preparation and execution with proper cleanup
-        try:
-            # Create event loop explicitly to handle cleanup properly
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                result = loop.run_until_complete(prepare_and_run())
-            finally:
-                # Flush remaining token chunks + EOF sentinel so the parent's
-                # relay ends cleanly instead of being cancelled mid-stream.
-                try:
-                    from src.services.execution.event_pipe import (
-                        close_active_pipe_writer,
-                    )
-
-                    close_active_pipe_writer()
-                except Exception as close_err:
-                    logger.debug("Pipe writer close failed: %s", close_err)
-
-                # CRITICAL: Final flush of event bus to ensure all trace handlers complete
-                # This is essential for llm_request/llm_response traces that are written
-                # asynchronously by the event bus's thread pool
-                try:
-                    from src.core.events import event_bus as _cleanup_event_bus
-
-                    _cleanup_event_bus.flush(timeout=15.0)
-                except Exception as flush_err:
-                    logger.warning("Event bus flush failed at teardown: %s", flush_err)
-
-                # Finish the database work still on the loop, THEN dispose the
-                # engines (both time-bounded, best-effort; see finish_database_work
-                # for why the order matters on SQLite). Engines are disposed while
-                # the loop is alive to avoid MissingGreenlet/loop-mismatch errors.
-                try:
-                    from src.db.session import dispose_engines
-                    from src.services.execution.subprocess_bootstrap import (
-                        finish_database_work,
-                    )
-
-                    finish_database_work(loop, dispose_engines)
-                except Exception as db_err:
-                    # Best-effort cleanup; never let teardown block job finalization.
-                    logger.warning("Database teardown failed: %s", db_err)
-                finally:
-                    # Close the loop properly
-                    try:
-                        loop.close()
-                    except Exception as loop_err:
-                        logger.debug("Event loop close failed: %s", loop_err)
-        except Exception as async_error:
-            print(f"[SUBPROCESS DEBUG] Async error: {async_error}", file=sys.stderr)
-
-            traceback.print_exc(file=sys.stderr)
-            raise
-
-        # Use the regular logger after async function completes
-        crew_logger = logging.getLogger("crew")
-        crew_logger.info(
-            f"Process {os.getpid()} completed crew execution for {execution_id}"
-        )
-
-        # Capture any output that was written to stdout/stderr
-        output = captured_output.getvalue()
-        if output:
-            # Log the captured output to crew.log with execution ID
-            # The database handler will automatically write to execution_logs
-            for line in output.split("\n"):
-                if line.strip():
-                    crew_logger.info(f"[STDOUT] {line.strip()}")
-
-        # Process the result safely, handling CrewAI result objects
-        processed_result = None
-        try:
-            if hasattr(result, "raw"):
-                # CrewAI result object with raw attribute
-                processed_result = result.raw
-            elif isinstance(result, dict):
-                # Already a dictionary
-                processed_result = str(result)
-            else:
-                # Convert any other result to string
-                processed_result = str(result)
-        except Exception as e:
-            logger.warning(f"Error converting result to string: {e}. Using fallback.")
-            processed_result = (
-                "Crew execution completed but result could not be serialized"
-            )
-
-        # Collect MCP warnings to surface in the execution trace/UI
-        mcp_warnings = []
-        try:
-            from src.services.tools.mcp_integration import MCPIntegration
-
-            mcp_warnings = MCPIntegration.get_warnings()
-            if mcp_warnings:
-                crew_logger = logging.getLogger("crew")
-                crew_logger.warning(f"[MCP_WARNINGS] {'; '.join(mcp_warnings)}")
-        except Exception as mcp_err:
-            logger.debug("MCP warning collection failed: %s", mcp_err)
-
         return {
             "status": "COMPLETED",
             "execution_id": execution_id,
-            "result": processed_result,  # Safely processed result
+            "result": crew_output(result),
             "process_id": os.getpid(),
-            "warnings": mcp_warnings,
+            "warnings": collect_mcp_warnings(run_logger, "[SUBPROCESS]"),
         }
-
     except Exception as e:
-        # Log error to crew.log with execution ID
+        # The process boundary: whatever the run raised becomes its FAILED
+        # result, which the parent stores and shows.
         error_logger = logging.getLogger("crew")
         error_logger.error(
-            f"Process {os.getpid()} error in crew execution for {execution_id}: {e}"
+            "Process %s error in crew execution for %s: %s",
+            os.getpid(),
+            execution_id,
+            e,
+            exc_info=True,
         )
-        error_logger.error(f"Traceback: {traceback.format_exc()}")
+        # The OTel provider flushes on the error path too, so the trace of
+        # the work done before the failure lands.
+        from src.services.otel_tracing import shutdown_provider
 
-        # Flush event bus even on error to capture partial traces
-        try:
-            from src.core.events import event_bus as _event_bus
-
-            _event_bus.flush(timeout=10.0)
-        except Exception as flush_err:
-            logger.debug("Error-path event bus flush failed: %s", flush_err)
-
-        # CRITICAL: Shutdown OTel on error path too, so the db_exporter's
-        # thread pool drains and pending trace writes complete.
-        try:
-            from src.services.otel_tracing import shutdown_provider
-
-            shutdown_provider()
-        except Exception as otel_err:
-            logger.debug("OTel shutdown failed: %s", otel_err)
-
-        # Wait for trace writer to flush remaining traces even on failure
-        try:
-            import time
-
-            from src.services.trace.queue import get_trace_queue
-
-            trace_queue = get_trace_queue()
-            if trace_queue.qsize() > 0:
-                logger.info(
-                    f"Waiting for trace queue to flush on error (queue size: {trace_queue.qsize()})..."
-                )
-                max_wait = 5  # Shorter wait on error
-                wait_interval = 0.1
-                waited: float = 0
-
-                while trace_queue.qsize() > 0 and waited < max_wait:
-                    time.sleep(wait_interval)
-                    waited += wait_interval
-
-                if trace_queue.qsize() > 0:
-                    logger.warning(
-                        f"Trace queue still has {trace_queue.qsize()} items after error wait"
-                    )
-
-                # Give a bit more time for the writer to complete database writes
-                time.sleep(0.5)
-
-        except Exception as flush_error:
-            logger.error(f"Error waiting for trace flush on error: {flush_error}")
-
-        return {
-            "status": "FAILED",
-            "execution_id": execution_id,
-            "error": str(e),
-            "traceback": traceback.format_exc(),
-            "process_id": os.getpid(),
-        }
+        shutdown_provider()
+        return failed_run(execution_id, str(e), with_traceback=True)
     finally:
-        # Restore stdout/stderr before process ends
-        restore_stdout_stderr(original_stdout, original_stderr)
-
-        # Clean up database connections and engines via tracing service utility
-        try:
-            from src.services.mlflow.tracing import (
-                cleanup_async_db_connections as _cleanup_db,
-            )
-
-            _cleanup_db()
-        except Exception as db_cleanup_error:
-            logger.debug(f"Database cleanup note: {db_cleanup_error}")
-
-        # Clean up any remaining child processes
-        try:
-            import psutil
-
-            parent = psutil.Process(os.getpid())
-            children = parent.children(recursive=True)
-
-            if children:
-                logger.info(f"Cleaning up {len(children)} remaining child processes")
-
-                for child in children:
-                    try:
-                        child.terminate()
-                    except psutil.NoSuchProcess:
-                        pass
-
-                # Give them a moment to terminate
-                _, alive = psutil.wait_procs(children, timeout=2)
-
-                # Force kill any that didn't terminate
-                for p in alive:
-                    try:
-                        p.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-        except ImportError:
-            # psutil not available, try basic cleanup
-            logger.warning("psutil not available for cleanup")
-        except Exception as cleanup_error:
-            # Log but don't raise - we want to exit cleanly
-            logger.error(f"Error during final cleanup: {cleanup_error}")
+        close_child_process(
+            captured_output, original_stdout, original_stderr, run_logger
+        )
 
 
 class ProcessCrewExecutor:

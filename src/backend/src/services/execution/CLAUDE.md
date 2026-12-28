@@ -64,8 +64,24 @@ services/
     ├── run_wait.py          # wait for a run's child + read its result
     ├── blocking_pools.py    # the two bounded pools the subprocess paths use
     ├── process_tree.py      # stop only the process trees WE spawned
-    └── subprocess_bootstrap.py  # what a spawned interpreter calls first
+    ├── subprocess_bootstrap.py  # what a spawned interpreter calls first
+    └── child_run.py         # the run steps both subprocesses share
 ```
+
+Each subprocess entry point (`run_crew_in_process`, `run_flow_in_process`) is
+a thin owner of the process: environment, payload, stop signals, captured
+stdout, the FAILED result. `child_run.py` holds the steps both share (payload
+reading, signal handling, the logs writer, the early announcement, the memory
+drain, final teardown); what runs on the child's loop is the path's own
+`agent_builder/crew_child_run.py` or `flow_builder/flow_child_run.py` (with
+`flow_child_result.py` for the dict a flow hands back). Those steps catch only
+what they can name: a failure the run cannot recover from reaches the entry
+point and becomes the run's FAILED result, so the auth store's fail-closed
+`AuthStoreNotRegistered` is never turned into a warning on the way. The run's
+router session is held as a context manager
+(`asynccontextmanager(get_smart_db_session)()`) around the build and the run
+only, so its commit (or rollback) and close happen before the outcome is
+announced; never `return` from inside an `async for` over the router.
 
 The four parent-side subprocess modules, shared by both subprocess paths:
 

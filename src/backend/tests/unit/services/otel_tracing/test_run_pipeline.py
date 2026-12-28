@@ -134,7 +134,14 @@ class TestBatching:
         first = provider.add_span_processor.call_args_list[0].args[0]
         assert first is batch.return_value
 
-    @pytest.mark.parametrize("path", ["agent_builder", "flow_builder"])
-    def test_both_executors_build_this_pipeline(self, path):
-        module = importlib.import_module(f"src.services.{path}.process_executor")
+    @pytest.mark.parametrize(
+        "module_path",
+        [
+            "src.services.agent_builder.crew_child_run",
+            "src.services.flow_builder.flow_child_run",
+        ],
+    )
+    def test_both_executors_build_this_pipeline(self, module_path):
+        """Each subprocess path's child run installs the shared pipeline."""
+        module = importlib.import_module(module_path)
         assert "install_run_tracer_provider(" in inspect.getsource(module)

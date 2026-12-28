@@ -434,8 +434,5 @@ def test_worker_context_retains_authenticated_personal_workspace_identity():
             {"agents": [], "tasks": [], "group_id": "user_allocated"},
             group_context=context,
         )
-    assert constructor.call_count >= 2
-    assert all(
-        context_call.kwargs["current_user"] is user
-        for context_call in constructor.call_args_list[:2]
-    )
+    # The child's own GroupContext, built from the payload, keeps the user.
+    assert constructor.call_args_list[0].kwargs["current_user"] is user

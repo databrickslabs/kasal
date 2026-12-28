@@ -4,12 +4,10 @@ import sys
 from io import StringIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 # Import the engine modules these tests patch BEFORE any test stubs
 # ``kasal_engine.*`` in sys.modules — see the note in
 # test_process_flow_executor.py for why the order matters.
-import src.services.flow_builder.flow_runner_service  # noqa: F401
+from src.services.flow_builder import flow_runner_service
 
 
 def _gc(group_id="tg", token="tt"):
@@ -131,14 +129,15 @@ def _deep_run_extended(
     async def mock_configure_mlflow(**kw):
         return mock_mlflow_result
 
+    configure_mlflow_fn = MagicMock(side_effect=mock_configure_mlflow)
     if mlflow_init_exc:
+        # The service reports an unreadable workspace configuration as KasalError.
+        from src.core.exceptions import KasalError
 
-        async def mock_configure_mlflow_exc(**kw):
-            raise RuntimeError("mlflow_init_fail")
+        async def get_config_unreadable():
+            raise KasalError(detail="Error getting Databricks configuration")
 
-        configure_mlflow_fn = mock_configure_mlflow_exc
-    else:
-        configure_mlflow_fn = mock_configure_mlflow
+        mock_ds_instance.get_databricks_config = get_config_unreadable
     all_patches = []
     all_patches.append(
         patch(
@@ -168,10 +167,7 @@ def _deep_run_extended(
         patch("src.db.session.async_session_factory", return_value=mock_session_cm)
     )
     all_patches.append(
-        patch(
-            "src.services.flow_builder.flow_runner_service.FlowRunnerService",
-            return_value=mock_frs,
-        )
+        patch.object(flow_runner_service, "FlowRunnerService", return_value=mock_frs)
     )
     all_patches.append(
         patch(
@@ -276,21 +272,6 @@ def _deep_run_extended(
     return result
 
 
-class TestValidationErrorCatchAllCov:
-    def test_validation_error_on_isinstance_failure(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        class BrokenMeta(type):
-            def __instancecheck__(cls, instance):
-                raise RuntimeError("isinstance broken")
-
-        class BrokenObj(metaclass=BrokenMeta):
-            pass
-
-        result = run_flow_in_process("val_err_test", BrokenObj())
-        assert result["status"] == "FAILED"
-
-
 class TestSignalHandlerChildNSPCov:
     def _get_handler(self):
         import signal as signal_mod
@@ -348,42 +329,6 @@ class TestSignalHandlerChildNSPCov:
                                                     )
         return handlers.get(signal_mod.SIGTERM)
 
-    def test_child_terminate_nosuchprocess(self):
-        handler = self._get_handler()
-        NSP = type("NoSuchProcess", (Exception,), {})
-        mock_child = MagicMock()
-        mock_child.terminate.side_effect = NSP("gone")
-        mock_child.is_running.return_value = False
-        mock_parent = MagicMock()
-        mock_parent.children.return_value = [mock_child]
-        mp = MagicMock()
-        mp.Process.return_value = mock_parent
-        mp.NoSuchProcess = NSP
-        mp.AccessDenied = type("AD", (Exception,), {})
-        mp.wait_procs = MagicMock()
-        with patch.dict("sys.modules", {"psutil": mp}):
-            with pytest.raises(SystemExit):
-                handler(None, None)
-
-    def test_child_kill_nosuchprocess(self):
-        handler = self._get_handler()
-        NSP = type("NoSuchProcess", (Exception,), {})
-        AD = type("AccessDenied", (Exception,), {})
-        mock_child = MagicMock()
-        mock_child.terminate.return_value = None
-        mock_child.is_running.return_value = True
-        mock_child.kill.side_effect = NSP("gone")
-        mock_parent = MagicMock()
-        mock_parent.children.return_value = [mock_child]
-        mp = MagicMock()
-        mp.Process.return_value = mock_parent
-        mp.NoSuchProcess = NSP
-        mp.AccessDenied = AD
-        mp.wait_procs = MagicMock()
-        with patch.dict("sys.modules", {"psutil": mp}):
-            with pytest.raises(SystemExit):
-                handler(None, None)
-
 
 class TestOTelBranchesCov:
     def test_crewai_instrumentor_import_error(self):
@@ -423,7 +368,8 @@ class TestMLflowBranchesCov:
         )
         assert r["status"] == "COMPLETED"
 
-    def test_mlflow_init_exception(self):
+    def test_an_unreadable_workspace_config_leaves_mlflow_off(self):
+        """MLflow is optional: the run goes on without it."""
         r = _deep_run_extended(
             gc=_gc(), db_config_value={"host": "t"}, mlflow_init_exc=True
         )
@@ -458,264 +404,13 @@ class TestFlowConfigInputsLoggingCov:
         assert r["status"] == "COMPLETED"
 
 
-class TestEventBusFlushPostSuccessCov:
-    def test_flush_timeout(self):
-        r = _deep_run_extended(gc=_gc(), event_bus_flush_return=False)
-        assert r["status"] == "COMPLETED"
-
-    def test_flush_exception(self):
-        r = _deep_run_extended(gc=_gc(), event_bus_flush_exc=True)
-        assert r["status"] == "COMPLETED"
-
-
 class TestErrorPathFlushAndCleanupCov:
-    def test_error_path_flush_exception(self):
-        r = _deep_run_extended(gc=_gc(), flow_exc=True, event_bus_flush_exc=True)
-        assert r["status"] == "FAILED"
 
     def test_error_path_mlflow_cleanup_exception(self):
         r = _deep_run_extended(
             gc=_gc(), flow_exc=True, error_path_mlflow_cleanup_exc=True
         )
         assert r["status"] == "FAILED"
-
-
-class TestCleanupEventBusFlushCov:
-    def test_cleanup_flush_exception(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        p = _std()
-        ml = MagicMock()
-        ml.run_until_complete.return_value = {"status": "COMPLETED", "result": "ok"}
-        mock_bus = MagicMock()
-        flush_calls = [0]
-
-        def flush_side_effect(timeout=None):
-            flush_calls[0] += 1
-            if flush_calls[0] >= 2:
-                raise RuntimeError("cleanup_flush_err")
-            return True
-
-        mock_bus.flush = MagicMock(side_effect=flush_side_effect)
-        with patch(
-            "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-            p["suppress"],
-        ):
-            with patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            ):
-                with patch(
-                    "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                    p["configure"],
-                ):
-                    with patch("signal.signal"):
-                        with patch("asyncio.new_event_loop", return_value=ml):
-                            with patch("asyncio.set_event_loop"):
-                                with patch("asyncio.all_tasks", return_value=set()):
-                                    with patch.dict(
-                                        "sys.modules",
-                                        {
-                                            "src.core.events": MagicMock(
-                                                event_bus=mock_bus
-                                            )
-                                        },
-                                    ):
-                                        with patch(
-                                            "src.services.execution.logs.writer_task.LogWriterTask.stop_writer",
-                                            new_callable=AsyncMock,
-                                        ):
-                                            with patch(
-                                                "src.services.otel_tracing.shutdown_provider",
-                                                MagicMock(),
-                                            ):
-                                                with patch(
-                                                    "src.services.mlflow.tracing.cleanup_async_db_connections",
-                                                    MagicMock(),
-                                                ):
-                                                    r = run_flow_in_process(
-                                                        "cleanup_flush_exc", {"k": "v"}
-                                                    )
-        assert r["status"] == "COMPLETED"
-
-
-class TestOuterCleanupExceptionCov:
-    def test_cleanup_exception_caught(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        p = _std()
-        ml = MagicMock()
-        call_count = [0]
-
-        def side_effect_run(coro):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return {"status": "COMPLETED", "result": "ok"}
-            raise RuntimeError("cleanup_loop_fail")
-
-        ml.run_until_complete = MagicMock(side_effect=side_effect_run)
-        with patch(
-            "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-            p["suppress"],
-        ):
-            with patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            ):
-                with patch(
-                    "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                    p["configure"],
-                ):
-                    with patch("signal.signal"):
-                        with patch("asyncio.new_event_loop", return_value=ml):
-                            with patch("asyncio.set_event_loop"):
-                                with patch("asyncio.all_tasks", return_value=set()):
-                                    with patch.dict(
-                                        "sys.modules",
-                                        {
-                                            "src.core.events": MagicMock(
-                                                event_bus=MagicMock(
-                                                    flush=MagicMock(return_value=True)
-                                                )
-                                            )
-                                        },
-                                    ):
-                                        with patch(
-                                            "src.services.otel_tracing.shutdown_provider",
-                                            MagicMock(),
-                                        ):
-                                            with patch(
-                                                "src.services.mlflow.tracing.cleanup_async_db_connections",
-                                                MagicMock(),
-                                            ):
-                                                r = run_flow_in_process(
-                                                    "cleanup_exc", {"k": "v"}
-                                                )
-        assert r["status"] == "COMPLETED"
-
-    def test_cleanup_exception_logger_also_fails(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        p = _std()
-        mock_logger = MagicMock()
-        mock_logger.debug.side_effect = RuntimeError("logger_fail")
-        mock_logger.handlers = []
-        p["configure"].return_value = mock_logger
-        ml = MagicMock()
-        call_count = [0]
-
-        def side_effect_run(coro):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return {"status": "COMPLETED", "result": "ok"}
-            raise RuntimeError("cleanup_fail")
-
-        ml.run_until_complete = MagicMock(side_effect=side_effect_run)
-        with patch(
-            "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-            p["suppress"],
-        ):
-            with patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            ):
-                with patch(
-                    "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                    p["configure"],
-                ):
-                    with patch("signal.signal"):
-                        with patch("asyncio.new_event_loop", return_value=ml):
-                            with patch("asyncio.set_event_loop"):
-                                with patch("asyncio.all_tasks", return_value=set()):
-                                    with patch.dict(
-                                        "sys.modules",
-                                        {
-                                            "src.core.events": MagicMock(
-                                                event_bus=MagicMock(
-                                                    flush=MagicMock(return_value=True)
-                                                )
-                                            )
-                                        },
-                                    ):
-                                        with patch(
-                                            "src.services.otel_tracing.shutdown_provider",
-                                            MagicMock(),
-                                        ):
-                                            with patch(
-                                                "src.services.mlflow.tracing.cleanup_async_db_connections",
-                                                MagicMock(),
-                                            ):
-                                                r = run_flow_in_process(
-                                                    "cleanup_logger_exc", {"k": "v"}
-                                                )
-        assert r["status"] == "COMPLETED"
-
-
-class TestStdoutCaptureBarExceptCov:
-    def test_stdout_capture_and_logger_both_fail(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        p = _std()
-        bad_capture = MagicMock()
-        bad_capture.getvalue.side_effect = RuntimeError("capture_fail")
-        p["suppress"].return_value = (sys.stdout, sys.stderr, bad_capture)
-        mock_logger = MagicMock()
-        mock_logger.error.side_effect = RuntimeError("logger_error_fail")
-        mock_logger.info = MagicMock()
-        mock_logger.warning = MagicMock()
-        mock_logger.debug = MagicMock()
-        mock_logger.handlers = []
-        p["configure"].return_value = mock_logger
-        ml = MagicMock()
-        ml.run_until_complete.return_value = {"status": "COMPLETED", "result": "ok"}
-        with patch(
-            "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-            p["suppress"],
-        ):
-            with patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            ):
-                with patch(
-                    "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                    p["configure"],
-                ):
-                    with patch("signal.signal"):
-                        with patch("asyncio.new_event_loop", return_value=ml):
-                            with patch("asyncio.set_event_loop"):
-                                with patch("asyncio.all_tasks", return_value=set()):
-                                    with patch.dict(
-                                        "sys.modules",
-                                        {
-                                            "src.core.events": MagicMock(
-                                                event_bus=MagicMock(
-                                                    flush=MagicMock(return_value=True)
-                                                )
-                                            )
-                                        },
-                                    ):
-                                        with patch(
-                                            "src.services.execution.logs.writer_task.LogWriterTask.stop_writer",
-                                            new_callable=AsyncMock,
-                                        ):
-                                            with patch(
-                                                "src.services.otel_tracing.shutdown_provider",
-                                                MagicMock(),
-                                            ):
-                                                with patch(
-                                                    "src.services.mlflow.tracing.cleanup_async_db_connections",
-                                                    MagicMock(),
-                                                ):
-                                                    r = run_flow_in_process(
-                                                        "stdout_bare", {"k": "v"}
-                                                    )
-        assert r["status"] == "COMPLETED"
-
-
-class TestDBCleanupExceptionCov:
-    def test_db_cleanup_exception(self):
-        r = _deep_run_extended(gc=_gc(), db_cleanup_exc=True)
-        assert r["status"] == "COMPLETED"
 
 
 class TestFinalPsutilCleanupCov:
@@ -725,109 +420,6 @@ class TestFinalPsutilCleanupCov:
 
     def test_child_kill_nosuchprocess(self):
         r = _deep_run_extended(gc=_gc(), psutil_children_kill_nsp=True)
-        assert r["status"] == "COMPLETED"
-
-    def test_psutil_import_error(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        p = _std()
-        ml = MagicMock()
-        ml.run_until_complete.return_value = {"status": "COMPLETED", "result": "ok"}
-        with patch(
-            "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-            p["suppress"],
-        ):
-            with patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            ):
-                with patch(
-                    "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                    p["configure"],
-                ):
-                    with patch("signal.signal"):
-                        with patch("asyncio.new_event_loop", return_value=ml):
-                            with patch("asyncio.set_event_loop"):
-                                with patch("asyncio.all_tasks", return_value=set()):
-                                    with patch.dict(
-                                        "sys.modules",
-                                        {
-                                            "src.core.events": MagicMock(
-                                                event_bus=MagicMock(
-                                                    flush=MagicMock(return_value=True)
-                                                )
-                                            ),
-                                            "psutil": None,
-                                        },
-                                    ):
-                                        with patch(
-                                            "src.services.execution.logs.writer_task.LogWriterTask.stop_writer",
-                                            new_callable=AsyncMock,
-                                        ):
-                                            with patch(
-                                                "src.services.otel_tracing.shutdown_provider",
-                                                MagicMock(),
-                                            ):
-                                                with patch(
-                                                    "src.services.mlflow.tracing.cleanup_async_db_connections",
-                                                    MagicMock(),
-                                                ):
-                                                    r = run_flow_in_process(
-                                                        "psutil_imp_err", {"k": "v"}
-                                                    )
-        assert r["status"] == "COMPLETED"
-
-    def test_psutil_general_exception(self):
-        from src.services.flow_builder.process_executor import run_flow_in_process
-
-        p = _std()
-        ml = MagicMock()
-        ml.run_until_complete.return_value = {"status": "COMPLETED", "result": "ok"}
-        mock_psutil = MagicMock()
-        mock_psutil.Process.side_effect = RuntimeError("psutil_fail")
-        mock_psutil.NoSuchProcess = type("NSP", (Exception,), {})
-        with patch(
-            "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-            p["suppress"],
-        ):
-            with patch(
-                "src.services.execution.subprocess_bootstrap.restore_stdout_stderr",
-                p["restore"],
-            ):
-                with patch(
-                    "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                    p["configure"],
-                ):
-                    with patch("signal.signal"):
-                        with patch("asyncio.new_event_loop", return_value=ml):
-                            with patch("asyncio.set_event_loop"):
-                                with patch("asyncio.all_tasks", return_value=set()):
-                                    with patch.dict(
-                                        "sys.modules",
-                                        {
-                                            "src.core.events": MagicMock(
-                                                event_bus=MagicMock(
-                                                    flush=MagicMock(return_value=True)
-                                                )
-                                            ),
-                                            "psutil": mock_psutil,
-                                        },
-                                    ):
-                                        with patch(
-                                            "src.services.execution.logs.writer_task.LogWriterTask.stop_writer",
-                                            new_callable=AsyncMock,
-                                        ):
-                                            with patch(
-                                                "src.services.otel_tracing.shutdown_provider",
-                                                MagicMock(),
-                                            ):
-                                                with patch(
-                                                    "src.services.mlflow.tracing.cleanup_async_db_connections",
-                                                    MagicMock(),
-                                                ):
-                                                    r = run_flow_in_process(
-                                                        "psutil_gen_exc", {"k": "v"}
-                                                    )
         assert r["status"] == "COMPLETED"
 
 

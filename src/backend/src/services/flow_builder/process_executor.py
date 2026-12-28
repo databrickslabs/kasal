@@ -74,12 +74,19 @@ import asyncio
 import logging
 import multiprocessing as mp
 import os
-import signal
-import traceback
+import sys
 from multiprocessing.process import BaseProcess
 from typing import Any, Dict, Optional
 
 from src.core.logger import LoggerManager
+from src.services.execution.child_run import (
+    InvalidRunPayload,
+    close_child_process,
+    configure_engine_environment,
+    failed_run,
+    install_stop_signal_handlers,
+    read_run_payload,
+)
 from src.services.execution.process_tree import (
     terminate_owned_processes,
     terminate_process_tree,
@@ -97,15 +104,13 @@ from src.services.execution.run_wait import (
     flush_queues_before_exit,
     run_deadline,
 )
-from src.services.flow_builder.checkpoint_adapter import FlowCrewCheckpointRecorder
-from src.services.flow_builder.completion_payload import (
-    is_paused_for_approval,
-    settle_outcome,
-)
-from src.services.flow_builder.run_outcome import (
-    early_announcement,
-    failure_message,
-    is_failed,
+from src.services.flow_builder.completion_payload import settle_outcome
+from src.services.flow_builder.flow_child_result import child_result
+from src.services.flow_builder.flow_child_run import (
+    FlowChildRun,
+    adopt_group_context,
+    close_run_loop,
+    run_flow_body,
 )
 
 # Use the flow logger for all flow-related operations
@@ -119,949 +124,88 @@ def run_flow_in_process(
     group_context: Any = None,  # Group context for tenant isolation
     log_queue: Optional[Any] = None,  # Queue for sending logs to main process
 ) -> Dict[str, Any]:
-    """Execute a CrewAI flow in an isolated subprocess.
+    """Execute a flow in this spawned interpreter and return its result dict.
 
-    This function runs in a completely separate OS process, providing
-    true isolation from the main application. It rebuilds the flow from
-    configuration, sets up logging, handles signals, and executes the flow.
-
-    The function is designed to be called via multiprocessing and includes
-    comprehensive error handling and cleanup logic.
+    The parent spawns this through multiprocessing, one interpreter per run.
+    It prepares the environment, reads the payload, owns the process (stop
+    signals, the captured stdout, the processes the run leaves behind) and
+    turns any failure into a FAILED result. The run itself, on its own event
+    loop, is ``flow_child_run``; what it returns is ``flow_child_result``.
 
     Args:
-        execution_id: Unique identifier for tracking this execution.
-            Used for logging and trace correlation.
-        flow_config: Complete configuration dictionary to rebuild the flow,
-            including nodes, edges, flow_config, and settings.
-        inputs: Optional dictionary of inputs to pass to the flow.
-            These become available during flow execution.
-        group_context: Optional multi-tenant context for isolation.
-            Contains group_id, access_token, and other tenant info.
-        log_queue: Optional queue for sending logs to the main process.
-            Enables real-time log streaming to parent process.
+        execution_id: The execution this process runs, for logs and traces.
+        flow_config: The configuration to rebuild the flow from (nodes, edges,
+            flow_config, settings); a JSON string is accepted.
+        inputs: Not read: a flow's inputs travel inside ``flow_config``.
+        group_context: The run's tenant (group ids, access token).
+        log_queue: Queue the run's logs stream to the parent on.
 
     Returns:
-        Dict[str, Any]: Execution results containing:
-            - output: The flow execution output
-            - status: Final execution status
-            - error: Error details if execution failed
-            - execution_time: Total execution duration
-
-    Note:
-        This function sets up signal handlers for SIGTERM and SIGINT
-        to ensure proper cleanup of child processes (including crew processes) on termination.
-
-    Environment Variables Set:
-        - the run-subprocess role (core.process_role): direct DB writes
-        - DATABASE_TYPE: Ensures correct database configuration
-        - CREWAI_VERBOSE: Controls CrewAI output verbosity
+        ``status`` (COMPLETED, FAILED or WAITING_FOR_APPROVAL), ``execution_id``,
+        ``process_id``, and ``result`` or ``error`` (plus ``traceback`` when
+        the run raised).
     """
-    # Import necessary modules at the beginning
-    import os
-    import sys
-
     # FIRST: allow-listed environment, subprocess mode (flow AND crew, so the
     # OTel exporter writes directly to the DB), debug tracing, execution id and
     # the base DATABASE_TYPE (subprocess_bootstrap.prepare_child_environment).
-    from src.services.execution.subprocess_bootstrap import prepare_child_environment
-
-    prepare_child_environment(execution_id, "flow")
-
-    # Pin this interpreter's engine from the payload — same contract as the crew
-    # subprocess; see services/execution/harness_choice.py.
-    from src.services.execution.subprocess_bootstrap import adopt_payload
-
-    adopt_payload(flow_config if isinstance(flow_config, dict) else None)
-
-    # Early validation of parameters
-    import json
-
-    try:
-        # Handle None or empty flow_config
-        if flow_config is None:
-            error_msg = "flow_config is None"
-            print(f"[FLOW_SUBPROCESS ERROR] {error_msg}", file=sys.stderr)
-            return {
-                "status": "FAILED",
-                "execution_id": execution_id,
-                "error": error_msg,
-                "process_id": os.getpid(),
-            }
-
-        # Check if flow_config is a string (JSON) and parse it BEFORE validation
-        if isinstance(flow_config, str):
-            try:
-                flow_config = json.loads(flow_config)
-                print(
-                    "[FLOW_SUBPROCESS] Parsed flow_config from JSON string",
-                    file=sys.stderr,
-                )
-            except json.JSONDecodeError as e:
-                error_msg = f"Failed to parse flow_config JSON: {e}"
-                print(f"[FLOW_SUBPROCESS ERROR] {error_msg}", file=sys.stderr)
-                return {
-                    "status": "FAILED",
-                    "execution_id": execution_id,
-                    "error": error_msg,
-                    "process_id": os.getpid(),
-                }
-
-        # Now validate flow_config type
-        if not isinstance(flow_config, dict):
-            error_msg = f"flow_config must be a dict, got {type(flow_config)} with value: {repr(flow_config)[:100]}"
-            print(f"[FLOW_SUBPROCESS ERROR] {error_msg}", file=sys.stderr)
-            return {
-                "status": "FAILED",
-                "execution_id": execution_id,
-                "error": error_msg,
-                "process_id": os.getpid(),
-            }
-    except Exception as validation_error:
-        return {
-            "status": "FAILED",
-            "execution_id": execution_id,
-            "error": f"Parameter validation error: {str(validation_error)}",
-            "process_id": os.getpid() if "os" in locals() else 0,
-        }
-
-    # Configure logging
     from src.services.execution.subprocess_bootstrap import (
+        adopt_payload,
         configure_subprocess_logging,
-        open_child_database,
-        restore_stdout_stderr,
+        prepare_child_environment,
         suppress_stdout_stderr,
     )
 
-    # Suppress all stdout/stderr output
-    original_stdout, original_stderr, captured_output = suppress_stdout_stderr()
-
-    # Set up signal handlers for graceful shutdown with child process cleanup
-    def signal_handler(signum: int, frame: Any) -> None:
-        # Kill all child processes spawned by this subprocess (including crew processes)
-        with contextlib.suppress(Exception):
-            import psutil
-
-            parent = psutil.Process(os.getpid())
-            children = parent.children(recursive=True)
-
-            for child in children:
-                try:
-                    child.terminate()
-                except psutil.NoSuchProcess:
-                    pass
-
-            # Give them a moment to terminate gracefully
-            psutil.wait_procs(children, timeout=1)
-
-            # Force kill any remaining
-            for child in children:
-                try:
-                    if child.is_running():
-                        child.kill()
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    pass
-
-        # Exit the process
-        import sys
-
-        sys.exit(1)
-
-    signal.signal(signal.SIGTERM, signal_handler)
-    signal.signal(signal.SIGINT, signal_handler)
-
+    prepare_child_environment(execution_id, "flow")
+    # Pin this interpreter's engine from the payload — same contract as the crew
+    # subprocess; see services/execution/harness_choice.py.
+    adopt_payload(flow_config if isinstance(flow_config, dict) else None)
     try:
-        # Import CrewAI and dependencies here to avoid pickling issues
-        import asyncio
-        import os as _os_crewai_env
+        flow_config = read_run_payload(flow_config, name="flow_config")
+    except InvalidRunPayload as invalid:
+        print(f"[FLOW_SUBPROCESS ERROR] {invalid}", file=sys.stderr)
+        return failed_run(execution_id, str(invalid))
 
-        # Force-disable CrewAI cloud tracing/telemetry
-        _os_crewai_env.environ["CREWAI_TRACING_ENABLED"] = "false"
-        _os_crewai_env.environ["CREWAI_TELEMETRY_OPT_OUT"] = "1"
-        _os_crewai_env.environ["CREWAI_ANALYTICS_OPT_OUT"] = "1"
-        _os_crewai_env.environ["CREWAI_CLOUD_TRACING"] = "false"
-        _os_crewai_env.environ["CREWAI_CLOUD_TRACING_ENABLED"] = "false"
-        _os_crewai_env.environ["CREWAI_VERBOSE"] = "false"
-
-        # CRITICAL: Enable OTel SDK in subprocess.
-        # main.py sets OTEL_SDK_DISABLED=true to suppress CrewAI's default
-        # telemetry in the parent. Subprocess needs OTel enabled for both
-        # Kasal's own trace pipeline AND (optionally) MLflow tracing.
-        _os_crewai_env.environ["OTEL_SDK_DISABLED"] = "false"
-        # Keep CrewAI telemetry disabled to prevent HTTP requests to docs.crewai.com
-        _os_crewai_env.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
-
-        # Configure subprocess logging
-        async_logger = configure_subprocess_logging(execution_id, process_type="flow")
-
-        async_logger.info(
-            "[FLOW_SUBPROCESS] Set OTEL_SDK_DISABLED=false (enabling OTel trace pipeline)"
+    original_stdout, original_stderr, captured_output = suppress_stdout_stderr()
+    install_stop_signal_handlers()
+    run_logger = logger
+    try:
+        configure_engine_environment()
+        run_logger = configure_subprocess_logging(execution_id, process_type="flow")
+        run_logger.info(
+            "[FLOW_SUBPROCESS] Starting flow execution in subprocess (PID: %s)",
+            os.getpid(),
         )
-        async_logger.info(
-            f"[FLOW_SUBPROCESS] Starting flow execution in subprocess (PID: {os.getpid()})"
+        run = FlowChildRun(
+            execution_id=execution_id,
+            flow_config=flow_config,
+            group_context=group_context,
+            group_id=adopt_group_context(group_context, flow_config, run_logger),
+            log_queue=log_queue,
+            log=run_logger,
         )
-
-        # Extract group_id from group_context for UserContext
-        group_id = None
-        if group_context:
-            if hasattr(group_context, "primary_group_id"):
-                group_id = group_context.primary_group_id
-            elif hasattr(group_context, "group_ids") and group_context.group_ids:
-                group_id = group_context.group_ids[0]
-
-        # Initialize UserContext in subprocess
-        if group_id:
-            try:
-                from src.utils.user_context import UserContext
-
-                # Set group context in subprocess (contextvars don't transfer across processes)
-                UserContext.set_group_context(group_context)
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] ✓ Set UserContext with group_id: {group_id}"
-                )
-
-                # Also set user token if available
-                user_token = flow_config.get("user_token")
-                if user_token:
-                    UserContext.set_user_token(user_token)
-                    async_logger.info(
-                        "[FLOW_SUBPROCESS] ✓ UserContext set with OBO token"
-                    )
-
-                # Verify
-                verify = UserContext.get_group_context()
-                if verify and verify.primary_group_id == group_id:
-                    async_logger.info(
-                        f"[FLOW_SUBPROCESS] ✓ UserContext verified: {group_id}"
-                    )
-                else:
-                    async_logger.error(
-                        f"[FLOW_SUBPROCESS] ✗ UserContext verification failed: {verify}"
-                    )
-            except Exception as e:
-                async_logger.error(
-                    f"[FLOW_SUBPROCESS] Failed to initialize UserContext: {e}"
-                )
-
-        # Run the flow execution asynchronously (with initialization in same loop)
-        async def run_async_flow() -> Any:
-            """Execute the flow in an async context with LogWriterTask in same event loop"""
-
-            # Activate Lakebase on async_session_factory so ALL callers
-            # (FlowRunnerService, tools, etc.) automatically use Lakebase.
-            try:
-                lb_ok = await open_child_database()  # Lakebase + engine settings
-                if lb_ok:
-                    async_logger.info(
-                        "[FLOW_SUBPROCESS] Lakebase activated on async_session_factory"
-                    )
-                else:
-                    async_logger.debug(
-                        "[FLOW_SUBPROCESS] Lakebase not enabled, using local DB"
-                    )
-            except Exception as lb_err:
-                async_logger.warning(
-                    f"[FLOW_SUBPROCESS] Lakebase activation error (non-fatal): {lb_err}"
-                )
-
-            # Bound before the setup block below, which can fail ahead of the
-            # registration: the completion hook that reads this sits outside
-            # that try, so an unbound name here would turn a non-fatal setup
-            # failure into a NameError that kills the run.
-            flow_checkpoint_recorder = None
-
-            # The logs writer starts FIRST, in the same loop that will call
-            # stop_writer(). A writer that cannot start costs the run its stored
-            # logs, not the run: everything below is installed either way. It
-            # all used to sit inside this one try, so a writer failure also
-            # dropped checkpointing, tracing and the event pipe, and then
-            # failed the run on an unbound otel_provider further down.
-            from src.core.events import event_bus
-            from src.services.execution.logs.writer_task import LogWriterTask
-
-            async_logger.info(
-                f"[FLOW_SUBPROCESS] Initializing LogWriterTask and event listeners for {execution_id}"
-            )
-            try:
-                await LogWriterTask.ensure_writer_started()
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] LogWriterTask writer started for {execution_id}"
-                )
-            except Exception as trace_init_error:
-                async_logger.error(
-                    f"[FLOW_SUBPROCESS] Failed to initialize LogWriterTask: {trace_init_error}",
-                    exc_info=True,
-                )
-
-            # Crash-resume checkpointing: persist every crew's output as
-            # it completes, so a flow killed part-way through its method
-            # graph resumes from the last crew that finished instead of
-            # re-running everything. Written, not derived from traces —
-            # telemetry can be sampled or pruned for reasons that have
-            # nothing to do with resume, and a resume that silently
-            # degrades is worse than one that reports "no checkpoint".
-            #
-            # Registered BEFORE and OUTSIDE the OTel block on purpose:
-            # checkpointing is crash recovery, not telemetry, and must not
-            # be switched off by tracing being unavailable.
-            #
-            # FlowCrewCheckpointRecorder is imported at MODULE level, not
-            # here: it pulls in src.core.events.types, and importing that
-            # inside a window where a test has stubbed src.core.events into
-            # sys.modules caches a mock-holding module that then breaks
-            # unrelated suites on the same worker (see
-            # services/execution/CLAUDE.md).
-            try:
-                flow_checkpoint_recorder = FlowCrewCheckpointRecorder(
-                    execution_id,
-                    flow_uuid=flow_config.get("flow_uuid")
-                    or flow_config.get("resume_from_flow_uuid"),
-                ).register(event_bus)
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Flow checkpoint recorder registered for {execution_id}"
-                )
-            except Exception as ckpt_err:
-                async_logger.warning(
-                    f"[FLOW_SUBPROCESS] Checkpoint recorder not installed (non-fatal): {ckpt_err}"
-                )
-
-            # Tracing: always on, the sole trace source.
-            from src.services.otel_tracing.run_pipeline import (
-                install_run_tracer_provider,
-            )
-
-            otel_provider = install_run_tracer_provider(
-                execution_id,
-                group_context,
-                async_logger,
-                "[FLOW_SUBPROCESS]",
-                service_name="kasal-flow-engine",
-            )
-
-            from src.services.execution.kernel.run_observers import (
-                register_run_observers,
-            )
-
-            register_run_observers(
-                execution_id,
-                group_context,
-                flow_config,
-                bus=event_bus,
-                provider=otel_provider,
-                log_queue=log_queue,
-                logger=async_logger,
-                label="[FLOW_SUBPROCESS]",
-            )
-
-            async_logger.info(
-                "[FLOW_SUBPROCESS] Successfully initialized tracing and event listeners"
-            )
-
-            # A run whose approval gate cannot be installed fails here rather
-            # than call approval-flagged tools without asking anyone.
-            from src.services.execution.kernel.tool_gates import install_tool_gates
-
-            install_tool_gates(
-                execution_id, group_context, async_logger, "[FLOW_SUBPROCESS]"
-            )
-
-            # Configure MLflow in subprocess (same as crew executor)
-            mlflow_result = None
-            try:
-                from src.db.database_router import get_smart_db_session
-                from src.services.databricks.workspace.service import DatabricksService
-
-                db_config = None
-                async for _db_session in get_smart_db_session():
-                    databricks_service = DatabricksService(
-                        _db_session, group_id=group_id
-                    )
-                    db_config = await databricks_service.get_databricks_config()
-
-                if db_config:
-                    from src.services.mlflow.mlflow_setup import (
-                        configure_mlflow_in_subprocess,
-                    )
-
-                    mlflow_result = await configure_mlflow_in_subprocess(
-                        db_config=db_config,
-                        job_id=execution_id,
-                        execution_id=execution_id,
-                        group_id=group_id,
-                        group_context=group_context,
-                        async_logger=async_logger,
-                    )
-                    if mlflow_result.tracing_ready:
-                        async_logger.info(
-                            f"[FLOW_SUBPROCESS] MLflow tracing ready "
-                            f"(experiment={mlflow_result.experiment_name})"
-                        )
-                    elif mlflow_result.error:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] MLflow setup warning: {mlflow_result.error}"
-                        )
-            except Exception as mlflow_init_err:
-                async_logger.warning(
-                    f"[FLOW_SUBPROCESS] MLflow initialization failed (non-fatal): {mlflow_init_err}"
-                )
-
-            # The MLflow exporter joins the pipeline once MLflow is configured.
-            from src.services.otel_tracing.run_pipeline import attach_mlflow_exporter
-
-            attach_mlflow_exporter(
-                otel_provider,
-                execution_id,
-                group_context,
-                mlflow_result,
-                async_logger,
-                "[FLOW_SUBPROCESS]",
-            )
-
-            # Reset MCP warnings at the start of each flow execution
-            with contextlib.suppress(Exception):
-                from src.services.tools.mcp_integration import MCPIntegration
-
-                MCPIntegration.reset_warnings()
-
-            # Now run the actual flow execution
-            try:
-                from src.db.database_router import get_smart_db_session
-                from src.services.flow_builder.flow_runner_service import (
-                    FlowRunnerService,
-                )
-
-                async for session in get_smart_db_session():
-                    flow_runner = FlowRunnerService(session)
-
-                    # Extract flow parameters from config
-                    flow_id = flow_config.get("flow_id") or flow_config.get(
-                        "inputs", {}
-                    ).get("flow_id")
-                    run_name = flow_config.get("run_name")
-
-                    async_logger.info("[FLOW_SUBPROCESS] Starting flow execution")
-                    async_logger.info(f"  flow_id: {flow_id}")
-                    async_logger.info(f"  execution_id: {execution_id}")
-                    async_logger.info(f"  run_name: {run_name}")
-                    async_logger.info(f"  flow_config keys: {list(flow_config.keys())}")
-                    if "inputs" in flow_config:
-                        async_logger.info(
-                            f"  flow_config['inputs'] keys: {list(flow_config.get('inputs', {}).keys())}"
-                        )
-                        async_logger.info(
-                            f"  flow_config['inputs']['flow_id']: {flow_config.get('inputs', {}).get('flow_id')}"
-                        )
-
-                    # Execute the flow (wrapped in MLflow root trace if tracing is ready)
-                    # The active engine's event bridge — same contract as the
-                    # crew subprocess. A flow's crews run on the selected
-                    # engine, so under CrewAI this is what carries their
-                    # lifecycle events to the Kasal bus (and therefore to the
-                    # checkpoint recorder and the trace).
-                    from src.services.execution.harnesses import active_harness
-                    from src.services.mlflow.mlflow_setup import (
-                        execute_with_mlflow_trace_async,
-                        post_execution_mlflow_cleanup,
-                    )
-
-                    with active_harness().event_bridge():
-                        result = await execute_with_mlflow_trace_async(
-                            kickoff_coro_fn=flow_runner.run_flow,
-                            mlflow_result=mlflow_result,
-                            flow_config=flow_config,
-                            inputs=flow_config.get("inputs"),
-                            async_logger=async_logger,
-                            execution_id=execution_id,
-                            flow_id=flow_id,
-                            job_id=execution_id,
-                            run_name=run_name,
-                            config=flow_config,
-                        )
-
-                    async_logger.info(
-                        "[FLOW_SUBPROCESS] Flow body returned; reading its outcome"
-                    )
-
-                    # The checkpoint is KEPT, not dropped: a flow checkpoint is
-                    # a re-run point, not crash recovery, so a completed flow
-                    # stays resumable from the middle. Called here because a
-                    # flow has no single completion EVENT to hang it on —
-                    # CrewKickoffCompletedEvent fires once per crew inside the
-                    # flow and the last is indistinguishable while it happens.
-                    if flow_checkpoint_recorder is not None:
-                        flow_checkpoint_recorder.finish()
-
-                    # Announce completion HERE, not after teardown — same reason
-                    # as the crew path. The terminal status was written by the
-                    # PARENT once this subprocess returned, so the event-bus
-                    # flush and OTel shutdown below sat between the flow
-                    # finishing and the UI hearing about it (~5s), leaving the
-                    # UI on its 10s reconciliation poll.
-                    #
-                    # The status write relays over the event pipe, so the parent
-                    # broadcasts it on SSE straight away. The parent still
-                    # finalises afterwards; this only moves the news
-                    # earlier. Fail-open.
-                    try:
-                        from src.services.execution.status import (
-                            ExecutionStatusService,
-                        )
-
-                        # COMPLETED with its answer, FAILED with its error (a
-                        # failed flow is RETURNED by run_flow, not raised), or
-                        # nothing for a HITL pause. See flow_builder/run_outcome.
-                        announcement = early_announcement(result)
-                        if announcement is None:
-                            async_logger.info(
-                                f"[FLOW_SUBPROCESS] {execution_id} paused for "
-                                f"approval — not announcing completion"
-                            )
-                        else:
-                            await ExecutionStatusService.update_status(
-                                job_id=execution_id, **announcement
-                            )
-                            async_logger.info(
-                                f"[FLOW_SUBPROCESS] Announced {announcement['status']}"
-                                f" for {execution_id} ahead of teardown"
-                            )
-                    except Exception as _announce_err:  # noqa: BLE001
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] Early completion announcement "
-                            f"failed (non-fatal, the parent still finalises): "
-                            f"{_announce_err}"
-                        )
-
-                    # CRITICAL: Flush the CrewAI event bus to ensure all event handlers
-                    # (agent execution started/completed, tool usage, etc.) complete their
-                    # work before we return.
-                    try:
-                        from src.core.events import event_bus as _event_bus
-
-                        async_logger.info(
-                            "[FLOW_SUBPROCESS] Flushing CrewAI event bus to ensure all trace handlers complete..."
-                        )
-                        flushed = _event_bus.flush(timeout=30.0)
-                        if flushed:
-                            async_logger.info(
-                                "[FLOW_SUBPROCESS] Event bus flush completed - all handlers finished"
-                            )
-                        else:
-                            async_logger.warning(
-                                "[FLOW_SUBPROCESS] Event bus flush timed out - some handlers may not have completed"
-                            )
-                    except Exception as flush_err:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] Event bus flush error (non-fatal): {flush_err}"
-                        )
-
-                    # Drain in-flight memory writes before this subprocess winds
-                    # down — the flow crews' output-sink saves are fire-and-forget
-                    # and would otherwise die with the interpreter.
-                    try:
-                        from src.services.memory.run.persist import flush_memory_writes
-
-                        still_pending = await asyncio.to_thread(
-                            flush_memory_writes, 15.0
-                        )
-                        if still_pending:
-                            async_logger.warning(
-                                f"[FLOW_SUBPROCESS] {still_pending} memory write(s) "
-                                f"did not finish within the flush window"
-                            )
-                        # Sleep-time maintenance, same as the crew path. A flow
-                        # crew's Memory is built inside the flow, so it is
-                        # reached through the registry rather than off a `crew`
-                        # handle — without this, flow-only workspaces never
-                        # consolidated and accumulated duplicates forever.
-                        from src.services.memory.maintenance.passes import (
-                            run_registered_memory_maintenance,
-                        )
-
-                        stats = await asyncio.to_thread(
-                            run_registered_memory_maintenance
-                        )
-                        if stats.get("deleted"):
-                            async_logger.info(
-                                f"[FLOW_SUBPROCESS] Memory consolidation removed "
-                                f"{stats['deleted']} duplicate(s)"
-                            )
-                    except Exception as mem_flush_err:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] Memory write flush skipped: {mem_flush_err}"
-                        )
-
-                    # Post-execution: MLflow flush → trace capture → stop writers
-                    await post_execution_mlflow_cleanup(
-                        mlflow_result=mlflow_result,
-                        execution_id=execution_id,
-                        group_id=group_id,
-                        async_logger=async_logger,
-                    )
-
-                    return result
-
-            except Exception as e:
-                async_logger.error(
-                    f"[FLOW_SUBPROCESS] Flow execution error: {e}", exc_info=True
-                )
-                # Flush event bus even on error to capture partial traces
-                with contextlib.suppress(Exception):
-                    from src.core.events import event_bus as _event_bus
-
-                    _event_bus.flush(timeout=10.0)
-                # Flush MLflow on error too
-                try:
-                    from src.services.mlflow.mlflow_setup import (
-                        post_execution_mlflow_cleanup,
-                    )
-
-                    await post_execution_mlflow_cleanup(
-                        mlflow_result=mlflow_result,
-                        execution_id=execution_id,
-                        group_id=group_id,
-                        async_logger=async_logger,
-                    )
-                except Exception as exc:
-                    async_logger.debug("Post-execution MLflow cleanup failed: %s", exc)
-                raise
-
-        # Create new event loop for subprocess
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-
         try:
-            # Run the flow
-            result = loop.run_until_complete(run_async_flow())
-
-            # Check if the result indicates failure BEFORE logging success, the
-            # same way the early announcement did (run_outcome).
-            flow_failed = is_failed(result)
-            flow_error = failure_message(result) if flow_failed else None
-            if flow_failed:
-                async_logger.error(
-                    f"[FLOW_SUBPROCESS] Flow execution failed: {flow_error}"
-                )
-            else:
-                async_logger.info("[FLOW_SUBPROCESS] Flow completed successfully")
-
-            # Process result - extract actual content like ProcessCrewExecutor does
-            processed_result = None
-            if result:
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Processing result of type: {type(result)}"
-                )
-
-                # Check if result is a dict with 'result' key (from flow_runner_service)
-                if isinstance(result, dict):
-                    if "result" in result:
-                        inner_result = result["result"]
-                        # Extract raw content if available
-                        if hasattr(inner_result, "raw") and inner_result.raw:
-                            processed_result = inner_result.raw
-                            async_logger.info(
-                                f"[FLOW_SUBPROCESS] Extracted raw from inner result, length: {len(str(processed_result))}"
-                            )
-                        elif isinstance(inner_result, dict):
-                            # If inner result has 'content' key, extract it
-                            if "content" in inner_result:
-                                processed_result = inner_result["content"]
-                            else:
-                                processed_result = inner_result
-                        elif isinstance(inner_result, str):
-                            processed_result = inner_result
-                        else:
-                            processed_result = (
-                                str(inner_result) if inner_result else None
-                            )
-                    else:
-                        # Result is a dict but no 'result' key - might be error or status
-                        processed_result = result
-                # Check for raw attribute (CrewOutput)
-                elif hasattr(result, "raw") and result.raw:
-                    processed_result = result.raw
-                    async_logger.info(
-                        f"[FLOW_SUBPROCESS] Extracted raw from result, length: {len(str(processed_result))}"
-                    )
-                else:
-                    processed_result = str(result)
-            else:
-                processed_result = "Flow execution completed (no result returned)"
-
-            async_logger.info(
-                f"[FLOW_SUBPROCESS] Final processed result type: {type(processed_result)}"
-            )
-
-            # Debug: Log result keys and hitl_paused value for HITL troubleshooting
-            if isinstance(result, dict):
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Result keys: {list(result.keys())}"
-                )
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] hitl_paused value: {result.get('hitl_paused')}"
-                )
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] paused_for_approval value: {result.get('paused_for_approval')}"
-                )
-
-            # Paused at a HITL gate: the same test the early announcement uses
-            if is_paused_for_approval(result):
-                async_logger.info("[FLOW_SUBPROCESS] 🚦 Flow paused for HITL approval")
-                return_dict = {
-                    "status": "WAITING_FOR_APPROVAL",
-                    "execution_id": execution_id,
-                    "result": result,  # Pass through the full HITL result
-                    "hitl_paused": True,
-                    "paused_for_approval": True,  # Pass through for flow_execution_runner
-                    "approval_id": result.get("approval_id"),
-                    "gate_node_id": result.get("gate_node_id"),
-                    "message": result.get("message"),
-                    "crew_sequence": result.get("crew_sequence"),
-                    "flow_uuid": result.get("flow_uuid"),
-                    "process_id": os.getpid(),
-                }
-                return return_dict
-
-            # Build return dict with flow_uuid for checkpoint/resume functionality
-            # CRITICAL: Check if flow failed and set status accordingly
-            if flow_failed:
-                return_dict = {
-                    "status": "FAILED",
-                    "execution_id": execution_id,
-                    "error": flow_error,
-                    "result": processed_result,
-                    "process_id": os.getpid(),
-                }
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Returning FAILED status due to flow error: {flow_error}"
-                )
-            else:
-                # Collect MCP warnings to surface in the execution trace/UI
-                mcp_warnings = []
-                try:
-                    from src.services.tools.mcp_integration import MCPIntegration
-
-                    mcp_warnings = MCPIntegration.get_warnings()
-                    if mcp_warnings:
-                        async_logger.warning(
-                            f"[FLOW_SUBPROCESS] [MCP_WARNINGS] {'; '.join(mcp_warnings)}"
-                        )
-                except Exception as exc:
-                    async_logger.debug("Could not read MCP warnings: %s", exc)
-
-                return_dict = {
-                    "status": "COMPLETED",
-                    "execution_id": execution_id,
-                    "result": processed_result,
-                    "process_id": os.getpid(),
-                    "warnings": mcp_warnings,
-                }
-            # Include flow_uuid if available (from @persist)
-            if isinstance(result, dict) and result.get("flow_uuid"):
-                return_dict["flow_uuid"] = result.get("flow_uuid")
-                async_logger.info(
-                    f"[FLOW_SUBPROCESS] Including flow_uuid for checkpoint: {return_dict['flow_uuid']}"
-                )
-            return return_dict
+            result = loop.run_until_complete(run_flow_body(run))
+            return child_result(execution_id, result, run_logger)
         finally:
-            # Cleanup async resources before closing loop
-            try:
-                # CRITICAL: Final flush of event bus to ensure all trace handlers complete
-                # This is essential for llm_request/llm_response traces that are written
-                # asynchronously by the event bus's thread pool
-                try:
-                    from src.core.events import event_bus as _cleanup_event_bus
-
-                    async_logger.info(
-                        "[FLOW_SUBPROCESS] Final event bus flush before cleanup..."
-                    )
-                    _cleanup_event_bus.flush(timeout=15.0)
-                    async_logger.info("[FLOW_SUBPROCESS] Event bus flush completed")
-                except Exception as eb_flush_err:
-                    async_logger.warning(
-                        f"[FLOW_SUBPROCESS] Event bus flush error: {eb_flush_err}"
-                    )
-
-                # Shutdown OTel TracerProvider to flush remaining spans
-                # Flush remaining token chunks + EOF sentinel so the parent's
-                # relay ends cleanly instead of waiting out its grace period.
-                with contextlib.suppress(Exception):
-                    from src.services.execution.event_pipe import (
-                        close_active_pipe_writer,
-                    )
-
-                    close_active_pipe_writer()
-
-                try:
-                    from src.services.otel_tracing import shutdown_provider
-
-                    shutdown_provider()
-                except Exception as otel_shutdown_err:
-                    async_logger.debug(
-                        f"[FLOW_SUBPROCESS] OTel shutdown: {otel_shutdown_err}"
-                    )
-
-                # CRITICAL: Stop LogWriterTask writer tasks first - these keep the subprocess alive
-                try:
-                    from src.services.execution.logs.writer_task import LogWriterTask
-
-                    async_logger.info(
-                        "[FLOW_SUBPROCESS] Stopping LogWriterTask writer tasks..."
-                    )
-                    loop.run_until_complete(LogWriterTask.stop_writer())
-                    async_logger.info(
-                        "[FLOW_SUBPROCESS] LogWriterTask writer tasks stopped"
-                    )
-                except Exception as trace_cleanup_err:
-                    async_logger.warning(
-                        f"[FLOW_SUBPROCESS] LogWriterTask cleanup: {trace_cleanup_err}"
-                    )
-
-                # Cleanup litellm's async HTTP clients
-                try:
-                    from litellm.llms.custom_httpx.async_client_cleanup import (
-                        close_litellm_async_clients,
-                    )
-
-                    loop.run_until_complete(close_litellm_async_clients())
-                except ImportError:
-                    # Older litellm version, try alternative cleanup
-                    with contextlib.suppress(Exception):
-                        from litellm.llms.custom_httpx.http_handler import (
-                            AsyncHTTPHandler,
-                        )
-
-                        if hasattr(AsyncHTTPHandler, "close_clients"):
-                            loop.run_until_complete(AsyncHTTPHandler.close_clients())
-                except Exception as exc:
-                    async_logger.debug("litellm client cleanup skipped: %s", exc)
-
-                # Cancel any pending tasks
-                pending = asyncio.all_tasks(loop)
-                for task in pending:
-                    task.cancel()
-
-                # Wait for cancelled tasks to finish
-                if pending:
-                    loop.run_until_complete(
-                        asyncio.gather(*pending, return_exceptions=True)
-                    )
-            except Exception as cleanup_err:
-                # Ignore cleanup errors, just log them
-                with contextlib.suppress(Exception):
-                    async_logger.debug(f"Async cleanup note: {cleanup_err}")
-            finally:
-                # Suppress litellm's RuntimeWarning about unawaited coroutines during loop cleanup
-                # This warning is harmless - we've already cleaned up what we can above
-                # Apply filters globally since warnings come from litellm's internal event loop hooks
-                import warnings
-
-                warnings.filterwarnings(
-                    "ignore",
-                    category=RuntimeWarning,
-                    message=".*coroutine.*was never awaited",
-                )
-                warnings.filterwarnings(
-                    "ignore", category=RuntimeWarning, message=".*Enable tracemalloc.*"
-                )
-                warnings.filterwarnings(
-                    "ignore", category=RuntimeWarning, module=".*async_client_cleanup.*"
-                )
-                # Dispose the memory bridge loop's Lakebase engine and stop that
-                # daemon loop: memory backends run all their async DB work there,
-                # and on interpreter exit the daemon thread is killed abruptly,
-                # orphaning its asyncpg connection (the residual [FLOW]
-                # "non-checked-in connection" leak). Independent of `loop`.
-                with contextlib.suppress(Exception):
-                    from src.services.memory.storage.bridge_loop import (
-                        shutdown_bridge_loop,
-                    )
-
-                    shutdown_bridge_loop(timeout=5.0)
-                # Return this subprocess's thread-local Lakebase connection to its
-                # pool BEFORE closing the loop it lives on. Otherwise the pooled
-                # asyncpg connection is orphaned on a dead loop and its later
-                # graceful close raises "Event loop is closed", which SQLAlchemy
-                # GC-terminates as a "non-checked-in connection" — the warning seen
-                # in flow-subprocess teardown. Never raises (see db.loop_operations).
-                from src.db.loop_operations import _dispose_thread_local_lakebase
-
-                _dispose_thread_local_lakebase(loop)
-                loop.close()
-
+            close_run_loop(loop, run_logger)
     except Exception as e:
-        # Log error to flow.log with execution ID
+        # The process boundary: whatever the run raised becomes its FAILED
+        # result, which the parent stores and shows.
         error_logger = logging.getLogger("flow")
         error_logger.error(
-            f"Process {os.getpid()} error in flow execution for {execution_id}: {e}"
+            "Process %s error in flow execution for %s: %s",
+            os.getpid(),
+            execution_id,
+            e,
+            exc_info=True,
         )
-        error_logger.error(f"Traceback: {traceback.format_exc()}")
-
-        return {
-            "status": "FAILED",
-            "execution_id": execution_id,
-            "error": str(e),
-            "traceback": traceback.format_exc(),
-            "process_id": os.getpid(),
-        }
+        return failed_run(execution_id, str(e), with_traceback=True)
     finally:
-        # Capture any output that was written to stdout/stderr
-        try:
-            output = captured_output.getvalue()
-            if output:
-                # Log the captured output to flow.log with execution ID
-                # The database handler will automatically write to execution_logs
-                for line in output.split("\n"):
-                    line_stripped = line.strip()
-                    if line_stripped:
-                        async_logger.info(f"[STDOUT] {line_stripped}")
-        except Exception as capture_error:
-            # Log any errors in stdout capture (shouldn't happen normally)
-            with contextlib.suppress(Exception):
-                async_logger.error(f"Error capturing stdout: {capture_error}")
-
-        # Restore stdout/stderr before process ends
-        restore_stdout_stderr(original_stdout, original_stderr)
-
-        # Clean up database connections
-        try:
-            from src.services.mlflow.tracing import (
-                cleanup_async_db_connections as _cleanup_db,
-            )
-
-            _cleanup_db()
-        except Exception as db_cleanup_error:
-            logger.debug(f"Database cleanup note: {db_cleanup_error}")
-
-        # Clean up any remaining child processes (including crew processes)
-        try:
-            import psutil
-
-            parent = psutil.Process(os.getpid())
-            children = parent.children(recursive=True)
-
-            if children:
-                logger.info(
-                    f"Cleaning up {len(children)} remaining child processes (including crews)"
-                )
-
-                for child in children:
-                    try:
-                        child.terminate()
-                    except psutil.NoSuchProcess:
-                        pass
-
-                # Give them a moment to terminate
-                _, alive = psutil.wait_procs(children, timeout=2)
-
-                # Force kill any that didn't terminate
-                for p in alive:
-                    try:
-                        p.kill()
-                    except psutil.NoSuchProcess:
-                        pass
-        except ImportError:
-            logger.warning("psutil not available for cleanup")
-        except Exception as cleanup_error:
-            logger.error(f"Error during final cleanup: {cleanup_error}")
+        close_child_process(
+            captured_output, original_stdout, original_stderr, run_logger
+        )
 
 
 class ProcessFlowExecutor:

@@ -32,7 +32,6 @@
   "src/repositories/dashboard_repository.py::DATABRICKS_HOST": 1,
   "src/seeds/seed_runner.py::SEED_DEBUG": 1,
   "src/services/agent_builder/crew_preparation.py::CREWAI_STORAGE_DIR": 1,
-  "src/services/agent_builder/process_executor.py::DATABRICKS_HOST": 1,
   "src/services/agent_builder/process_executor.py::KASAL_EXECUTION_ID": 1,
   "src/services/databricks/lakebase/connection.py::DATABRICKS_CLIENT_ID": 2,
   "src/services/databricks/lakebase/connection.py::DATABRICKS_CLIENT_SECRET": 1,

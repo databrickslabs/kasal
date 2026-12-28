@@ -14,9 +14,10 @@ write then lost to ``preserve_terminal``, because COMPLETED was already stored.
 Both reads go through :func:`is_failed`, so they cannot disagree again.
 """
 
-from typing import NotRequired, Optional, TypedDict
+from typing import Optional
 
 from src.models.execution_status import ExecutionStatus
+from src.services.execution.child_run import Announcement
 from src.services.flow_builder.completion_payload import (
     answer_from_result,
     is_paused_for_approval,
@@ -24,14 +25,6 @@ from src.services.flow_builder.completion_payload import (
 
 #: Stored when a failed result carries neither an error nor a message.
 DEFAULT_FAILURE_MESSAGE = "Flow execution failed"
-
-
-class Announcement(TypedDict):
-    """Keyword arguments for ``ExecutionStatusService.update_status``."""
-
-    status: str
-    message: str
-    result: NotRequired[object]
 
 
 def is_failed(result: object) -> bool:

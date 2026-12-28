@@ -75,6 +75,20 @@ def is_databricks_app() -> bool:
     return DatabricksAppInstallation.from_env().hosted
 
 
+def export_workspace_host(url: str) -> bool:
+    """Put ``url`` in DATABRICKS_HOST unless something already set it.
+
+    The SDK, MLflow and the embedder read the workspace from DATABRICKS_HOST.
+    Inside Databricks Apps the platform injects it, and that value wins; a run
+    subprocess elsewhere exports its workspace so those readers agree with the
+    auth chain. Returns whether it wrote the variable.
+    """
+    if "DATABRICKS_HOST" in os.environ:
+        return False
+    os.environ["DATABRICKS_HOST"] = url
+    return True
+
+
 def on_databricks_apps() -> bool:
     """Running on the Databricks Apps platform, for SAFETY decisions.
 

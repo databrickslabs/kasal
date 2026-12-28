@@ -132,35 +132,6 @@ class TestRunCrewInProcessDirect:
         mock_child.terminate.assert_called()
         mock_alive_child.kill.assert_called()
 
-    def test_cleanup_db_exception_handled(self):
-        """cleanup_async_db_connections exception in finally is handled."""
-        from src.services.agent_builder.process_executor import run_crew_in_process
-
-        with (
-            patch(
-                "src.services.execution.subprocess_bootstrap.configure_subprocess_logging",
-                return_value=MagicMock(info=MagicMock(), error=MagicMock()),
-            ),
-            patch(
-                "src.services.execution.subprocess_bootstrap.suppress_stdout_stderr",
-                return_value=(
-                    sys.stdout,
-                    sys.stderr,
-                    MagicMock(getvalue=MagicMock(return_value="")),
-                ),
-            ),
-            patch("src.services.execution.subprocess_bootstrap.restore_stdout_stderr"),
-            patch(
-                "src.services.mlflow.tracing.cleanup_async_db_connections",
-                side_effect=RuntimeError("cleanup failed"),
-            ),
-            patch("psutil.Process") as mock_psutil,
-        ):
-            mock_psutil.return_value.children.return_value = []
-            result = run_crew_in_process("exec-cleanup-err", {})
-
-        assert result["status"] == "FAILED"
-
     def test_config_with_group_id_sets_user_context(self):
         """Config with group_id triggers UserContext setup."""
         from src.services.agent_builder.process_executor import run_crew_in_process

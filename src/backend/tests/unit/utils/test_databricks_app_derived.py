@@ -122,3 +122,15 @@ def test_the_deploy_prepares_the_names_the_app_looks_for():
 
     assert deploy_shared_owner.OWNER_ROLE == app.DEFAULT_OWNER_ROLE
     assert deploy_shared_owner.SHARED_SCHEMA == app.SHARED_DATABASE_SCHEMA
+
+
+class TestExportWorkspaceHost:
+    def test_it_sets_the_host_when_nothing_has(self, env):
+        assert app.export_workspace_host("https://example.com") is True
+        assert app.os.environ["DATABRICKS_HOST"] == "https://example.com"
+
+    def test_a_host_already_set_wins(self, env):
+        """Inside Databricks Apps the platform injects the host."""
+        env.setenv("DATABRICKS_HOST", "https://platform.example.com")
+        assert app.export_workspace_host("https://other.example.com") is False
+        assert app.os.environ["DATABRICKS_HOST"] == "https://platform.example.com"

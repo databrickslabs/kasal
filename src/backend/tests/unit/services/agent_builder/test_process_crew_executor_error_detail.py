@@ -37,8 +37,7 @@ def _run_with_prepare_false(crew_config):
     message we assert on). The function has a deep subprocess import chain, so
     we stub the heavy collaborators (MLflow setup, DB session, ToolFactory) and
     force CrewPreparation.prepare() to return False to reach the exact branch
-    under test. The real OTel package is left importable — its setup blocks are
-    wrapped in try/except and stay non-fatal.
+    under test. The real OTel package is left importable.
     """
     mock_logging_config = MagicMock()
     mock_logging_config.suppress_stdout_stderr.return_value = (
@@ -47,6 +46,8 @@ def _run_with_prepare_false(crew_config):
         io.StringIO(),
     )
     mock_logging_config.configure_subprocess_logging.return_value = MagicMock()
+    # Awaited by the child before anything else: the local database, no Lakebase.
+    mock_logging_config.open_child_database = AsyncMock(return_value=False)
 
     # CrewPreparation instance whose async prepare() resolves to False.
     mock_prep_instance = MagicMock()
