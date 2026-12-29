@@ -6,7 +6,12 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from .support import make_auth_ctx, make_runner
+from .support import (
+    make_auth_ctx,
+    make_minimal_auth_ctx,
+    make_minimal_runner,
+    make_runner,
+)
 
 
 class TestCreateRun:
@@ -258,3 +263,120 @@ class TestCreateRunDatasetException:
             result = runner.create_run(auth_ctx)
             # Should still succeed despite from_pandas failing
             assert result["run_id"] == "run-exc"
+
+
+def test_create_run_with_auth_ctx():
+    r = make_minimal_runner()
+    auth = make_minimal_auth_ctx()
+
+    mock_exp = MagicMock()
+    mock_exp.experiment_id = "exp-1"
+    mock_run = MagicMock()
+    mock_run.info.run_id = "run-123"
+    mock_run.info.experiment_id = "exp-1"
+
+    with (
+        patch("mlflow.set_tracking_uri"),
+        patch("mlflow.set_experiment", return_value=mock_exp),
+        patch("mlflow.get_experiment_by_name", return_value=None),
+        patch("mlflow.start_run") as mock_start,
+        patch("mlflow.log_params"),
+        patch("mlflow.log_metric"),
+        patch("mlflow.log_text"),
+        patch("mlflow.data.from_pandas"),
+        patch("mlflow.log_input"),
+        patch(
+            "src.utils.databricks_url_utils.DatabricksURLUtils.construct_serving_endpoints_url",
+            return_value="https://example.databricks.com/serving-endpoints",
+        ),
+    ):
+
+        mock_start.return_value.__enter__ = MagicMock(return_value=mock_run)
+        mock_start.return_value.__exit__ = MagicMock(return_value=False)
+
+        with (
+            patch.object(
+                r, "_discover_traces_and_build_dataset", return_value=([], [])
+            ),
+            patch.object(r, "_log_run_parameters"),
+            patch.object(r, "_log_baseline_metrics"),
+            patch.object(r, "_log_artifacts"),
+        ):
+            result = r.create_run(auth)
+
+    assert "run_id" in result
+
+
+def test_create_run_without_auth():
+    r = make_minimal_runner()
+
+    mock_exp = MagicMock()
+    mock_run = MagicMock()
+    mock_run.info.run_id = "run-456"
+    mock_run.info.experiment_id = "exp-2"
+
+    with (
+        patch("mlflow.set_tracking_uri"),
+        patch("mlflow.set_experiment", return_value=mock_exp),
+        patch("mlflow.get_experiment_by_name", return_value=None),
+        patch("mlflow.start_run") as mock_start,
+        patch("mlflow.log_params"),
+        patch("mlflow.log_metric"),
+        patch("mlflow.log_text"),
+        patch("mlflow.data.from_pandas"),
+        patch("mlflow.log_input"),
+    ):
+
+        mock_start.return_value.__enter__ = MagicMock(return_value=mock_run)
+        mock_start.return_value.__exit__ = MagicMock(return_value=False)
+
+        with (
+            patch.object(
+                r,
+                "_discover_traces_and_build_dataset",
+                return_value=(["t1"], [{"messages": "input", "predictions": "output"}]),
+            ),
+            patch.object(r, "_log_run_parameters"),
+            patch.object(r, "_log_baseline_metrics"),
+            patch.object(r, "_log_artifacts"),
+        ):
+            result = r.create_run(None)
+
+    assert "run_id" in result
+
+
+def test_create_run_log_input_exception():
+    """Test that exception in mlflow.log_input is swallowed."""
+    r = make_minimal_runner()
+
+    mock_exp = MagicMock()
+    mock_run = MagicMock()
+    mock_run.info.run_id = "run-789"
+    mock_run.info.experiment_id = "exp-3"
+
+    with (
+        patch("mlflow.set_tracking_uri"),
+        patch("mlflow.set_experiment", return_value=mock_exp),
+        patch("mlflow.get_experiment_by_name", return_value=None),
+        patch("mlflow.start_run") as mock_start,
+        patch("mlflow.log_params"),
+        patch("mlflow.log_metric"),
+        patch("mlflow.log_text"),
+        patch("mlflow.data.from_pandas", side_effect=Exception("pandas error")),
+        patch("mlflow.log_input"),
+    ):
+
+        mock_start.return_value.__enter__ = MagicMock(return_value=mock_run)
+        mock_start.return_value.__exit__ = MagicMock(return_value=False)
+
+        with (
+            patch.object(
+                r, "_discover_traces_and_build_dataset", return_value=([], [])
+            ),
+            patch.object(r, "_log_run_parameters"),
+            patch.object(r, "_log_baseline_metrics"),
+            patch.object(r, "_log_artifacts"),
+        ):
+            result = r.create_run(None)
+
+    assert "run_id" in result

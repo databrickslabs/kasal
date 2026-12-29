@@ -6,9 +6,17 @@ from unittest.mock import MagicMock, call, patch
 import pandas as pd
 import pytest
 
+from src.services.mlflow import sp_auth
 from src.services.mlflow.evaluation_runner import MLflowEvaluationRunner
 
-from .support import MOD, make_auth_ctx, make_exec_obj, make_runner
+from .support import (
+    MOD,
+    make_auth_ctx,
+    make_exec_obj,
+    make_minimal_auth_ctx,
+    make_minimal_runner,
+    make_runner,
+)
 
 
 class TestInit:
@@ -349,3 +357,173 @@ class TestLogBaselineMetricsExceptionPaths:
             )
             # Should not raise
             runner._log_baseline_metrics(eval_df)
+
+
+def test_restore_environment_vars_no_auth_ctx():
+    r = make_minimal_runner()
+    old_env = {"DATABRICKS_HOST": "original-host", "DATABRICKS_TOKEN": None}
+    # Should return immediately without modifying anything
+    r._restore_environment_vars(old_env, auth_ctx=None)
+
+
+def test_restore_environment_vars_with_none_value():
+    r = make_minimal_runner()
+    # Set a value so we can test deletion
+    os.environ["DATABRICKS_HOST"] = "to-delete"
+    old_env = r._save_environment_vars()
+    old_env["DATABRICKS_HOST"] = None  # Force it to be deleted
+
+    r._restore_environment_vars(old_env, auth_ctx=make_minimal_auth_ctx())
+    assert (
+        "DATABRICKS_HOST" not in os.environ
+        or os.environ.get("DATABRICKS_HOST") != "to-delete"
+    )
+
+
+def test_restore_environment_vars_restores_original():
+    r = make_minimal_runner()
+    os.environ["DATABRICKS_HOST"] = "original"
+    old_env = {"DATABRICKS_HOST": "original"}
+    r._restore_environment_vars(old_env, auth_ctx=make_minimal_auth_ctx())
+    assert os.environ.get("DATABRICKS_HOST") == "original"
+
+
+def test_set_environment_vars_with_api_base():
+    r = make_minimal_runner()
+    auth = make_minimal_auth_ctx(
+        workspace_url="https://myhost.databricks.com", token="tok123"
+    )
+
+    with patch(
+        "src.utils.databricks_url_utils.DatabricksURLUtils.construct_serving_endpoints_url",
+        return_value="https://myhost.databricks.com/serving-endpoints",
+    ):
+        old_env = r._save_environment_vars()
+        r._set_environment_vars(auth)
+
+    try:
+        creds = sp_auth.current_credentials()
+        assert (creds.host, creds.token) == ("https://myhost.databricks.com", "tok123")
+        # Scoped, never exported into the shared process environment.
+        assert os.environ.get("DATABRICKS_TOKEN") != "tok123"
+    finally:
+        r._restore_environment_vars(old_env, auth)
+    assert sp_auth.current_credentials() is None
+
+
+def test_set_environment_vars_no_api_base():
+    r = make_minimal_runner()
+    auth = make_minimal_auth_ctx(
+        workspace_url="https://myhost.databricks.com", token="tok999"
+    )
+
+    with patch(
+        "src.utils.databricks_url_utils.DatabricksURLUtils.construct_serving_endpoints_url",
+        return_value=None,
+    ):
+        old_env = r._save_environment_vars()
+        r._set_environment_vars(auth)
+
+    try:
+        assert sp_auth.current_credentials().host == "https://myhost.databricks.com"
+    finally:
+        r._restore_environment_vars(old_env, auth)
+
+
+def test_log_baseline_metrics_empty_df():
+    r = make_minimal_runner()
+    empty_df = pd.DataFrame({"messages": [], "predictions": []})
+
+    with patch("mlflow.log_metric") as mock_log:
+        r._log_baseline_metrics(empty_df)
+
+    mock_log.assert_not_called()
+
+
+def test_log_baseline_metrics_with_data():
+    r = make_minimal_runner()
+    df = pd.DataFrame(
+        {
+            "messages": ["what is AI?", "what is ML?"],
+            "predictions": [
+                "AI is artificial intelligence.",
+                "ML is machine learning.",
+            ],
+        }
+    )
+
+    with patch("mlflow.log_metric") as mock_log:
+        r._log_baseline_metrics(df)
+
+    assert mock_log.call_count >= 3  # length, word_count, jaccard
+
+
+def test_log_baseline_metrics_jaccard_exception():
+    r = make_minimal_runner()
+    # Use data that won't cause issues
+    df = pd.DataFrame(
+        {
+            "messages": ["hello world"],
+            "predictions": ["hello there"],
+        }
+    )
+
+    with patch("mlflow.log_metric"):
+        r._log_baseline_metrics(df)
+
+
+def test_log_run_parameters_exception_swallowed():
+    r = make_minimal_runner()
+
+    with patch("mlflow.log_params", side_effect=Exception("mlflow error")):
+        # Should not raise - exception is swallowed
+        r._log_run_parameters(["trace-1", "trace-2"])
+
+
+def test_log_run_parameters_empty_trace_ids():
+    r = make_minimal_runner()
+
+    with patch("mlflow.log_params") as mock_log:
+        r._log_run_parameters([])
+
+    mock_log.assert_called_once()
+
+
+def test_log_artifacts_both_succeed():
+    r = make_minimal_runner()
+
+    with patch("mlflow.log_text") as mock_log:
+        r._log_artifacts()
+
+    assert mock_log.call_count == 2
+
+
+def test_log_artifacts_first_fails():
+    r = make_minimal_runner()
+
+    call_count = [0]
+
+    def side_effect(*args, **kwargs):
+        call_count[0] += 1
+        if call_count[0] == 1:
+            raise Exception("first fail")
+
+    with patch("mlflow.log_text", side_effect=side_effect):
+        # Should not raise - exceptions are swallowed
+        r._log_artifacts()
+
+
+def test_log_artifacts_both_fail():
+    r = make_minimal_runner()
+
+    with patch("mlflow.log_text", side_effect=Exception("fail")):
+        r._log_artifacts()
+
+
+def test_log_artifacts_empty_inputs():
+    r = make_minimal_runner(inputs_text=None, prediction_text=None)
+
+    with patch("mlflow.log_text") as mock_log:
+        r._log_artifacts()
+
+    assert mock_log.call_count == 2

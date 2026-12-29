@@ -10,9 +10,9 @@ from src.services.tools.genie_space_views import (
     api_error_hint,
     genie_metric_views,
 )
-from tests.unit.services.tools.test_genie_space_generator_tool import (
-    _make_requests_mock,
-    _run_tool,
+from tests.unit.services.tools.genie_space_generator_tool.support import (
+    make_requests_mock,
+    run_tool,
 )
 
 WITH_MEASURE = "version: 1.1\nsource: c.s.t\nmeasures:\n  - name: m\n    expr: SUM(v)\n"
@@ -77,14 +77,14 @@ def test_hint_only_for_a_missing_table():
 
 def test_tool_refuses_a_dry_run_without_calling_the_api():
     tool = GenieSpaceGeneratorTool()
-    mock_requests = _make_requests_mock()
+    mock_requests = make_requests_mock()
     deploy = {
         "deployment_results": {
             "T": {"status": "validated", "view_name": "cat.sch.t"},
         }
     }
     answer = json.loads(
-        _run_tool(
+        run_tool(
             tool,
             mock_requests,
             ucmv_output=json.dumps(deploy),
@@ -99,13 +99,13 @@ def test_tool_refuses_a_dry_run_without_calling_the_api():
 
 def test_tool_names_the_fix_when_the_api_reports_a_missing_table():
     tool = GenieSpaceGeneratorTool()
-    mock_requests = _make_requests_mock()
+    mock_requests = make_requests_mock()
     refused = MagicMock(
         status_code=403, text="Table 'cat.sch.ft_bpc003' does not exist"
     )
     mock_requests.post.return_value = refused
     answer = json.loads(
-        _run_tool(
+        run_tool(
             tool,
             mock_requests,
             ucmv_output=json.dumps(GENERATOR),

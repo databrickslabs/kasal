@@ -66,6 +66,13 @@ def group_context():
     return ctx
 
 
+async def finish_background_run(service, execution_id):
+    """Await the task ``run_execution``/``run_flow`` started, while the test's
+    patches still hold: left pending, it runs the REAL subprocess entry point
+    after the test and leaves processes on the global executor."""
+    await service._running_jobs[execution_id]["task"]
+
+
 # ---------------------------------------------------------------------------
 # Initialization
 # ---------------------------------------------------------------------------
@@ -318,6 +325,7 @@ class TestRunExecution:
             assert result == "exec_1"
             assert "exec_1" in service._running_jobs
             assert service._running_jobs["exec_1"]["execution_mode"] == "process"
+            await finish_background_run(service, "exec_1")
 
     @pytest.mark.asyncio
     async def test_no_parent_side_tool_factory(
@@ -352,6 +360,7 @@ class TestRunExecution:
                 group_context,
                 session=mock_session,
             )
+            await finish_background_run(service, "exec_notf")
             mock_factory_create.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -385,6 +394,7 @@ class TestRunExecution:
             # After normalize_config, group_id is added
             # The actual config dict is mutated inline
             # We just check it didn't raise
+            await finish_background_run(service, "exec_g")
 
     @pytest.mark.asyncio
     async def test_updates_status_on_prep_failure(
@@ -461,6 +471,7 @@ class TestRunFlow:
             assert result == "flow_1"
             assert "flow_1" in service._running_jobs
             assert service._running_jobs["flow_1"]["execution_mode"] == "process"
+            await finish_background_run(service, "flow_1")
 
     @pytest.mark.asyncio
     async def test_adds_group_id_to_flow_config(
@@ -481,6 +492,7 @@ class TestRunFlow:
             ),
         ):
             await service.run_flow("fg", sample_flow_config, group_context)
+            await finish_background_run(service, "fg")
             assert sample_flow_config["group_id"] == "grp_123"
 
     @pytest.mark.asyncio

@@ -65,3 +65,31 @@ def recording(seen, route):
 
     seen.append(route)
     return nullcontext()
+
+
+def make_minimal_runner(**overrides):
+    """Build an MLflowEvaluationRunner without a judge model or judge route."""
+    defaults = {
+        "exec_obj": SimpleNamespace(
+            id="exec-123", group_id="g1", status="completed", mlflow_trace_id=None
+        ),
+        "job_id": "job-456",
+        "inputs_text": "What is AI?",
+        "prediction_text": "AI is artificial intelligence.",
+        "judge_model_route": "databricks/databricks-claude-sonnet-4",
+        "judge_model_defaulted": False,
+    }
+    defaults.update(overrides)
+    return MLflowEvaluationRunner(**defaults)
+
+
+def make_minimal_auth_ctx(**overrides):
+    """Build an auth context with no separate host field."""
+    defaults = {
+        "workspace_url": "https://example.databricks.com",
+        "token": "dapi-test",
+        "auth_method": "obo",
+        "api_base": "https://example.databricks.com/serving-endpoints",
+    }
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)

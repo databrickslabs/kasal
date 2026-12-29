@@ -5,7 +5,12 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
-from .support import make_auth_ctx, make_exec_obj, make_runner
+from .support import (
+    make_auth_ctx,
+    make_exec_obj,
+    make_minimal_runner,
+    make_runner,
+)
 
 
 class TestExtractRecordsFromTraces:
@@ -377,3 +382,148 @@ class TestExtractRecordsExceptionPaths:
         trace_ids, records = runner._extract_records_from_traces(BadIterrows())
         assert trace_ids == []
         assert records == []
+
+
+def test_extract_records_no_attributes_column():
+    r = make_minimal_runner()
+    df = pd.DataFrame(
+        {
+            "trace_id": ["t1", "t2"],
+            "prompt": ["hello", "world"],
+            "output": ["hi", "earth"],
+        }
+    )
+    trace_ids, records = r._extract_records_from_traces(df)
+    # Should still build records from rows
+    assert isinstance(records, list)
+
+
+def test_extract_records_with_attributes_column():
+    r = make_minimal_runner()
+    attrs1 = {"execution_id": "exec-123", "prompt": "What is AI?", "output": "AI is..."}
+    attrs2 = {"execution_id": "other-exec", "prompt": "Other question"}
+    df = pd.DataFrame(
+        {
+            "trace_id": ["t1", "t2"],
+            "attributes": [attrs1, attrs2],
+        }
+    )
+    trace_ids, records = r._extract_records_from_traces(df)
+    assert isinstance(records, list)
+
+
+def test_extract_records_with_contexts_and_references():
+    r = make_minimal_runner()
+    attrs = {
+        "execution_id": "exec-123",
+        "prompt": "Question?",
+        "output": "Answer.",
+        "contexts": ["ctx1", "ctx2"],
+        "reference": "Expected answer",
+    }
+    df = pd.DataFrame(
+        {
+            "trace_id": ["t1"],
+            "attributes": [attrs],
+        }
+    )
+    trace_ids, records = r._extract_records_from_traces(df)
+    assert isinstance(records, list)
+
+
+def test_extract_records_skips_none_msg_and_pred():
+    r = make_minimal_runner()
+    attrs = {"execution_id": "exec-123"}  # no msg or pred
+    df = pd.DataFrame(
+        {
+            "trace_id": ["t1"],
+            "attributes": [attrs],
+        }
+    )
+    trace_ids, records = r._extract_records_from_traces(df)
+    # Row should be skipped since both msg and pred are None
+    assert records == []
+
+
+def test_extract_records_dict_value_serialized():
+    r = make_minimal_runner()
+    attrs = {
+        "execution_id": "exec-123",
+        "prompt": {"message": "hello"},  # dict value should be JSON-serialized
+        "output": "response",
+    }
+    df = pd.DataFrame(
+        {
+            "trace_id": ["t1"],
+            "attributes": [attrs],
+        }
+    )
+    trace_ids, records = r._extract_records_from_traces(df)
+    assert isinstance(records, list)
+
+
+def test_discover_traces_stored_trace_id():
+    exec_obj = SimpleNamespace(id="exec-1", mlflow_trace_id="stored-trace-id")
+    r = make_minimal_runner(exec_obj=exec_obj)
+
+    with patch("mlflow.set_tracking_uri"):
+        trace_ids, records = r._discover_traces_and_build_dataset(None)
+
+    assert "stored-trace-id" in trace_ids
+
+
+def test_discover_traces_no_search_traces_callable():
+    exec_obj = SimpleNamespace(id="exec-1", mlflow_trace_id=None)
+    r = make_minimal_runner(exec_obj=exec_obj)
+
+    import mlflow as mlflow_module
+
+    # Remove search_traces to test that branch
+    original = getattr(mlflow_module, "search_traces", None)
+    try:
+        if hasattr(mlflow_module, "search_traces"):
+            delattr(mlflow_module, "search_traces")
+        with patch("mlflow.get_experiment_by_name", return_value=None):
+            trace_ids, records = r._discover_traces_and_build_dataset(None)
+    finally:
+        if original is not None:
+            mlflow_module.search_traces = original
+
+    assert trace_ids == []
+    assert records == []
+
+
+def test_discover_traces_search_traces_exception():
+    exec_obj = SimpleNamespace(id="exec-1", mlflow_trace_id=None)
+    r = make_minimal_runner(exec_obj=exec_obj)
+
+    mock_search = MagicMock(side_effect=Exception("search failed"))
+
+    # We need to use a real experiment to trigger search_traces
+    mock_exp = MagicMock()
+    mock_exp.experiment_id = "exp-1"
+
+    with (
+        patch("mlflow.search_traces", mock_search, create=True),
+        patch("mlflow.get_experiment_by_name", return_value=mock_exp),
+    ):
+        trace_ids, records = r._discover_traces_and_build_dataset(None)
+
+    # Exception is swallowed
+    assert trace_ids == []
+    assert records == []
+
+
+def test_discover_traces_exec_obj_no_trace_id():
+    """Test when exec_obj has no mlflow_trace_id attribute."""
+    exec_obj = SimpleNamespace(id="exec-1")  # no mlflow_trace_id
+    r = make_minimal_runner(exec_obj=exec_obj)
+
+    with (
+        patch("mlflow.get_experiment_by_name", return_value=None),
+        patch("mlflow.search_traces", return_value=None, create=True),
+    ):
+        trace_ids, records = r._discover_traces_and_build_dataset(None)
+
+    assert trace_ids == []
+    assert records == []
